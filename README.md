@@ -1,0 +1,32 @@
+# wf
+
+Run a workflow (a Ruby file you write) by launching AI coding agents in herdr tabs. Everything is recorded as an append-only event log, and the run moves on when an agent posts a structured result.
+
+```ruby
+# workflow.rb
+agent :dev, launch: "claude"
+
+workflow :fix do
+  step :build, by: :dev, prompt: "Implement the request."
+end
+```
+
+```sh
+wf run fix "add a copy-to-clipboard button"   # refused until trusted: prints the digest
+wf trust <digest>
+wf run fix "add a copy-to-clipboard button"
+wf status        # projection of the latest run
+wf events        # the raw log (.wf/runs/<run>/events.jsonl)
+```
+
+Inside its tab, the agent finishes a step with `wf done "<summary>"` or `wf blocked "<why>"`.
+
+## Tests
+
+```sh
+rake            # unit tests + acceptance tests (fake adapter, fake clock, no network)
+rake at         # acceptance tests only (acceptance/NNN-*/)
+rake smoke      # real herdr, stub agent, no model; skips when herdr is absent
+```
+
+See `wf-dev-brief.md` for the design. `DECISIONS.md`, `LEAKS.md` and `SPIKES.md` record what iteration 1 decided and found.

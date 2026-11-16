@@ -1,0 +1,186 @@
+# frozen_string_literal: true
+
+require "socket"
+require_relative "projection"
+require_relative "render"
+require_relative "executors/agent"
+
+module Wf
+  # The `wf run` process: binds a workflow, drives its steps, and appends
+  # runner-authored events. All state it needs can be rebuilt from the log,
+  # except the live adapter handles.
+  class Runner
+    # What an executor hands back: either a reported exit to transition on,
+    # or the end of the run.
+    Reported = Struct.new(:exit, :cause_ref, :turn, keyword_init: true)
+    Ended = Struct.new(:cause, :reason, :rc, keyword_init: true)
+    Session = Struct.new(:role, :handle, :signal, keyword_init: true)
+
+    AUTHOR = "runner"
+
+    attr_reader :store, :definition, :workflow, :adapter, :clock, :run, :request, :limits, :poll_interval
+
+    def initialize(store:, definition:, workflow:, adapter:, clock:, ids:, invocation_dir:, wf_bin_dir:,
+                   env: ENV.to_h, log: $stderr, poll_interval: 1)
+      @store = store
+      @definition = definition
+      @workflow = workflow
+      @limits = workflow.limits
+      @adapter = adapter
+      @clock = clock
+      @ids = ids
+      @invocation_dir = invocation_dir
+      @wf_bin_dir = wf_bin_dir
+      @env = env
+      @log = log
+      @poll_interval = poll_interval
+      @sessions = {}
+    end
+
+    # Runs to the end and returns the process exit code.
+    def start(request)
+      @request = request
+      bind
+      @run = new_run_id
+      # The bound source is the blob the digest names; readers load it from there.
+      stored = store.put_blob(definition.source)
+      raise Error, "workflow source digest mismatch" unless stored == definition.digest
+
+      bound = append("workflow.bound", workflow: workflow.name, digest: definition.digest)
+      append("run.started", host: Socket.gethostname, pid: Process.pid, cause: "start", runner_version: VERSION,
+                            request_ref: store.put_blob(request))
+      step = workflow.first_step
+      append("step.entered", from: nil, to: step.name, trigger: "start", cause_ref: bound["id"], guards: [], round: 0,
+                             turn: 0)
+      say "run #{run} started: workflow #{workflow.name}, step #{step.name}"
+      drive(step)
+    rescue Interrupt
+      finish(Ended.new(cause: "error", reason: "interrupted", rc: 130))
+    rescue StandardError => e
+      raise unless @run
+
+      finish(Ended.new(cause: "error", reason: "#{e.class}: #{e.message}"[0, 300], rc: 2))
+    end
+
+    def append(type, **payload)
+      store.append(run, type: type, author: AUTHOR, payload: payload)
+    end
+
+    def blob(text) = store.put_blob(text)
+
+    def say(message) = @log.puts("wf: #{message}")
+
+    def projection = Projection.fold(store.events(run), definition)
+
+    def status_capable? = adapter.capabilities.include?(:status)
+
+    # One tab per role per run; a later step of the same role reuses it.
+    def session_for(agent, step)
+      @sessions[agent.name] ||= begin
+        ctx = LaunchContext.new(run: run, role: agent.name, step: step.name, invocation_dir: @invocation_dir)
+        command = resolve(agent.launch, ctx)
+        raise Error, "agent :#{agent.name}: launch: resolved to an empty command" if command.to_s.strip.empty?
+
+        cwd = File.expand_path(resolve(agent.cwd, ctx) || @invocation_dir, @invocation_dir)
+        label = "#{run}/#{agent.name}"
+        handle = adapter.launch(command: command, env: agent_env(agent, step, cwd), cwd: cwd, label: label)
+        append("session.opened", role: agent.name, command: command, cwd: cwd, tab_id: handle.tab_id,
+                                 pane_id: handle.pane_id, label: label, adopted: false)
+        say "#{agent.name} launched in tab #{label} (#{handle.tab_id})"
+        Session.new(role: agent.name, handle: handle, signal: nil)
+      end
+    end
+
+    # Reads adapter status and records an agent.signaled event on each edge.
+    # Returns [status, edge] where edge is the new signal or nil.
+    def observe(session)
+      status = status_capable? ? adapter.status(session.handle) : :unknown
+      return [status, nil] unless %i[idle busy].include?(status) && status != session.signal
+
+      session.signal = status
+      append("agent.signaled", role: session.role, signal: status.to_s)
+      [status, status]
+    end
+
+    def signal_exit(session)
+      return if session.signal == :exit
+
+      session.signal = :exit
+      append("agent.signaled", role: session.role, signal: "exit")
+    end
+
+    private
+
+    class Error < StandardError; end
+
+    LaunchContext = Struct.new(:run, :role, :step, :invocation_dir, keyword_init: true)
+
+    def bind
+      adapter.bind!.each { |w| say "warning: #{w}" }
+      explicit = workflow.explicit_turn_timeout || workflow.steps.any?(&:turn_timeout)
+      return if status_capable? || explicit
+
+      say "warning: the adapter reports no agent status, so turns end only by a result or turn_timeout " \
+          "(#{limits[:turn_timeout]}s); set limits turn_timeout: explicitly to silence this"
+    end
+
+    def drive(step)
+      loop do
+        outcome = executor_for(step).call(step)
+        return finish(outcome) if outcome.is_a?(Ended)
+
+        edge = step.edges.find { |e| e.trigger == outcome.exit && e.guards.empty? }
+        raise Error, "step #{step.name}: no transition for exit #{outcome.exit}" unless edge
+
+        if edge.target == BLOCKED
+          return finish(Ended.new(cause: "blocked", reason: "exit_blocked", rc: 1))
+        end
+
+        append("step.entered", from: step.name, to: edge.target, trigger: outcome.exit, cause_ref: outcome.cause_ref,
+                               guards: [], round: 0, turn: outcome.turn)
+        return finish(Ended.new(cause: "done", reason: nil, rc: 0)) if edge.target == DONE
+
+        step = workflow.step(edge.target)
+        say "step #{step.name}"
+      end
+    end
+
+    # Seam: one executor per step kind. Script steps will plug in here.
+    def executor_for(step)
+      case step.kind
+      when :agent then Executors::Agent.new(self)
+      else raise Error, "step #{step.name}: no executor for kind #{step.kind.inspect}"
+      end
+    end
+
+    def finish(ended)
+      payload = { cause: ended.cause }
+      payload[:reason] = ended.reason if ended.reason
+      payload[:rc] = ended.rc
+      append("run.ended", **payload)
+      say "run #{run} ended #{ended.cause}#{" (#{ended.reason})" if ended.reason}"
+      ended.rc
+    end
+
+    def resolve(value, ctx)
+      return value unless value.respond_to?(:call)
+
+      value.arity.zero? ? value.call : value.call(ctx)
+    end
+
+    def agent_env(agent, step, cwd)
+      {
+        "WF_STATE_DIR" => store.root, "WF_RUN" => run, "WF_ROLE" => agent.name, "WF_STEP" => step.name,
+        "WF_WORKTREE" => cwd, "PATH" => [@wf_bin_dir, @env["PATH"]].compact.join(File::PATH_SEPARATOR)
+      }
+    end
+
+    def new_run_id
+      10.times do
+        id = @ids.next
+        return id unless File.exist?(store.events_path(id))
+      end
+      raise Error, "could not generate an unused run id"
+    end
+  end
+end

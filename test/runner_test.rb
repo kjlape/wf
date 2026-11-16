@@ -1,0 +1,117 @@
+# frozen_string_literal: true
+
+require "test_helper"
+require "support/acceptance"
+
+# Runner behavior beyond the ATs, driven by inline fake-adapter scripts.
+class RunnerTest < Minitest::Test
+  include WfTestHelpers
+
+  def play(script = {}, workflow: HELLO, **rest)
+    script = script.merge(rest.transform_keys(&:to_s))
+    with_tmp do |tmp|
+      dir = File.join(tmp, "at")
+      FileUtils.mkdir_p(dir)
+      File.write(File.join(dir, "workflow.rb"), workflow)
+      File.write(File.join(dir, "script.yml"),
+                 JSON.parse(JSON.generate({ "run" => { "workflow" => "fix", "request" => "do it" } }.merge(script))).to_yaml)
+      work = File.join(tmp, "work")
+      FileUtils.mkdir_p(work)
+      at = AcceptanceRun.new(dir, work).call
+      yield at, at.normalized_events
+    end
+  end
+
+  def types(events) = events.map { |e| e["type"] }
+
+  def test_blocked_exit_ends_the_run_blocked
+    play("on_prompt" => [[{ "status" => "busy" }, { "post" => { "exit" => "blocked", "text" => "no access" } },
+                          { "status" => "idle" }]]) do |at, events|
+      assert_equal 1, at.rc
+      assert_equal({ "cause" => "blocked", "reason" => "exit_blocked", "rc" => 1 }, events.last["payload"])
+      refute_includes types(events)[-3..], "step.entered"
+      assert_equal "no access", at.normalized_projection["result"]
+    end
+  end
+
+  def test_process_gone_ends_blocked_harness_exited
+    play("on_prompt" => [[{ "status" => "busy" }, { "status" => "exit" }]]) do |at, events|
+      assert_equal 1, at.rc
+      assert_equal %w[agent.signaled turn.ended run.ended], types(events)[-3..]
+      assert_equal "exit", events[-3]["payload"]["signal"]
+      assert_equal "error", events[-2]["payload"]["outcome"]
+      assert_equal "harness_exited", events.last["payload"]["reason"]
+      assert_equal "exit", at.normalized_projection.dig("sessions", "dev", "status")
+    end
+  end
+
+  def test_never_idle_ends_blocked_no_ready
+    play("status_after_launch" => "busy", "on_prompt" => []) do |at, events|
+      assert_equal 1, at.rc
+      assert_equal "no_ready", events.last["payload"]["reason"]
+      refute_includes types(events), "turn.started"
+    end
+  end
+
+  def test_unknown_status_falls_back_to_turn_timeout
+    wf = HELLO.sub("workflow :fix do\n", "workflow :fix do\n  limits turn_timeout: 30, no_result_retries: 0\n")
+    play({ "status_after_launch" => "unknown", "on_prompt" => [[{ "wait" => 100 }]] }, workflow: wf) do |at, events|
+      assert_equal 1, at.rc
+      assert_equal %w[turn.started turn.ended run.ended], types(events)[-3..]
+      assert_equal "no_result", events[-2]["payload"]["outcome"]
+      refute_includes types(events), "agent.signaled"
+    end
+  end
+
+  def test_unknown_status_with_a_post_reports
+    play("status_after_launch" => "unknown",
+         "on_prompt" => [[{ "wait" => 3 }, { "post" => { "exit" => "done", "text" => "ok" } }]]) do |at, events|
+      assert_equal 0, at.rc
+      assert_equal %w[step.reported turn.ended step.entered run.ended], types(events)[-4..]
+    end
+  end
+
+  def test_post_after_idle_edge_in_the_same_poll_counts
+    play("on_prompt" => [[{ "status" => "busy" }, { "wait" => 2 }, { "post" => { "exit" => "done", "text" => "ok" } },
+                          { "status" => "idle" }]]) do |at, events|
+      assert_equal 0, at.rc
+      assert_equal %w[agent.signaled step.reported agent.signaled turn.ended], types(events)[6..9]
+    end
+  end
+
+  # Documents a known gap (LEAKS.md): WF_STEP is fixed when the session is
+  # launched, so a later step of the same role cannot post through it.
+  def test_later_steps_of_the_same_role_reuse_the_session_but_wf_step_is_stale
+    wf = HELLO.sub(%(workflow :fix do\n), %(workflow :fix do\n  limits no_result_retries: 0\n))
+              .sub(%(  step :build, by: :dev, prompt: "Implement the request."\n),
+                   %(  step :build, by: :dev, prompt: "Implement the request."\n  step :polish, by: :dev, prompt: "Polish."\n))
+    turn = [{ "status" => "busy" }, { "post" => { "exit" => "done", "text" => "ok" } }, { "status" => "idle" }]
+    play({ "on_prompt" => [turn, turn] }, workflow: wf) do |at, events|
+      assert_equal 1, types(events).count("session.opened")
+      assert_equal %w[build polish], events.select { |e| e["type"] == "step.entered" }.map { |e| e["payload"]["to"] }
+      assert_equal [0, 67], at.adapter.post_results
+      assert_equal "no_result", events.last["payload"]["reason"]
+    end
+  end
+
+  def test_no_status_capability_skips_the_ready_wait
+    play("capabilities" => [], "status_after_launch" => "busy",
+         "on_prompt" => [[{ "post" => { "exit" => "done", "text" => "ok" } }]]) do |at, events|
+      assert_equal 0, at.rc
+      refute_includes types(events), "agent.signaled"
+    end
+  end
+
+  def test_launch_and_cwd_callables_are_resolved_and_recorded
+    wf = HELLO.sub(%(launch: "claude"), %(launch: ->(ctx) { "claude --name \#{ctx.role}" }, cwd: -> { "sub" }))
+    play("on_prompt" => [[{ "post" => { "exit" => "done", "text" => "ok" } }, { "status" => "busy" }, { "status" => "idle" }]],
+         workflow: wf) do |at, events|
+      opened = events.find { |e| e["type"] == "session.opened" }["payload"]
+      assert_equal "claude --name dev", opened["command"]
+      assert_equal File.join(at.tmp, "sub"), opened["cwd"]
+      env = at.adapter.launches.first[:env]
+      assert_equal %w[PATH WF_ROLE WF_RUN WF_STATE_DIR WF_STEP WF_WORKTREE], env.keys.sort
+      assert env["PATH"].start_with?("#{Wf::CLI::BIN_DIR}:")
+    end
+  end
+end

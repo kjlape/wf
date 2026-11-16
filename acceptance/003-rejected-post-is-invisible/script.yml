@@ -1,0 +1,8 @@
+run: { workflow: fix, request: "add a copy-to-clipboard button" }
+status_after_launch: idle
+expect_post_results: [65, 0]
+on_prompt:
+  - - { status: busy }
+    - { post: { exit: maybe, text: "?" } }
+    - { post: { exit: done, text: "ok" } }
+    - { status: idle }

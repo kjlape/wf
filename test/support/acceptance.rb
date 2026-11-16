@@ -1,0 +1,83 @@
+# frozen_string_literal: true
+
+require "fileutils"
+
+# Runs one acceptance directory with the fake adapter, the fake clock and the
+# run id "r-0001", then normalizes the log for comparison.
+class AcceptanceRun
+  RUN = "r-0001"
+  DROPPED = %w[ts id host pid runner_version].freeze
+
+  attr_reader :dir, :tmp, :rc, :store, :adapter, :definition, :script
+
+  def initialize(dir, tmp)
+    @dir = dir
+    @tmp = tmp
+    @script = YAML.load_file(File.join(dir, "script.yml"))
+  end
+
+  def call
+    FileUtils.cp(File.join(dir, "workflow.rb"), tmp)
+    trust = Wf::Trust.new(File.join(tmp, "trust"))
+    trust.trust!(Wf::Loader.digest(File.binread(File.join(tmp, "workflow.rb"))))
+    clock = Wf::FakeClock.new
+    @store = Wf::Store.new(File.join(tmp, ".wf"), clock: clock)
+    @definition = Wf::Loader.load_file(File.join(tmp, "workflow.rb"), trust: trust)
+    post = lambda do |env, exit_name, text|
+      Wf::WritePath.new(env: env, trust: trust, clock: clock)
+                   .call(["step.reported", "exit=#{exit_name}", text], out: StringIO.new, err: StringIO.new)
+    end
+    @adapter = Wf::Adapters::Fake.new(script, clock: clock, post: post)
+    run = script.fetch("run")
+    runner = Wf::Runner.new(store: store, definition: definition, workflow: definition.workflow(run.fetch("workflow")),
+                            adapter: adapter, clock: clock, ids: Wf::SequenceIds.new([RUN]), invocation_dir: tmp,
+                            wf_bin_dir: Wf::CLI::BIN_DIR, env: { "PATH" => "/usr/bin" }, log: StringIO.new)
+    @rc = store.with_run_lock { runner.start(run.fetch("request")) }
+    self
+  end
+
+  def events = store.events(RUN)
+
+  def normalized_events
+    events.map do |e|
+      { "type" => e["type"], "author" => scrub(e["author"]), "payload" => normalize_payload(e["payload"]) }
+    end
+  end
+
+  def normalized_projection
+    h = Wf::Projection.fold(events, definition).to_h
+    h[:result] = store.blob(h[:result]) if h[:result]
+    deep_stringify(h)
+  end
+
+  private
+
+  def normalize_payload(payload)
+    payload.each_with_object({}) do |(k, v), out|
+      next if DROPPED.include?(k)
+
+      if k == "cause_ref"
+        out[k] = v && "##{v.split(":").last}"
+      elsif k.end_with?("_ref")
+        out[k.delete_suffix("_ref")] = scrub(store.blob(v))
+      else
+        out[k] = scrub(v)
+      end
+    end
+  end
+
+  def scrub(v)
+    return v unless v.is_a?(String)
+
+    v.gsub(RUN, "RUN").then { |s| s == tmp ? "TESTDIR" : s }
+  end
+
+  def deep_stringify(v)
+    case v
+    when Hash then v.to_h { |k, x| [k.to_s, deep_stringify(x)] }
+    when Array then v.map { |x| deep_stringify(x) }
+    when Symbol then v.to_s
+    else v
+    end
+  end
+end

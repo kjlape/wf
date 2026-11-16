@@ -1,0 +1,94 @@
+# frozen_string_literal: true
+
+require "test_helper"
+
+class ProjectionTest < Minitest::Test
+  include WfTestHelpers
+
+  def setup
+    Dir.mktmpdir { |d| @definition, = trusted_definition(d) }
+    @seq = 0
+  end
+
+  def ev(type, payload = {}, author: "runner", **rest)
+    payload = payload.merge(rest.transform_keys(&:to_s))
+    @seq += 1
+    { "seq" => @seq, "id" => "r-1:#{@seq}", "run" => "r-1", "type" => type, "author" => author, "payload" => payload }
+  end
+
+  def started
+    [ev("workflow.bound", "workflow" => "fix", "digest" => "d"), ev("run.started", "cause" => "start"),
+     ev("step.entered", "from" => nil, "to" => "build", "trigger" => "start", "turn" => 0),
+     ev("session.opened", "role" => "dev", "tab_id" => "t", "pane_id" => "p"),
+     ev("agent.signaled", "role" => "dev", "signal" => "idle"),
+     ev("turn.started", "role" => "dev", "turn" => 1)]
+  end
+
+  def report(exit_name = "done", step: "build", author: "agent:r-1/dev")
+    ev("step.reported", { "step" => step, "exit" => exit_name, "text_ref" => "abc" }, author: author)
+  end
+
+  def fold(events) = Wf::Projection.fold(events, @definition)
+
+  def test_agent_authored_step_entered_is_inert_and_flagged
+    events = started + [ev("step.entered", { "from" => "build", "to" => "done" }, author: "agent:r-1/dev"),
+                        ev("run.ended", { "cause" => "done", "rc" => 0 }, author: "agent:r-1/dev")]
+    s = fold(events)
+    assert_equal :running, s.state
+    assert_equal "build", s.step
+    assert_equal [7, 8], s.anomalies.map { |a| a[:seq] }
+  end
+
+  def test_accepted_report_sets_result_but_not_step
+    s = fold(started + [report])
+    assert_equal "abc", s.result
+    assert_equal "build", s.step
+    assert_equal :running, s.state
+    assert_empty s.anomalies
+  end
+
+  def test_report_from_the_wrong_role_is_rejected
+    s = fold(started + [report(author: "agent:r-1/reviewer")])
+    assert_nil s.result
+    assert_match(/does not perform/, s.anomalies.first[:reason])
+  end
+
+  def test_report_for_another_step_is_rejected
+    s = fold(started + [report(step: "verify")])
+    assert_nil s.result
+    assert_match(/not accepting/, s.anomalies.first[:reason])
+  end
+
+  def test_second_report_in_a_turn_is_rejected
+    s = fold(started + [report, report("blocked")])
+    assert_equal "done", s.report["exit"]
+    assert_match(/already accepted/, s.anomalies.first[:reason])
+  end
+
+  def test_report_outside_an_open_turn_is_rejected
+    events = started + [ev("turn.ended", "role" => "dev", "turn" => 1, "outcome" => "no_result"), report]
+    assert_match(/no turn is open/, fold(events).anomalies.first[:reason])
+  end
+
+  def test_runner_events_drive_state
+    events = started + [report, ev("agent.signaled", "role" => "dev", "signal" => "busy"),
+                        ev("turn.ended", "turn" => 1, "outcome" => "reported"),
+                        ev("step.entered", "from" => "build", "to" => "done", "trigger" => "done"),
+                        ev("run.ended", "cause" => "done", "rc" => 0)]
+    h = fold(events).to_h
+    assert_equal({ state: :done, step: "done", turns: 1, result: "abc", blocked_reason: nil,
+                   sessions: { "dev" => { tab_id: "t", pane_id: "p", status: "busy" } }, anomalies: [] }, h)
+  end
+
+  def test_blocked_reason
+    s = fold(started + [ev("run.ended", "cause" => "blocked", "reason" => "no_result", "rc" => 1)])
+    assert_equal [:blocked, "no_result"], [s.state, s.blocked_reason]
+  end
+
+  def test_fold_is_pure
+    events = started.freeze
+    a = fold(events).to_h
+    b = fold(events).to_h
+    assert_equal a, b
+  end
+end

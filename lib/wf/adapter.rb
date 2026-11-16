@@ -1,0 +1,30 @@
+# frozen_string_literal: true
+
+module Wf
+  # The only interface between the runner and a terminal multiplexer.
+  class Adapter
+    class Error < StandardError; end
+
+    Handle = Struct.new(:tab_id, :pane_id)
+
+    # Any of :status, :group, :notify, :read. All are optional.
+    def capabilities = []
+
+    # => Handle. env values are non-secret.
+    def launch(command:, env:, cwd:, label:) = raise(NotImplementedError)
+
+    # Paste-aware; the agent receives text as one prompt.
+    def send_text(handle, text) = raise(NotImplementedError)
+
+    # True while the launched command's process runs, not merely while the pane exists.
+    def alive?(handle) = raise(NotImplementedError)
+
+    def close(handle) = raise(NotImplementedError)
+
+    # :busy | :idle | :unknown. Only meaningful with the :status capability.
+    def status(_handle) = :unknown
+
+    # Called once at bind; returns warnings to print.
+    def bind! = []
+  end
+end

@@ -1,0 +1,148 @@
+# frozen_string_literal: true
+
+require "json"
+
+module Wf
+  # `wf <command>`. Each command returns a process exit code.
+  class CLI
+    USAGE = <<~TEXT
+      usage:
+        wf run <workflow> <request>                 run a workflow from ./workflow.rb
+        wf trust <digest>                           trust a workflow.rb digest
+        wf done [text]                              (agent) report success for the current step
+        wf blocked [text]                           (agent) report the step cannot proceed
+        wf post step.reported exit=<exit> [text]    (agent) the generic write path
+        wf status [run]                             show the latest (or named) run
+        wf events [run]                             dump a run's event log
+    TEXT
+
+    BIN_DIR = File.expand_path("../../exe", __dir__)
+
+    def self.start(argv, **opts) = new(**opts).call(argv)
+
+    def initialize(env: ENV.to_h, cwd: Dir.pwd, stdin: $stdin, out: $stdout, err: $stderr, clock: Clock.new)
+      @env = env
+      @cwd = cwd
+      @stdin = stdin
+      @out = out
+      @err = err
+      @clock = clock
+    end
+
+    def call(argv)
+      cmd, *args = argv
+      case cmd
+      when "run" then run(args)
+      when "trust" then trust(args)
+      when "done", "blocked" then write_path(["step.reported", "exit=#{cmd}", *args])
+      when "post" then write_path(args)
+      when "status" then status(args)
+      when "events" then events(args)
+      when "version", "--version", "-v" then @out.puts(VERSION) || 0
+      when nil, "help", "-h", "--help" then @out.puts(USAGE) || 0
+      else
+        @err.puts "wf: unknown command #{cmd.inspect}\n#{USAGE}"
+        64
+      end
+    end
+
+    private
+
+    def trust_store = Trust.from_env(@env)
+    def store = Store.new(Store.default_root(@env, @cwd), clock: @clock)
+
+    def run(args)
+      name, *words = args
+      request = words.join(" ")
+      if name.nil? || request.strip.empty?
+        @err.puts "usage: wf run <workflow> <request>"
+        return 64
+      end
+
+      st = store
+      st.with_run_lock do
+        definition = Loader.load_file(File.join(@cwd, "workflow.rb"), trust: trust_store)
+        workflow = definition.workflow(name)
+        unless workflow
+          @err.puts "wf: no workflow :#{name} in workflow.rb (declared: #{definition.workflows.keys.join(", ")})"
+          return 1
+        end
+
+        Runner.new(store: st, definition: definition, workflow: workflow, adapter: adapter_for(definition.mux),
+                   clock: @clock, ids: RunIds.new, invocation_dir: @cwd, wf_bin_dir: BIN_DIR, env: @env,
+                   log: @err).start(request)
+      end
+    rescue Store::Locked, Loader::Untrusted, DSL::Error, Adapter::Error, NotImplementedError => e
+      @err.puts e.message
+      1
+    end
+
+    def adapter_for(mux)
+      case mux.kind
+      when :herdr then Adapters::Herdr.new(env: @env, invocation_dir: @cwd)
+      else raise NotImplementedError, "wf: #{mux.location}: mux #{mux.kind.inspect} is not implemented yet (only :herdr)"
+      end
+    end
+
+    def trust(args)
+      digest = args.first.to_s
+      unless digest.match?(Trust::DIGEST)
+        @err.puts "usage: wf trust <sha256 digest of workflow.rb>"
+        return 64
+      end
+
+      trust_store.trust!(digest, note: "trusted #{@clock.now.iso8601} from #{@cwd}")
+      @out.puts "wf: trusted #{digest}"
+      0
+    end
+
+    def write_path(args)
+      WritePath.new(env: @env, trust: trust_store, clock: @clock).call(args, stdin: @stdin, out: @out, err: @err)
+    end
+
+    def resolve_run(args)
+      st = store
+      run = args.first || st.latest_run
+      unless run && File.exist?(st.events_path(run))
+        @err.puts run ? "wf: no run #{run} in #{st.root}" : "wf: no runs in #{st.root}"
+        return nil
+      end
+      [st, run]
+    end
+
+    def events(args)
+      st, run = resolve_run(args)
+      return 1 unless run
+
+      st.events(run).each { |e| @out.puts JSON.generate(e) }
+      0
+    end
+
+    def status(args)
+      st, run = resolve_run(args)
+      return 1 unless run
+
+      events = st.events(run)
+      definition = Loader.load_bound(st, events, trust: trust_store)
+      s = Projection.fold(events, definition)
+      live = s.running? && st.live?
+      @out.puts "run:      #{run} (workflow #{s.workflow})"
+      @out.puts "state:    #{s.state}#{" (no live runner)" if s.running? && !live}"
+      @out.puts "step:     #{s.step}"
+      @out.puts "turns:    #{s.turns}"
+      @out.puts "blocked:  #{s.blocked_reason}" if s.blocked_reason
+      s.sessions.each do |role, sess|
+        @out.puts "session:  #{role} tab #{sess[:tab_id]} pane #{sess[:pane_id]} status #{sess[:status] || "-"}"
+      end
+      if s.result
+        text = st.blob(s.result)
+        @out.puts "result:   #{text.lines.first(5).join.rstrip}#{" …" if text.lines.size > 5}"
+      end
+      s.anomalies.each { |a| @out.puts "anomaly:  ##{a[:seq]} #{a[:type]} by #{a[:author]}: #{a[:reason]}" }
+      0
+    rescue Loader::Untrusted, DSL::Error, Store::Error => e
+      @err.puts "wf: cannot project run #{run}: #{e.message}"
+      1
+    end
+  end
+end

@@ -1,0 +1,201 @@
+# frozen_string_literal: true
+
+require "json"
+require "open3"
+require_relative "../adapter"
+
+module Wf
+  module Adapters
+    # Drives herdr through its CLI. Every response is parsed as JSON. Tabs and
+    # panes are addressed only by the ids herdr returned; labels are never
+    # matched.
+    class Herdr < Adapter
+      STATUS = { "working" => :busy, "blocked" => :busy, "idle" => :idle, "done" => :idle }.freeze
+
+      # Runs one herdr CLI call. Injectable for tests.
+      class Shell
+        def initialize(bin)
+          @bin = bin
+        end
+
+        def call(*args)
+          out, err, st = Open3.capture3(@bin, *args)
+          [out, err, st.exitstatus]
+        rescue Errno::ENOENT
+          raise Adapter::Error, "herdr: #{@bin} not found on PATH"
+        end
+      end
+
+      attr_reader :workspace
+
+      def initialize(env:, invocation_dir:, bin: env["HERDR_BIN_PATH"] || "herdr", shell: Shell.new(bin))
+        super()
+        @env = env
+        @invocation_dir = invocation_dir
+        @shell = shell
+        @seen_running = {}
+        @prompted = {}
+      end
+
+      def capabilities = [:status]
+
+      # Refuses an incompatible server and finds the workspace to open tabs in.
+      def bind!
+        warnings = []
+        st = herdr("status", "--json")
+        server = st["server"] || {}
+        raise Error, "herdr: no server is running (start herdr first)" unless server["running"]
+        unless server["compatible"] && server["endpoint_compatible"] != false
+          raise Error, "herdr: client #{st.dig("client", "version")} (protocol #{st.dig("client", "protocol")}) " \
+                       "is not compatible with server #{server["version"]} (protocol #{server["protocol"]}); " \
+                       "restart the herdr server"
+        end
+        if server["server_binary_stale"]
+          warnings << "herdr server #{server["version"]} is older than the installed client " \
+                      "#{st.dig("client", "version")}; it is compatible, but restart herdr when convenient"
+        end
+        @workspace = discover_workspace
+        warnings
+      end
+
+      def launch(command:, env:, cwd:, label:)
+        args = ["tab", "create", "--workspace", @workspace, "--cwd", cwd, "--label", label, "--no-focus"]
+        env.each { |k, v| args.push("--env", "#{k}=#{v}") unless k == "PATH" }
+        res = herdr(*args).fetch("result")
+        handle = Handle.new(res.dig("tab", "tab_id"), res.dig("root_pane", "pane_id"))
+        raise Error, "herdr: tab create returned no tab or pane id" unless handle.tab_id && handle.pane_id
+
+        # Shell rc files commonly rebuild PATH, so --env cannot carry it: set it
+        # on the command line that starts the agent.
+        line = env["PATH"] ? "export PATH=#{shell_quote(env["PATH"])}; #{command}" : command
+        herdr("pane", "run", handle.pane_id, line)
+        handle
+      end
+
+      # Prefers herdr's paste-aware agent prompt. herdr refuses it for agents it
+      # did not detect itself (agent_not_ready); fall back to literal text plus
+      # Enter. A timeout here does not prove the prompt was not delivered: the
+      # runner confirms delivery by the busy edge or the posted result.
+      def send_text(handle, text)
+        @prompted[handle.pane_id] = agent_info(handle)&.fetch("state_change_seq", nil) || 0
+        begin
+          herdr("agent", "prompt", handle.pane_id, text)
+        rescue CommandError => e
+          raise unless %w[agent_not_ready agent_not_found not_an_agent].include?(e.code)
+
+          herdr("pane", "send-text", handle.pane_id, text)
+          herdr("pane", "send-keys", handle.pane_id, "Enter")
+        end
+      end
+
+      # herdr's agent lifecycle state. A turn that went working -> idle between
+      # two polls would be invisible, so after a prompt, an idle state whose
+      # state_change_seq has moved reports :busy once: the runner then sees the
+      # busy and idle edges it would otherwise have missed.
+      def status(handle)
+        info = agent_info(handle)
+        return :unknown unless info && info["agent"]
+
+        st = STATUS.fetch(info["agent_status"], :unknown)
+        since = @prompted[handle.pane_id]
+        if since
+          if st == :busy
+            @prompted.delete(handle.pane_id)
+          elsif st == :idle && info["state_change_seq"].to_i > since
+            @prompted.delete(handle.pane_id)
+            return :busy
+          end
+        end
+        st
+      end
+
+      # The launched command runs while something other than the pane's shell
+      # holds the foreground. Before the command is first seen running (the
+      # shell may still be starting) the pane counts as alive.
+      def alive?(handle)
+        info = herdr("pane", "process-info", "--pane", handle.pane_id).dig("result", "process_info") || {}
+        running = info["foreground_process_group_id"] && info["foreground_process_group_id"] != info["shell_pid"]
+        @seen_running[handle.pane_id] = true if running
+        running || !@seen_running[handle.pane_id]
+      rescue CommandError => e
+        raise unless e.code == "pane_not_found"
+
+        false
+      end
+
+      def close(handle)
+        herdr("tab", "close", handle.tab_id)
+      rescue CommandError => e
+        raise unless %w[tab_not_found pane_not_found].include?(e.code)
+      end
+
+      def tab_exists?(tab_id)
+        herdr("tab", "get", tab_id)
+        true
+      rescue CommandError => e
+        raise unless e.code == "tab_not_found"
+
+        false
+      end
+
+      def agent_info(handle)
+        herdr("agent", "get", handle.pane_id).dig("result", "agent")
+      rescue CommandError => e
+        raise unless %w[agent_not_found pane_not_found].include?(e.code)
+
+        nil
+      end
+
+      class CommandError < Adapter::Error
+        attr_reader :code
+
+        def initialize(code, message)
+          @code = code
+          super(message)
+        end
+      end
+
+      private
+
+      # Inside a herdr pane, use the caller's workspace. Outside, use the
+      # workspace whose git repo root is the invocation directory's repo.
+      def discover_workspace
+        return @env["HERDR_WORKSPACE_ID"] if @env["HERDR_ENV"] == "1" && !@env["HERDR_WORKSPACE_ID"].to_s.empty?
+
+        root = git_root(@invocation_dir)
+        list = herdr("workspace", "list").dig("result", "workspaces") || []
+        match = list.find { |w| root && w.dig("worktree", "repo_root") == root }
+        return match["workspace_id"] if match
+
+        raise Error, "herdr: wf run is not inside a herdr pane and no herdr workspace has repo root " \
+                     "#{root || @invocation_dir}; run wf from a herdr pane or open the repo as a herdr workspace"
+      end
+
+      def git_root(dir)
+        out, _err, st = Open3.capture3("git", "-C", dir, "rev-parse", "--show-toplevel")
+        st.success? ? out.strip : nil
+      rescue Errno::ENOENT
+        nil
+      end
+
+      def herdr(*args)
+        out, err, code = @shell.call(*args)
+        if code != 0
+          parsed = begin
+            JSON.parse(err)
+          rescue JSON::ParserError
+            nil
+          end
+          error = parsed.is_a?(Hash) ? parsed["error"] || {} : {}
+          raise CommandError.new(error["code"] || "exit_#{code}",
+                                 "herdr #{args.first(2).join(" ")}: #{error["message"] || err.strip}")
+        end
+        out.strip.empty? ? {} : JSON.parse(out)
+      rescue JSON::ParserError
+        raise Error, "herdr #{args.first(2).join(" ")}: unparseable output: #{out.to_s[0, 200]}"
+      end
+
+      def shell_quote(s) = "'#{s.gsub("'", %q('"'"'))}'"
+    end
+  end
+end

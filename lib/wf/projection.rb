@@ -1,0 +1,119 @@
+# frozen_string_literal: true
+
+module Wf
+  # fold(events, definition) -> State. Pure: no IO, no clock.
+  #
+  # Authority: only runner-authored events change step or run state. An
+  # agent-authored step.reported is accepted only when it names the current
+  # step, the author's role performs that step, a turn is open, and no result
+  # was accepted for the turn yet. Every other agent-authored event is inert
+  # and recorded as an anomaly.
+  module Projection
+    State = Struct.new(:run, :workflow, :state, :step, :turns, :result, :blocked_reason, :sessions, :anomalies,
+                       :turn, :turn_open, :report, keyword_init: true) do
+      def to_h
+        {
+          state: state, step: step, turns: turns, result: result, blocked_reason: blocked_reason,
+          sessions: sessions.transform_values(&:dup), anomalies: anomalies.map(&:dup)
+        }
+      end
+
+      def running? = state == :running
+    end
+
+    AGENT_AUTHOR = %r{\Aagent:(?<run>[^/]+)/(?<role>.+)\z}
+
+    module_function
+
+    def initial
+      State.new(run: nil, workflow: nil, state: nil, step: nil, turns: 0, result: nil, blocked_reason: nil,
+                sessions: {}, anomalies: [], turn: 0, turn_open: false, report: nil)
+    end
+
+    def fold(events, definition)
+      events.each_with_object(initial) { |e, s| apply!(s, e, definition) }
+    end
+
+    # Why an agent-authored step.reported would not be accepted in state s,
+    # or nil when it would be. The write path dry-runs with this.
+    def report_rejection(s, event, definition)
+      m = AGENT_AUTHOR.match(event["author"].to_s)
+      return "the event is not authored by an agent" unless m
+      return "the event names run #{m[:run]}, not #{s.run}" unless m[:run] == s.run
+
+      p = event["payload"] || {}
+      step_name = p["step"]
+      unless step_name == s.step
+        return "step \"#{step_name}\" is not accepting a result right now (the run is in step \"#{s.step}\")"
+      end
+      return "the run is not live (it is #{s.state || "not started"})" unless s.running?
+
+      step = definition.workflow(s.workflow)&.step(step_name)
+      return "step \"#{step_name}\" is not in workflow #{s.workflow}" unless step
+      unless m[:role] == step.by
+        return "role #{m[:role]} does not perform step \"#{step_name}\" (#{step.by} does)"
+      end
+      return "exit \"#{p["exit"]}\" is not allowed in step \"#{step_name}\"" unless step.exits.include?(p["exit"])
+      return "step \"#{step_name}\" is not accepting a result right now (no turn is open)" unless s.turn_open
+      return "a result was already accepted for this turn" if s.report
+
+      nil
+    end
+
+    def apply!(s, e, definition)
+      author = e["author"]
+      if author == "runner"
+        apply_runner!(s, e)
+      elsif e["type"] == "step.reported" && AGENT_AUTHOR.match?(author.to_s)
+        if (why = report_rejection(s, e, definition))
+          s.anomalies << anomaly(e, why)
+        else
+          p = e["payload"]
+          s.report = { "seq" => e["seq"], "id" => e["id"], "step" => p["step"], "exit" => p["exit"],
+                       "text_ref" => p["text_ref"], "turn" => s.turn }
+          s.result = p["text_ref"]
+        end
+      else
+        s.anomalies << anomaly(e, "#{author} may not write #{e["type"]}; ignored")
+      end
+      s
+    end
+
+    def apply_runner!(s, e)
+      p = e["payload"] || {}
+      case e["type"]
+      when "workflow.bound"
+        s.run = e["run"]
+        s.workflow = p["workflow"]
+      when "run.started"
+        s.state = :running
+      when "step.entered"
+        s.step = p["to"]
+        s.turn = 0
+        s.turn_open = false
+        s.report = nil
+      when "session.opened"
+        s.sessions[p["role"]] = { tab_id: p["tab_id"], pane_id: p["pane_id"], status: nil }
+      when "agent.signaled"
+        (s.sessions[p["role"]] ||= { tab_id: nil, pane_id: nil, status: nil })[:status] = p["signal"]
+      when "turn.started"
+        s.turns += 1
+        s.turn = p["turn"]
+        s.turn_open = true
+        s.report = nil
+      when "turn.ended"
+        s.turn_open = false
+      when "run.ended"
+        s.state = p["cause"].to_s.to_sym
+        s.turn_open = false
+        s.blocked_reason = p["reason"] if p["cause"] == "blocked"
+      when "request.rejected"
+        nil
+      else
+        s.anomalies << anomaly(e, "unknown event type #{e["type"]}")
+      end
+    end
+
+    def anomaly(e, why) = { seq: e["seq"], type: e["type"], author: e["author"], reason: why }
+  end
+end
