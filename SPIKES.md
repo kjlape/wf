@@ -21,7 +21,7 @@ Herdr has two nesting mechanisms:
 
 ## Surprises in herdr's CLI
 
-- **`agent prompt` and self-reported agents:** `agent prompt <pane>` refuses agents that only self-report through `report-agent`, with `agent_not_ready` ("is not an active named agent"). Naming them with `agent rename` does not help. The adapter falls back to `pane send-text` + `send-keys Enter`. I did not get to check whether `agent prompt` accepts a Claude Code pane started with `pane run` (not `agent start`), because the live run was not executed (see the report). The fallback covers it either way.
+- **`agent prompt` and self-reported agents:** `agent prompt <pane>` refuses agents that only self-report through `report-agent`, with `agent_not_ready` ("is not an active named agent"). Naming them with `agent rename` does not help. The adapter falls back to `pane send-text` + `send-keys Enter`. For a Claude Code pane started with `pane run`, see "Live run" below.
 - **`done` vs `idle`:** after a turn, status is `done` (completion not yet seen), not `idle`. Both mean ready.
 - **Stale status after exit:** a self-reported agent's status stays `done` after its process exits, so status cannot be used for liveness. `pane process-info` (foreground pgid vs `shell_pid`) is the reliable liveness check, which matches persona-run's `herdr_pane_idle`.
 - **Empty output:** `pane run` prints nothing on success. Not every command returns JSON.
@@ -29,3 +29,25 @@ Herdr has two nesting mechanisms:
 - **Error format:** errors are JSON on stderr with exit 1 (`{"error":{"code":"pane_not_found",…}}`). Codes seen: `pane_not_found`, `agent_not_found`, `agent_not_ready`.
 - **Ids:** `w42:t2`, `w42:p2`. Tab labels are free-form and duplicates are allowed, so the adapter never reads them back.
 - **Version check:** `herdr status --json` exposes `server.compatible`, `endpoint_compatible` and `server_binary_stale`. The installed server is stale (0.9.1 vs client 0.9.5) but compatible, so wf warns and continues.
+
+## Live run (r-e2d2, Claude Code v2.1.325, 2026-11-16)
+
+The owner ran the hello-world workflow in `tmp/demo` with the request "create hello.txt containing hi". It ended `done` after one turn, with no retries and no warnings. These are the timings from the event log:
+
+| Moment | Time after launch |
+|---|---|
+| `session.opened` | 0 s |
+| First `idle` (ready) | 4 s |
+| `turn.started` | 4 s |
+| `busy` edge | 5 s |
+| `step.reported` (agent) | 10 s |
+| `idle` edge, `turn.ended reported`, `run.ended done` | 12 s |
+
+What the run showed:
+
+- **Status signals worked.** herdr recognized the `pane run`-launched Claude as an agent (`agent: claude`), even with its hook integration reported as outdated. Every lifecycle edge arrived through status, so neither the 10 s `unknown` grace nor the missed-busy latch was needed.
+- **Prompt delivery: one message, so very likely `agent prompt`.** Claude's scrollback shows the whole rendered prompt as a single multi-line user message. If the text had been typed literally (the fallback), each newline would have been an Enter, and the first line would have been submitted on its own. So `agent prompt` almost certainly accepted this pane, even though it has no agent `name`. That is unlike the self-reported stub, which herdr refused as "not an active named agent". This is inferred, not proven: the adapter does not record which path it used. Making it provable would take a one-line `message` or a field on `turn.started`, which is an event-shape change, so I left it for the owner to decide.
+- **Prompt rendering:** Claude renders the `## ` headings as markdown, so they show without the `#`s. The content arrived intact.
+- **No permission stop.** The owner's Claude ran in auto mode, so `wf done` did not need approval. A default-mode Claude would show a permission dialog. herdr reports that as `blocked`, which wf treats as busy, so the run waits for the owner rather than failing.
+- **Settle worked as designed.** The agent posted 2 s before going idle. The runner waited for the idle edge before `turn.ended`, as §9.2 specifies.
+- **The tab was left open** (`w42:t7`) and is idle at the Claude prompt.
