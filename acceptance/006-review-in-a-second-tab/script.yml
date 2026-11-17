@@ -1,0 +1,14 @@
+run: { workflow: fix, request: "add a copy-to-clipboard button" }
+roles:
+  dev:
+    status_after_launch: idle
+    on_prompt:
+      - - { status: busy }
+        - { post: { exit: done, text: "Added the button." } }
+        - { status: idle }
+  reviewer:
+    status_after_launch: idle
+    on_prompt:
+      - - { status: busy }
+        - { post: { exit: done, text: "Looks correct." } }
+        - { status: idle }

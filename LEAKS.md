@@ -86,6 +86,20 @@ These are changes to the core (store, projection, runner loop, event types) that
 - **Why the brief did not cover it:** this is the seam it planned. Noted only because `Step` is a core struct.
 - **Cost later:** none. `fallback:` (R3) will be another option on the same step, plus an edge from `escalate` to an agent.
 
+# Iteration 4
+
+## 13. `Render.turn` gains an `## Earlier steps` section, and the agent env gains `WF_BASE` (decision A(a))
+
+- **What I needed:** a reviewer launched as a fresh process has no way to see what build did. The owner chose A(a). `Render.turn(request:, step:, earlier:, base:)` now renders, between the request and the task, each completed step's name, exit and result text, oldest first. Text over 2000 characters is cut, and the prompt then gives the blob's path for the full text. When the run has a worktree, the section also names the base commit, and the agent env carries `WF_BASE` (the `worktree.created` head). The section is omitted when no step has completed yet, so a first step's prompt is unchanged.
+- **Why the brief did not cover it:** §9.4's template has only the request, the task and the contract. Seam 4 (step inputs) is a later iteration.
+- **Cost later:** low. The history comes from the log, never from runner memory. A new internal projection field, `completed` (item 14), lists the accepted `step.reported` of each step the run has left. Declared `inputs:` can later filter that same list, or deliver it as files, without changing the event shape. Script steps' results show up too, so a reviewer sees `verify`'s test output.
+
+## 14. Projection state carries `completed` (bookkeeping only)
+
+- **What I needed:** on a runner `step.entered` whose `from` is the step of the current accepted report, the projection appends that report (`step`, `exit`, `text_ref`, `id`) to `completed`. Like item 3's fields, `to_h` leaves it out, so no AT's expected projection changed.
+- **Why the brief did not cover it:** §6.4 has no history, because one step needed none.
+- **Cost later:** none expected. Iteration 5's bounce appends a second `build` entry, which is what a re-entered build should see.
+
 ## Still open from iteration 1
 
-- Item 4, the stale `WF_STEP` on session reuse, is unchanged. It still has to be decided before iteration 5.
+- Item 4, the stale `WF_STEP` on session reuse, is unchanged. Iteration 4 does not trigger it, because review is a different role with its own session and its own `WF_STEP`. The owner agreed with option (a) (decision D), to be built in iteration 5.

@@ -10,7 +10,7 @@ module Wf
   # and recorded as an anomaly.
   module Projection
     State = Struct.new(:run, :workflow, :state, :step, :turns, :result, :blocked_reason, :sessions, :anomalies,
-                       :turn, :turn_open, :report, :worktree, :group, keyword_init: true) do
+                       :turn, :turn_open, :report, :worktree, :group, :completed, keyword_init: true) do
       # worktree appears only for runs that have one, so the iteration-1 shape
       # is unchanged for runs without it.
       def to_h
@@ -31,7 +31,7 @@ module Wf
 
     def initial
       State.new(run: nil, workflow: nil, state: nil, step: nil, turns: 0, result: nil, blocked_reason: nil,
-                sessions: {}, anomalies: [], turn: 0, turn_open: false, report: nil)
+                sessions: {}, anomalies: [], turn: 0, turn_open: false, report: nil, completed: [])
     end
 
     def fold(events, definition)
@@ -92,6 +92,12 @@ module Wf
       when "run.started"
         s.state = :running
       when "step.entered"
+        # The step being left is complete when it had an accepted report; the
+        # runner transitions only on one, so this is the run's step history.
+        if s.report && p["from"] == s.report["step"]
+          s.completed << { "step" => s.report["step"], "exit" => s.report["exit"], "text_ref" => s.report["text_ref"],
+                           "id" => s.report["id"] }
+        end
         s.step = p["to"]
         s.turn = 0
         s.turn_open = false

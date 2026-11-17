@@ -1,6 +1,6 @@
 # Iteration 4: a second agent reviews, in a fresh session
 
-Status: proposed, not started. Written 2026-11-17 after iteration 3 (`288000f`).
+Status: built 2026-11-17 (decision A(a)). Written 2026-11-17 after iteration 3 (`288000f`). The real two-`claude` demo is waiting for the owner to trust `tmp/demo/workflow.rb`.
 
 ## Goal
 

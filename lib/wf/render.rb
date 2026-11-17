@@ -6,11 +6,17 @@ module Wf
   module Render
     module_function
 
-    def turn(request:, step:)
+    # Earlier results longer than this are cut in the prompt; the full text
+    # stays in its blob, whose path the prompt gives.
+    EARLIER_TEXT_LIMIT = 2000
+
+    # earlier: [{step:, exit:, text:, path:}] for each completed step, oldest
+    # first. base: the commit the run's worktree started from, if any.
+    def turn(request:, step:, earlier: [], base: nil)
       <<~PROMPT
         ## Request
         #{request}
-
+        #{earlier_section(earlier, base)}
         ## Your task (step: #{step.name})
         #{step.prompt}
 
@@ -18,6 +24,21 @@ module Wf
         #{finish_lines(step)}
         Run exactly one of these, then stop.
       PROMPT
+    end
+
+    def earlier_section(earlier, base)
+      return "" if earlier.empty?
+
+      lines = ["", "## Earlier steps"]
+      lines << "The run started from commit #{base} ($WF_BASE); `git diff $WF_BASE` shows the run's changes so far." if base
+      earlier.each do |e|
+        text = e[:text].to_s.strip
+        if text.length > EARLIER_TEXT_LIMIT
+          text = "#{text[0, EARLIER_TEXT_LIMIT]}\n[wf: cut at #{EARLIER_TEXT_LIMIT} characters; full text in #{e[:path]}]"
+        end
+        lines << "" << "### #{e[:step]} (#{e[:exit]})" << (text.empty? ? "(no text)" : text)
+      end
+      "#{lines.join("\n")}\n"
     end
 
     def reminder(step)

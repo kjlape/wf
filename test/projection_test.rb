@@ -91,4 +91,14 @@ class ProjectionTest < Minitest::Test
     b = fold(events).to_h
     assert_equal a, b
   end
+  def test_completed_lists_steps_left_on_an_accepted_report_only
+    s = fold(started + [report("maybe"), ev("turn.ended", "role" => "dev", "turn" => 1)])
+    assert_empty s.completed, "a rejected report completes nothing"
+    events = started
+    accepted = report
+    s = fold(events + [accepted, ev("turn.ended", "role" => "dev", "turn" => 1),
+                        ev("step.entered", "from" => "build", "to" => "done", "trigger" => "done", "turn" => 1)])
+    assert_equal [{ "step" => "build", "exit" => "done", "text_ref" => "abc", "id" => accepted["id"] }], s.completed
+    refute s.to_h.key?(:completed), "completed is bookkeeping, not part of the public shape"
+  end
 end

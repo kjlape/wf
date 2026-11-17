@@ -98,4 +98,41 @@ class HerdrSmokeTest < Minitest::Test
       Open3.capture3("herdr", "workspace", "close", group) if group
     end
   end
+  def test_two_roles_open_two_tabs_in_one_linked_workspace
+    with_tmp do |dir|
+      git = ->(*a) { Open3.capture3("git", "-C", dir, *a).last.success? || flunk("git #{a.join(" ")}") }
+      source = %(worktree\nagent :dev, launch: #{STUB.inspect}\nagent :reviewer, launch: #{STUB.inspect}\n\n) +
+               %(workflow :fix do\n  step :build, by: :dev, prompt: "Say hi."\n  step :review, by: :reviewer, prompt: "Say ok."\nend\n)
+      File.write(File.join(dir, "workflow.rb"), source)
+      git.call("init", "--quiet")
+      git.call("add", "workflow.rb")
+      git.call("-c", "user.name=wf", "-c", "user.email=wf@example.invalid", "commit", "--quiet", "-m", "init")
+      trust = Wf::Trust.from_env(ENV.to_h)
+      digest = Wf::Loader.digest(source)
+      record = File.join(trust.dir, digest)
+      planted = !File.exist?(record)
+      trust.trust!(digest, note: "wf smoke test")
+
+      out, err, status = Timeout.timeout(120) { Open3.capture3(WF, "run", "fix", "smoke test", chdir: dir) }
+      store = Wf::Store.new(File.join(dir, ".wf"), clock: Wf::Clock.new)
+      run = store.latest_run
+      events = store.events(run)
+      by_type = events.group_by { |e| e["type"] }
+      assert status.success?, "wf run failed (#{status.exitstatus}):\n#{out}#{err}\n#{events.map { |e| e["type"] }.join("\n")}"
+
+      group = by_type.fetch("group.opened").first["payload"]["group_id"]
+      opened = by_type.fetch("session.opened").map { |e| e["payload"] }
+      assert_equal %w[dev reviewer], opened.map { |o| o["role"] }
+      assert_equal 2, opened.map { |o| o["tab_id"] }.uniq.size, "each role has its own tab"
+      opened.each { |o| assert o["tab_id"].start_with?("#{group}:"), "tab #{o["tab_id"]} is not in workspace #{group}" }
+      assert_equal ["agent:#{run}/dev", "agent:#{run}/reviewer"], by_type.fetch("step.reported").map { |e| e["author"] }
+
+      tabs = JSON.parse(Open3.capture3("herdr", "tab", "list", "--workspace", group).first).dig("result", "tabs")
+      assert_equal opened.map { |o| o["tab_id"] }.sort, tabs.map { |t| t["tab_id"] }.sort,
+                   "the workspace should hold exactly the two role tabs (its shell tab closed once)"
+    ensure
+      File.delete(record) if planted && record && File.exist?(record)
+      Open3.capture3("herdr", "workspace", "close", group) if group
+    end
+  end
 end

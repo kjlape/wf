@@ -31,6 +31,18 @@ A step can also be a script: its exit code decides the outcome (0 done, 2 escala
 step :verify, by: :script, run: "bin/test"
 ```
 
+A second agent can follow the first. Each role runs in its own tab, as a fresh process, and both write to the same run log. A later agent's first prompt lists each earlier step's result under `## Earlier steps`, and with a worktree, `$WF_BASE` is the commit the run started from (`git diff $WF_BASE`):
+
+```ruby
+agent :dev,      launch: "claude"
+agent :reviewer, launch: "claude"
+
+workflow :fix do
+  step :build,  by: :dev,      prompt: "Implement the request."
+  step :review, by: :reviewer, prompt: "Review the change for correctness."
+end
+```
+
 Inside its tab, the agent finishes a step with `wf done "<summary>"` or `wf blocked "<why>"`.
 
 ## Tests
@@ -41,4 +53,4 @@ rake at         # acceptance tests only (acceptance/NNN-*/)
 rake smoke      # real herdr, stub agent, no model; skips when herdr is absent
 ```
 
-See `wf-dev-brief.md` for the design. `DECISIONS.md`, `LEAKS.md` and `SPIKES.md` record what iteration 1 decided and found.
+See `wf-dev-brief.md` for the design. `DECISIONS.md`, `LEAKS.md` and `SPIKES.md` record what each iteration decided and found.

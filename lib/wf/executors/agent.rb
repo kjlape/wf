@@ -25,7 +25,11 @@ module Wf
 
         turn = 1
         loop do
-          prompt = turn == 1 ? Render.turn(request: @r.request, step: step) : Render.reminder(step)
+          prompt = if turn == 1
+                     Render.turn(request: @r.request, step: step, earlier: @r.earlier_steps, base: @r.workspace.base)
+                   else
+                     Render.reminder(step)
+                   end
           @r.append("turn.started", role: session.role, turn: turn, round: 0, prompt_ref: @r.blob(prompt))
           @r.adapter.send_text(session.handle, prompt)
 

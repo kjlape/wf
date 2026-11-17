@@ -114,4 +114,90 @@ class RunnerTest < Minitest::Test
       assert env["PATH"].start_with?("#{Wf::CLI::BIN_DIR}:")
     end
   end
+  TWO_ROLES = <<~RUBY
+    agent :dev,      launch: "claude"
+    agent :reviewer, launch: "claude --review", cwd: "sub"
+
+    workflow :fix do
+      step :build,  by: :dev,      prompt: "Implement the request."
+      step :review, by: :reviewer, prompt: "Review the change for correctness."
+    end
+  RUBY
+
+  def turn_with(*actions) = [{ "status" => "busy" }, *actions, { "status" => "idle" }]
+
+  def test_a_post_from_the_dev_tab_during_review_is_rejected_and_invisible
+    script = { "roles" => {
+      "dev" => { "on_prompt" => [turn_with({ "post" => { "exit" => "done", "text" => "built" } })] },
+      "reviewer" => { "on_prompt" => [turn_with({ "post" => { "exit" => "done", "text" => "sneaky", "from" => "dev" } },
+                                                { "post" => { "exit" => "done", "text" => "reviewed" } })] }
+    } }
+    play(script, workflow: TWO_ROLES) do |at, events|
+      assert_equal [0, 67, 0], at.adapter.post_results
+      reports = events.select { |e| e["type"] == "step.reported" }
+      assert_equal [%w[agent:RUN/dev built], %w[agent:RUN/reviewer reviewed]],
+                   reports.map { |e| [e["author"], e["payload"]["text"]] }
+      projection = at.normalized_projection
+      assert_equal "reviewed", projection["result"]
+      assert_empty projection["anomalies"]
+      assert_equal 0, at.rc
+    end
+  end
+
+  def test_each_role_gets_its_own_launch_cwd_and_env
+    script = { "roles" => {
+      "dev" => { "on_prompt" => [turn_with({ "post" => { "exit" => "done", "text" => "built" } })] },
+      "reviewer" => { "on_prompt" => [turn_with({ "post" => { "exit" => "done", "text" => "ok" } })] }
+    } }
+    play(script, workflow: TWO_ROLES) do |at, events|
+      opened = events.select { |e| e["type"] == "session.opened" }.map { |e| e["payload"] }
+      assert_equal [%w[dev claude TESTDIR fake-tab-1], ["reviewer", "claude --review", "TESTDIR/sub", "fake-tab-2"]],
+                   opened.map { |o| o.values_at("role", "command", "cwd", "tab_id") }
+      dev, reviewer = at.adapter.launches.map { |l| l[:env] }
+      assert_equal %w[dev build], dev.values_at("WF_ROLE", "WF_STEP")
+      assert_equal %w[reviewer review], reviewer.values_at("WF_ROLE", "WF_STEP")
+      refute reviewer.key?("WF_BASE"), "no worktree, so no base"
+      assert_equal dev["WF_RUN"], reviewer["WF_RUN"]
+    end
+  end
+
+  def test_with_a_worktree_the_reviewer_gets_the_base_in_its_env_and_prompt
+    script = { "roles" => {
+      "dev" => { "on_prompt" => [turn_with({ "post" => { "exit" => "done", "text" => "built" } })] },
+      "reviewer" => { "on_prompt" => [turn_with({ "post" => { "exit" => "done", "text" => "ok" } })] }
+    } }
+    wf = "worktree\n#{TWO_ROLES.sub(%(, cwd: "sub"), "")}"
+    play(script, workflow: wf) do |at, events|
+      head = at.events.find { |e| e["type"] == "worktree.created" }["payload"]["head"]
+      assert_equal [head, head], at.adapter.launches.map { |l| l[:env]["WF_BASE"] }
+      dev_prompt, review_prompt = at.adapter.prompts.map { |p| p[:text] }
+      refute_includes dev_prompt, "## Earlier steps", "build is the first step: nothing earlier to show"
+      assert_includes review_prompt, "The run started from commit #{head} ($WF_BASE)"
+      assert_includes review_prompt, "### build (done)\nbuilt"
+    end
+  end
+
+  def test_earlier_steps_include_a_script_result_and_cut_long_text
+    wf = <<~RUBY
+      agent :dev,      launch: "claude"
+      agent :reviewer, launch: "claude"
+
+      workflow :fix do
+        step :build,  by: :dev,      prompt: "Implement the request."
+        step :verify, by: :script,   run: "yes | head -c 3000"
+        step :review, by: :reviewer, prompt: "Review."
+      end
+    RUBY
+    script = { "roles" => {
+      "dev" => { "on_prompt" => [turn_with({ "post" => { "exit" => "done", "text" => "built" } })] },
+      "reviewer" => { "on_prompt" => [turn_with({ "post" => { "exit" => "done", "text" => "ok" } })] }
+    } }
+    play(script, workflow: wf) do |at, _events|
+      prompt = at.adapter.prompts.last[:text]
+      assert_operator prompt.index("### build (done)\nbuilt"), :<, prompt.index("### verify (done)")
+      sha = at.events.select { |e| e["type"] == "step.reported" }[1]["payload"]["text_ref"]
+      assert_includes prompt, "[wf: cut at #{Wf::Render::EARLIER_TEXT_LIMIT} characters; full text in #{at.store.blob_path(sha)}]"
+      assert_operator prompt.length, :<, 2600
+    end
+  end
 end

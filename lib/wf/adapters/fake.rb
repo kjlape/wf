@@ -4,18 +4,29 @@ require_relative "../adapter"
 
 module Wf
   module Adapters
-    # Plays a scripted agent for acceptance tests. Actions run one per runner
+    # Plays scripted agents for acceptance tests. Actions run one per runner
     # poll: the fake clock's sleep ticks the adapter, so event order is exactly
     # script order.
     #
     #   status_after_launch: idle
-    #   on_prompt:
+    #   on_prompt:                     # prompts for any role not listed under roles:
     #     - - { status: busy }
     #       - { post: { exit: done, text: "..." } }
+    #       - { post: { exit: done, text: "...", from: dev } }   # posted with dev's env
     #       - { wait: 2 }
     #       - { write: { path: bin/test, text: "..." } }   # relative to the launch cwd
     #       - { status: idle }
+    #   roles:                         # per-role scripts, keyed by WF_ROLE
+    #     reviewer:
+    #       status_after_launch: idle
+    #       on_prompt: [ ... ]
+    #
+    # Each launch gets its own handle (fake-tab-N, fake-pane-N) with its own
+    # status, liveness, env and cwd.
     class Fake < Adapter
+      # One launched tab: its own state and the actions its prompts queued.
+      Tab = Struct.new(:handle, :role, :env, :cwd, :status, :alive, :queue, keyword_init: true)
+
       attr_reader :post_results, :prompts, :launches
 
       # post: ->(env, exit, text) { exit_code } — the real write path, in-process.
@@ -23,13 +34,14 @@ module Wf
         super()
         @script = script
         @post = post
-        @on_prompt = Array(script["on_prompt"]).map { |entry| Array(entry) }
-        @queue = []
+        @on_prompt = entries(script["on_prompt"])
+        @roles = (script["roles"] || {}).to_h do |role, s|
+          [role.to_s, { "status_after_launch" => s["status_after_launch"], "on_prompt" => entries(s["on_prompt"]) }]
+        end
+        @tabs = []
         @prompts = []
         @launches = []
         @post_results = []
-        @status = :unknown
-        @alive = false
         clock.on_tick { tick }
       end
 
@@ -37,53 +49,79 @@ module Wf
 
       def launch(command:, env:, cwd:, label:, group: nil)
         @launches << { command: command, env: env, cwd: cwd, label: label, group: group }
-        @env = env
-        @cwd = cwd
-        @alive = true
-        @status = @script.fetch("status_after_launch", "idle").to_sym
-        Handle.new("fake-tab-#{@launches.size}", "fake-pane-#{@launches.size}")
+        n = @launches.size
+        role = env["WF_ROLE"].to_s
+        after = @roles.dig(role, "status_after_launch") || @script.fetch("status_after_launch", "idle")
+        tab = Tab.new(handle: Handle.new("fake-tab-#{n}", "fake-pane-#{n}"), role: role, env: env, cwd: cwd,
+                      status: after.to_sym, alive: true, queue: [])
+        @tabs << tab
+        tab.handle
       end
 
-      def send_text(_handle, text)
-        entry = @on_prompt.shift
+      def send_text(handle, text)
+        tab = tab!(handle)
+        source = @roles.key?(tab.role) ? @roles[tab.role]["on_prompt"] : @on_prompt
+        entry = source.shift
         unless entry
-          raise Error, "fake adapter: prompt #{@prompts.size + 1} arrived but the script has only " \
-                       "#{@prompts.size} on_prompt entr#{@prompts.size == 1 ? "y" : "ies"}:\n#{text}"
+          seen = @prompts.count { |p| p[:role] == tab.role }
+          raise Error, "fake adapter: prompt #{seen + 1} for role #{tab.role} arrived but the script has only " \
+                       "#{seen} on_prompt entr#{seen == 1 ? "y" : "ies"} for it:\n#{text}"
         end
-        @prompts << text
-        @queue.concat(entry)
+        @prompts << { role: tab.role, text: text }
+        tab.queue.concat(entry)
       end
 
-      def status(_handle) = @status
-      def alive?(_handle) = @alive
-      def close(_handle) = @alive = false
+      def status(handle) = tab!(handle).status
+      def alive?(handle) = tab!(handle).alive
+      def close(handle) = tab!(handle).alive = false
 
-      def unplayed = @queue.size + @on_prompt.sum(&:size)
+      def unplayed
+        @tabs.sum { |t| t.queue.size } + @on_prompt.sum(&:size) + @roles.values.sum { |r| r["on_prompt"].sum(&:size) }
+      end
 
       private
 
+      def entries(list) = Array(list).map { |entry| Array(entry) }
+
+      def tab!(handle)
+        @tabs.find { |t| t.handle == handle } or raise Error, "fake adapter: unknown handle #{handle.to_a.inspect}"
+      end
+
+      # One action per tab per poll, in launch order. Steps are sequential, so
+      # in practice only the current step's tab has actions queued.
       def tick
-        action = @queue.shift or return
+        @tabs.each do |tab|
+          action = tab.queue.shift or next
+          play(tab, action)
+        end
+      end
+
+      def play(tab, action)
         raise Error, "fake adapter: an action must have exactly one key: #{action.inspect}" unless action.size == 1
 
         key, value = action.first
         case key
         when "status"
           if value == "exit"
-            @alive = false
-            @status = :unknown
+            tab.alive = false
+            tab.status = :unknown
           else
-            @status = value.to_sym
+            tab.status = value.to_sym
           end
         when "post"
-          @post_results << @post.call(@env, value.fetch("exit").to_s, value.fetch("text").to_s)
+          env = tab.env
+          if (from = value["from"])
+            env = @tabs.find { |t| t.role == from.to_s }&.env or
+              raise Error, "fake adapter: post from #{from}, but no tab was launched for that role"
+          end
+          @post_results << @post.call(env, value.fetch("exit").to_s, value.fetch("text").to_s)
         when "write"
-          path = File.expand_path(value.fetch("path"), @cwd)
-          raise Error, "fake adapter: write outside the agent's cwd: #{path}" unless path.start_with?("#{@cwd}/")
+          path = File.expand_path(value.fetch("path"), tab.cwd)
+          raise Error, "fake adapter: write outside the agent's cwd: #{path}" unless path.start_with?("#{tab.cwd}/")
 
           File.write(path, value.fetch("text"))
         when "wait"
-          @queue.unshift({ "wait" => value - 1 }) if value > 1
+          tab.queue.unshift({ "wait" => value - 1 }) if value > 1
         else
           raise Error, "fake adapter: unknown action #{key.inspect}"
         end

@@ -27,7 +27,7 @@ module Wf
 
     # Where a run's agents work: the invocation dir, or the run's worktree.
     # subdir keeps the agent in the same repo-relative directory wf ran from.
-    Workspace = Struct.new(:root, :subdir, :group, keyword_init: true) do
+    Workspace = Struct.new(:root, :subdir, :group, :base, keyword_init: true) do
       def default_cwd = subdir.empty? ? root : File.join(root, subdir)
     end
 
@@ -142,6 +142,14 @@ module Wf
       }
     end
 
+    # Each completed step's name, exit and result text, oldest first, read
+    # from the log (the accepted step.reported events), never kept in memory.
+    def earlier_steps
+      projection.completed.map do |c|
+        { step: c["step"], exit: c["exit"], text: store.blob(c["text_ref"]), path: store.blob_path(c["text_ref"]) }
+      end
+    end
+
     def signal_exit(session)
       return if session.signal == :exit
 
@@ -194,7 +202,7 @@ module Wf
         group = adapter.group(path: path, repo: repo, label: run)
         append("group.opened", group_id: group, path: path, label: run)
       end
-      Workspace.new(root: path, subdir: @subdir, group: group)
+      Workspace.new(root: path, subdir: @subdir, group: group, base: sha)
     end
 
     def drive(step)
@@ -265,10 +273,13 @@ module Wf
     end
 
     def agent_env(agent, step, cwd)
-      {
+      env = {
         "WF_STATE_DIR" => store.root, "WF_RUN" => run, "WF_ROLE" => agent.name, "WF_STEP" => step.name,
         "WF_WORKTREE" => @workspace.root, "PATH" => [@wf_bin_dir, @env["PATH"]].compact.join(File::PATH_SEPARATOR)
       }
+      # The recorded worktree.created head; absent for runs without a worktree.
+      env["WF_BASE"] = @workspace.base if @workspace.base
+      env
     end
 
     def new_run_id
