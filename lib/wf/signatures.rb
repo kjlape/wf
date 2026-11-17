@@ -20,12 +20,13 @@ module Wf
     def canonical(event) = JSON.generate(sorted(event.except("sig")))
 
     # The seqs of owner events signed by the key a runner-authored
-    # principal.bound bound for the owner earlier in the same log.
+    # principal.bound bound for the owner earlier in the same log. Only the
+    # first binding counts, as in the projection: runner events are unsigned.
     def verified(events)
       bound = nil
       events.each_with_object(Set.new) do |e, ok|
         if e["author"] == Projection::RUNNER && e["type"] == "principal.bound" && e.dig("payload", "role") == OWNER
-          bound = e
+          bound ||= e
         elsif e["author"] == OWNER && bound && signed_by?(e, bound)
           ok << e["seq"]
         end

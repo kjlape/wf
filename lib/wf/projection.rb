@@ -16,6 +16,10 @@ module Wf
   # "owner"), and must also be in verified: the seqs whose signature checks
   # against the run's bound owner key (Signatures.verified, which needs
   # OpenSSL and so stays outside the fold).
+  #
+  # Runner events are unsigned. A runner step.reported (a script step's
+  # result) is accepted only while no turn is open, and only the first
+  # principal.bound per role binds; later ones are anomalies.
   module Projection
     State = Struct.new(:run, :workflow, :state, :step, :turns, :result, :blocked_reason, :sessions, :anomalies,
                        :turn, :turn_open, :report, :worktree, :group, :completed, :turn_role, :exits,
@@ -150,10 +154,20 @@ module Wf
       when "group.opened"
         s.group = p["group_id"]
       when "principal.bound"
-        s.principals[p["role"]] = p["key_id"]
+        # Runner events are unsigned, so only the first binding per role
+        # counts; a later one could swap in a forger's key.
+        if s.principals.key?(p["role"])
+          s.anomalies << anomaly(e, "role #{p["role"]} is already bound; a later principal.bound is ignored")
+        else
+          s.principals[p["role"]] = p["key_id"]
+        end
       when "step.reported"
-        # A script step's result: the runner ran it and observed the exit.
-        if p["step"] == s.step && s.running? && !s.report
+        # A script step's result: the runner ran it and observed the exit. A
+        # script step opens no turn, so one that arrives while a turn is open
+        # (an agent's or a human's) is not the runner's and is ignored.
+        if s.turn_open
+          s.anomalies << anomaly(e, "runner step.reported while a #{s.turn_role} turn is open; ignored")
+        elsif p["step"] == s.step && s.running? && !s.report
           s.report = { "seq" => e["seq"], "id" => e["id"], "step" => p["step"], "exit" => p["exit"],
                        "text_ref" => p["text_ref"], "turn" => s.turn }
           s.result = p["text_ref"]
