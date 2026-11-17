@@ -120,3 +120,10 @@ These are the choices I made where the brief was silent, one line each.
 - Who performs a step: `script <name>` when a `script.started` follows it (named through the matching `script.pinned`, else by its command, which covers logs from before the `script: true` marker); `human <role>` when the turn's role has a `principal.bound`; else the turn's role. A step that opened no turn has none.
 - The tail's one-line summary is `key=value` for each non-nil payload field; 64-hex refs are cut to 12 characters, other values to their first line and 40 characters, with `…`.
 - `wf show <run> <ref>` resolves only refs that appear as a 64-hex `*_ref` value in that run's log, at any depth (so not `cause_ref`, and not the workflow digest). It refuses a prefix under 8 hex characters, an unknown one, and an ambiguous one, each with exit 1. `Views::Run.find_ref` does this so the TUI can reuse it.
+
+## Cycle tui-mvp 03 (`Wf::Actions::Answer`)
+
+- `Wf::Actions::Answer.call(store:, run:, exit:, text:, key:)` (`lib/wf/actions/answer.rb`) returns `Ok(event)` or `Rejected(code, message)` (both `Data`), and never raises for an expected rejection. `wf answer` keeps argument parsing, the `WF_ROLE` refusal, key loading, reading stdin, and output, and prints the action's message unchanged.
+- No `clock:` argument, unlike the iteration file: the store already carries the clock that stamps `ts`, so a second one could only disagree with it. Callers build the store with the clock they want.
+- The action also refuses an empty exit (64, the CLI's usage line) and a nil key (64, `wf: there is no owner key. Run: wf owner init`), so the TUI gets the same codes. The CLI catches both first, with its own text naming the key directory.
+- `wf answer` now reads stdin before the store checks rather than after them, so a rejected answer still consumes piped input. Nothing is recorded either way.

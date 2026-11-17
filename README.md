@@ -76,6 +76,8 @@ wf answer approve "Ship it."
 wf inbox                                            # what needs you, across runs; exit 1 if anything
 ```
 
+`wf answer` is a thin wrapper over `Wf::Actions::Answer`, which the TUI uses too, so both answer with the same checks, codes and text.
+
 `wf inbox` lists, newest run first: owner steps waiting for an answer (with the exact `wf answer` command, or `read-only` when the run is bound to another key), runs that ended `blocked` (reason and the first line of the last result text, such as `bin/deliver`'s refusal), and `stale` runs that the projection calls running but no runner holds, with the time of their last event. Questions and result text are cut to their first line, with `…` when more follows. It prints `nothing needs you` and exits 0 when empty.
 
 On a bounce, the next prompt lists the owner's text under `## Earlier steps`.

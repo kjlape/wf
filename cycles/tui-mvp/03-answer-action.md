@@ -1,6 +1,6 @@
 # 03: the answer action, shared by `wf answer` and the TUI
 
-Status: not started.
+Status: done (r-ddd6).
 
 ## Goal
 
