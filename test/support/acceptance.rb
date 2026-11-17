@@ -49,7 +49,7 @@ class AcceptanceRun
     @store = Wf::Store.new(File.join(tmp, ".wf"), clock: clock)
     @definition = Wf::Loader.load_file(File.join(tmp, "workflow.rb"), trust: trust)
     post = lambda do |env, exit_name, text|
-      Wf::WritePath.new(env: env, trust: trust, clock: clock)
+      Wf::WritePath.new(env: env, clock: clock)
                    .call(["step.reported", "exit=#{exit_name}", text], out: StringIO.new, err: StringIO.new)
     end
     @adapter = Wf::Adapters::Fake.new(script, clock: clock, post: post)
@@ -70,7 +70,7 @@ class AcceptanceRun
   end
 
   def normalized_projection
-    h = Wf::Projection.fold(events, definition).to_h
+    h = Wf::Projection.fold(events).to_h
     h[:result] = store.blob(h[:result]) if h[:result]
     deep_stringify(h)
   end

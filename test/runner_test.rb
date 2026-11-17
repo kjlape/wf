@@ -79,18 +79,19 @@ class RunnerTest < Minitest::Test
     end
   end
 
-  # Documents a known gap (LEAKS.md): WF_STEP is fixed when the session is
-  # launched, so a later step of the same role cannot post through it.
-  def test_later_steps_of_the_same_role_reuse_the_session_but_wf_step_is_stale
+  # One role, two different steps in a row, through one session: there is no
+  # WF_STEP to go stale, the post is for the run's current step.
+  def test_one_role_performs_two_steps_in_a_row_through_one_session
     wf = HELLO.sub(%(workflow :fix do\n), %(workflow :fix do\n  limits no_result_retries: 0\n))
               .sub(%(  step :build, by: :dev, prompt: "Implement the request."\n),
                    %(  step :build, by: :dev, prompt: "Implement the request."\n  step :polish, by: :dev, prompt: "Polish."\n))
     turn = [{ "status" => "busy" }, { "post" => { "exit" => "done", "text" => "ok" } }, { "status" => "idle" }]
     play({ "on_prompt" => [turn, turn] }, workflow: wf) do |at, events|
       assert_equal 1, types(events).count("session.opened")
-      assert_equal %w[build polish], events.select { |e| e["type"] == "step.entered" }.map { |e| e["payload"]["to"] }
-      assert_equal [0, 67], at.adapter.post_results
-      assert_equal "no_result", events.last["payload"]["reason"]
+      assert_equal %w[build polish done], events.select { |e| e["type"] == "step.entered" }.map { |e| e["payload"]["to"] }
+      assert_equal [0, 0], at.adapter.post_results
+      assert_equal %w[build polish], events.select { |e| e["type"] == "step.reported" }.map { |e| e["payload"]["step"] }
+      assert_equal 0, at.rc
     end
   end
 
@@ -110,7 +111,7 @@ class RunnerTest < Minitest::Test
       assert_equal "claude --name dev", opened["command"]
       assert_equal "TESTDIR/sub", opened["cwd"]
       env = at.adapter.launches.first[:env]
-      assert_equal %w[PATH WF_ROLE WF_RUN WF_STATE_DIR WF_STEP WF_WORKTREE], env.keys.sort
+      assert_equal %w[PATH WF_ROLE WF_RUN WF_STATE_DIR WF_WORKTREE], env.keys.sort
       assert env["PATH"].start_with?("#{Wf::CLI::BIN_DIR}:")
     end
   end
@@ -154,8 +155,8 @@ class RunnerTest < Minitest::Test
       assert_equal [%w[dev claude TESTDIR fake-tab-1], ["reviewer", "claude --review", "TESTDIR/sub", "fake-tab-2"]],
                    opened.map { |o| o.values_at("role", "command", "cwd", "tab_id") }
       dev, reviewer = at.adapter.launches.map { |l| l[:env] }
-      assert_equal %w[dev build], dev.values_at("WF_ROLE", "WF_STEP")
-      assert_equal %w[reviewer review], reviewer.values_at("WF_ROLE", "WF_STEP")
+      assert_equal %w[dev reviewer], [dev["WF_ROLE"], reviewer["WF_ROLE"]]
+      refute dev.key?("WF_STEP") || reviewer.key?("WF_STEP"), "an agent's step is the run's current step, not env"
       refute reviewer.key?("WF_BASE"), "no worktree, so no base"
       assert_equal dev["WF_RUN"], reviewer["WF_RUN"]
     end

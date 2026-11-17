@@ -1,16 +1,18 @@
 # frozen_string_literal: true
 
 module Wf
-  # fold(events, definition) -> State. Pure: no IO, no clock.
+  # fold(events) -> State. Pure: no IO, no clock, no workflow definition.
   #
   # Authority: only runner-authored events change step or run state. An
   # agent-authored step.reported is accepted only when it names the current
-  # step, the author's role performs that step, a turn is open, and no result
-  # was accepted for the turn yet. Every other agent-authored event is inert
-  # and recorded as an anomaly.
+  # step, a turn is open, the author's role is the open turn's role, the exit
+  # is one the step offers (step.entered.exits, default done and blocked), and
+  # no result was accepted for the turn yet. Every other agent-authored event
+  # is inert and recorded as an anomaly.
   module Projection
     State = Struct.new(:run, :workflow, :state, :step, :turns, :result, :blocked_reason, :sessions, :anomalies,
-                       :turn, :turn_open, :report, :worktree, :group, :completed, keyword_init: true) do
+                       :turn, :turn_open, :report, :worktree, :group, :completed, :turn_role, :exits,
+                     keyword_init: true) do
       # worktree appears only for runs that have one, so the iteration-1 shape
       # is unchanged for runs without it.
       def to_h
@@ -31,16 +33,17 @@ module Wf
 
     def initial
       State.new(run: nil, workflow: nil, state: nil, step: nil, turns: 0, result: nil, blocked_reason: nil,
-                sessions: {}, anomalies: [], turn: 0, turn_open: false, report: nil, completed: [])
+                sessions: {}, anomalies: [], turn: 0, turn_open: false, report: nil, completed: [],
+                turn_role: nil, exits: DEFAULT_EXITS)
     end
 
-    def fold(events, definition)
-      events.each_with_object(initial) { |e, s| apply!(s, e, definition) }
+    def fold(events)
+      events.each_with_object(initial) { |e, s| apply!(s, e) }
     end
 
     # Why an agent-authored step.reported would not be accepted in state s,
     # or nil when it would be. The write path dry-runs with this.
-    def report_rejection(s, event, definition)
+    def report_rejection(s, event)
       m = AGENT_AUTHOR.match(event["author"].to_s)
       return "the event is not authored by an agent" unless m
       return "the event names run #{m[:run]}, not #{s.run}" unless m[:run] == s.run
@@ -51,25 +54,22 @@ module Wf
         return "step \"#{step_name}\" is not accepting a result right now (the run is in step \"#{s.step}\")"
       end
       return "the run is not live (it is #{s.state || "not started"})" unless s.running?
-
-      step = definition.workflow(s.workflow)&.step(step_name)
-      return "step \"#{step_name}\" is not in workflow #{s.workflow}" unless step
-      unless m[:role] == step.by
-        return "role #{m[:role]} does not perform step \"#{step_name}\" (#{step.by} does)"
-      end
-      return "exit \"#{p["exit"]}\" is not allowed in step \"#{step_name}\"" unless step.exits.include?(p["exit"])
       return "step \"#{step_name}\" is not accepting a result right now (no turn is open)" unless s.turn_open
+      unless m[:role] == s.turn_role
+        return "role #{m[:role]} does not perform step \"#{step_name}\" (#{s.turn_role} does)"
+      end
+      return "exit \"#{p["exit"]}\" is not allowed in step \"#{step_name}\"" unless s.exits.include?(p["exit"])
       return "a result was already accepted for this turn" if s.report
 
       nil
     end
 
-    def apply!(s, e, definition)
+    def apply!(s, e)
       author = e["author"]
       if author == "runner"
         apply_runner!(s, e)
       elsif e["type"] == "step.reported" && AGENT_AUTHOR.match?(author.to_s)
-        if (why = report_rejection(s, e, definition))
+        if (why = report_rejection(s, e))
           s.anomalies << anomaly(e, why)
         else
           p = e["payload"]
@@ -99,8 +99,10 @@ module Wf
                            "id" => s.report["id"] }
         end
         s.step = p["to"]
+        s.exits = p["exits"] || DEFAULT_EXITS
         s.turn = 0
         s.turn_open = false
+        s.turn_role = nil
         s.report = nil
       when "session.opened"
         s.sessions[p["role"]] = { tab_id: p["tab_id"], pane_id: p["pane_id"], status: nil }
@@ -109,6 +111,7 @@ module Wf
       when "turn.started"
         s.turns += 1
         s.turn = p["turn"]
+        s.turn_role = p["role"]
         s.turn_open = true
         s.report = nil
       when "turn.ended"

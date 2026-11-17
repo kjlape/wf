@@ -8,10 +8,8 @@ class WritePathTest < Minitest::Test
 
   def setup
     @tmp = File.realpath(Dir.mktmpdir("wf-wp"))
-    @definition, @trust = trusted_definition(@tmp)
     @store = Wf::Store.new(File.join(@tmp, ".wf"), clock: Wf::FakeClock.new)
-    @store.put_blob(@definition.source)
-    @env = { "WF_STATE_DIR" => @store.root, "WF_RUN" => "r-1", "WF_ROLE" => "dev", "WF_STEP" => "build" }
+    @env = { "WF_STATE_DIR" => @store.root, "WF_RUN" => "r-1", "WF_ROLE" => "dev" }
   end
 
   def teardown = FileUtils.rm_rf(@tmp)
@@ -19,7 +17,7 @@ class WritePathTest < Minitest::Test
   def append(type, payload) = @store.append("r-1", type: type, author: "runner", payload: payload)
 
   def open_turn
-    append("workflow.bound", "workflow" => "fix", "digest" => @definition.digest)
+    append("workflow.bound", "workflow" => "fix", "digest" => "d")
     append("run.started", "cause" => "start")
     append("step.entered", "from" => nil, "to" => "build", "trigger" => "start", "turn" => 0)
     append("turn.started", "role" => "dev", "turn" => 1)
@@ -29,7 +27,7 @@ class WritePathTest < Minitest::Test
     out = StringIO.new
     err = StringIO.new
     code = nil
-    run = -> { code = Wf::WritePath.new(env: env, trust: @trust).call(argv, stdin: stdin, out: out, err: err) }
+    run = -> { code = Wf::WritePath.new(env: env).call(argv, stdin: stdin, out: out, err: err) }
     live ? @store.with_run_lock(&run) : run.call
     [code, out.string, err.string]
   end
@@ -52,9 +50,9 @@ class WritePathTest < Minitest::Test
   end
 
   def test_64_env_contract_missing
-    code, _, err = post("step.reported", "exit=done", "x", env: @env.except("WF_STEP"))
+    code, _, err = post("step.reported", "exit=done", "x", env: @env.except("WF_ROLE"))
     assert_equal 64, code
-    assert_match(/WF_STEP/, err)
+    assert_match(/WF_ROLE/, err)
   end
 
   def test_65_exit_not_declared
@@ -66,6 +64,18 @@ class WritePathTest < Minitest::Test
       wf: nothing was recorded. Run one of: wf done "<summary>"  |  wf blocked "<why>"
     MSG
     assert_equal 4, @store.events("r-1").size
+  end
+
+  def test_65_checks_the_exits_the_log_offers
+    open_turn
+    append("turn.ended", "turn" => 1, "outcome" => "reported")
+    append("step.entered", "from" => "build", "to" => "judge", "trigger" => "done", "turn" => 1,
+                           "exits" => %w[approve changes blocked])
+    append("turn.started", "role" => "dev", "turn" => 1)
+    code, _, err = post("step.reported", "exit=done", "x")
+    assert_equal 65, code
+    assert_match(/Allowed: approve, changes, blocked\./, err)
+    assert_equal 0, post("step.reported", "exit=approve", "ok").first
   end
 
   def test_65_type_not_postable
@@ -91,7 +101,7 @@ class WritePathTest < Minitest::Test
     assert_equal 66, post("step.reported", "exit=done", "x" * (Wf::Store::BLOB_CAP + 1)).first
   end
 
-  def test_67_step_not_current
+  def test_67_run_already_ended
     open_turn
     append("turn.ended", "turn" => 1, "outcome" => "reported")
     append("step.entered", "from" => "build", "to" => "done", "trigger" => "done", "turn" => 1)
@@ -99,9 +109,19 @@ class WritePathTest < Minitest::Test
     code, _, err = post("step.reported", "exit=done", "late")
     assert_equal 67, code
     assert_equal <<~MSG, err
-      wf: step "build" is not accepting a result right now (the run is in step "done").
+      wf: the run is not live (it is done).
       wf: nothing was recorded. Do not retry.
     MSG
+  end
+
+  # There is no WF_STEP: a post is for whatever step the run is in now.
+  def test_a_post_is_for_the_current_step
+    open_turn
+    append("turn.ended", "turn" => 1, "outcome" => "reported")
+    append("step.entered", "from" => "build", "to" => "polish", "trigger" => "done", "turn" => 1)
+    append("turn.started", "role" => "dev", "turn" => 1)
+    assert_equal 0, post("step.reported", "exit=done", "polished").first
+    assert_equal "polish", @store.events("r-1").last.dig("payload", "step")
   end
 
   def test_67_wrong_role

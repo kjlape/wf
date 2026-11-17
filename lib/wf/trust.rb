@@ -54,14 +54,5 @@ module Wf
 
       DSL.load(bytes.dup.force_encoding(Encoding::UTF_8), path: display, digest: digest)
     end
-
-    # The definition a run was bound to: its source is stored as the blob the
-    # workflow.bound digest names, so later readers never re-read workflow.rb.
-    def self.load_bound(store, events, trust:)
-      bound = events.find { |e| e["type"] == "workflow.bound" && e["author"] == "runner" }
-      raise Store::Error, "run has no workflow.bound event" unless bound
-
-      load_source(store.blob(bound.dig("payload", "digest")).b, trust: trust)
-    end
   end
 end

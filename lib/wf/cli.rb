@@ -97,7 +97,7 @@ module Wf
     end
 
     def write_path(args)
-      WritePath.new(env: @env, trust: trust_store, clock: @clock).call(args, stdin: @stdin, out: @out, err: @err)
+      WritePath.new(env: @env, clock: @clock).call(args, stdin: @stdin, out: @out, err: @err)
     end
 
     def resolve_run(args)
@@ -123,8 +123,7 @@ module Wf
       return 1 unless run
 
       events = st.events(run)
-      definition = Loader.load_bound(st, events, trust: trust_store)
-      s = Projection.fold(events, definition)
+      s = Projection.fold(events)
       live = s.running? && st.live?
       @out.puts "run:      #{run} (workflow #{s.workflow})"
       @out.puts "state:    #{s.state}#{" (no live runner)" if s.running? && !live}"
@@ -141,7 +140,7 @@ module Wf
       end
       s.anomalies.each { |a| @out.puts "anomaly:  ##{a[:seq]} #{a[:type]} by #{a[:author]}: #{a[:reason]}" }
       0
-    rescue Loader::Untrusted, DSL::Error, Store::Error => e
+    rescue Store::Error => e
       @err.puts "wf: cannot project run #{run}: #{e.message}"
       1
     end

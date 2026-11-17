@@ -133,16 +133,15 @@ class ScriptStepTest < Minitest::Test
     end
   end
 
+  # A script step opens no turn, so no agent can report for it.
   def test_an_agent_cannot_report_for_a_script_step
-    definition, = with_tmp { |d| trusted_definition(d, workflow('"true"')) }
     s = Wf::Projection.initial
     s.run = "r-1"
     s.workflow = "fix"
     s.state = :running
     s.step = "verify"
-    s.turn_open = true
     ev = { "author" => "agent:r-1/dev", "payload" => { "step" => "verify", "exit" => "done" } }
-    assert_match(/does not perform step "verify" \(script does\)/, Wf::Projection.report_rejection(s, ev, definition))
+    assert_match(/no turn is open/, Wf::Projection.report_rejection(s, ev))
   end
 
   def test_output_is_capped_keeping_the_tail

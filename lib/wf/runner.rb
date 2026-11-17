@@ -88,7 +88,7 @@ module Wf
 
     def say(message) = @log.puts("wf: #{message}")
 
-    def projection = Projection.fold(store.events(run), definition)
+    def projection = Projection.fold(store.events(run))
 
     def status_capable? = adapter.capabilities.include?(:status)
 
@@ -275,7 +275,7 @@ module Wf
 
     def agent_env(agent, step, cwd)
       env = {
-        "WF_STATE_DIR" => store.root, "WF_RUN" => run, "WF_ROLE" => agent.name, "WF_STEP" => step.name,
+        "WF_STATE_DIR" => store.root, "WF_RUN" => run, "WF_ROLE" => agent.name,
         "WF_WORKTREE" => @workspace.root, "PATH" => [@wf_bin_dir, @env["PATH"]].compact.join(File::PATH_SEPARATOR)
       }
       # The recorded worktree.created head; absent for runs without a worktree.

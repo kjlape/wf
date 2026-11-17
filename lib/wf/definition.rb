@@ -5,6 +5,8 @@ module Wf
   DONE = "done"
   BLOCKED = "blocked"
   RESERVED_STEP_NAMES = [DONE, BLOCKED].freeze
+  # What an agent step offers unless step.entered records otherwise.
+  DEFAULT_EXITS = [DONE, BLOCKED].freeze
 
   DEFAULT_LIMITS = {
     turn_timeout: 30 * 60,

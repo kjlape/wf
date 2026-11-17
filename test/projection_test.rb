@@ -6,7 +6,6 @@ class ProjectionTest < Minitest::Test
   include WfTestHelpers
 
   def setup
-    Dir.mktmpdir { |d| @definition, = trusted_definition(d) }
     @seq = 0
   end
 
@@ -28,7 +27,7 @@ class ProjectionTest < Minitest::Test
     ev("step.reported", { "step" => step, "exit" => exit_name, "text_ref" => "abc" }, author: author)
   end
 
-  def fold(events) = Wf::Projection.fold(events, @definition)
+  def fold(events) = Wf::Projection.fold(events)
 
   def test_agent_authored_step_entered_is_inert_and_flagged
     events = started + [ev("step.entered", { "from" => "build", "to" => "done" }, author: "agent:r-1/dev"),
@@ -78,6 +77,26 @@ class ProjectionTest < Minitest::Test
     h = fold(events).to_h
     assert_equal({ state: :done, step: "done", turns: 1, result: "abc", blocked_reason: nil,
                    sessions: { "dev" => { tab_id: "t", pane_id: "p", status: "busy" } }, anomalies: [] }, h)
+  end
+
+  # Who performs a step and which exits it offers come from the log alone:
+  # the open turn's role and step.entered.exits.
+  def test_role_and_exits_come_from_the_log
+    events = [ev("workflow.bound", "workflow" => "fix", "digest" => "d"), ev("run.started", "cause" => "start"),
+              ev("step.entered", "from" => nil, "to" => "judge", "trigger" => "start", "turn" => 0,
+                                 "exits" => %w[approve changes blocked]),
+              ev("turn.started", "role" => "reviewer", "turn" => 1)]
+    s = fold(events + [report("done", step: "judge", author: "agent:r-1/reviewer")])
+    assert_match(/exit "done" is not allowed in step "judge"/, s.anomalies.first[:reason])
+    s = fold(events + [report("approve", step: "judge", author: "agent:r-1/dev")])
+    assert_match(/role dev does not perform step "judge" \(reviewer does\)/, s.anomalies.first[:reason])
+    s = fold(events + [report("approve", step: "judge", author: "agent:r-1/reviewer")])
+    assert_equal "approve", s.report["exit"]
+    assert_equal %w[approve changes blocked], s.exits
+  end
+
+  def test_exits_default_to_done_and_blocked
+    assert_equal %w[done blocked], fold(started).exits
   end
 
   def test_blocked_reason

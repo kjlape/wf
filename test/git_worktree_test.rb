@@ -31,7 +31,7 @@ class GitWorktreeTest < Minitest::Test
     clock = Wf::FakeClock.new
     store = Wf::Store.new(File.join(dir, ".wf"), clock: clock)
     post = lambda do |env, exit_name, text|
-      Wf::WritePath.new(env: env, trust: trust, clock: clock)
+      Wf::WritePath.new(env: env, clock: clock)
                    .call(["step.reported", "exit=#{exit_name}", text], out: StringIO.new, err: StringIO.new)
     end
     adapter = Wf::Adapters::Fake.new(script || { "on_prompt" => [[{ "post" => { "exit" => "done", "text" => "ok" } }]] },
