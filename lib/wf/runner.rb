@@ -108,7 +108,7 @@ module Wf
     # run its executor, and hand the result back to Ruby. An exit the call
     # did not list ends the run blocked; Ruby never sees it.
     def perform(step)
-      enter(step.name, exits: (step.exits unless step.kind == :script))
+      enter(step.name, exits: (step.exits unless step.kind == :script), script: step.kind == :script)
       say "step #{step.name}"
       outcome = executor_for(step).call(step)
       raise Halt, outcome if outcome.is_a?(Ended)
@@ -264,11 +264,13 @@ module Wf
 
     # step.entered is the recorded decision: replays read it, never re-run
     # the Ruby. exits is recorded only when it differs from the default, and
-    # never for a script, whose result the runner reports itself.
-    def enter(to, exits: nil)
+    # never for a script, whose result the runner reports itself. script: true
+    # marks a script step, the only kind whose result the runner may report.
+    def enter(to, exits: nil, script: false)
       payload = { from: @last[:step], to: to, trigger: @last[:exit], cause_ref: @last[:cause_ref], guards: [],
                   round: 0, turn: @last[:turn] }
       payload[:exits] = exits if exits && exits != DEFAULT_EXITS
+      payload[:script] = true if script
       append("step.entered", **payload)
     end
 

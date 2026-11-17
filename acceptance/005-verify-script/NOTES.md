@@ -13,3 +13,8 @@ declaration, so the runner knows it before the workflow block runs; that
 changed this AT's `workflow.rb` and the `script.pinned` payload, with the
 owner's agreement. A changed verifier is refused, not run. That case is covered in
 `test/script_step_test.rb`.
+
+The `step.entered` into `verify` records `script: true` (run r-777d, after
+the owner's review). Runner events are unsigned, so the projection accepts a
+runner-authored `step.reported` only in a step marked that way; this AT's
+expected events gained that one field.

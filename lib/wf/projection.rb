@@ -18,12 +18,13 @@ module Wf
   # OpenSSL and so stays outside the fold).
   #
   # Runner events are unsigned. A runner step.reported (a script step's
-  # result) is accepted only while no turn is open, and only the first
+  # result) is accepted only in a step that step.entered marked script: true
+  # and only while no turn is open, and only the first
   # principal.bound per role binds; later ones are anomalies.
   module Projection
     State = Struct.new(:run, :workflow, :state, :step, :turns, :result, :blocked_reason, :sessions, :anomalies,
                        :turn, :turn_open, :report, :worktree, :group, :completed, :turn_role, :exits,
-                     :principals, keyword_init: true) do
+                     :principals, :script_step, keyword_init: true) do
       # worktree appears only for runs that have one, so the iteration-1 shape
       # is unchanged for runs without it.
       def to_h
@@ -48,7 +49,7 @@ module Wf
     def initial
       State.new(run: nil, workflow: nil, state: nil, step: nil, turns: 0, result: nil, blocked_reason: nil,
                 sessions: {}, anomalies: [], turn: 0, turn_open: false, report: nil, completed: [],
-                turn_role: nil, exits: DEFAULT_EXITS, principals: {})
+                turn_role: nil, exits: DEFAULT_EXITS, principals: {}, script_step: false)
     end
 
     def fold(events, verified: NO_SIGNATURES)
@@ -129,6 +130,7 @@ module Wf
         end
         s.step = p["to"]
         s.exits = p["exits"] || DEFAULT_EXITS
+        s.script_step = p["script"] == true
         s.turn = 0
         s.turn_open = false
         s.turn_role = nil
@@ -162,10 +164,12 @@ module Wf
           s.principals[p["role"]] = p["key_id"]
         end
       when "step.reported"
-        # A script step's result: the runner ran it and observed the exit. A
-        # script step opens no turn, so one that arrives while a turn is open
-        # (an agent's or a human's) is not the runner's and is ignored.
-        if s.turn_open
+        # A script step's result: the runner ran it and observed the exit.
+        # Only a step that step.entered marked script: true takes one; a script
+        # step opens no turn, so any other runner report is ignored.
+        if !s.script_step
+          s.anomalies << anomaly(e, "runner step.reported in step #{p["step"]}, which is not a script step; ignored")
+        elsif s.turn_open
           s.anomalies << anomaly(e, "runner step.reported while a #{s.turn_role} turn is open; ignored")
         elsif p["step"] == s.step && s.running? && !s.report
           s.report = { "seq" => e["seq"], "id" => e["id"], "step" => p["step"], "exit" => p["exit"],
