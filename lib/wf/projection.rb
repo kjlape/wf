@@ -71,6 +71,11 @@ module Wf
       end
       return "the run is not live (it is #{s.state || "not started"})" unless s.running?
       return "step \"#{step_name}\" is not accepting a result right now (no turn is open)" unless s.turn_open
+      # A human's turn is answered only by a signed owner event, never by an
+      # agent whose role happens to share the name.
+      if s.principals.key?(s.turn_role) && event["author"] != OWNER
+        return "step \"#{step_name}\" is waiting for the #{s.turn_role}; only they can answer it"
+      end
       unless role == s.turn_role
         return "role #{role} does not perform step \"#{step_name}\" (#{s.turn_role} does)"
       end

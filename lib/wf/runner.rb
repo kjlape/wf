@@ -11,6 +11,7 @@ require_relative "script_runner"
 require_relative "run_context"
 require_relative "executors/agent"
 require_relative "executors/script"
+require_relative "executors/human"
 
 module Wf
   # The `wf run` process: binds a workflow, runs its block, performs each
@@ -276,6 +277,7 @@ module Wf
       case step.kind
       when :agent then Executors::Agent.new(self)
       when :script then Executors::Script.new(self)
+      when :human then Executors::Human.new(self)
       else raise Error, "step #{step.name}: no executor for kind #{step.kind.inspect}"
       end
     end

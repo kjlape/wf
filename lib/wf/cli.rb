@@ -12,6 +12,8 @@ module Wf
         wf done [text]                              (agent) report success for the current step
         wf blocked [text]                           (agent) report the step cannot proceed
         wf post step.reported exit=<exit> [text]    (agent) the generic write path
+        wf answer [--run <id>] <exit> [text]        (owner) answer the run's open owner step
+        wf owner init                               create the owner's signing key
         wf status [run]                             show the latest (or named) run
         wf events [run]                             dump a run's event log
     TEXT
@@ -36,6 +38,8 @@ module Wf
       when "trust" then trust(args)
       when "done", "blocked" then write_path(["step.reported", "exit=#{cmd}", *args])
       when "post" then write_path(args)
+      when "answer" then Answer.new(env: @env, cwd: @cwd, clock: @clock).call(args, stdin: @stdin, out: @out, err: @err)
+      when "owner" then owner(args)
       when "status" then status(args)
       when "events" then events(args)
       when "version", "--version", "-v" then @out.puts(VERSION) || 0
@@ -70,9 +74,10 @@ module Wf
 
         Runner.new(store: st, definition: definition, workflow: workflow, adapter: adapter_for(definition.mux),
                    clock: @clock, ids: RunIds.new, invocation_dir: @cwd, wf_bin_dir: BIN_DIR, env: @env,
-                   log: @err).start(request)
+                   log: @err, owner_key: definition.human? ? OwnerKey.load(OwnerKey.dir(@env)) : nil).start(request)
       end
-    rescue Store::Locked, Loader::Untrusted, DSL::Error, Adapter::Error, Runner::Error, Git::Error, NotImplementedError => e
+    rescue Store::Locked, Loader::Untrusted, DSL::Error, Adapter::Error, Runner::Error, Git::Error, OwnerKey::Error,
+           NotImplementedError => e
       @err.puts e.message
       1
     end
@@ -82,6 +87,20 @@ module Wf
       when :herdr then Adapters::Herdr.new(env: @env, invocation_dir: @cwd)
       else raise NotImplementedError, "wf: #{mux.location}: mux #{mux.kind.inspect} is not implemented yet (only :herdr)"
       end
+    end
+
+    def owner(args)
+      unless args == ["init"]
+        @err.puts "usage: wf owner init"
+        return 64
+      end
+
+      key = OwnerKey.init!(OwnerKey.dir(@env))
+      @out.puts "wf: owner key #{key.key_id} created in #{OwnerKey.dir(@env)}"
+      0
+    rescue OwnerKey::Error => e
+      @err.puts e.message
+      1
     end
 
     def trust(args)

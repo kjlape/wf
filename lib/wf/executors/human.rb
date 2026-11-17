@@ -1,0 +1,32 @@
+# frozen_string_literal: true
+
+module Wf
+  module Executors
+    # Executes a step performed by a human: no tab. The runner opens a turn
+    # whose prompt is the question, then waits for an accepted, signed owner
+    # step.reported. There is no timeout: the owner decides.
+    class Human
+      TURN = 1
+
+      def initialize(runner)
+        @r = runner
+      end
+
+      def call(step)
+        role = step.by
+        @r.append("turn.started", role: role, turn: TURN, round: 0, prompt_ref: @r.blob(step.prompt))
+        @r.say "#{role}, step #{step.name} asks: #{step.prompt}"
+        @r.say "waiting for #{role}: wf answer #{step.exits.join("|")} \"<text>\""
+        loop do
+          @r.clock.sleep(@r.poll_interval)
+          report = @r.projection.report
+          next unless report && report["step"] == step.name && report["turn"] == TURN
+
+          @r.append("turn.ended", role: role, turn: TURN, outcome: "reported")
+          return Runner::Reported.new(exit: report["exit"], cause_ref: report["id"], turn: TURN,
+                                      text_ref: report["text_ref"])
+        end
+      end
+    end
+  end
+end
