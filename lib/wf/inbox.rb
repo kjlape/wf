@@ -19,15 +19,24 @@ module Wf
     module_function
 
     # One entry per run that needs the owner, newest run first.
+    #
+    # The lock is per state directory and does not name its run, so while it
+    # is held only the newest running run can be the live one. Any older
+    # running run lost its runner without a run.ended, and is stale.
     def build(store, owner_key_id:, now:)
-      live = store.live?
-      store.runs.filter_map { |run| entry(store, run, store.events(run), live, owner_key_id, now) }
-               .sort_by { |e| [e.started_at.to_s, e.run] }.reverse
+      runs = store.runs.map do |run|
+        events = store.events(run)
+        [run, events, Signatures.project(events), events.first&.fetch("ts", nil).to_s]
+      end
+      newest_first = runs.sort_by { |run, _, _, ts| [ts, run] }.reverse
+      live_run = store.live? ? newest_first.find { |_, _, s, _| s.running? }&.first : nil
+      newest_first.filter_map do |run, events, s, ts|
+        entry(store, run, events, s, ts, run == live_run, owner_key_id, now)
+      end
     end
 
-    def entry(store, run, events, live, owner_key_id, now)
-      s = Signatures.project(events)
-      base = { run: run, workflow: s.workflow, step: s.step, started_at: events.first&.fetch("ts", nil) }
+    def entry(store, run, events, s, started_at, live, owner_key_id, now)
+      base = { run: run, workflow: s.workflow, step: s.step, started_at: started_at }
       if s.running? && !live
         Entry.new(kind: :stale, **base)
       elsif s.running? && s.turn_open && s.principals.key?(s.turn_role) && !s.report
@@ -41,8 +50,11 @@ module Wf
       end
     end
 
+    # One bad ref must not hide the rest of the inbox.
     def blob_text(store, ref)
       ref && store.blob(ref)
+    rescue Store::Error
+      "(blob #{ref} missing)"
     end
 
     # The inbox as plain text, one block per entry; detail lines are indented

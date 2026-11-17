@@ -105,7 +105,9 @@ These are the choices I made where the brief was silent, one line each.
 ## Iteration 6, slice 1 (`wf inbox`)
 
 - `Wf::Inbox.build(store, owner_key_id:, now:)` is the TUI's main screen as a pure function over the store (events, blobs, `live?`), with no clock and no gem. `Inbox.render` is the plain text `wf inbox` prints; the TUI will render the same entries.
-- Stale wins over waiting: a running run with no lock holder is `stale` even if an owner turn is open, because `wf answer` would refuse it (no live runner). The lock is per state directory, so with two runs marked running and one runner live, neither is called stale; the lock does not name its run.
+- Stale wins over waiting: a running run with no lock holder is `stale` even if an owner turn is open, because `wf answer` would refuse it (no live runner). The lock is per state directory and does not name its run, so while it is held only the newest running run (by first-event `ts`) counts as live; every older running run lost its runner without a `run.ended` and is stale. Recording the run id in the lock would be exact, but the lock is taken before the run id exists; this is enough for one runner per directory.
+- A missing or malformed blob shows as `(blob <sha> missing)` in its entry instead of failing the whole inbox.
+- Known gap, out of this slice: `wf answer --run <old>` checks only that some runner holds the lock, so it can still append to a crashed older run. The inbox no longer offers that command for it.
 - "Newest first" orders by the run's first event `ts`, as `latest_run` does.
 - Without an owner key `wf inbox` still works and marks every waiting entry read-only, instead of refusing as the TUI will; a status-line poller should not fail on a fresh machine.
 - Exit codes: 0 empty, 1 something listed, 2 when the store cannot be read (so a poller can tell "needs you" from "broken").
