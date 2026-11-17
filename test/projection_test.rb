@@ -120,4 +120,38 @@ class ProjectionTest < Minitest::Test
     assert_equal [{ "step" => "build", "exit" => "done", "text_ref" => "abc", "id" => accepted["id"] }], s.completed
     refute s.to_h.key?(:completed), "completed is bookkeeping, not part of the public shape"
   end
+
+  # Runner events are unsigned, so a direct append can write one. A runner
+  # step.reported is a script step's result, and a script step opens no turn;
+  # one that arrives while a turn is open is not the runner's.
+  def test_runner_report_while_a_turn_is_open_is_rejected
+    s = fold(started + [report(author: "runner")])
+    assert_nil s.report
+    assert_equal ["step.reported"], s.anomalies.map { |a| a[:type] }
+  end
+
+  def test_runner_report_does_not_answer_a_human_step
+    events = [ev("workflow.bound", "workflow" => "fix", "digest" => "d"), ev("run.started", "cause" => "start"),
+              ev("principal.bound", "role" => "owner", "key_id" => "k1", "public_key" => "pk"),
+              ev("step.entered", "from" => nil, "to" => "approve", "trigger" => "start", "turn" => 0),
+              ev("turn.started", "role" => "owner", "turn" => 1),
+              report("done", step: "approve", author: "runner")]
+    s = fold(events)
+    assert_nil s.report
+    assert_nil s.result
+  end
+
+  def test_runner_report_with_no_turn_open_is_a_script_result
+    events = started.first(3) + [report(author: "runner")]
+    assert_equal "done", fold(events).report["exit"]
+  end
+
+  def test_only_the_first_principal_bound_per_role_counts
+    events = [ev("workflow.bound", "workflow" => "fix", "digest" => "d"), ev("run.started", "cause" => "start"),
+              ev("principal.bound", "role" => "owner", "key_id" => "k1", "public_key" => "pk1"),
+              ev("principal.bound", "role" => "owner", "key_id" => "k2", "public_key" => "pk2")]
+    s = fold(events)
+    assert_equal({ "owner" => "k1" }, s.principals)
+    assert_equal [4], s.anomalies.map { |a| a[:seq] }
+  end
 end

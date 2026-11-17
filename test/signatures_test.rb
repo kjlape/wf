@@ -95,4 +95,23 @@ class SignaturesTest < Minitest::Test
     assert_nil Wf::Projection.fold(events).report, "nothing is verified unless the caller says so"
     assert_equal "approve", Wf::Projection.fold(events, verified: Wf::Signatures.verified(events)).report["exit"]
   end
+
+  # principal.bound is runner-authored and unsigned, so a direct append can
+  # write a second one. Only the first per role binds a key.
+  def test_a_later_principal_bound_does_not_replace_the_owner_key
+    owner_turn
+    runner("principal.bound", "role" => "owner", "key_id" => @other.key_id, "public_key" => @other.public_key)
+    answer(signer: @other)
+    assert_empty Wf::Signatures.verified(@store.events("r-1"))
+    s = project
+    assert_nil s.report
+    assert_equal @key.key_id, s.principals["owner"]
+  end
+
+  def test_the_first_bound_key_still_verifies_after_a_later_principal_bound
+    owner_turn
+    runner("principal.bound", "role" => "owner", "key_id" => @other.key_id, "public_key" => @other.public_key)
+    answer
+    assert_equal "approve", project.report["exit"]
+  end
 end
