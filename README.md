@@ -25,10 +25,17 @@ To give each run its own git worktree (branch `wf/<run>` under `.wf/worktrees/`,
 worktree                 # or: worktree base: "main"
 ```
 
-A step can also be a script: its exit code decides the outcome (0 done, 2 escalate, anything else failed), its stdout is the result, and files it names by relative path (`bin/test`) are pinned at run start, so a verifier the agent edits is refused rather than run:
+The workflow block is plain Ruby, run when the run starts. `step` is the one primitive: it asks a collaborator to do something, waits for the recorded result, and returns it as `Result(step, exit, text)`. Sequence, loops and branches are ordinary Ruby. `exits:` lists the outcomes your Ruby handles (default `[:done]`); any other outcome ends the run blocked. Anything the runner must know ahead of time (agents, scripts, humans, `worktree`, `mux`) is declared at the top of the file.
+
+A collaborator can be a script: its exit code decides the outcome (0 done, 2 escalate, anything else failed), its stdout is the result, and files it names by relative path (`bin/test`) are pinned at run start, so a verifier the agent edits is refused rather than run:
 
 ```ruby
-step :verify, by: :script, run: "bin/test"
+script :tests, run: "bin/test"
+
+workflow :fix do
+  step :build,  by: :dev,   prompt: "Implement the request."
+  step :verify, by: :tests                    # or exits: [:done, :failed] to handle a failure in Ruby
+end
 ```
 
 A second agent can follow the first. Each role runs in its own tab, as a fresh process, and both write to the same run log. A later agent's first prompt lists each earlier step's result under `## Earlier steps`, and with a worktree, `$WF_BASE` is the commit the run started from (`git diff $WF_BASE`):
@@ -43,7 +50,30 @@ workflow :fix do
 end
 ```
 
-Inside its tab, the agent finishes a step with `wf done "<summary>"` or `wf blocked "<why>"`.
+Inside its tab, the agent finishes a step with `wf done "<summary>"` or `wf blocked "<why>"` (or, for an exit its step offers, `wf post step.reported exit=<exit> "<text>"`).
+
+A collaborator can be you. `human :owner` declares the owner, and a step `by: :owner` waits, with no timeout, until you answer. Answers are signed with your ed25519 key (under `$XDG_STATE_HOME/wf/owner/`), whose public half is bound to the run when it starts; an unsigned or wrongly signed owner event is ignored.
+
+```ruby
+human :owner
+
+workflow :fix do
+  loop do
+    step :build,  by: :dev,      prompt: "Implement the request."
+    step :review, by: :reviewer, prompt: "Review the change for correctness."
+    ok = step :approve, by: :owner, prompt: "Ship it, or send it back?", exits: [:approve, :changes]
+    break if ok.exit == :approve
+  end
+end
+```
+
+```sh
+wf owner init                                       # once
+wf answer changes "Rename copyBtn to copyButton."   # for the latest run; --run <id> names one
+wf answer approve "Ship it."
+```
+
+On a bounce, the next prompt lists the owner's text under `## Earlier steps`.
 
 ## Tests
 
@@ -53,4 +83,4 @@ rake at         # acceptance tests only (acceptance/NNN-*/)
 rake smoke      # real herdr, stub agent, no model; skips when herdr is absent
 ```
 
-See `wf-dev-brief.md` for the design. `DECISIONS.md`, `LEAKS.md` and `SPIKES.md` record what each iteration decided and found.
+See `wf-dev-brief.md` for the design, and `ITERATION-5.md` for the parts of it (the edge table, `on`/`requires:`/`judge`, the static graph checks) that plain Ruby replaced. `DECISIONS.md`, `LEAKS.md` and `SPIKES.md` record what each iteration decided and found.

@@ -2,13 +2,13 @@
 
 These are changes to the core (store, projection, runner loop, event types) that I needed but the brief did not specify.
 
-## 1. The projection needs the workflow definition
+## 1. The projection needs the workflow definition (retired in iteration 5, item 15)
 
 - **What I needed:** `fold(events, definition)` instead of `fold(events)`. The authority rule ("the author's role is the step's `by:` role") and the exit vocabulary live in the definition, not the log. Nothing in the specified payloads says which role performs a step.
 - **Why the brief did not cover it:** §6.4 calls the projection a pure function of events. §6.3 requires a check that needs the definition.
 - **Cost later:** low. Every reader must load the bound definition first: the runner, `wf post`, `wf status`, and later replays. This is why item 2 exists. It stays pure: the definition is data, and no IO happens.
 
-## 2. The bound workflow source is stored as a blob
+## 2. The bound workflow source is stored as a blob (no longer read, iteration 5, item 15)
 
 - **What I needed:** the runner writes `workflow.rb`'s bytes to `blobs/<digest>` at bind. The write path (a separate process) has to know the current step's exits and role. Re-reading `./workflow.rb` would be wrong, because the agent may have edited it.
 - **Why the brief did not cover it:** §8.1 says the CLI dry-runs through the projection, but not where the CLI gets the definition.
@@ -20,7 +20,7 @@ These are changes to the core (store, projection, runner loop, event types) that
 - **Why the brief did not cover it:** §8.1 lists the check, but §6.4 lists no field to support it.
 - **Cost later:** none. Rounds (iteration 6) will extend the same state.
 
-## 4. `WF_STEP` goes stale when a role's session is reused (not fixed; pinned by a test)
+## 4. `WF_STEP` goes stale when a role's session is reused (fixed in iteration 5, option (a))
 
 - **What I needed:** nothing yet. A single-step workflow never hits this. But "one tab per role per run" (§3.10) and "`WF_STEP` in the agent's env at launch" (§5.4 #14) together mean a second step for the same role posts with the old `WF_STEP`. The write path then refuses it with 67. `test/runner_test.rb` pins this as current behavior.
 - **Why the brief did not cover it:** iteration 1 has one step. The two rules conflict only from the second same-role step on, which is iteration 5's judged bounce back to `build`.
@@ -103,3 +103,37 @@ These are changes to the core (store, projection, runner loop, event types) that
 ## Still open from iteration 1
 
 - Item 4, the stale `WF_STEP` on session reuse, is unchanged. Iteration 4 does not trigger it, because review is a different role with its own session and its own `WF_STEP`. The owner agreed with option (a) (decision D), to be built in iteration 5.
+
+# Iteration 5
+
+Item 4 is fixed: `WF_STEP` is gone and a post is for the run's current step.
+
+This iteration replaced parts of the brief, on the owner's direction (see `ITERATION-5.md`):
+- Seam 2 (transitions as an edge table), and the `Edge` struct with it.
+- The `on`/`requires:`/`judge` shapes of §5.1 and §12.
+- The reachability and path-to-end checks of §5.3.
+- The §13 roadmap order: owner answers (the old iteration 7) came now, and the TUI follows in iteration 6.
+
+## 15. The fold takes no definition, and authority reads only the log (retires items 1 and 2)
+
+- **What I needed:** `fold(events, verified:)`. The reporting role is the open turn's `turn.started.role`; the exits are `step.entered.exits` (recorded only when not `[done, blocked]`). The projection state gains `turn_role`, `exits` and `principals` (bookkeeping; `to_h` is unchanged). The write path, `wf answer` and `wf status` no longer load the workflow, so `Loader.load_bound` is gone. The bound source is still stored as a blob at bind (recorded resolution), though nothing reads it now.
+- **Why the brief did not cover it:** the brief's authority rule assumed a static step-to-role table, which a run-time Ruby block does not have.
+- **Cost later:** none expected. Replays and a native app need only the log, plus a verifier for owner events.
+
+## 16. The workflow block runs at run time; a step's errors surface when it runs
+
+- **What I needed:** `Workflow` holds the unevaluated block, and `RunContext#step` validates and performs each call. `Step` is built per call and carries `exits` (offered) and `handled` (what Ruby asked for). `Runner#perform` replaced `drive` and the edge lookup. `Reported` gained `text_ref`, so `step` can return the text.
+- **Why the brief did not cover it:** §5 assumed a definition-time graph.
+- **Cost later:** the owner accepted that a typo in a later step's call is found only when the run gets there. Resuming a run after the runner dies (out of scope) would need the block to branch only on step results and the run context, never on the wall clock or external state. This is documented, not enforced (decision D).
+
+## 17. Owner events carry `key_id` and `sig` in the envelope, and `Store#append` takes a signer
+
+- **What I needed:** the signature has to cover `seq`, which exists only under the append lock, so `append(..., signer:)` signs there. `Wf::Signatures` (OpenSSL) verifies outside the fold, keeping §3.14's plain-Ruby projection.
+- **Why the brief did not cover it:** §6.1 has no signed authors.
+- **Cost later:** low. A hardware- or agent-held key changes where `sign` runs, not the event shape. Threat model: this stops confused agents, `wf post` forgeries and direct appends to the log. It does not stop a determined agent running as the same Unix user, unless the harness denies it the key path.
+
+## 18. New event type `principal.bound`, and `turn.started` for a human
+
+- **What I needed:** `principal.bound{role: owner, key_id, public_key}` right after `run.started`, only in workflows that declare a human, so AT-1 to AT-6 are unchanged. A human step reuses `turn.started` and `turn.ended` with `role: owner` and no session.
+- **Why the brief did not cover it:** owner answers were a later iteration in §13.
+- **Cost later:** a second human (`human:<name>`) needs its own author string and a key per role. `principals` is already keyed by role.

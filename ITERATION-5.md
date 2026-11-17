@@ -1,6 +1,6 @@
 # Iteration 5: control flow in plain Ruby, and a human collaborator
 
-Status: proposed, not started. Written 2026-11-17 after iteration 4 (`ac6a9ac`). Rewritten the same day twice, after the owner set the direction and the target below.
+Status: built (AT-7 passes). The real dogfood run with the owner answering is left to the owner. Written 2026-11-17 after iteration 4 (`ac6a9ac`). Rewritten the same day twice, after the owner set the direction and the target below.
 
 ## Direction and target (owner, 2026-11-17)
 
