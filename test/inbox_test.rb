@@ -1,0 +1,137 @@
+# frozen_string_literal: true
+
+require "test_helper"
+
+# Wf::Inbox.build: what needs the owner, across the runs in a state directory.
+# Hand-written logs; the clock is injected, the store's liveness is real.
+class InboxTest < Minitest::Test
+  def setup
+    @tmp = File.realpath(Dir.mktmpdir("wf-inbox"))
+    @env = { "WF_STATE_DIR" => File.join(@tmp, ".wf"), "XDG_STATE_HOME" => File.join(@tmp, "state") }
+    @key = Wf::OwnerKey.init!(Wf::OwnerKey.dir(@env))
+    @clock = Wf::FakeClock.new
+    @store = Wf::Store.new(@env["WF_STATE_DIR"], clock: @clock)
+  end
+
+  def teardown = FileUtils.rm_rf(@tmp)
+
+  def append(run, type, payload) = @store.append(run, type: type, author: "runner", payload: payload)
+
+  def started(run, workflow: "fix")
+    append(run, "workflow.bound", { "workflow" => workflow, "digest" => "d" })
+    append(run, "run.started", { "cause" => "start" })
+  end
+
+  def enter(run, to, exits: %w[done blocked], from: nil)
+    append(run, "step.entered", { "from" => from, "to" => to, "trigger" => "start", "turn" => 0, "exits" => exits })
+  end
+
+  def owner_turn(run, key_id: @key.key_id, question: "Merge it, or send it back with changes?")
+    started(run)
+    append(run, "principal.bound", { "role" => "owner", "key_id" => key_id, "public_key" => @key.public_key })
+    enter(run, "approve", exits: %w[approve changes])
+    append(run, "turn.started", { "role" => "owner", "turn" => 1, "round" => 0,
+                                  "prompt_ref" => @store.put_blob(question) })
+  end
+
+  def blocked(run, reason: "exit_escalate", text: "not delivered: the change touches the gate")
+    started(run, workflow: "deliver")
+    enter(run, "deliver")
+    append(run, "step.reported", { "step" => "deliver", "exit" => "escalate", "text_ref" => @store.put_blob(text) })
+    append(run, "run.ended", { "cause" => "blocked", "reason" => reason, "rc" => 1 })
+  end
+
+  def done(run)
+    started(run)
+    enter(run, "build")
+    append(run, "run.ended", { "cause" => "done", "rc" => 0 })
+  end
+
+  def agent_turn(run)
+    started(run)
+    enter(run, "build")
+    append(run, "turn.started", { "role" => "dev", "turn" => 1, "round" => 0, "prompt_ref" => @store.put_blob("Build it.") })
+  end
+
+  def build(live: true, key_id: @key.key_id)
+    go = -> { Wf::Inbox.build(@store, owner_key_id: key_id, now: @clock.now) }
+    live ? @store.with_run_lock(&go) : go.call
+  end
+
+  def test_an_open_owner_turn_is_waiting
+    owner_turn("r-1")
+    @clock.sleep(240)
+    entry, = build
+    assert_equal [:waiting, "r-1", "approve", "Merge it, or send it back with changes?", %w[approve changes], 240, false],
+                 [entry.kind, entry.run, entry.step, entry.question, entry.exits, entry.waiting, entry.read_only]
+  end
+
+  def test_a_run_bound_to_another_key_is_listed_read_only
+    other = Wf::OwnerKey.init!(File.join(@tmp, "other"))
+    owner_turn("r-1", key_id: other.key_id)
+    entry, = build
+    assert_equal [:waiting, true], [entry.kind, entry.read_only]
+  end
+
+  def test_without_an_owner_key_every_waiting_run_is_read_only
+    owner_turn("r-1")
+    assert build(key_id: nil).first.read_only
+  end
+
+  def test_a_blocked_run_shows_its_reason_and_last_result
+    blocked("r-1")
+    entry, = build
+    assert_equal [:blocked, "r-1", "deliver", "exit_escalate", "not delivered: the change touches the gate"],
+                 [entry.kind, entry.run, entry.step, entry.reason, entry.text]
+  end
+
+  def test_a_blocked_run_without_a_result_has_no_text
+    started("r-1")
+    enter("r-1", "build")
+    append("r-1", "run.ended", { "cause" => "blocked", "reason" => "no_result", "rc" => 1 })
+    entry, = build
+    assert_equal [:blocked, "no_result", nil], [entry.kind, entry.reason, entry.text]
+  end
+
+  def test_a_running_run_with_no_live_runner_is_stale
+    agent_turn("r-1")
+    entry, = build(live: false)
+    assert_equal [:stale, "r-1", "build"], [entry.kind, entry.run, entry.step]
+  end
+
+  def test_an_owner_turn_with_no_live_runner_is_stale_not_waiting
+    owner_turn("r-1")
+    assert_equal [:stale], build(live: false).map(&:kind)
+  end
+
+  def test_done_runs_and_agent_turns_are_not_listed
+    done("r-1")
+    agent_turn("r-2")
+    assert_equal [], build
+  end
+
+  def test_an_answered_owner_turn_is_not_waiting
+    owner_turn("r-1")
+    Wf::Answer.new(env: @env, cwd: @tmp, clock: @clock)
+              .then { |a| @store.with_run_lock { a.call(%w[approve ok], out: StringIO.new, err: StringIO.new) } }
+    assert_equal [], build
+  end
+
+  def test_an_unsigned_owner_report_does_not_close_the_turn
+    owner_turn("r-1")
+    @store.append("r-1", type: "step.reported", author: "owner",
+                         payload: { "step" => "approve", "exit" => "approve", "text_ref" => @store.put_blob("x") })
+    assert_equal [:waiting], build.map(&:kind)
+  end
+
+  def test_newest_run_first
+    blocked("r-a")
+    @clock.sleep(60)
+    owner_turn("r-b")
+    assert_equal %w[r-b r-a], build.map(&:run)
+  end
+
+  def test_an_empty_state_directory_is_an_empty_inbox
+    assert_equal [], build(live: false)
+  end
+end
