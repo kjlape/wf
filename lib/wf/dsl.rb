@@ -4,8 +4,10 @@ require_relative "definition"
 require_relative "duration"
 
 module Wf
-  # Evaluates a workflow file into a frozen Definition. Every DSL call records
-  # its file and line so validation errors point at the workflow source.
+  # Evaluates a workflow file's top-level declarations into a frozen
+  # Definition. Workflow blocks are kept, not run: the runner runs them
+  # against a RunContext. Every declaration records its file and line so
+  # errors point at the workflow source.
   module DSL
     class Error < StandardError; end
 
@@ -59,7 +61,7 @@ module Wf
 
       def initialize(path)
         @path = path
-        @agents = {}
+        @collaborators = {}
         @workflows = {}
         @mux = nil
         @worktree = nil
@@ -67,10 +69,8 @@ module Wf
 
       def agent(name, **opts)
         loc = location
-        name = check_name!("agent", name, loc)
+        name = declare!("agent", name, loc)
         check_options!("agent :#{name}", opts, AGENT_OPTIONS, loc)
-        raise Error, "#{loc}: agent :#{name} is declared twice" if @agents.key?(name)
-        raise Error, "#{loc}: agent :#{name}: the name #{name.inspect} is reserved for by: :script" if name == SCRIPT
         raise Error, "#{loc}: agent :#{name}: launch: is required" unless opts.key?(:launch)
 
         %i[launch cwd].each do |k|
@@ -85,8 +85,33 @@ module Wf
           raise Error, "#{loc}: agent :#{name}: prompt_via: #{prompt_via.inspect} is not implemented (only :type)"
         end
 
-        @agents[name] = Agent.new(name: name, launch: opts[:launch], cwd: opts[:cwd], prompt_via: prompt_via,
-                                  location: loc)
+        @collaborators[name] = Agent.new(name: name, launch: opts[:launch], cwd: opts[:cwd], prompt_via: prompt_via,
+                                         location: loc)
+        nil
+      end
+
+      # `human :owner`: the run's owner, who answers with `wf answer`.
+      def human(name, **opts)
+        loc = location
+        name = declare!("human", name, loc)
+        check_options!("human :#{name}", opts, [], loc)
+        raise Error, "#{loc}: human :#{name}: only human :owner is supported for now" unless name == "owner"
+
+        @collaborators[name] = Human.new(name: name, location: loc)
+        nil
+      end
+
+      # `script :tests, run: "bin/test"`: a deterministic collaborator. Files
+      # a string run: names are pinned at run start.
+      def script(name, **opts)
+        loc = location
+        name = declare!("script", name, loc)
+        check_options!("script :#{name}", opts, %i[run], loc)
+        unless opts[:run].is_a?(String) || opts[:run].respond_to?(:call)
+          raise Error, "#{loc}: script :#{name}: run: must be a command string or a callable"
+        end
+
+        @collaborators[name] = ScriptSpec.new(name: name, run: opts[:run], location: loc)
         nil
       end
 
@@ -96,9 +121,7 @@ module Wf
         raise Error, "#{loc}: workflow :#{name} needs a block" unless block
         raise Error, "#{loc}: workflow :#{name} is declared twice" if @workflows.key?(name)
 
-        builder = WorkflowBuilder.new(@path, name, loc)
-        builder.instance_eval(&block)
-        @workflows[name] = builder
+        @workflows[name] = Workflow.new(name: name, block: block, location: loc)
         nil
       end
 
@@ -128,11 +151,10 @@ module Wf
       end
 
       def build(digest:, source:)
-        workflows = @workflows.transform_values { |b| b.build(@agents) }
-        raise Error, "#{@path}: no workflow is declared" if workflows.empty?
+        raise Error, "#{@path}: no workflow is declared" if @workflows.empty?
 
         deep_freeze(Definition.new(
-          agents: @agents, workflows: workflows,
+          collaborators: @collaborators, workflows: @workflows,
           mux: @mux || Mux.new(kind: :herdr, options: {}, location: nil), worktree: @worktree,
           digest: digest, source: source, path: @path
         ))
@@ -140,8 +162,18 @@ module Wf
 
       private
 
-      # Freezes the definition's own structs and containers. Callables and
-      # their captured state are left alone.
+      # Agents, humans and scripts share one namespace: a step names one by:.
+      def declare!(what, name, loc)
+        name = check_name!(what, name, loc)
+        if (other = @collaborators[name])
+          raise Error, "#{loc}: #{what} :#{name}: :#{name} is already declared (#{other.kind}, #{other.location})"
+        end
+
+        name
+      end
+
+      # Freezes the definition's own structs and containers. Callables (and
+      # workflow blocks) and their captured state are left alone.
       def deep_freeze(obj)
         case obj
         when Struct then obj.each { |v| deep_freeze(v) }
@@ -150,127 +182,6 @@ module Wf
         end
         obj.freeze unless obj.respond_to?(:call)
         obj
-      end
-    end
-
-    class WorkflowBuilder
-      include Support
-
-      AGENT_STEP_OPTIONS = %i[by prompt turn_timeout].freeze
-      SCRIPT_STEP_OPTIONS = %i[by run turn_timeout].freeze
-      LIMIT_OPTIONS = DEFAULT_LIMITS.keys.freeze
-      AGENT_EXITS = [DONE, BLOCKED].freeze
-      # Exit code 0 -> done, 2 -> escalate, anything else -> failed.
-      SCRIPT_EXITS = [DONE, "escalate", "failed"].freeze
-
-      def initialize(path, name, loc)
-        @path = path
-        @name = name
-        @loc = loc
-        @steps = []
-        @limits = {}
-      end
-
-      def step(name, **opts)
-        loc = location
-        name = check_name!("step", name, loc)
-        raise Error, "#{loc}: step :#{name}: by: is required" unless opts.key?(:by)
-
-        script = opts[:by].to_s == SCRIPT
-        check_options!("step :#{name}#{" (by: :script)" if script}", opts,
-                       script ? SCRIPT_STEP_OPTIONS : AGENT_STEP_OPTIONS, loc)
-        raise Error, "#{loc}: step :#{name}: the name #{name.inspect} is reserved" if RESERVED_STEP_NAMES.include?(name)
-        raise Error, "#{loc}: step :#{name} is declared twice" if @steps.any? { |s| s[:name] == name }
-        if script
-          unless opts[:run].is_a?(String) || opts[:run].respond_to?(:call)
-            raise Error, "#{loc}: step :#{name}: run: must be a command string or a callable"
-          end
-        else
-          raise Error, "#{loc}: step :#{name}: prompt: must be a string" unless opts[:prompt].is_a?(String)
-        end
-
-        check_duration!("step :#{name}: turn_timeout:", opts[:turn_timeout], loc)
-        @steps << { name: name, kind: script ? :script : :agent, by: opts[:by].to_s, prompt: opts[:prompt],
-                    run: opts[:run], turn_timeout: opts[:turn_timeout], location: loc }
-        nil
-      end
-
-      def limits(**opts)
-        loc = location
-        check_options!("limits", opts, LIMIT_OPTIONS, loc)
-        opts.each do |k, v|
-          if k == :no_result_retries
-            raise Error, "#{loc}: limits no_result_retries: must be a non-negative integer" unless v.is_a?(Integer) && v >= 0
-          else
-            check_duration!("limits #{k}:", v, loc)
-          end
-        end
-        @limits.merge!(opts)
-        nil
-      end
-
-      def build(agents)
-        raise Error, "#{@loc}: workflow :#{@name} has no steps" if @steps.empty?
-
-        steps = @steps.each_with_index.map do |s, i|
-          unless s[:kind] == :script || agents.key?(s[:by])
-            raise Error, "#{s[:location]}: step :#{s[:name]}: by: :#{s[:by]} is not a declared agent " \
-                         "(declared: #{agents.keys.map { |a| ":#{a}" }.join(", ").then { |l| l.empty? ? "none" : l }})"
-          end
-
-          following = @steps[i + 1]
-          exits = s[:kind] == :script ? SCRIPT_EXITS : AGENT_EXITS
-          # Default edges: done goes on in declaration order; every other exit
-          # ends the run blocked until `on` exists.
-          edges = exits.map do |x|
-            Edge.new(trigger: x, target: x == DONE ? (following ? following[:name] : DONE) : BLOCKED, guards: [])
-          end
-          Step.new(name: s[:name], kind: s[:kind], by: s[:by], prompt: s[:prompt], run: s[:run],
-                   turn_timeout: s[:turn_timeout], exits: exits, edges: edges, location: s[:location])
-        end
-        check_graph!(steps)
-        Workflow.new(name: @name, steps: steps, limits: DEFAULT_LIMITS.merge(@limits),
-                     explicit_turn_timeout: @limits.key?(:turn_timeout), location: @loc)
-      end
-
-      private
-
-      def check_graph!(steps)
-        by_name = steps.to_h { |s| [s.name, s] }
-        steps.each do |s|
-          s.edges.each do |e|
-            next if [DONE, BLOCKED].include?(e.target) || by_name.key?(e.target)
-
-            raise Error, "#{s.location}: step :#{s.name}: transition #{e.trigger} goes to unknown step :#{e.target}"
-          end
-        end
-
-        reachable = walk([steps.first.name]) { |n| by_name[n]&.edges&.map(&:target) || [] }
-        steps.each do |s|
-          next if reachable.include?(s.name)
-
-          raise Error, "#{s.location}: step :#{s.name} is unreachable from the first step :#{steps.first.name}"
-        end
-
-        steps.each do |s|
-          reach = walk([s.name]) { |n| by_name[n]&.edges&.map(&:target) || [] }
-          next if reach.include?(DONE) || reach.include?(BLOCKED)
-
-          raise Error, "#{s.location}: step :#{s.name} has no path to the end of the workflow"
-        end
-      end
-
-      def walk(start)
-        seen = []
-        queue = start.dup
-        until queue.empty?
-          n = queue.shift
-          next if seen.include?(n)
-
-          seen << n
-          queue.concat(yield(n))
-        end
-        seen
       end
     end
   end

@@ -1,0 +1,86 @@
+# frozen_string_literal: true
+
+require_relative "dsl"
+
+module Wf
+  # What a workflow block runs against, at run time. `step` is the one
+  # primitive: ask a collaborator, wait for the recorded result, return it.
+  # Sequence, loops and branches are plain Ruby. Calls are checked when they
+  # run, and errors name the workflow file and line.
+  class RunContext
+    include DSL::Support
+
+    Error = DSL::Error
+
+    OPTIONS = {
+      agent: %i[by prompt exits turn_timeout],
+      human: %i[by prompt exits],
+      script: %i[by exits turn_timeout]
+    }.freeze
+    EXIT_NAME = /\A[a-z][a-z0-9_]*\z/
+    LIMIT_OPTIONS = DEFAULT_LIMITS.keys.freeze
+
+    def initialize(runner, definition)
+      @runner = runner
+      @definition = definition
+      @path = definition.path
+    end
+
+    def step(name, **opts)
+      loc = location
+      name = check_name!("step", name, loc)
+      raise Error, "#{loc}: step :#{name}: the name #{name.inspect} is reserved" if RESERVED_STEP_NAMES.include?(name)
+      raise Error, "#{loc}: step :#{name}: by: is required" unless opts.key?(:by)
+
+      by = opts[:by].to_s
+      who = @definition.collaborator(by) or raise Error, undeclared(name, by, loc)
+      check_options!("step :#{name}", opts, OPTIONS.fetch(who.kind), loc)
+      if who.kind != :script && !opts[:prompt].is_a?(String)
+        raise Error, "#{loc}: step :#{name}: prompt: must be a string"
+      end
+      check_duration!("step :#{name}: turn_timeout:", opts[:turn_timeout], loc)
+
+      handled = exits!(name, who, opts.fetch(:exits, [DONE]), loc)
+      offered = who.kind == :script ? handled : (handled + [BLOCKED]).uniq
+      @runner.perform(Step.new(name: name, kind: who.kind, by: by, prompt: opts[:prompt], exits: offered.freeze,
+                               handled: handled.freeze, turn_timeout: opts[:turn_timeout], location: loc).freeze)
+    end
+
+    # Applies from where it is called on.
+    def limits(**opts)
+      loc = location
+      check_options!("limits", opts, LIMIT_OPTIONS, loc)
+      opts.each do |k, v|
+        if k == :no_result_retries
+          raise Error, "#{loc}: limits no_result_retries: must be a non-negative integer" unless v.is_a?(Integer) && v >= 0
+        else
+          check_duration!("limits #{k}:", v, loc)
+        end
+      end
+      @runner.limit!(**opts)
+      nil
+    end
+
+    private
+
+    def exits!(name, who, exits, loc)
+      list = Array(exits).map(&:to_s)
+      unless list.any? && list.all? { |x| x.match?(EXIT_NAME) }
+        raise Error, "#{loc}: step :#{name}: exits: must be a list of lower-case names, got #{exits.inspect}"
+      end
+      if who.kind == :script && !(list - SCRIPT_EXITS).empty?
+        raise Error, "#{loc}: step :#{name}: a script exits only #{SCRIPT_EXITS[0..-2].join(", ")} or " \
+                     "#{SCRIPT_EXITS.last}, got #{(list - SCRIPT_EXITS).join(", ")}"
+      end
+
+      list.uniq
+    end
+
+    def undeclared(name, by, loc)
+      declared = @definition.collaborators.keys.map { |c| ":#{c}" }.join(", ")
+      msg = "#{loc}: step :#{name}: by: :#{by} is not a declared collaborator (declared: #{declared.empty? ? "none" : declared})"
+      msg += ". Declare scripts at the top of the file: script :name, run: \"<command>\"" if by == "script"
+      msg
+    end
+  end
+end

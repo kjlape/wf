@@ -16,10 +16,11 @@ module Wf
 
       def call(step)
         cwd = @r.workspace.default_cwd
-        command = @r.resolve_value(step.run, @r.launch_context(role: nil, step: step))
+        script = @r.definition.script(step.by)
+        command = @r.resolve_value(script.run, @r.launch_context(role: nil, step: step))
         raise Runner::Error, "step :#{step.name}: run: resolved to an empty command" if command.to_s.strip.empty?
 
-        pinned = @r.pins[step.name] || []
+        pinned = @r.pins[script.name] || []
         if (changed = changed_pins(pinned, cwd)).any?
           @r.append("script.refused", step: step.name, command: command, changed: changed)
           lines = changed.map { |c| "#{c[:path]} (pinned #{c[:expected][0, 12]}, now #{c[:actual]&.slice(0, 12) || "missing"})" }
@@ -30,7 +31,7 @@ module Wf
           run: @r.run, workflow: @r.workflow.name, step: step.name, request: @r.request,
           worktree: @r.workspace.root, cwd: cwd
         )
-        timeout = @r.workflow.turn_timeout_for(step)
+        timeout = @r.turn_timeout_for(step)
         @r.append("script.started", step: step.name, command: command, cwd: cwd, input_ref: @r.blob(input),
                                     pins: pinned)
         @r.say "step #{step.name}: running #{command}"
@@ -53,7 +54,7 @@ module Wf
 
       def report(step, exit_name, text)
         ev = @r.append("step.reported", step: step.name, exit: exit_name, text_ref: @r.blob(text))
-        Runner::Reported.new(exit: exit_name, cause_ref: ev["id"], turn: 0)
+        Runner::Reported.new(exit: exit_name, cause_ref: ev["id"], turn: 0, text_ref: ev["payload"]["text_ref"])
       end
 
       def changed_pins(pinned, cwd)

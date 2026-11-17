@@ -9,7 +9,7 @@
     request: add a copy-to-clipboard button
 - type: script.pinned
   payload:
-    step: verify
+    script: tests
     files:
     - path: bin/test
       sha256: ANY

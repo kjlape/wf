@@ -6,23 +6,7 @@ require "support/acceptance"
 # Runner behavior beyond the ATs, driven by inline fake-adapter scripts.
 class RunnerTest < Minitest::Test
   include WfTestHelpers
-
-  def play(script = {}, workflow: HELLO, **rest)
-    script = script.merge(rest.transform_keys(&:to_s))
-    with_tmp do |tmp|
-      dir = File.join(tmp, "at")
-      FileUtils.mkdir_p(dir)
-      File.write(File.join(dir, "workflow.rb"), workflow)
-      File.write(File.join(dir, "script.yml"),
-                 JSON.parse(JSON.generate({ "run" => { "workflow" => "fix", "request" => "do it" } }.merge(script))).to_yaml)
-      work = File.join(tmp, "work")
-      FileUtils.mkdir_p(File.join(work, "sub")) # an existing relative cwd for the callable test
-      at = AcceptanceRun.new(dir, work).call
-      yield at, at.normalized_events
-    end
-  end
-
-  def types(events) = events.map { |e| e["type"] }
+  include PlayScript
 
   def test_blocked_exit_ends_the_run_blocked
     play("on_prompt" => [[{ "status" => "busy" }, { "post" => { "exit" => "blocked", "text" => "no access" } },
@@ -125,8 +109,6 @@ class RunnerTest < Minitest::Test
     end
   RUBY
 
-  def turn_with(*actions) = [{ "status" => "busy" }, *actions, { "status" => "idle" }]
-
   def test_a_post_from_the_dev_tab_during_review_is_rejected_and_invisible
     script = { "roles" => {
       "dev" => { "on_prompt" => [turn_with({ "post" => { "exit" => "done", "text" => "built" } })] },
@@ -182,10 +164,11 @@ class RunnerTest < Minitest::Test
     wf = <<~RUBY
       agent :dev,      launch: "claude"
       agent :reviewer, launch: "claude"
+      script :yes,     run: "yes | head -c 3000"
 
       workflow :fix do
         step :build,  by: :dev,      prompt: "Implement the request."
-        step :verify, by: :script,   run: "yes | head -c 3000"
+        step :verify, by: :yes
         step :review, by: :reviewer, prompt: "Review."
       end
     RUBY

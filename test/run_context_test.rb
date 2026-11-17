@@ -1,0 +1,142 @@
+# frozen_string_literal: true
+
+require "test_helper"
+require "support/acceptance"
+
+# The workflow block runs at run time as plain Ruby around one primitive,
+# `step`, which returns the recorded result.
+class RunContextTest < Minitest::Test
+  include WfTestHelpers
+  include PlayScript
+
+  def done(text = "ok") = turn_with({ "post" => { "exit" => "done", "text" => text } })
+  def post(exit_name, text) = turn_with({ "post" => { "exit" => exit_name, "text" => text } })
+
+  def workflow(body, top: %(agent :dev, launch: "claude"\n))
+    "#{top}\nworkflow :fix do\n#{body}end\n"
+  end
+
+  def entered(events) = events.select { |e| e["type"] == "step.entered" }.map { |e| e["payload"] }
+
+  def test_step_returns_the_result_to_ruby
+    body = <<~RUBY
+      r = step :build, by: :dev, prompt: "Build."
+      step :echo, by: :dev, prompt: "You said: \#{r.text} (\#{r.exit.inspect}, \#{r.step.inspect})"
+    RUBY
+    play({ "on_prompt" => [done("built it"), done] }, workflow: workflow(body)) do |at, _events|
+      assert_equal 0, at.rc
+      assert_includes at.adapter.prompts.last[:text], "You said: built it (:done, :build)"
+    end
+  end
+
+  def test_a_listed_exit_is_returned_and_an_unlisted_one_ends_the_run_blocked
+    body = <<~RUBY
+      r = step :build, by: :dev, prompt: "Build.", exits: [:done, :question]
+      step :answer, by: :dev, prompt: "Answer: \#{r.text}" if r.exit == :question
+    RUBY
+    play({ "on_prompt" => [post("question", "which file?"), done] }, workflow: workflow(body)) do |at, events|
+      assert_equal 0, at.rc
+      assert_equal [nil, "build", "answer"], entered(events).map { |e| e["from"] }
+      first = entered(events).first
+      assert_equal %w[done question blocked], first["exits"], "the offered exits are recorded when not the default"
+      assert_includes at.adapter.prompts.first[:text], "wf post step.reported exit=question"
+      refute entered(events).last.key?("exits")
+    end
+    play({ "on_prompt" => [post("blocked", "stuck")] }, workflow: workflow(body)) do |at, events|
+      assert_equal 1, at.rc
+      assert_equal({ "cause" => "blocked", "reason" => "exit_blocked", "rc" => 1 }, events.last["payload"])
+    end
+  end
+
+  def test_loops_and_repeated_step_names
+    body = <<~RUBY
+      loop do
+        r = step :build, by: :dev, prompt: "Build.", exits: [:done, :again]
+        break if r.exit == :done
+      end
+    RUBY
+    play({ "on_prompt" => [post("again", "one"), post("again", "two"), done("three")] },
+         workflow: workflow(body)) do |at, events|
+      assert_equal 0, at.rc
+      assert_equal [[nil, "build", "start"], %w[build build again], %w[build build again], %w[build done done]],
+                   entered(events).map { |e| e.values_at("from", "to", "trigger") }
+      assert_includes at.adapter.prompts.last[:text], "### build (again)\none\n\n### build (again)\ntwo"
+    end
+  end
+
+  def test_a_script_exit_can_be_handled_in_ruby
+    top = %(agent :dev, launch: "claude"\nscript :check, run: "echo nope; exit 1"\n)
+    body = <<~RUBY
+      r = step :verify, by: :check, exits: [:done, :failed]
+      step :fix, by: :dev, prompt: "Fix: \#{r.text}" if r.exit == :failed
+    RUBY
+    play({ "on_prompt" => [done] }, workflow: workflow(body, top: top)) do |at, _events|
+      assert_equal 0, at.rc
+      assert_includes at.adapter.prompts.first[:text], "Fix: nope"
+    end
+  end
+
+  def test_limits_apply_from_where_they_are_called
+    body = %(  limits no_result_retries: 0\n  step :build, by: :dev, prompt: "Build."\n)
+    play({ "on_prompt" => [turn_with] }, workflow: workflow(body)) do |at, events|
+      assert_equal 1, at.rc
+      assert_equal "no_result", events.last["payload"]["reason"]
+      assert_equal 1, types(events).count("turn.started")
+    end
+  end
+
+  def test_a_block_with_no_steps_ends_done
+    play({}, workflow: workflow("  nil\n")) do |at, events|
+      assert_equal 0, at.rc
+      assert_equal [{ "from" => nil, "to" => "done", "trigger" => "start", "cause_ref" => "#1", "guards" => [],
+                      "round" => 0, "turn" => 0 }], entered(events)
+    end
+  end
+
+  def assert_run_error(body, pattern, top: %(agent :dev, launch: "claude"\n))
+    play({}, workflow: workflow(body, top: top)) do |at, events|
+      assert_equal 2, at.rc
+      assert_equal "error", events.last["payload"]["cause"]
+      assert_match pattern, events.last["payload"]["reason"]
+    end
+  end
+
+  def test_step_errors_name_the_file_and_line_when_the_call_runs
+    assert_run_error(%(  step :build, by: :devv, prompt: "x"\n),
+                     /\Aworkflow\.rb:4: step :build: by: :devv is not a declared collaborator \(declared: :dev\)/)
+    assert_run_error(%(  step :build, by: :dev, prompt: "x", requires: :tests\n),
+                     /\Aworkflow\.rb:4: step :build: unknown option :requires/)
+    assert_run_error(%(  step :build, by: :dev\n), /\Aworkflow\.rb:4: step :build: prompt: must be a string/)
+    assert_run_error(%(  step :done, by: :dev, prompt: "x"\n), /\Aworkflow\.rb:4: step :done: the name "done" is reserved/)
+    assert_run_error(%(  step :b, by: :dev, prompt: "x", exits: ["Bad Exit"]\n),
+                     /\Aworkflow\.rb:4: step :b: exits: must be a list of lower-case names/)
+    assert_run_error(%(  limits poll: 3\n), /\Aworkflow\.rb:4: limits: unknown option :poll/)
+    assert_run_error(%(  step :v, by: :t, prompt: "x"\n), /\Aworkflow\.rb:4: step :v: unknown option :prompt/,
+                     top: %(script :t, run: "true"\n))
+    assert_run_error(%(  step :v, by: :t, exits: [:done, :maybe]\n),
+                     /\Aworkflow\.rb:4: step :v: a script exits only done, escalate or failed/, top: %(script :t, run: "true"\n))
+  end
+
+  def test_by_script_inline_points_at_the_declaration
+    assert_run_error(%(  step :verify, by: :script, run: "bin/test"\n),
+                     /\Aworkflow\.rb:4: step :verify: by: :script is not a declared collaborator.*script :name, run:/)
+  end
+
+  def test_a_ruby_error_in_the_block_ends_the_run_error_naming_the_line
+    assert_run_error(%(  x = 1\n  nonsense_call(x)\n), /\Aworkflow\.rb:5: NoMethodError: undefined method 'nonsense_call'/)
+  end
+
+  def test_a_users_rescue_does_not_swallow_the_end_of_the_run
+    body = <<~RUBY
+      begin
+        step :build, by: :dev, prompt: "Build."
+      rescue StandardError
+        step :never, by: :dev, prompt: "unreachable"
+      end
+    RUBY
+    play({ "on_prompt" => [post("blocked", "no")] }, workflow: workflow(body)) do |at, events|
+      assert_equal 1, at.rc
+      assert_equal "exit_blocked", events.last["payload"]["reason"]
+    end
+  end
+end

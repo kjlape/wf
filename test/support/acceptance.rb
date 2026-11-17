@@ -107,3 +107,25 @@ class AcceptanceRun
     end
   end
 end
+
+# Plays an inline fake-adapter script against an inline workflow.
+module PlayScript
+  def play(script = {}, workflow: WfTestHelpers::HELLO, **rest)
+    script = script.merge(rest.transform_keys(&:to_s))
+    with_tmp do |tmp|
+      dir = File.join(tmp, "at")
+      FileUtils.mkdir_p(dir)
+      File.write(File.join(dir, "workflow.rb"), workflow)
+      File.write(File.join(dir, "script.yml"),
+                 JSON.parse(JSON.generate({ "run" => { "workflow" => "fix", "request" => "do it" } }.merge(script))).to_yaml)
+      work = File.join(tmp, "work")
+      FileUtils.mkdir_p(File.join(work, "sub")) # an existing relative cwd for the callable test
+      at = AcceptanceRun.new(dir, work).call
+      yield at, at.normalized_events
+    end
+  end
+
+  def types(events) = events.map { |e| e["type"] }
+
+  def turn_with(*actions) = [{ "status" => "busy" }, *actions, { "status" => "idle" }]
+end

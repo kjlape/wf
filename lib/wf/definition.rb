@@ -1,12 +1,14 @@
 # frozen_string_literal: true
 
 module Wf
-  # Terminal targets of a transition. Step names may not use them.
+  # Terminal step names: a run ends in one of these. Step names may not use them.
   DONE = "done"
   BLOCKED = "blocked"
   RESERVED_STEP_NAMES = [DONE, BLOCKED].freeze
   # What an agent step offers unless step.entered records otherwise.
   DEFAULT_EXITS = [DONE, BLOCKED].freeze
+  # Exit code 0 -> done, 2 -> escalate, anything else -> failed.
+  SCRIPT_EXITS = [DONE, "escalate", "failed"].freeze
 
   DEFAULT_LIMITS = {
     turn_timeout: 30 * 60,
@@ -19,33 +21,48 @@ module Wf
     def to_s = "#{path}:#{line}"
   end
 
-  Agent = Struct.new(:name, :launch, :cwd, :prompt_via, :location, keyword_init: true)
-
-  # One row of a step's transition table. Iteration 1 generates only default
-  # (unguarded) edges; evaluation is first match in declaration order.
-  Edge = Struct.new(:trigger, :target, :guards, keyword_init: true)
-
-  # kind selects the executor (:agent now; :script later). exits is the
-  # declared exit vocabulary that the write path validates against.
-  Step = Struct.new(:name, :kind, :by, :prompt, :run, :turn_timeout, :exits, :edges, :location, keyword_init: true)
-
-  # `by: :script` names the script executor, so no agent may be called that.
-  SCRIPT = "script"
-
-  Workflow = Struct.new(:name, :steps, :limits, :explicit_turn_timeout, :location, keyword_init: true) do
-    def step(name) = steps.find { |s| s.name == name.to_s }
-    def first_step = steps.first
-
-    def turn_timeout_for(step) = step.turn_timeout || limits[:turn_timeout]
+  # Collaborators: everything a step can be performed `by:`. They are
+  # declared at the top of workflow.rb, because the runner needs them before
+  # the workflow block runs (to launch, pin, or bind a key).
+  Agent = Struct.new(:name, :launch, :cwd, :prompt_via, :location, keyword_init: true) do
+    def kind = :agent
   end
+
+  Human = Struct.new(:name, :location, keyword_init: true) do
+    def kind = :human
+  end
+
+  ScriptSpec = Struct.new(:name, :run, :location, keyword_init: true) do
+    def kind = :script
+  end
+
+  # One `step` call, made at run time. exits is what the step offers (an agent
+  # or human is always offered blocked too); handled is what the workflow's
+  # Ruby asked to have returned. Anything else ends the run blocked.
+  Step = Struct.new(:name, :kind, :by, :prompt, :exits, :handled, :turn_timeout, :location, keyword_init: true)
+
+  # What `step` returns to the workflow's Ruby.
+  Result = Struct.new(:step, :exit, :text, keyword_init: true)
+
+  # The block is kept unevaluated; the runner runs it.
+  Workflow = Struct.new(:name, :block, :location, keyword_init: true)
 
   Mux = Struct.new(:kind, :options, :location, keyword_init: true)
 
   # Opt-in: each run gets its own git worktree on branch wf/<run>, from base.
   WorktreeSpec = Struct.new(:base, :location, keyword_init: true)
 
-  Definition = Struct.new(:agents, :workflows, :mux, :worktree, :digest, :source, :path, keyword_init: true) do
+  Definition = Struct.new(:collaborators, :workflows, :mux, :worktree, :digest, :source, :path,
+                          keyword_init: true) do
     def workflow(name) = workflows[name.to_s]
-    def agent(name) = agents[name.to_s]
+    def collaborator(name) = collaborators[name.to_s]
+    def agent(name) = of_kind(:agent)[name.to_s]
+    def script(name) = of_kind(:script)[name.to_s]
+    def scripts = of_kind(:script).values
+    def human? = collaborators.each_value.any? { |c| c.kind == :human }
+
+    private
+
+    def of_kind(kind) = collaborators.select { |_, c| c.kind == kind }
   end
 end

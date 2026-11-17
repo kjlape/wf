@@ -17,6 +17,7 @@ module Wf
       def call(step)
         agent = @r.definition.agent(step.by)
         session = @r.session_for(agent, step)
+        @r.warn_without_status(step)
 
         case wait_ready(session)
         when :no_ready then return ended("no_ready")
@@ -37,7 +38,8 @@ module Wf
           case outcome
           when :reported
             @r.append("turn.ended", role: session.role, turn: turn, outcome: "reported")
-            return Runner::Reported.new(exit: report["exit"], cause_ref: report["id"], turn: turn)
+            return Runner::Reported.new(exit: report["exit"], cause_ref: report["id"], turn: turn,
+                                        text_ref: report["text_ref"])
           when :exited
             @r.append("turn.ended", role: session.role, turn: turn, outcome: "error", message: "harness exited")
             return ended("harness_exited")
@@ -82,7 +84,7 @@ module Wf
 
       def watch_turn(session, step, turn)
         started_at = @r.clock.now
-        timeout = @r.workflow.turn_timeout_for(step)
+        timeout = @r.turn_timeout_for(step)
         loop do
           @r.clock.sleep(@r.poll_interval)
           status, edge = @r.observe(session)

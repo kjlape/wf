@@ -12,10 +12,11 @@ class ScriptStepTest < Minitest::Test
   def workflow(run, build: true, extra: "")
     <<~RUBY
       #{extra}agent :dev, launch: "claude"
+      script :tests, run: #{run}
 
       workflow :fix do
         #{'step :build, by: :dev, prompt: "Implement the request."' if build}
-        step :verify, by: :script, run: #{run}
+        step :verify, by: :tests
       end
     RUBY
   end
@@ -82,8 +83,9 @@ class ScriptStepTest < Minitest::Test
     play(workflow('"sh ./scripts/check.sh --fast"', build: false),
          files: { "scripts/check.sh" => "echo ok\n" }, on_prompt: []) do |at, ev|
       assert_equal 0, at.rc
-      assert_equal [{ "path" => "./scripts/check.sh", "sha256" => Digest::SHA256.hexdigest("echo ok\n") }],
-                   of(ev, "script.pinned").first["files"]
+      assert_equal [{ "script" => "tests",
+                      "files" => [{ "path" => "./scripts/check.sh", "sha256" => Digest::SHA256.hexdigest("echo ok\n") }] }],
+                   of(ev, "script.pinned")
     end
     play(workflow('"true"', build: false), on_prompt: []) do |at, ev|
       assert_equal 0, at.rc
@@ -105,7 +107,7 @@ class ScriptStepTest < Minitest::Test
   end
 
   def test_a_script_that_outlives_its_timeout_fails
-    source = workflow('"sleep 30"', build: false).sub("run: \"sleep 30\"", "run: \"sleep 30\", turn_timeout: 0.3")
+    source = workflow('"sleep 30"', build: false).sub("by: :tests", "by: :tests, turn_timeout: 0.3")
     t = Process.clock_gettime(Process::CLOCK_MONOTONIC)
     play(source, on_prompt: []) do |at, ev|
       assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - t, :<, 10
@@ -153,16 +155,11 @@ class ScriptStepTest < Minitest::Test
     assert r.stdout.end_with?("SUMMARY\n")
   end
 
-  def test_dsl_validation
-    load = ->(src) { Wf::DSL.load(src, path: "workflow.rb", digest: "d") }
-    err = assert_raises(Wf::DSL::Error) { load.(workflow('"bin/test"').sub("run:", "prompt: \"x\", run:")) }
-    assert_match(/workflow\.rb:5: step :verify \(by: :script\): unknown option :prompt/, err.message)
-    err = assert_raises(Wf::DSL::Error) { load.(%(agent :dev, launch: "c"\nworkflow :f do\n  step :v, by: :script\nend)) }
-    assert_match(/workflow\.rb:3: step :v: run: must be a command string or a callable/, err.message)
-    err = assert_raises(Wf::DSL::Error) { load.(%(agent :script, launch: "c")) }
-    assert_match(/workflow\.rb:1: agent :script: the name "script" is reserved/, err.message)
-    step = load.(workflow('"bin/test"')).workflow(:fix).step(:verify)
-    assert_equal [:script, %w[done escalate failed]], [step.kind, step.exits]
-    assert_equal [%w[done done], %w[escalate blocked], %w[failed blocked]], step.edges.map { |e| [e.trigger, e.target] }
+  def test_a_declared_script_is_pinned_even_if_no_step_runs_it
+    play(workflow('"bin/test"', build: false).sub("step :verify, by: :tests", "nil"),
+         files: { "bin/test" => "#!/bin/sh\n" }, on_prompt: []) do |at, ev|
+      assert_equal 0, at.rc
+      assert_equal ["tests"], of(ev, "script.pinned").map { |p| p["script"] }
+    end
   end
 end

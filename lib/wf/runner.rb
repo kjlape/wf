@@ -7,23 +7,35 @@ require_relative "projection"
 require_relative "render"
 require_relative "git"
 require_relative "script_runner"
+require_relative "run_context"
 require_relative "executors/agent"
 require_relative "executors/script"
 
 module Wf
-  # The `wf run` process: binds a workflow, drives its steps, and appends
-  # runner-authored events. All state it needs can be rebuilt from the log,
-  # except the live adapter handles.
+  # The `wf run` process: binds a workflow, runs its block, performs each
+  # step the block asks for, and appends runner-authored events. All state it
+  # needs can be rebuilt from the log, except the live adapter handles.
   class Runner
-    # What an executor hands back: either a reported exit to transition on,
-    # or the end of the run.
-    Reported = Struct.new(:exit, :cause_ref, :turn, keyword_init: true)
+    # What an executor hands back: either a reported exit (with its result
+    # text), or the end of the run.
+    Reported = Struct.new(:exit, :cause_ref, :turn, :text_ref, keyword_init: true)
     Ended = Struct.new(:cause, :reason, :rc, keyword_init: true)
     Session = Struct.new(:role, :handle, :signal, keyword_init: true)
 
     AUTHOR = "runner"
 
     class Error < StandardError; end
+
+    # Unwinds the workflow block when a step ends the run. Not a
+    # StandardError, so a `rescue` in the workflow's Ruby cannot swallow it.
+    class Halt < Exception # rubocop:disable Lint/InheritException
+      attr_reader :ended
+
+      def initialize(ended)
+        @ended = ended
+        super(ended.reason.to_s)
+      end
+    end
 
     # Where a run's agents work: the invocation dir, or the run's worktree.
     # subdir keeps the agent in the same repo-relative directory wf ran from.
@@ -39,7 +51,8 @@ module Wf
       @store = store
       @definition = definition
       @workflow = workflow
-      @limits = workflow.limits
+      @limits = DEFAULT_LIMITS.dup
+      @explicit_turn_timeout = false
       @adapter = adapter
       @clock = clock
       @ids = ids
@@ -67,17 +80,53 @@ module Wf
                             request_ref: store.put_blob(request))
       @workspace = repo ? open_worktree(repo) : Workspace.new(root: @invocation_dir, subdir: "", group: nil)
       pin_scripts
-      step = workflow.first_step
-      append("step.entered", from: nil, to: step.name, trigger: "start", cause_ref: bound["id"], guards: [], round: 0,
-                             turn: 0)
-      say "run #{run} started: workflow #{workflow.name}, step #{step.name}"
-      drive(step)
+      # The step being left: where the next step.entered comes from.
+      @last = { step: nil, exit: "start", cause_ref: bound["id"], turn: 0 }
+      say "run #{run} started: workflow #{workflow.name}"
+      RunContext.new(self, definition).instance_exec(&workflow.block)
+      enter(DONE)
+      finish(Ended.new(cause: "done", reason: nil, rc: 0))
+    rescue Halt => h
+      finish(h.ended)
     rescue Interrupt
       finish(Ended.new(cause: "error", reason: "interrupted", rc: 130))
-    rescue StandardError => e
+    rescue StandardError, ScriptError => e
       raise unless @run
 
-      finish(Ended.new(cause: "error", reason: "#{e.class}: #{e.message}"[0, 300], rc: 2))
+      finish(Ended.new(cause: "error", reason: error_reason(e)[0, 300], rc: 2))
+    end
+
+    # One `step` call from the workflow block: record the transition into it,
+    # run its executor, and hand the result back to Ruby. An exit the call
+    # did not list ends the run blocked; Ruby never sees it.
+    def perform(step)
+      enter(step.name, exits: (step.exits unless step.kind == :script))
+      say "step #{step.name}"
+      outcome = executor_for(step).call(step)
+      raise Halt, outcome if outcome.is_a?(Ended)
+      unless step.handled.include?(outcome.exit)
+        raise Halt, Ended.new(cause: "blocked", reason: "exit_#{outcome.exit}", rc: 1)
+      end
+
+      @last = { step: step.name, exit: outcome.exit, cause_ref: outcome.cause_ref, turn: outcome.turn }
+      Result.new(step: step.name.to_sym, exit: outcome.exit.to_sym, text: store.blob(outcome.text_ref)).freeze
+    end
+
+    def limit!(**opts)
+      @explicit_turn_timeout ||= opts.key?(:turn_timeout)
+      @limits.merge!(opts)
+    end
+
+    def turn_timeout_for(step) = step.turn_timeout || limits[:turn_timeout]
+
+    # Without agent status a turn ends only by a result or its timeout; say
+    # so once, unless the workflow chose a timeout.
+    def warn_without_status(step)
+      return if status_capable? || @explicit_turn_timeout || step.turn_timeout || @warned_status
+
+      @warned_status = true
+      say "warning: the adapter reports no agent status, so turns end only by a result or turn_timeout " \
+          "(#{limits[:turn_timeout]}s); set limits turn_timeout: explicitly to silence this"
     end
 
     def append(type, **payload)
@@ -181,11 +230,6 @@ module Wf
         end
       end
       adapter.bind!.each { |w| say "warning: #{w}" }
-      explicit = workflow.explicit_turn_timeout || workflow.steps.any?(&:turn_timeout)
-      unless status_capable? || explicit
-        say "warning: the adapter reports no agent status, so turns end only by a result or turn_timeout " \
-            "(#{limits[:turn_timeout]}s); set limits turn_timeout: explicitly to silence this"
-      end
       repo
     end
 
@@ -206,34 +250,33 @@ module Wf
       Workspace.new(root: path, subdir: @subdir, group: group, base: sha)
     end
 
-    def drive(step)
-      loop do
-        outcome = executor_for(step).call(step)
-        return finish(outcome) if outcome.is_a?(Ended)
-
-        edge = step.edges.find { |e| e.trigger == outcome.exit && e.guards.empty? }
-        raise Error, "step #{step.name}: no transition for exit #{outcome.exit}" unless edge
-
-        if edge.target == BLOCKED
-          return finish(Ended.new(cause: "blocked", reason: "exit_#{outcome.exit}", rc: 1))
-        end
-
-        append("step.entered", from: step.name, to: edge.target, trigger: outcome.exit, cause_ref: outcome.cause_ref,
-                               guards: [], round: 0, turn: outcome.turn)
-        return finish(Ended.new(cause: "done", reason: nil, rc: 0)) if edge.target == DONE
-
-        step = workflow.step(edge.target)
-        say "step #{step.name}"
-      end
+    # step.entered is the recorded decision: replays read it, never re-run
+    # the Ruby. exits is recorded only when it differs from the default, and
+    # never for a script, whose result the runner reports itself.
+    def enter(to, exits: nil)
+      payload = { from: @last[:step], to: to, trigger: @last[:exit], cause_ref: @last[:cause_ref], guards: [],
+                  round: 0, turn: @last[:turn] }
+      payload[:exits] = exits if exits && exits != DEFAULT_EXITS
+      append("step.entered", **payload)
     end
 
-    # Seam: one executor per step kind. Script steps will plug in here.
+    # One executor per collaborator kind.
     def executor_for(step)
       case step.kind
       when :agent then Executors::Agent.new(self)
       when :script then Executors::Script.new(self)
       else raise Error, "step #{step.name}: no executor for kind #{step.kind.inspect}"
       end
+    end
+
+    # A DSL error already names its line; any other error in the workflow's
+    # Ruby gets the innermost workflow.rb frame.
+    def error_reason(e)
+      text = "#{e.class}: #{e.message}"
+      return e.message if e.is_a?(DSL::Error)
+
+      loc = e.backtrace_locations&.find { |l| l.path == definition.path }
+      loc ? "#{definition.path}:#{loc.lineno}: #{text}" : text
     end
 
     def finish(ended)
@@ -245,12 +288,12 @@ module Wf
       ended.rc
     end
 
-    # Pins every file a string `run:` names by relative path (bin/test,
-    # ./scripts/check.rb), hashed at run start, before any agent works, so a
-    # verifier the agent edits is refused rather than trusted. Callable run:
-    # values resolve later and are not pinned.
+    # Pins every file a declared script's string `run:` names by relative path
+    # (bin/test, ./scripts/check.rb), hashed at run start, before any agent
+    # works, so a verifier the agent edits is refused rather than trusted.
+    # Callable run: values resolve later and are not pinned.
     def pin_scripts
-      workflow.steps.select { |s| s.kind == :script && s.run.is_a?(String) }.each do |s|
+      definition.scripts.select { |s| s.run.is_a?(String) }.each do |s|
         tokens = begin
           Shellwords.split(s.run)
         rescue ArgumentError
@@ -263,7 +306,7 @@ module Wf
         next if files.empty?
 
         @pins[s.name] = files
-        append("script.pinned", step: s.name, files: files)
+        append("script.pinned", script: s.name, files: files)
       end
     end
 
