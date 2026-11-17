@@ -1,0 +1,268 @@
+---
+- type: workflow.bound
+  payload:
+    workflow: fix
+    digest: ANY
+- type: run.started
+  payload:
+    cause: start
+    request: add a copy-to-clipboard button
+- type: principal.bound
+  payload:
+    role: owner
+    key_id: ANY
+    public_key: ANY
+- type: step.entered
+  payload:
+    from:
+    to: build
+    trigger: start
+    cause_ref: "#1"
+    guards: []
+    round: 0
+    turn: 0
+- type: session.opened
+  payload:
+    role: dev
+    command: claude
+    cwd: TESTDIR
+    tab_id: fake-tab-1
+    pane_id: fake-pane-1
+    label: RUN/dev
+    adopted: false
+- type: agent.signaled
+  payload:
+    role: dev
+    signal: idle
+- type: turn.started
+  payload:
+    role: dev
+    turn: 1
+    round: 0
+    prompt_includes:
+    - add a copy-to-clipboard button
+    - Implement the request.
+    - wf done
+- type: agent.signaled
+  payload:
+    role: dev
+    signal: busy
+- type: step.reported
+  author: agent:RUN/dev
+  payload:
+    step: build
+    exit: done
+    text: Added the button.
+- type: agent.signaled
+  payload:
+    role: dev
+    signal: idle
+- type: turn.ended
+  payload:
+    role: dev
+    turn: 1
+    outcome: reported
+- type: step.entered
+  payload:
+    from: build
+    to: review
+    trigger: done
+    cause_ref: "#9"
+    guards: []
+    round: 0
+    turn: 1
+- type: session.opened
+  payload:
+    role: reviewer
+    command: claude
+    cwd: TESTDIR
+    tab_id: fake-tab-2
+    pane_id: fake-pane-2
+    label: RUN/reviewer
+    adopted: false
+- type: agent.signaled
+  payload:
+    role: reviewer
+    signal: idle
+- type: turn.started
+  payload:
+    role: reviewer
+    turn: 1
+    round: 0
+    prompt_includes:
+    - |-
+      ### build (done)
+      Added the button.
+    - Review the change for correctness.
+- type: agent.signaled
+  payload:
+    role: reviewer
+    signal: busy
+- type: step.reported
+  author: agent:RUN/reviewer
+  payload:
+    step: review
+    exit: done
+    text: Looks fine.
+- type: agent.signaled
+  payload:
+    role: reviewer
+    signal: idle
+- type: turn.ended
+  payload:
+    role: reviewer
+    turn: 1
+    outcome: reported
+- type: step.entered
+  payload:
+    from: review
+    to: approve
+    trigger: done
+    cause_ref: "#17"
+    guards: []
+    round: 0
+    turn: 1
+    exits:
+    - approve
+    - changes
+    - blocked
+- type: turn.started
+  payload:
+    role: owner
+    turn: 1
+    round: 0
+    prompt: Ship it, or send it back?
+- type: step.reported
+  author: owner
+  payload:
+    step: approve
+    exit: changes
+    text: Rename copyBtn to copyButton.
+- type: turn.ended
+  payload:
+    role: owner
+    turn: 1
+    outcome: reported
+# The bounce: the owner's changes exit sends the run back to build, whose
+# prompt (in dev's reused tab) lists the owner's text under Earlier steps.
+- type: step.entered
+  payload:
+    from: approve
+    to: build
+    trigger: changes
+    cause_ref: "#22"
+    guards: []
+    round: 0
+    turn: 1
+- type: turn.started
+  payload:
+    role: dev
+    turn: 1
+    round: 0
+    prompt_includes:
+    - add a copy-to-clipboard button
+    - |-
+      ### approve (changes)
+      Rename copyBtn to copyButton.
+    - Implement the request.
+    - wf done
+- type: agent.signaled
+  payload:
+    role: dev
+    signal: busy
+- type: step.reported
+  author: agent:RUN/dev
+  payload:
+    step: build
+    exit: done
+    text: Renamed copyBtn.
+- type: agent.signaled
+  payload:
+    role: dev
+    signal: idle
+- type: turn.ended
+  payload:
+    role: dev
+    turn: 1
+    outcome: reported
+- type: step.entered
+  payload:
+    from: build
+    to: review
+    trigger: done
+    cause_ref: "#27"
+    guards: []
+    round: 0
+    turn: 1
+- type: turn.started
+  payload:
+    role: reviewer
+    turn: 1
+    round: 0
+    prompt_includes:
+    - |-
+      ### build (done)
+      Renamed copyBtn.
+    - Review the change for correctness.
+- type: agent.signaled
+  payload:
+    role: reviewer
+    signal: busy
+- type: step.reported
+  author: agent:RUN/reviewer
+  payload:
+    step: review
+    exit: done
+    text: Looks fine.
+- type: agent.signaled
+  payload:
+    role: reviewer
+    signal: idle
+- type: turn.ended
+  payload:
+    role: reviewer
+    turn: 1
+    outcome: reported
+- type: step.entered
+  payload:
+    from: review
+    to: approve
+    trigger: done
+    cause_ref: "#33"
+    guards: []
+    round: 0
+    turn: 1
+    exits:
+    - approve
+    - changes
+    - blocked
+- type: turn.started
+  payload:
+    role: owner
+    turn: 1
+    round: 0
+    prompt: Ship it, or send it back?
+- type: step.reported
+  author: owner
+  payload:
+    step: approve
+    exit: approve
+    text: Ship it.
+- type: turn.ended
+  payload:
+    role: owner
+    turn: 1
+    outcome: reported
+- type: step.entered
+  payload:
+    from: approve
+    to: done
+    trigger: approve
+    cause_ref: "#38"
+    guards: []
+    round: 0
+    turn: 1
+- type: run.ended
+  payload:
+    cause: done
+    rc: 0

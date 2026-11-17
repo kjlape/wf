@@ -9,7 +9,7 @@ class AcceptanceRun
   RUN = "r-0001"
   DROPPED = %w[ts id host pid runner_version].freeze
 
-  attr_reader :dir, :tmp, :rc, :store, :adapter, :definition, :script
+  attr_reader :dir, :tmp, :rc, :store, :adapter, :definition, :script, :owner
 
   def initialize(dir, tmp)
     @dir = dir
@@ -53,10 +53,18 @@ class AcceptanceRun
                    .call(["step.reported", "exit=#{exit_name}", text], out: StringIO.new, err: StringIO.new)
     end
     @adapter = Wf::Adapters::Fake.new(script, clock: clock, post: post)
+    # The owner's key lives in the test's own user-level state directory.
+    owner_env = { "WF_STATE_DIR" => store.root, "XDG_STATE_HOME" => File.join(tmp, "state") }
+    owner_key = Wf::OwnerKey.init!(Wf::OwnerKey.dir(owner_env))
+    answer = lambda do |exit_name, text|
+      Wf::Answer.new(env: owner_env, cwd: tmp, clock: clock).call([exit_name, text], out: StringIO.new, err: StringIO.new)
+    end
+    @owner = FakeOwner.new(script["owner"], clock: clock, events: -> { store.events(RUN) }, answer: answer)
     run = script.fetch("run")
     runner = Wf::Runner.new(store: store, definition: definition, workflow: definition.workflow(run.fetch("workflow")),
                             adapter: adapter, clock: clock, ids: Wf::SequenceIds.new([RUN]), invocation_dir: tmp,
-                            wf_bin_dir: Wf::CLI::BIN_DIR, env: { "PATH" => ENV.fetch("PATH") }, log: StringIO.new)
+                            wf_bin_dir: Wf::CLI::BIN_DIR, env: { "PATH" => ENV.fetch("PATH") }, log: StringIO.new,
+                            owner_key: owner_key)
     @rc = store.with_run_lock { runner.start(run.fetch("request")) }
     self
   end
@@ -104,6 +112,50 @@ class AcceptanceRun
     when Symbol then v.to_s
     when String then scrub(v)
     else v
+    end
+  end
+end
+
+# Plays the owner: no tab and no adapter call. On each tick it watches the
+# log, and when an owner turn opens it queues the next on_turn entry, then
+# plays one action per tick, like a fake agent.
+#
+#   owner:
+#     on_turn:
+#       - [ {wait: 2}, {post: {as: owner, exit: changes, text: "..."}} ]
+class FakeOwner
+  attr_reader :results
+
+  def initialize(script, clock:, events:, answer:)
+    @entries = Array(script && script["on_turn"]).map { |e| Array(e) }
+    @events = events
+    @answer = answer
+    @queue = []
+    @turns = 0
+    @results = []
+    clock.on_tick { tick }
+  end
+
+  def unplayed = @queue.size + @entries.sum(&:size)
+
+  private
+
+  def tick
+    turns = @events.call.count { |e| e["type"] == "turn.started" && e["author"] == "runner" && e.dig("payload", "role") == "owner" }
+    if turns > @turns
+      @turns = turns
+      entry = @entries.shift or raise "fake owner: owner turn #{turns} opened but the script has no on_turn entry for it"
+      @queue.concat(entry)
+    end
+    action = @queue.shift or return
+    key, value = action.first
+    case key
+    when "wait" then @queue.unshift({ "wait" => value - 1 }) if value > 1
+    when "post"
+      raise "fake owner: post as #{value["as"].inspect}; only as: owner is supported" unless value["as"] == "owner"
+
+      @results << @answer.call(value.fetch("exit").to_s, value.fetch("text", "").to_s)
+    else raise "fake owner: unknown action #{key.inspect}"
     end
   end
 end

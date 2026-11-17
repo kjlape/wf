@@ -1,0 +1,15 @@
+run: { workflow: fix, request: "add a copy-to-clipboard button" }
+roles:
+  dev:
+    on_prompt:
+      - [ {status: busy}, {post: {exit: done, text: "Added the button."}}, {status: idle} ]
+      - [ {status: busy}, {post: {exit: done, text: "Renamed copyBtn."}}, {status: idle} ]
+  reviewer:
+    on_prompt:
+      - [ {status: busy}, {post: {exit: done, text: "Looks fine."}}, {status: idle} ]
+      - [ {status: busy}, {post: {exit: done, text: "Looks fine."}}, {status: idle} ]
+owner:            # no tab and no adapter call: the harness watches the log on each tick,
+  on_turn:        # and plays the next entry when an owner turn opens
+    - [ {wait: 2}, {post: {as: owner, exit: changes, text: "Rename copyBtn to copyButton."}} ]
+    - [ {post: {as: owner, exit: approve, text: "Ship it."}} ]
+expect_answer_results: [0, 0]
