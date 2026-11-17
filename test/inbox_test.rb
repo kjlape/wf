@@ -22,8 +22,8 @@ class InboxTest < Minitest::Test
     append(run, "run.started", { "cause" => "start" })
   end
 
-  def enter(run, to, exits: %w[done blocked], from: nil)
-    append(run, "step.entered", { "from" => from, "to" => to, "trigger" => "start", "turn" => 0, "exits" => exits })
+  def enter(run, to, exits: %w[done blocked], from: nil, script: false)
+    append(run, "step.entered", { "from" => from, "to" => to, "trigger" => "start", "turn" => 0, "exits" => exits, "script" => script })
   end
 
   def owner_turn(run, key_id: @key.key_id, question: "Merge it, or send it back with changes?")
@@ -36,7 +36,7 @@ class InboxTest < Minitest::Test
 
   def blocked(run, reason: "exit_escalate", text: "not delivered: the change touches the gate")
     started(run, workflow: "deliver")
-    enter(run, "deliver")
+    enter(run, "deliver", script: true)
     append(run, "step.reported", { "step" => "deliver", "exit" => "escalate", "text_ref" => @store.put_blob(text) })
     append(run, "run.ended", { "cause" => "blocked", "reason" => reason, "rc" => 1 })
   end

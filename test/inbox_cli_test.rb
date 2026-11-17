@@ -36,7 +36,7 @@ class InboxCLITest < Minitest::Test
   def blocked(run)
     append(run, "workflow.bound", { "workflow" => "deliver", "digest" => "d" })
     append(run, "run.started", { "cause" => "start" })
-    append(run, "step.entered", { "from" => nil, "to" => "deliver", "exits" => %w[done escalate] })
+    append(run, "step.entered", { "from" => nil, "to" => "deliver", "exits" => %w[done escalate], "script" => true })
     append(run, "step.reported", { "step" => "deliver", "exit" => "escalate",
                                    "text_ref" => @store.put_blob("not delivered: the gate: bin/test\n") })
     append(run, "run.ended", { "cause" => "blocked", "reason" => "exit_escalate", "rc" => 1 })
@@ -83,7 +83,7 @@ class InboxCLITest < Minitest::Test
   def test_multi_line_text_is_indented
     append("r-1", "workflow.bound", { "workflow" => "deliver", "digest" => "d" })
     append("r-1", "run.started", { "cause" => "start" })
-    append("r-1", "step.entered", { "from" => nil, "to" => "deliver" })
+    append("r-1", "step.entered", { "from" => nil, "to" => "deliver", "script" => true })
     append("r-1", "step.reported", { "step" => "deliver", "exit" => "blocked", "text_ref" => @store.put_blob("one\ntwo\n") })
     append("r-1", "run.ended", { "cause" => "blocked", "reason" => "exit_blocked", "rc" => 1 })
     assert_equal "blocked  r-1  deliver  exit_blocked\n         one\n         two\n", inbox[1]

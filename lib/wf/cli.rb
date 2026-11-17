@@ -14,6 +14,7 @@ module Wf
         wf post step.reported exit=<exit> [text]    (agent) the generic write path
         wf answer [--run <id>] <exit> [text]        (owner) answer the run's open owner step
         wf owner init                               create the owner's signing key
+        wf inbox                                    list what needs the owner (exit 1 if anything)
         wf status [run]                             show the latest (or named) run
         wf events [run]                             dump a run's event log
     TEXT
@@ -40,6 +41,7 @@ module Wf
       when "post" then write_path(args)
       when "answer" then Answer.new(env: @env, cwd: @cwd, clock: @clock).call(args, stdin: @stdin, out: @out, err: @err)
       when "owner" then owner(args)
+      when "inbox" then inbox
       when "status" then status(args)
       when "events" then events(args)
       when "version", "--version", "-v" then @out.puts(VERSION) || 0
@@ -135,6 +137,16 @@ module Wf
 
       st.events(run).each { |e| @out.puts JSON.generate(e) }
       0
+    end
+
+    def inbox
+      key_id = OwnerKey.load(OwnerKey.dir(@env))&.key_id
+      entries = Inbox.build(store, owner_key_id: key_id, now: @clock.now)
+      @out.print Inbox.render(entries, owner_key_id: key_id)
+      entries.empty? ? 0 : 1
+    rescue Store::Error, OwnerKey::Error => e
+      @err.puts "wf: #{e.message}"
+      2
     end
 
     def status(args)
