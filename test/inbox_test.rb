@@ -104,6 +104,40 @@ class InboxTest < Minitest::Test
     assert_equal [:stale], build(live: false).map(&:kind)
   end
 
+  # The lock is per directory, so only the newest running run can be the one
+  # the live runner holds; an older running run's runner died without run.ended.
+  def test_with_the_lock_held_only_the_newest_running_run_is_live
+    owner_turn("r-old")
+    @clock.sleep(60)
+    agent_turn("r-new")
+    assert_equal [[:stale, "r-old"]], build.map { |e| [e.kind, e.run] }
+  end
+
+  def test_an_older_crashed_run_with_an_owner_turn_is_stale_and_the_newer_is_waiting
+    owner_turn("r-old")
+    @clock.sleep(60)
+    owner_turn("r-new")
+    assert_equal [[:waiting, "r-new"], [:stale, "r-old"]], build.map { |e| [e.kind, e.run] }
+  end
+
+  def test_an_ended_newer_run_does_not_make_an_older_running_run_stale
+    owner_turn("r-old")
+    @clock.sleep(60)
+    done("r-new")
+    assert_equal [[:waiting, "r-old"]], build.map { |e| [e.kind, e.run] }
+  end
+
+  def test_a_missing_blob_does_not_hide_other_entries
+    blocked("r-a")
+    @clock.sleep(60)
+    started("r-b")
+    enter("r-b", "deliver", script: true)
+    append("r-b", "step.reported", { "step" => "deliver", "exit" => "blocked", "text_ref" => "0" * 64 })
+    append("r-b", "run.ended", { "cause" => "blocked", "reason" => "exit_blocked", "rc" => 1 })
+    assert_equal [["r-b", "(blob #{"0" * 64} missing)"], ["r-a", "not delivered: the change touches the gate"]],
+                 build.map { |e| [e.run, e.text] }
+  end
+
   def test_done_runs_and_agent_turns_are_not_listed
     done("r-1")
     agent_turn("r-2")
