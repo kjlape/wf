@@ -102,3 +102,10 @@ These are the choices I made where the brief was silent, one line each.
 - The gate paths are matched from the top of the repo (`:/bin/`), not from the script's cwd. The first draft missed a `bin/` change when the run was started from a subdirectory.
 - A refusal ends the run (A(a)), `master` is hard-coded (B), and branches and worktrees are left in place (C). These were the proposal's recommendations, taken without an owner answer.
 
+## Iteration 6, slice 1 (`wf inbox`)
+
+- `Wf::Inbox.build(store, owner_key_id:, now:)` is the TUI's main screen as a pure function over the store (events, blobs, `live?`), with no clock and no gem. `Inbox.render` is the plain text `wf inbox` prints; the TUI will render the same entries.
+- Stale wins over waiting: a running run with no lock holder is `stale` even if an owner turn is open, because `wf answer` would refuse it (no live runner). The lock is per state directory, so with two runs marked running and one runner live, neither is called stale; the lock does not name its run.
+- "Newest first" orders by the run's first event `ts`, as `latest_run` does.
+- Without an owner key `wf inbox` still works and marks every waiting entry read-only, instead of refusing as the TUI will; a status-line poller should not fail on a fresh machine.
+- Exit codes: 0 empty, 1 something listed, 2 when the store cannot be read (so a poller can tell "needs you" from "broken").
