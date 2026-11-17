@@ -1,0 +1,33 @@
+PATH
+  remote: .
+  specs:
+    wf (0.1.0)
+
+GEM
+  remote: https://rubygems.org/
+  specs:
+    drb (2.2.3)
+    minitest (6.1.0)
+      drb (~> 2.0)
+      prism (>= 1.5, < 3)
+    prism (2.1.0-x86_64-linux-gnu)
+    rake (13.4.2)
+
+PLATFORMS
+  x86_64-linux-gnu
+
+DEPENDENCIES
+  minitest (>= 5.20)
+  rake
+  wf!
+
+CHECKSUMS
+  bundler (4.1.0.beta3) sha256=3a0dbbbb7c86af269517a9de67903472e219d3ae9edb3b6b4da7706cdc993d12
+  drb (2.2.3)
+  minitest (6.1.0)
+  prism (2.1.0-x86_64-linux-gnu)
+  rake (13.4.2)
+  wf (0.1.0)
+
+BUNDLED WITH
+  4.1.0.beta3

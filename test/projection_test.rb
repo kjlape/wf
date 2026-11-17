@@ -141,9 +141,23 @@ class ProjectionTest < Minitest::Test
     assert_nil s.result
   end
 
-  def test_runner_report_with_no_turn_open_is_a_script_result
-    events = started.first(3) + [report(author: "runner")]
+  def test_runner_report_in_a_script_step_is_its_result
+    events = started.first(2) +
+             [ev("step.entered", "from" => nil, "to" => "build", "trigger" => "start", "turn" => 0, "script" => true),
+              report(author: "runner")]
     assert_equal "done", fold(events).report["exit"]
+  end
+
+  # The gaps with no turn open inside an agent step: before the first
+  # turn.started, and between a no_result turn.ended and the retry.
+  def test_runner_report_in_an_agent_step_with_no_turn_open_is_rejected
+    before_turn = fold(started.first(3) + [report(author: "runner")])
+    assert_nil before_turn.report
+    assert_equal ["step.reported"], before_turn.anomalies.map { |a| a[:type] }
+
+    between = fold(started + [ev("turn.ended", "role" => "dev", "turn" => 1, "outcome" => "no_result"),
+                              report(author: "runner")])
+    assert_nil between.report
   end
 
   def test_only_the_first_principal_bound_per_role_counts

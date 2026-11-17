@@ -72,6 +72,7 @@
     guards: []
     round: 0
     turn: 1
+    script: true
 - type: script.started
   payload:
     step: verify
