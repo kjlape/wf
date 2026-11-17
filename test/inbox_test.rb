@@ -2,7 +2,7 @@
 
 require "test_helper"
 
-# Wf::Inbox.build: what needs the owner, across the runs in a state directory.
+# Wf::Views::Inbox.build: what needs the owner, across the runs in a state directory.
 # Hand-written logs; the clock is injected, the store's liveness is real.
 class InboxTest < Minitest::Test
   def setup
@@ -54,7 +54,7 @@ class InboxTest < Minitest::Test
   end
 
   def build(live: true, key_id: @key.key_id)
-    go = -> { Wf::Inbox.build(@store, owner_key_id: key_id, now: @clock.now) }
+    go = -> { Wf::Views::Inbox.build(@store, owner_key_id: key_id, now: @clock.now) }
     live ? @store.with_run_lock(&go) : go.call
   end
 
@@ -95,8 +95,10 @@ class InboxTest < Minitest::Test
 
   def test_a_running_run_with_no_live_runner_is_stale
     agent_turn("r-1")
+    last = @store.events("r-1").last["ts"]
+    @clock.sleep(7200)
     entry, = build(live: false)
-    assert_equal [:stale, "r-1", "build"], [entry.kind, entry.run, entry.step]
+    assert_equal [:stale, "r-1", "build", last], [entry.kind, entry.run, entry.step, entry.last_event_at]
   end
 
   def test_an_owner_turn_with_no_live_runner_is_stale_not_waiting

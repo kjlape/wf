@@ -24,13 +24,13 @@ class InboxCLITest < Minitest::Test
     [code, out.string, err.string]
   end
 
-  def owner_turn(run, key_id: @key.key_id)
+  def owner_turn(run, key_id: @key.key_id, question: "Merge it, or send it back with changes?\n")
     append(run, "workflow.bound", { "workflow" => "fix", "digest" => "d" })
     append(run, "run.started", { "cause" => "start" })
     append(run, "principal.bound", { "role" => "owner", "key_id" => key_id, "public_key" => @key.public_key })
     append(run, "step.entered", { "from" => nil, "to" => "approve", "exits" => %w[approve changes] })
     append(run, "turn.started", { "role" => "owner", "turn" => 1,
-                                  "prompt_ref" => @store.put_blob("Merge it, or send it back with changes?\n") })
+                                  "prompt_ref" => @store.put_blob(question) })
   end
 
   def blocked(run)
@@ -70,23 +70,26 @@ class InboxCLITest < Minitest::Test
     TEXT
   end
 
-  def test_a_stale_run_says_no_runner_holds_it
+  def test_a_stale_run_says_when_its_last_event_was
     owner_turn("r-1")
+    @clock.sleep(7200)
     code, out, = inbox(live: false)
     assert_equal 1, code
-    assert_equal <<~TEXT, out
-      stale    r-1  approve  no live runner
-               the runner died; nothing will happen until you act
-    TEXT
+    assert_equal "stale    r-1  approve  last event 2h ago (no runner holds the lock)\n", out
   end
 
-  def test_multi_line_text_is_indented
+  def test_multi_line_text_is_cut_to_its_first_line
     append("r-1", "workflow.bound", { "workflow" => "deliver", "digest" => "d" })
     append("r-1", "run.started", { "cause" => "start" })
     append("r-1", "step.entered", { "from" => nil, "to" => "deliver", "script" => true })
     append("r-1", "step.reported", { "step" => "deliver", "exit" => "blocked", "text_ref" => @store.put_blob("one\ntwo\n") })
     append("r-1", "run.ended", { "cause" => "blocked", "reason" => "exit_blocked", "rc" => 1 })
-    assert_equal "blocked  r-1  deliver  exit_blocked\n         one\n         two\n", inbox[1]
+    assert_equal "blocked  r-1  deliver  exit_blocked\n         one…\n", inbox[1]
+  end
+
+  def test_a_multi_line_question_is_cut_to_its_first_line
+    owner_turn("r-1", question: "Deliver it?\nThe diff is below.\n")
+    assert_match(/^waiting  r-1  approve  \(0s\)  Deliver it\?…\n/, inbox[1])
   end
 
   def test_works_without_an_owner_key
