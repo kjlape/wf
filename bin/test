@@ -1,0 +1,4 @@
+#!/bin/sh
+# wf's verify step when wf runs on itself: the unit and acceptance tests
+# (no herdr smoke test, which would open tabs). stdin is the step's JSON; unused.
+exec rake test </dev/null

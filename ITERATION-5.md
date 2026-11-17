@@ -1,113 +1,132 @@
-# Iteration 5: a judged bounce from review back to build
+# Iteration 5: control flow in plain Ruby, and a human collaborator
 
-Status: proposed, not started. Written 2026-11-17 after iteration 4 (`ac6a9ac`).
+Status: proposed, not started. Written 2026-11-17 after iteration 4 (`ac6a9ac`). Rewritten the same day twice, after the owner set the direction and the target below.
+
+## Direction and target (owner, 2026-11-17)
+
+- **As little DSL as possible.** If we wanted static checks, we would write workflows in YAML. Ruby lets us build a small, tight set of tools for any workflow that passes work between collaborators: agents, deterministic scripts and humans, all behind one interface. See how far plain Ruby gets, then decide what is worth making first-class.
+- **The target is a human in the loop through a TUI.** The workflow can ask an authorized human for something, whoever is really asking (a script, an agent, or another human), and the human answers through an MVP TUI that identifies them. The answers become owner-authored events in the log. From there, iterate quickly on the TUI ↔ workflow integration.
+- **Dogfood now.** `workflow.rb` and `bin/test` at the repo root run wf on itself: build, then `rake test`, then review, in a per-run worktree.
+
+This replaces part of the brief:
+- Seam 2 (transitions as an edge table).
+- The `on`/`requires:`/`judge` shapes in §5.1 and §12.
+- The reachability and path-to-end checks in §5.3.
+- The roadmap order in §13. Owner answers (old iteration 7) come next, and the TUI follows in iteration 6.
+
+It keeps the log as the truth, the authority rule, recorded resolution (seam 6), and the hardening ladder.
 
 ## Goal
 
-The roadmap row (brief §13):
+- **The workflow block runs at run time, as plain Ruby.** `step` is the one primitive. It asks a collaborator to do something, waits for the recorded result, and returns it as a value. Sequence, loops and branches are ordinary Ruby.
+- **A human is a collaborator.** `human :owner` declares one, and `step …, by: :owner` asks them. Their answer is a `step.reported` authored by `owner` and signed with their key. `wf answer` is the first client, and the TUI (iteration 6) is the second.
+- **Owner events are signed** (an owner decision): an ed25519 key under the user-level state directory. The projection ignores an unsigned or wrongly signed `owner` event and records it as an anomaly.
 
-| # | Adds | Seam it proves | Done when |
-|---|---|---|---|
-| 5 | A `judge` guard that bounces review back to build | Recorded judgments, first typed exit | An AT with a judged bounce |
-
-After `review` reports, the workflow asks a yes/no question: "does the review ask for changes?" A yes sends the run back to `build`, in dev's existing tab. A no lets the default edge end the run. The question is part of the workflow, not the reviewer's prompt, and the answer is a recorded event. The guard reads that event and never asks again. This is rung R1. It is also the decision that iteration 9 promotes to a script.
+Done when **AT-7 passes**: the owner sends the work back once, then approves it.
 
 ## What a workflow looks like
+
+The hello-world file and the workflow files of AT-1 to AT-4 and AT-6 do not change. A list of `step` calls was already a sequence of statements. Now Ruby runs them in order.
+
+AT-7:
 
 ```ruby
 agent :dev,      launch: "claude"
 agent :reviewer, launch: "claude"
+human :owner
 
 workflow :fix do
-  step :build,  by: :dev,      prompt: "Implement the request."
-  step :review, by: :reviewer, prompt: "Review the change for correctness." do
-    on :done, to: :build, requires: judge("Does the review ask for changes to the code?")
+  loop do
+    step :build,  by: :dev,      prompt: "Implement the request."
+    step :review, by: :reviewer, prompt: "Review the change for correctness."
+    ok = step :approve, by: :owner, prompt: "Ship it, or send it back?", exits: [:approve, :changes]
+    break if ok.exit == :approve
   end
 end
 ```
 
-That is two lines more than AT-6, and it keeps the brief's promise: externalizing a decision adds a step's edges, and promoting it later is a one-line change to `requires:`. The hello-world stays at 4 lines, because a step with no block keeps its default edges.
+On a bounce, dev's next prompt carries the owner's text under `## Earlier steps` (iteration 4).
 
-Edge evaluation follows seam 2. A step's declared `on` clauses come first, in declaration order, followed by its default edges. The first clause whose trigger matches and whose guards all pass wins. An unguarded clause is the default.
+**Anyone can ask the human, through the workflow.** An agent asks by finishing its turn with an exit the Ruby routes, and a script asks through its exit code:
 
-## What already works and what doesn't
+```ruby
+r = step :build, by: :dev, prompt: "…", exits: [:done, :question]
+while r.exit == :question
+  a = step :answer, by: :owner, prompt: r.text
+  r = step :build, by: :dev, prompt: "The owner answered: #{a.text}", exits: [:done, :question]
+end
+```
 
-Already in place:
-- `Edge(trigger, target, guards)` exists. The runner picks the first edge with `guards.empty?`.
-- `step.entered` already carries `guards: []` and `round: 0`.
-- The dev session is reused when the run returns to `build` (`session_for`).
-- Iteration 4's `## Earlier steps` puts the review text into dev's next prompt. `completed` lists build, review, then build again, so the bounce carries the reviewer's feedback with no extra work.
+That needs no new agent-facing command. A blocking `wf ask` in the middle of a turn is deferred, because Claude's Bash tool times out on long-running commands and that case needs its own design.
 
-Missing:
-1. **The stale `WF_STEP` (LEAKS #4) is now one step away.** AT-7 itself dodges it, because dev re-enters `build` and still holds `WF_STEP=build` from launch. But the first workflow where one role performs two different steps (`build`, then `fix_review`) breaks, and `test/runner_test.rb` pins the bug. The owner agreed to option (a) in iteration 4 (decision D): drop `WF_STEP` from the agent contract, and have the write path post for the step the projection says the author's role is performing. This goes first.
-2. **DSL:** a step block with `on <exit>, to: <step|:done|:blocked>, requires: <guard>`, and `judge("<question>")` as the first guard. Validation names the file and line. The trigger must be one of the step's exits, the target a step or terminal, and the guard a known kind. Graph checks (reachable, a path to the end) include the declared edges.
-3. **Judgment events and the write path.** See decisions A and B.
-4. **The runner evaluates guards.** A judge guard runs a judgment turn, waits for the recorded answer, and passes on `yes`. Every evaluated guard is listed in `step.entered.guards`.
-5. **The fake adapter needs nothing new.** A judgment is one more prompt in the role's `on_prompt` queue, answered by a `post:`. `post:` gains a `type:` key (default `step.reported`), so the fake can post a judgment.
+### The rules `step` follows
+
+- `step name, by:, prompt:, exits:, turn_timeout:` returns `Result(step, exit, text)`. `exit` is a Symbol, and `text` is the result text read back from its blob.
+- `exits:` lists the outcomes your Ruby handles. Any other outcome ends the run `blocked` with reason `exit_<exit>`, exactly as today. So `failed` from a script, or `blocked` from an agent, still halts unless you ask for it. The default is `[:done]`. Agents and humans are always offered `blocked` as well.
+- When the block returns, the run ends `done`. The transition is simply the next `step` call that Ruby makes.
+- Every step call appends `step.entered{from, to, trigger, cause_ref, …}`, the same event as today. That event is the recorded decision. Replays read it and never re-run the Ruby to find out what happened.
+- A step name may repeat. `## Earlier steps` lists every completed entry.
+- Errors in a `step` call still name the file and line, but they surface when the call runs. The owner accepted this trade-off.
+
+### A human step
+
+- It has no tab. The runner appends `turn.started{role: owner, turn, prompt_ref}`: the prompt is the question the human sees. Then it polls the log for an accepted owner `step.reported`. There is no timeout, because the owner is the one who decides.
+- While it waits, the runner prints `wf: waiting for owner: wf answer <exit> "<text>"`, so the CLI is usable before the TUI exists.
+- `wf answer [--run <id>] <exit> [text]` signs and appends `step.reported`, authored `owner`, for the open human step. It applies the write path's checks (exit codes 64 to 68) and adds one more: the key must be the one bound to the run.
+
+### Owner identity
+
+- `wf owner init` creates an ed25519 key pair under `$XDG_STATE_HOME/wf/owner/`. The private key is mode 0600 and never goes into the repo or the run directory.
+- At bind, a workflow that declares `human :owner` records the owner's public key in a new runner event, `principal.bound{role: owner, key_id, public_key}`. That is recorded resolution: replays verify against the key in the log, not against whatever is on disk later. Workflows without a human do not emit it, so AT-1 to AT-6 do not change.
+- The signed bytes are the canonical JSON of the envelope, with `seq` and `ts` assigned and without `sig`. Signing happens inside `Store#append`, under the append lock, through a signer callback, because `seq` is assigned there.
+- **Verification sits outside the fold.** Brief §3.14 keeps the projection plain Ruby with no C extensions, and ed25519 needs OpenSSL. So a separate `Wf::Signatures.verified(events)` returns the seqs whose signatures check, and `fold` takes that set as an input. The fold stays pure, and a native app can bring its own verifier.
+- Threat model, stated plainly: this stops confused agents, `wf post` forgeries, and direct appends to the log. It does not stop a determined agent running as the same Unix user, unless the harness denies it the key path. A key that needs a hardware touch or an agent's confirmation can come later. It changes where the key is stored, not the event shape.
+
+## What changes in the core
+
+1. **Drop `WF_STEP`** (iteration 4, decision D). Iteration 5 needs it, because one role now performs different steps in a row.
+2. **Authority reads only the log.** The role is the open turn's `turn.started.role`. The exits are `step.entered.exits`, recorded only when they differ from the default, so AT-1 to AT-6's events do not change. The fold becomes `fold(events, verified:)` and no longer takes the definition (this retires LEAKS #1 and #2). `wf status` and the write path stop loading the workflow.
+3. **The workflow block runs at run time.** Loading evaluates the top-level declarations (`agent`, `human`, `worktree`, `mux`, and scripts, see decision A) and keeps each workflow's block unevaluated. The runner `instance_exec`s the block against a run context whose `step` executes. `limits` applies from the point where it is called.
+4. **Executors:** agent and script as today, plus `Executors::Human`. `step` dispatches on what `by:` names.
+5. **Event changes:**
+   - New: `principal.bound`.
+   - New, only when used: `step.entered.exits`, and `key_id`/`sig` on owner events.
+   - The authority rule gains owner-authored `step.reported`. It is accepted when it carries a valid signature from the bound key and the open turn belongs to a human role.
 
 ## Decisions for the owner
 
-### A. What bounces: a judge guard, a typed exit, or both? (blocking)
+### A. Where scripts are declared, so they can still be pinned (blocking; changes AT-5)
 
-The roadmap names both "a judge guard" and "first typed exit".
+Pinning hashes the files a `run:` string names at run start. Once the block runs at run time, an inline `step :verify, by: :script, run: "bin/test"` is not seen until it runs.
 
-- **(a) Recommended. A judge guard on `done`. The judgment's `yes`/`no` is the first typed result.** The reviewer reports `done` with free text, as in AT-6, and the workflow asks the question. The answer vocabulary (`yes`, `no`) is declared by the guard and checked by the write path, exactly as exits are. That keeps one place where vocabularies are checked (seam 3). `emits:` waits until a step needs typed exits with payloads.
-- **(b) A typed exit only.** `step :review, ..., emits: [:changes]` and `on :changes, to: :build`. This is smaller and needs no judgment event. But the decision stays inside the reviewer's prompt ("post changes if…"), and seam 5 goes unproven. Iteration 9 would have nothing to promote.
-- **(c) Both:** typed exits on review plus a judge guard. This is the full R1 row, but it builds two mechanisms where one AT needs one. (a) can add `emits:` later with a one-line change.
-
-Owner:
-
-### B. Who answers the judgment? (blocking)
-
-Seam 5 allows "a yes/no follow-up turn typed into the same session, or another agent".
-
-- **(a) Recommended. The same session.** After review's turn ends and the reviewer goes idle, the runner types the question into the reviewer's tab. The reviewer answers with `wf judge yes "<why>"` or `wf judge no "<why>"`. This adds no extra tab, and the agent that wrote the review is the one best placed to say what it asked for. Self-grading is acceptable at R1, because R1's guarantee is that the decision is visible and recorded, not that it is right.
-- **(b) Another agent:** `judge("…", by: :judge)` with a declared `judge` role in its own tab. That is a third tab and a third prompt per run. It can be added later as an option, without changing the event shape.
+- **(a) Recommended. Scripts become declared collaborators, like agents and humans.** Write `script :tests, run: "bin/test"` at the top level, then `step :verify, by: :tests`. Files are pinned at run start, as they are today. AT-5's `workflow.rb` changes by two lines, and its `script.pinned` payload changes from `step: verify` to `script: tests`. The dogfood `workflow.rb` changes the same way. Under brief rule 4, this needs your agreement.
+- **(b) Keep `by: :script, run:` inline, and pin lazily.** At step time, compare each named file against the commit the run started from. That needs git, and `script.pinned` moves later in AT-5.
+- **(c) Keep it inline, and find `run:` literals by parsing `workflow.rb` with Prism.** AT-5 stays unchanged, but the result is brittle.
 
 Owner:
 
-### C. Judgment event shape (blocking; recommendation below)
+### B. The author string for humans (non-blocking)
 
-Three new event types (the core change for this iteration, logged in LEAKS):
-
-| Type | Author | Payload |
-|---|---|---|
-| `judgment.asked` | runner | `step`, `role`, `question`, `guard` (e.g. `review.on.0`), `cause_ref` (the `step.reported` being judged), `prompt_ref`, `attempt` |
-| `judgment.reported` | **agent** | `step`, `answer` (`yes` \| `no`), `text_ref` |
-| `judgment.ended` | runner | `step`, `guard`, `outcome` (`reported` \| `no_result` \| `error`) |
-
-`step.entered.guards` then lists each guard the runner evaluated for that transition, including ones that failed:
-`[{kind: judge, guard: review.on.0, question: "…", answer: yes, ref: "#21"}]`.
-
-Authority works like `step.reported`. An agent-authored `judgment.reported` is accepted only when a judgment is open, the author's role is the one asked, and no answer has been accepted for it yet. Anything else is inert and recorded as an anomaly. The write path dry-runs against the projection, as it does today. `wf judge yes|no [text]` is an alias for `wf post judgment.reported answer=<x> [text]`. The exit codes stay as they are: 65 now also covers an answer outside `yes`/`no`, and a type other than `step.reported` or `judgment.reported`.
-
-A judgment is not a turn. `turns` keeps counting step turns only, and projection `to_h` keeps its shape. Open question for the owner: should `to_h` list judgments? I recommend no for now. `wf status` would print them from the events.
+Recommendation: `owner` for `human :owner`, as brief §6.1 already allows. A second human would be `human:<name>`. For now, a workflow may declare only one human, `:owner`.
 
 Owner:
 
-### D. No answer to a judgment (non-blocking)
+### C. What the run's `result` means (non-blocking)
 
-Recommendation: handle it like a turn with no result. Send a reminder prompt, retry up to `no_result_retries` times, then end the run `blocked` with reason `no_judgment`. Never treat a missing answer as `no`. Failing closed matters, because "no" here means "ship it".
-
-Owner:
-
-### E. Rounds and a loop cap (non-blocking)
-
-A bounce can now repeat forever: review keeps asking for changes and dev keeps building. Round counters, limits and `exhausted` belong to iteration 6.
-
-Recommendation: keep `round: 0` everywhere and add no cap in iteration 5. AT-7 bounces once, and the owner watches live runs and can press Ctrl-C (the run ends `interrupted`). The alternative is a fixed, unconfigurable cap (for example, a step entered 5 times ends the run blocked, reason `loop`). That is a small piece of iteration 6 built early, and iteration 6 would replace it.
+`result` is the last accepted report's text. In AT-7 that is the owner's approval text, not the work. Recommendation: leave it as it is for now. A workflow can name its result later, once something reads it.
 
 Owner:
 
-### F. dev's prompt on re-entry (non-blocking)
+### D. Runaway loops and replay (non-blocking; note only)
 
-Recommendation: no new prompt template. Re-entering `build` sends `Render.turn` again, and its `## Earlier steps` now includes the first build and the review that asked for changes. This is a workflow-structure question, not prompt tuning (brief rule 1), so the smallest choice stands.
+- An unbounded `loop` bounces until the owner approves or presses Ctrl-C. With a human in the loop, that is fine. `halt` (ending the run blocked from Ruby) waits until a workflow needs it.
+- A run is not resumed after the runner dies. If resuming arrives later, the block must branch only on step results and the run context. This is documented in LEAKS, not enforced.
 
 Owner:
 
 ## The AT
 
-`acceptance/007-judged-bounce/`, with the workflow above. The fake plays both roles:
+`acceptance/007-owner-sends-it-back/`, with the workflow above. The harness creates an owner key in the test's state directory. The harness gains an `owner:` script. When an owner turn opens, it plays the next entry, whose `post: {as: owner, …}` goes through `wf answer`'s write path in-process and signs with the test key.
 
 ```yaml
 roles:
@@ -117,62 +136,60 @@ roles:
       - [ {status: busy}, {post: {exit: done, text: "Renamed copyBtn."}}, {status: idle} ]
   reviewer:
     on_prompt:
-      - [ {status: busy}, {post: {exit: done, text: "Rename copyBtn to copyButton."}}, {status: idle} ]
-      - [ {status: busy}, {post: {type: judgment.reported, answer: "yes", text: "It asks for a rename."}}, {status: idle} ]
-      - [ {status: busy}, {post: {exit: done, text: "Looks correct."}}, {status: idle} ]
-      - [ {status: busy}, {post: {type: judgment.reported, answer: "no", text: "No changes asked."}}, {status: idle} ]
+      - [ {status: busy}, {post: {exit: done, text: "Looks fine."}}, {status: idle} ]
+      - [ {status: busy}, {post: {exit: done, text: "Looks fine."}}, {status: idle} ]
+owner:            # no tab and no adapter call: the harness watches the log on each tick,
+  on_turn:        # and plays the next entry when an owner turn opens
+    - [ {wait: 2}, {post: {as: owner, exit: changes, text: "Rename copyBtn to copyButton."}} ]
+    - [ {post: {as: owner, exit: approve, text: "Ship it."}} ]
 ```
 
 Expected events, abridged:
 
 ```
-step.entered      start → build
-session.opened    dev, fake-tab-1
-… dev turn 1 …    step.reported build done
-step.entered      build → review
-session.opened    reviewer, fake-tab-2
-… reviewer turn 1 …  step.reported review done "Rename copyBtn…"
+workflow.bound, run.started, principal.bound (owner, key_id)
+step.entered   start → build        … dev turn …   step.reported build done
+step.entered   build → review       … reviewer …   step.reported review done
+step.entered   review → approve (exits: [approve, changes, blocked])
+turn.started   role owner, prompt "Ship it, or send it back?"
+step.reported  [owner, signed] changes "Rename copyBtn to copyButton."
 turn.ended
-judgment.asked    review.on.0, role reviewer, cause #<review report>
-judgment.reported [agent:RUN/reviewer] yes
-judgment.ended    reported
-step.entered      review → build, trigger done, guards [judge yes]      ← the bounce
-… dev turn 1 (no new session.opened; prompt's Earlier steps has the review) …
-step.entered      build → review
-… reviewer turn 1 … step.reported review done "Looks correct."
-judgment.asked / judgment.reported no / judgment.ended
-step.entered      review → done, trigger done, guards [judge no]
-run.ended         done
+step.entered   approve → build, trigger changes                 ← the bounce
+               … dev's tab reused; Earlier steps lists the owner's text …
+step.entered   build → review … step.entered review → approve
+step.reported  [owner, signed] approve "Ship it."
+step.entered   approve → done, trigger approve
+run.ended      done
 ```
-
-Expected projection: `state: done`, `turns: 4`, two sessions, `result: "Looks correct."`, `anomalies: []`.
 
 ### Unit tests (not ATs)
 
-- `WF_STEP` is gone from the agent env. A same-role second step posts successfully. This replaces the test that pins the stale-`WF_STEP` bug.
-- A post by a role that is not performing the current step is rejected with 67, and the message names the current step.
-- `wf judge` exit codes: `maybe` gives 65. An answer with no open judgment, or from the wrong role, gives 67. A second answer gives 67.
-- Projection: an agent `judgment.reported` with no open judgment is inert and recorded as an anomaly, and an agent-authored `judgment.asked` is inert.
-- A judgment with no answer is retried and then ends the run blocked with reason `no_judgment`. It never falls through to `done`.
-- Edge order: a declared clause beats the default edge, the first passing clause wins, and a `judge` is only asked when its clause's trigger matches.
-- DSL errors name the file and line: an unknown trigger, an unknown target, a guard that isn't a guard, `on` outside a step block, and `judge` with an empty question.
-- The edges an `on` clause adds are included in the reachability and path-to-end checks.
+- `WF_STEP` is gone. One role performs two different steps in a row.
+- The projection folds every existing AT's log without the definition and gives the same state as before.
+- Signing:
+  - An owner `step.reported` with no `sig`, a bad `sig`, or a key other than the bound one is inert and recorded as an anomaly.
+  - An agent cannot post as owner: `wf post` never accepts `author`, and `wf answer` without the key exits 64.
+  - The signature covers `seq`, so a replayed copy of the event at another seq fails.
+- `wf answer` rejects an exit the step was not offered with 65, and an answer when no human step is open with 67.
+- An exit the call did not list ends the run blocked. A listed one is returned to Ruby.
+- A Ruby error in the block ends the run `error`, and the reason names the file and line.
+- A workflow block is not run at load time.
 
 ## Out of scope
 
-- Round counters, limits, `exhausted` and blocks: iteration 6 (see E).
-- An owner answering a block: iteration 7.
-- `emits:` with payload schemas, unless A(c) is chosen.
-- A judge played by another agent, unless B(b) is chosen.
-- Script guards (`requires: covered(...)`) and promotion ATs: iteration 9.
-- Parallel steps, and closing tabs.
+- The TUI: iteration 6.
+- A blocking `wf ask` in the middle of a turn, `halt`, round limits, and more than one human.
+- Hardware or agent-held keys.
+- First-class `judge` or `Result` helpers, until hand-written ones have been seen in real workflows.
+- Resuming a run after the runner dies.
 
 ## Work order
 
-1. Drop `WF_STEP` from the agent contract (decision D from iteration 4). The write path resolves the step from the projection and the author's role. Update the pinned-bug runner test, plus DECISIONS and LEAKS #4. AT-1 to AT-6 must pass unchanged.
-2. DSL: the step block, `on`, `requires:` and `judge`, with validation and graph checks. Default edges come after declared ones.
-3. Events, projection and authority for judgments (decision C). `wf judge`, and the write path's type and answer checks.
-4. Runner: guard evaluation, the judgment turn, reminders and `no_judgment`, and `step.entered.guards`. The fake's `post: {type:}`.
-5. Write AT-7 and get it to pass. Then the unit tests above.
-6. A real demo in `tmp/demo`: a reviewer asks for one change, dev makes it in the same tab, and the second review passes.
-7. Update README, DECISIONS and LEAKS. Stop and report.
+1. Drop `WF_STEP`. AT-1 to AT-6 must pass unchanged.
+2. Make authority read only the log (`fold(events, verified:)`, `step.entered.exits`). AT-1 to AT-6 must pass unchanged.
+3. Run the workflow block at run time (`step` returns a `Result`, plus the `exits:` rule). Then decision A for scripts. AT-5 changes only as decision A says. Update the dogfood `workflow.rb` to match.
+4. Owner identity: `wf owner init`, the signer in `Store#append`, `Wf::Signatures`, `principal.bound`.
+5. `human`, `Executors::Human`, and `wf answer`.
+6. Write AT-7 and get it to pass. Then the unit tests above.
+7. A real dogfood run, with the owner answering through `wf answer`.
+8. Update README, DECISIONS and LEAKS, including which parts of the brief this direction replaced. Stop and report.
