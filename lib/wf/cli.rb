@@ -16,6 +16,7 @@ module Wf
         wf owner init                               create the owner's signing key
         wf inbox                                    list what needs the owner (exit 1 if anything)
         wf status [run]                             show the latest (or named) run
+        wf show [run] [ref]                         a run's steps, sessions and event tail; or one blob
         wf events [run]                             dump a run's event log
     TEXT
 
@@ -43,6 +44,7 @@ module Wf
       when "owner" then owner(args)
       when "inbox" then inbox
       when "status" then status(args)
+      when "show" then show(args)
       when "events" then events(args)
       when "version", "--version", "-v" then @out.puts(VERSION) || 0
       when nil, "help", "-h", "--help" then @out.puts(USAGE) || 0
@@ -147,6 +149,30 @@ module Wf
     rescue Store::Error, OwnerKey::Error => e
       @err.puts "wf: #{e.message}"
       2
+    end
+
+    # `wf show [run]` renders the run view; `wf show <run> <ref>` prints one
+    # blob of that run in full, by any *_ref in its log or a unique prefix.
+    def show(args)
+      if args.size > 2
+        @err.puts "usage: wf show [run] [ref]"
+        return 64
+      end
+      st, run = resolve_run(args)
+      return 1 unless run
+
+      if (prefix = args[1])
+        @out.print st.blob(Views::Run.find_ref(st.events(run), prefix, run: run))
+      else
+        @out.print Views::Run.render(Views::Run.build(st, run: run, now: @clock.now))
+      end
+      0
+    rescue Views::Run::RefError => e
+      @err.puts e.message
+      1
+    rescue Store::Error => e
+      @err.puts "wf: cannot show run #{run}: #{e.message}"
+      1
     end
 
     def status(args)

@@ -2,6 +2,7 @@
 
 require "time"
 require_relative "../signatures"
+require_relative "support"
 
 module Wf
   module Views
@@ -20,17 +21,13 @@ module Wf
       module_function
 
       # One entry per run that needs the owner, newest run first.
-      #
-      # The lock is per state directory and does not name its run, so while it
-      # is held only the newest running run can be the live one. Any older
-      # running run lost its runner without a run.ended, and is stale.
       def build(store, owner_key_id:, now:)
         runs = store.runs.map do |run|
           events = store.events(run)
           [run, events, Signatures.project(events), events.first&.fetch("ts", nil).to_s]
         end
         newest_first = runs.sort_by { |run, _, _, ts| [ts, run] }.reverse
-        live_run = store.live? ? newest_first.find { |_, _, s, _| s.running? }&.first : nil
+        live_run = Views.live_run(store, runs.map { |run, _, s, ts| [run, s, ts] })
         newest_first.filter_map do |run, events, s, ts|
           entry(store, run, events, s, ts, run == live_run, owner_key_id, now)
         end
@@ -95,10 +92,7 @@ module Wf
         rest.empty? ? head.to_s : "#{head}…"
       end
 
-      def age(seconds)
-        [[86_400, "d"], [3600, "h"], [60, "m"]].each { |n, unit| return "#{seconds / n}#{unit}" if seconds >= n }
-        "#{seconds}s"
-      end
+      def age(seconds) = Views.age(seconds)
     end
   end
 end

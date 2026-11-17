@@ -55,15 +55,15 @@ class ShowCLITest < Minitest::Test
         dev  tab t1  pane p1  -
 
       events (last 9)
-        #1  3m  workflow.bound   runner         workflow=fix digest=d
-        #2  3m  run.started      runner         cause=start request_ref=#{@store.put_blob("add a button")[0, 12]}
-        #3  3m  step.entered     runner         to=build trigger=start cause_ref=r-1:1
-        #4  3m  session.opened   runner         role=dev tab_id=t1 pane_id=p1
-        #5  3m  turn.started     runner         role=dev turn=1 prompt_ref=#{@store.put_blob("Build it.")[0, 12]}
-        #6  2m  step.reported    agent:r-1/dev  step=build exit=done text_ref=#{@text_ref[0, 12]}
-        #7  2m  turn.ended       runner         role=dev turn=1 outcome=reported
-        #8  2m  step.entered     runner         from=build to=done trigger=done cause_ref=r-1:6
-        #9  2m  run.ended        runner         cause=done rc=0
+        #1  3m  workflow.bound  runner         workflow=fix digest=d
+        #2  3m  run.started     runner         cause=start request_ref=#{@store.put_blob("add a button")[0, 12]}
+        #3  3m  step.entered    runner         to=build trigger=start cause_ref=r-1:1
+        #4  3m  session.opened  runner         role=dev tab_id=t1 pane_id=p1
+        #5  3m  turn.started    runner         role=dev turn=1 prompt_ref=#{@store.put_blob("Build it.")[0, 12]}
+        #6  2m  step.reported   agent:r-1/dev  step=build exit=done text_ref=#{@text_ref[0, 12]}
+        #7  2m  turn.ended      runner         role=dev turn=1 outcome=reported
+        #8  2m  step.entered    runner         from=build to=done trigger=done cause_ref=r-1:6
+        #9  2m  run.ended       runner         cause=done rc=0
     TEXT
   end
 
@@ -77,7 +77,7 @@ class ShowCLITest < Minitest::Test
     a_run
     append("r-1", "step.reported", { "step" => "build", "exit" => "done" }, author: "agent:r-1/dev")
     out = show("r-1")[1]
-    assert_match(/\n\nanomalies\n  #11 step.reported by agent:r-1\/dev: .+\n\nevents/, out)
+    assert_match(/\n\nanomalies\n  #10 step.reported by agent:r-1\/dev: .+\n\nevents/, out)
   end
 
   def test_a_blob_by_its_full_ref

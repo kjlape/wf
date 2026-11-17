@@ -1,0 +1,207 @@
+# frozen_string_literal: true
+
+require "json"
+require "time"
+require_relative "../definition"
+require_relative "../projection"
+require_relative "../signatures"
+require_relative "support"
+
+module Wf
+  module Views
+    # One run: the TUI's run screen as a pure function of what the store
+    # returns, plus the plain-text rendering `wf show` prints. Like the inbox,
+    # it takes now as an argument and needs no gem.
+    #
+    #   header     run, workflow, state (stale when no runner holds the lock),
+    #              step, turns, worktree, blocked reason
+    #   steps      one row per step.entered, oldest first
+    #   sessions   one row per agent tab
+    #   anomalies  as the projection records them
+    #   tail       the last TAIL events
+    module Run
+      class RefError < StandardError; end
+
+      View = Struct.new(:header, :steps, :sessions, :anomalies, :tail, keyword_init: true)
+      Header = Struct.new(:run, :workflow, :state, :step, :turns, :worktree, :blocked_reason, keyword_init: true)
+      # by: the role, "script <name>", "human <role>", or nil when nothing
+      # performed the step (done, or a step that never opened a turn).
+      # outcome: the accepted exit, "open" while the step is current in a
+      # running run, else nil. duration: seconds until the next step.entered
+      # or run.ended, or until now. ref: the accepted result's blob.
+      Step = Struct.new(:step, :by, :human, :trigger, :outcome, :duration, :ref, keyword_init: true)
+      Session = Struct.new(:role, :tab, :pane, :status, keyword_init: true)
+      Event = Struct.new(:seq, :age, :type, :author, :summary, keyword_init: true)
+
+      TAIL = 20
+      REF = /\A[0-9a-f]{64}\z/
+      MIN_PREFIX = 8
+      SHORT = 12
+      SUMMARY_VALUE = 40
+
+      module_function
+
+      def build(store, run:, now:)
+        events = store.events(run)
+        s = Signatures.project(events)
+        state = s.running? && !live?(store, run, events, s) ? :stale : s.state
+        wt = events.find { |e| e["author"] == Projection::RUNNER && e["type"] == "worktree.created" }&.dig("payload")
+        View.new(
+          header: Header.new(run: run, workflow: s.workflow, state: state, step: s.step, turns: s.turns,
+                             blocked_reason: s.blocked_reason,
+                             worktree: wt && { path: wt["path"], branch: wt["branch"], base: wt["base"], head: wt["head"] }),
+          steps: steps(events, s, now),
+          sessions: s.sessions.map { |role, x| Session.new(role: role, tab: x[:tab_id], pane: x[:pane_id], status: x[:status]) },
+          anomalies: s.anomalies,
+          tail: events.last(TAIL).map { |e| tail_event(e, now) }
+        )
+      end
+
+      # Only the newest running run in the directory can be the live one.
+      def live?(store, run, events, s)
+        return false unless store.live?
+
+        runs = store.runs.map do |r|
+          ev = r == run ? events : store.events(r)
+          [r, r == run ? s : Signatures.project(ev), ev.first&.fetch("ts", nil)]
+        end
+        Views.live_run(store, runs) == run
+      end
+
+      def steps(events, s, now)
+        runner = events.select { |e| e["author"] == Projection::RUNNER }
+        by_id = events.to_h { |e| [e["id"], e] }
+        pinned = runner.select { |e| e["type"] == "script.pinned" }.map { |e| e["payload"] }
+        entered = events.each_index.select { |i| events[i]["author"] == Projection::RUNNER && events[i]["type"] == "step.entered" }
+        entered.each_with_index.map do |i, k|
+          e = events[i]
+          p = e["payload"]
+          nxt = entered[k + 1] && events[entered[k + 1]]
+          span = events[(i + 1)...(entered[k + 1] || events.size)].select { |x| x["author"] == Projection::RUNNER }
+          stop = nxt || span.find { |x| x["type"] == "run.ended" }
+          report = if nxt
+                     cause = by_id[nxt.dig("payload", "cause_ref")]
+                     cause["payload"] if cause && cause["type"] == "step.reported"
+                   elsif s.report
+                     s.report
+                   end
+          by, human = performer(p, span, s, pinned)
+          outcome = report&.fetch("exit", nil) || ("open" if nxt.nil? && s.running? && p["to"] != DONE)
+          Step.new(step: p["to"], by: by, human: human, trigger: p["trigger"], outcome: outcome,
+                   duration: seconds(e["ts"], stop ? stop["ts"] : now), ref: report&.fetch("text_ref", nil))
+        end
+      end
+
+      def performer(entered, span, s, pinned)
+        if entered["script"] == true
+          started = span.find { |x| x["type"] == "script.started" }&.dig("payload")
+          return ["script", false] unless started
+
+          paths = Array(started["pins"]).map { |f| f["path"] }
+          name = pinned.find { |x| Array(x["files"]).map { |f| f["path"] } == paths && !paths.empty? }&.fetch("script", nil)
+          return ["script #{name || started["command"]}", false]
+        end
+        role = span.find { |x| x["type"] == "turn.started" }&.dig("payload", "role")
+        return [nil, false] unless role
+        return ["human #{role}", true] if s.principals.key?(role)
+
+        [role, false]
+      end
+
+      def seconds(from, to)
+        to = Time.iso8601(to) if to.is_a?(String)
+        [(to - Time.iso8601(from)).to_i, 0].max
+      end
+
+      def tail_event(e, now)
+        Event.new(seq: e["seq"], age: seconds(e["ts"], now), type: e["type"], author: e["author"],
+                  summary: summary(e["payload"]))
+      end
+
+      # The payload on one line: key=value for each non-nil field, blob refs
+      # cut to their first SHORT characters, long or multi-line text cut.
+      def summary(payload)
+        (payload || {}).filter_map do |k, v|
+          next if v.nil?
+
+          "#{k}=#{value(v)}"
+        end.join(" ")
+      end
+
+      def value(v)
+        return v[0, SHORT] if v.is_a?(String) && v.match?(REF)
+
+        text = v.is_a?(String) ? v : JSON.generate(v)
+        head = text.lines.first.to_s.chomp
+        head.length > SUMMARY_VALUE || head != text ? "#{head[0, SUMMARY_VALUE]}…" : head
+      end
+
+      # Every blob ref in a run's log: any *_ref field holding a sha, at any
+      # depth. Step rows' refs are among them.
+      def refs(events)
+        found = []
+        walk = lambda do |v|
+          case v
+          when Hash then v.each { |k, x| x.is_a?(String) && k.end_with?("_ref") && x.match?(REF) ? found << x : walk.(x) }
+          when Array then v.each(&walk)
+          end
+        end
+        events.each { |e| walk.(e["payload"]) }
+        found.uniq
+      end
+
+      # The one ref in the log that starts with prefix.
+      def find_ref(events, prefix, run:)
+        unless prefix.match?(/\A[0-9a-f]{#{MIN_PREFIX},64}\z/)
+          raise RefError, "wf: a ref is at least #{MIN_PREFIX} hex characters of a blob sha (got #{prefix.inspect})"
+        end
+
+        matches = refs(events).select { |r| r.start_with?(prefix) }
+        raise RefError, "wf: no ref #{prefix} in run #{run}" if matches.empty?
+        if matches.size > 1
+          raise RefError, "wf: #{prefix} is ambiguous in run #{run} (#{matches.map { |m| m[0, SHORT] }.join(", ")})"
+        end
+
+        matches.first
+      end
+
+      def render(view)
+        h = view.header
+        lines = ["run:      #{h.run} (workflow #{h.workflow})",
+                 "state:    #{h.state}#{" (no runner holds the lock)" if h.state == :stale}",
+                 "step:     #{h.step}",
+                 "turns:    #{h.turns}"]
+        if (w = h.worktree)
+          lines << "worktree: #{w[:path]} (#{w[:branch]} from #{w[:base]} at #{w[:head].to_s[0, SHORT]})"
+        end
+        lines << "blocked:  #{h.blocked_reason}" if h.blocked_reason
+        sections = [lines]
+        unless view.steps.empty?
+          sections << ["steps", *table(view.steps.map do |r|
+            [r.step, r.by || "-", r.trigger || "-", r.outcome || "-", Views.age(r.duration), r.ref ? r.ref[0, SHORT] : "-"]
+          end)]
+        end
+        unless view.sessions.empty?
+          sections << ["sessions", *table(view.sessions.map do |x|
+            [x.role, "tab #{x.tab || "-"}", "pane #{x.pane || "-"}", x.status || "-"]
+          end)]
+        end
+        unless view.anomalies.empty?
+          sections << ["anomalies", *view.anomalies.map { |a| "  ##{a[:seq]} #{a[:type]} by #{a[:author]}: #{a[:reason]}" }]
+        end
+        unless view.tail.empty?
+          sections << ["events (last #{view.tail.size})", *table(view.tail.map do |e|
+            ["##{e.seq}", Views.age(e.age), e.type, e.author, e.summary]
+          end)]
+        end
+        sections.map { |s| s.map { |l| "#{l.rstrip}\n" }.join }.join("\n")
+      end
+
+      # Rows as indented, left-aligned columns two spaces apart.
+      def table(rows)
+        widths = rows.transpose.map { |col| col.map { |c| c.to_s.length }.max }
+        rows.map { |r| "  #{r.each_with_index.map { |c, i| c.to_s.ljust(widths[i]) }.join("  ")}" }
+      end
+    end
+  end
+end
