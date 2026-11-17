@@ -13,6 +13,7 @@ module Wf
     #     - - { status: busy }
     #       - { post: { exit: done, text: "..." } }
     #       - { wait: 2 }
+    #       - { write: { path: bin/test, text: "..." } }   # relative to the launch cwd
     #       - { status: idle }
     class Fake < Adapter
       attr_reader :post_results, :prompts, :launches
@@ -37,6 +38,7 @@ module Wf
       def launch(command:, env:, cwd:, label:, group: nil)
         @launches << { command: command, env: env, cwd: cwd, label: label, group: group }
         @env = env
+        @cwd = cwd
         @alive = true
         @status = @script.fetch("status_after_launch", "idle").to_sym
         Handle.new("fake-tab-#{@launches.size}", "fake-pane-#{@launches.size}")
@@ -75,6 +77,11 @@ module Wf
           end
         when "post"
           @post_results << @post.call(@env, value.fetch("exit").to_s, value.fetch("text").to_s)
+        when "write"
+          path = File.expand_path(value.fetch("path"), @cwd)
+          raise Error, "fake adapter: write outside the agent's cwd: #{path}" unless path.start_with?("#{@cwd}/")
+
+          File.write(path, value.fetch("text"))
         when "wait"
           @queue.unshift({ "wait" => value - 1 }) if value > 1
         else

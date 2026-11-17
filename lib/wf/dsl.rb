@@ -70,6 +70,7 @@ module Wf
         name = check_name!("agent", name, loc)
         check_options!("agent :#{name}", opts, AGENT_OPTIONS, loc)
         raise Error, "#{loc}: agent :#{name} is declared twice" if @agents.key?(name)
+        raise Error, "#{loc}: agent :#{name}: the name #{name.inspect} is reserved for by: :script" if name == SCRIPT
         raise Error, "#{loc}: agent :#{name}: launch: is required" unless opts.key?(:launch)
 
         %i[launch cwd].each do |k|
@@ -155,9 +156,12 @@ module Wf
     class WorkflowBuilder
       include Support
 
-      STEP_OPTIONS = %i[by prompt turn_timeout].freeze
+      AGENT_STEP_OPTIONS = %i[by prompt turn_timeout].freeze
+      SCRIPT_STEP_OPTIONS = %i[by run turn_timeout].freeze
       LIMIT_OPTIONS = DEFAULT_LIMITS.keys.freeze
       AGENT_EXITS = [DONE, BLOCKED].freeze
+      # Exit code 0 -> done, 2 -> escalate, anything else -> failed.
+      SCRIPT_EXITS = [DONE, "escalate", "failed"].freeze
 
       def initialize(path, name, loc)
         @path = path
@@ -170,15 +174,24 @@ module Wf
       def step(name, **opts)
         loc = location
         name = check_name!("step", name, loc)
-        check_options!("step :#{name}", opts, STEP_OPTIONS, loc)
+        raise Error, "#{loc}: step :#{name}: by: is required" unless opts.key?(:by)
+
+        script = opts[:by].to_s == SCRIPT
+        check_options!("step :#{name}#{" (by: :script)" if script}", opts,
+                       script ? SCRIPT_STEP_OPTIONS : AGENT_STEP_OPTIONS, loc)
         raise Error, "#{loc}: step :#{name}: the name #{name.inspect} is reserved" if RESERVED_STEP_NAMES.include?(name)
         raise Error, "#{loc}: step :#{name} is declared twice" if @steps.any? { |s| s[:name] == name }
-        raise Error, "#{loc}: step :#{name}: by: is required" unless opts.key?(:by)
-        raise Error, "#{loc}: step :#{name}: prompt: must be a string" unless opts[:prompt].is_a?(String)
+        if script
+          unless opts[:run].is_a?(String) || opts[:run].respond_to?(:call)
+            raise Error, "#{loc}: step :#{name}: run: must be a command string or a callable"
+          end
+        else
+          raise Error, "#{loc}: step :#{name}: prompt: must be a string" unless opts[:prompt].is_a?(String)
+        end
 
         check_duration!("step :#{name}: turn_timeout:", opts[:turn_timeout], loc)
-        @steps << { name: name, by: opts[:by].to_s, prompt: opts[:prompt], turn_timeout: opts[:turn_timeout],
-                    location: loc }
+        @steps << { name: name, kind: script ? :script : :agent, by: opts[:by].to_s, prompt: opts[:prompt],
+                    run: opts[:run], turn_timeout: opts[:turn_timeout], location: loc }
         nil
       end
 
@@ -200,17 +213,20 @@ module Wf
         raise Error, "#{@loc}: workflow :#{@name} has no steps" if @steps.empty?
 
         steps = @steps.each_with_index.map do |s, i|
-          unless agents.key?(s[:by])
+          unless s[:kind] == :script || agents.key?(s[:by])
             raise Error, "#{s[:location]}: step :#{s[:name]}: by: :#{s[:by]} is not a declared agent " \
                          "(declared: #{agents.keys.map { |a| ":#{a}" }.join(", ").then { |l| l.empty? ? "none" : l }})"
           end
 
           following = @steps[i + 1]
-          Step.new(name: s[:name], kind: :agent, by: s[:by], prompt: s[:prompt], turn_timeout: s[:turn_timeout],
-                   exits: AGENT_EXITS,
-                   edges: [Edge.new(trigger: DONE, target: following ? following[:name] : DONE, guards: []),
-                           Edge.new(trigger: BLOCKED, target: BLOCKED, guards: [])],
-                   location: s[:location])
+          exits = s[:kind] == :script ? SCRIPT_EXITS : AGENT_EXITS
+          # Default edges: done goes on in declaration order; every other exit
+          # ends the run blocked until `on` exists.
+          edges = exits.map do |x|
+            Edge.new(trigger: x, target: x == DONE ? (following ? following[:name] : DONE) : BLOCKED, guards: [])
+          end
+          Step.new(name: s[:name], kind: s[:kind], by: s[:by], prompt: s[:prompt], run: s[:run],
+                   turn_timeout: s[:turn_timeout], exits: exits, edges: edges, location: s[:location])
         end
         check_graph!(steps)
         Workflow.new(name: @name, steps: steps, limits: DEFAULT_LIMITS.merge(@limits),

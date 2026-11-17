@@ -1,0 +1,8 @@
+state: done
+step: done
+turns: 1
+result: "3 tests, 0 failures\n"
+blocked_reason: null
+sessions:
+  dev: { tab_id: fake-tab-1, pane_id: fake-pane-1, status: idle }
+anomalies: []

@@ -115,7 +115,16 @@ module Wf
         s.worktree = { path: p["path"], branch: p["branch"], head: p["head"] }
       when "group.opened"
         s.group = p["group_id"]
-      when "request.rejected"
+      when "step.reported"
+        # A script step's result: the runner ran it and observed the exit.
+        if p["step"] == s.step && s.running? && !s.report
+          s.report = { "seq" => e["seq"], "id" => e["id"], "step" => p["step"], "exit" => p["exit"],
+                       "text_ref" => p["text_ref"], "turn" => s.turn }
+          s.result = p["text_ref"]
+        else
+          s.anomalies << anomaly(e, "runner step.reported for step #{p["step"]} does not match the run")
+        end
+      when "script.pinned", "script.started", "script.ended", "script.refused", "request.rejected"
         nil
       else
         s.anomalies << anomaly(e, "unknown event type #{e["type"]}")

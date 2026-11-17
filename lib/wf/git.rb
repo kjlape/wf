@@ -25,6 +25,12 @@ module Wf
            fail: "wf: worktree base #{ref.inspect} does not name a commit in #{repo}").strip
     end
 
+    # True when the tree at sha contains dir (a repo-relative directory).
+    def tracked_dir?(repo, sha, dir)
+      _out, _err, st = Open3.capture3("git", "-C", repo, "cat-file", "-e", "#{sha}:#{dir}")
+      st.success?
+    end
+
     # Creates a linked worktree at path on a new branch starting at sha.
     def add_worktree(repo, path:, branch:, sha:)
       git!(repo, "worktree", "add", "--quiet", "-b", branch, path, sha,

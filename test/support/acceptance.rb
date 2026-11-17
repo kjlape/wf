@@ -33,10 +33,15 @@ class AcceptanceRun
     out
   end
 
+  # Files in an AT directory that describe the test rather than the repo.
+  META = %w[script.yml expected_events.yml expected_projection.yml NOTES.md].freeze
+
   def call
-    FileUtils.cp(File.join(dir, "workflow.rb"), tmp)
+    Dir.children(dir).reject { |f| META.include?(f) }.each do |f|
+      FileUtils.cp_r(File.join(dir, f), tmp, preserve: true)
+    end
     git("init", "--quiet", "--initial-branch=main")
-    git("add", "workflow.rb")
+    git("add", "-A")
     git("commit", "--quiet", "-m", "workflow")
     trust = Wf::Trust.new(File.join(tmp, "trust"))
     trust.trust!(Wf::Loader.digest(File.binread(File.join(tmp, "workflow.rb"))))
@@ -51,7 +56,7 @@ class AcceptanceRun
     run = script.fetch("run")
     runner = Wf::Runner.new(store: store, definition: definition, workflow: definition.workflow(run.fetch("workflow")),
                             adapter: adapter, clock: clock, ids: Wf::SequenceIds.new([RUN]), invocation_dir: tmp,
-                            wf_bin_dir: Wf::CLI::BIN_DIR, env: { "PATH" => "/usr/bin" }, log: StringIO.new)
+                            wf_bin_dir: Wf::CLI::BIN_DIR, env: { "PATH" => ENV.fetch("PATH") }, log: StringIO.new)
     @rc = store.with_run_lock { runner.start(run.fetch("request")) }
     self
   end

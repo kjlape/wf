@@ -25,7 +25,10 @@ module Wf
 
   # kind selects the executor (:agent now; :script later). exits is the
   # declared exit vocabulary that the write path validates against.
-  Step = Struct.new(:name, :kind, :by, :prompt, :turn_timeout, :exits, :edges, :location, keyword_init: true)
+  Step = Struct.new(:name, :kind, :by, :prompt, :run, :turn_timeout, :exits, :edges, :location, keyword_init: true)
+
+  # `by: :script` names the script executor, so no agent may be called that.
+  SCRIPT = "script"
 
   Workflow = Struct.new(:name, :steps, :limits, :explicit_turn_timeout, :location, keyword_init: true) do
     def step(name) = steps.find { |s| s.name == name.to_s }

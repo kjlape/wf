@@ -25,6 +25,12 @@ To give each run its own git worktree (branch `wf/<run>` under `.wf/worktrees/`,
 worktree                 # or: worktree base: "main"
 ```
 
+A step can also be a script: its exit code decides the outcome (0 done, 2 escalate, anything else failed), its stdout is the result, and files it names by relative path (`bin/test`) are pinned at run start, so a verifier the agent edits is refused rather than run:
+
+```ruby
+step :verify, by: :script, run: "bin/test"
+```
+
 Inside its tab, the agent finishes a step with `wf done "<summary>"` or `wf blocked "<why>"`.
 
 ## Tests

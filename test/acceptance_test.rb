@@ -60,6 +60,7 @@ class AcceptanceTest < Minitest::Test
     case expected
     when "ANY" then actual.nil? ? expected : actual
     when Hash then expected.to_h { |k, v| [k, resolve_any(v, actual.is_a?(Hash) ? actual[k] : nil)] }
+    when Array then expected.each_with_index.map { |v, i| resolve_any(v, actual.is_a?(Array) ? actual[i] : nil) }
     else expected
     end
   end

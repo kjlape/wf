@@ -1,0 +1,68 @@
+# frozen_string_literal: true
+
+require "json"
+require "digest"
+
+module Wf
+  module Executors
+    # Executes a step performed by a script. Contract: JSON in on stdin; the
+    # exit code picks the exit (0 done, 2 escalate, anything else failed);
+    # stdout, in full, is the step's result text. The runner authors the
+    # step.reported, so the step ends on the same event as an agent step.
+    class Script
+      def initialize(runner)
+        @r = runner
+      end
+
+      def call(step)
+        cwd = @r.workspace.default_cwd
+        command = @r.resolve_value(step.run, @r.launch_context(role: nil, step: step))
+        raise Runner::Error, "step :#{step.name}: run: resolved to an empty command" if command.to_s.strip.empty?
+
+        pinned = @r.pins[step.name] || []
+        if (changed = changed_pins(pinned, cwd)).any?
+          @r.append("script.refused", step: step.name, command: command, changed: changed)
+          lines = changed.map { |c| "#{c[:path]} (pinned #{c[:expected][0, 12]}, now #{c[:actual]&.slice(0, 12) || "missing"})" }
+          return report(step, "escalate", "wf: not run: #{lines.join(", ")} changed since the run started.\n")
+        end
+
+        input = JSON.generate(
+          run: @r.run, workflow: @r.workflow.name, step: step.name, request: @r.request,
+          worktree: @r.workspace.root, cwd: cwd
+        )
+        timeout = @r.workflow.turn_timeout_for(step)
+        @r.append("script.started", step: step.name, command: command, cwd: cwd, input_ref: @r.blob(input),
+                                    pins: pinned)
+        @r.say "step #{step.name}: running #{command}"
+        res = @r.scripts.call(command: command, cwd: cwd, env: @r.script_env(step), stdin: input, timeout: timeout)
+        @r.append("script.ended", step: step.name, rc: res.rc, signal: res.signal, timed_out: res.timed_out,
+                                  truncated: res.truncated, stdout_ref: @r.blob(res.stdout),
+                                  stderr_ref: @r.blob(res.stderr))
+
+        exit_name = if res.timed_out then "failed"
+                    elsif res.rc.zero? then DONE
+                    elsif res.rc == 2 then "escalate"
+                    else "failed"
+                    end
+        text = res.stdout
+        text += "\n[wf: #{command} timed out after #{timeout}s]\n" if res.timed_out
+        report(step, exit_name, text)
+      end
+
+      private
+
+      def report(step, exit_name, text)
+        ev = @r.append("step.reported", step: step.name, exit: exit_name, text_ref: @r.blob(text))
+        Runner::Reported.new(exit: exit_name, cause_ref: ev["id"], turn: 0)
+      end
+
+      def changed_pins(pinned, cwd)
+        pinned.filter_map do |pin|
+          file = File.join(cwd, pin[:path])
+          actual = File.file?(file) ? Digest::SHA256.file(file).hexdigest : nil
+          { path: pin[:path], expected: pin[:sha256], actual: actual } unless actual == pin[:sha256]
+        end
+      end
+    end
+  end
+end

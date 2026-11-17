@@ -1,10 +1,14 @@
 # frozen_string_literal: true
 
 require "socket"
+require "shellwords"
+require "digest"
 require_relative "projection"
 require_relative "render"
 require_relative "git"
+require_relative "script_runner"
 require_relative "executors/agent"
+require_relative "executors/script"
 
 module Wf
   # The `wf run` process: binds a workflow, drives its steps, and appends
@@ -27,10 +31,11 @@ module Wf
       def default_cwd = subdir.empty? ? root : File.join(root, subdir)
     end
 
-    attr_reader :store, :definition, :workflow, :adapter, :clock, :run, :request, :limits, :poll_interval
+    attr_reader :store, :definition, :workflow, :adapter, :clock, :run, :request, :limits, :poll_interval,
+                :workspace, :pins, :scripts
 
     def initialize(store:, definition:, workflow:, adapter:, clock:, ids:, invocation_dir:, wf_bin_dir:,
-                   env: ENV.to_h, log: $stderr, poll_interval: 1)
+                   env: ENV.to_h, log: $stderr, poll_interval: 1, scripts: ScriptRunner.new)
       @store = store
       @definition = definition
       @workflow = workflow
@@ -44,6 +49,8 @@ module Wf
       @log = log
       @poll_interval = poll_interval
       @sessions = {}
+      @scripts = scripts
+      @pins = {}
     end
 
     # Runs to the end and returns the process exit code.
@@ -59,6 +66,7 @@ module Wf
       append("run.started", host: Socket.gethostname, pid: Process.pid, cause: "start", runner_version: VERSION,
                             request_ref: store.put_blob(request))
       @workspace = repo ? open_worktree(repo) : Workspace.new(root: @invocation_dir, subdir: "", group: nil)
+      pin_scripts
       step = workflow.first_step
       append("step.entered", from: nil, to: step.name, trigger: "start", cause_ref: bound["id"], guards: [], round: 0,
                              turn: 0)
@@ -87,8 +95,7 @@ module Wf
     # One tab per role per run; a later step of the same role reuses it.
     def session_for(agent, step)
       @sessions[agent.name] ||= begin
-        ctx = LaunchContext.new(run: run, role: agent.name, step: step.name, invocation_dir: @invocation_dir,
-                                worktree: @workspace.root)
+        ctx = launch_context(role: agent.name, step: step)
         command = resolve(agent.launch, ctx)
         raise Error, "agent :#{agent.name}: launch: resolved to an empty command" if command.to_s.strip.empty?
 
@@ -117,6 +124,24 @@ module Wf
       [status, status]
     end
 
+    def launch_context(role:, step:)
+      LaunchContext.new(run: run, role: role, step: step.name, invocation_dir: @invocation_dir,
+                        worktree: @workspace.root)
+    end
+
+    # Callables (launch:, cwd:, run:) are evaluated by the runner, once, and
+    # the resolved value is recorded by the caller.
+    def resolve_value(value, ctx) = resolve(value, ctx)
+
+    # A script sees the runner's environment plus the wf contract, minus
+    # WF_ROLE: a script reports through its exit code, not `wf done`.
+    def script_env(step)
+      {
+        "WF_STATE_DIR" => store.root, "WF_RUN" => run, "WF_STEP" => step.name, "WF_WORKTREE" => @workspace.root,
+        "WF_ROLE" => nil, "PATH" => [@wf_bin_dir, @env["PATH"]].compact.join(File::PATH_SEPARATOR)
+      }
+    end
+
     def signal_exit(session)
       return if session.signal == :exit
 
@@ -136,6 +161,15 @@ module Wf
         raise Error, "wf: #{spec.location}: worktree needs a git repository, and #{@invocation_dir} is not in one" unless repo
 
         @base_sha = Git.resolve(repo, spec.base)
+        @subdir = File.realpath(@invocation_dir).delete_prefix(repo).delete_prefix("/")
+        # A directory the base commit lacks (untracked, ignored, or a project
+        # nested in another repo) has no counterpart in the worktree, and the
+        # agent would work on the enclosing repo instead.
+        unless @subdir.empty? || Git.tracked_dir?(repo, @base_sha, @subdir)
+          raise Error, "wf: #{spec.location}: worktree: #{@subdir}/ is not in #{repo} at #{spec.base} " \
+                       "(untracked, ignored, or uncommitted), so the run's worktree would not contain it. " \
+                       "Make it its own repository (git init) or commit it first."
+        end
       end
       adapter.bind!.each { |w| say "warning: #{w}" }
       explicit = workflow.explicit_turn_timeout || workflow.steps.any?(&:turn_timeout)
@@ -160,14 +194,7 @@ module Wf
         group = adapter.group(path: path, repo: repo, label: run)
         append("group.opened", group_id: group, path: path, label: run)
       end
-      subdir = File.realpath(@invocation_dir).delete_prefix(repo).delete_prefix("/")
-      # An untracked or ignored invocation dir has no counterpart in the
-      # worktree; the agent then starts at the worktree root.
-      unless subdir.empty? || Dir.exist?(File.join(path, subdir))
-        say "warning: #{subdir}/ is not in the worktree (untracked or ignored); agents start at the worktree root"
-        subdir = ""
-      end
-      Workspace.new(root: path, subdir: subdir, group: group)
+      Workspace.new(root: path, subdir: @subdir, group: group)
     end
 
     def drive(step)
@@ -179,7 +206,7 @@ module Wf
         raise Error, "step #{step.name}: no transition for exit #{outcome.exit}" unless edge
 
         if edge.target == BLOCKED
-          return finish(Ended.new(cause: "blocked", reason: "exit_blocked", rc: 1))
+          return finish(Ended.new(cause: "blocked", reason: "exit_#{outcome.exit}", rc: 1))
         end
 
         append("step.entered", from: step.name, to: edge.target, trigger: outcome.exit, cause_ref: outcome.cause_ref,
@@ -195,6 +222,7 @@ module Wf
     def executor_for(step)
       case step.kind
       when :agent then Executors::Agent.new(self)
+      when :script then Executors::Script.new(self)
       else raise Error, "step #{step.name}: no executor for kind #{step.kind.inspect}"
       end
     end
@@ -206,6 +234,28 @@ module Wf
       append("run.ended", **payload)
       say "run #{run} ended #{ended.cause}#{" (#{ended.reason})" if ended.reason}"
       ended.rc
+    end
+
+    # Pins every file a string `run:` names by relative path (bin/test,
+    # ./scripts/check.rb), hashed at run start, before any agent works, so a
+    # verifier the agent edits is refused rather than trusted. Callable run:
+    # values resolve later and are not pinned.
+    def pin_scripts
+      workflow.steps.select { |s| s.kind == :script && s.run.is_a?(String) }.each do |s|
+        tokens = begin
+          Shellwords.split(s.run)
+        rescue ArgumentError
+          []
+        end
+        files = tokens.select { |t| t.include?("/") && !t.start_with?("/") }.uniq.filter_map do |t|
+          file = File.join(@workspace.default_cwd, t)
+          { path: t, sha256: Digest::SHA256.file(file).hexdigest } if File.file?(file)
+        end
+        next if files.empty?
+
+        @pins[s.name] = files
+        append("script.pinned", step: s.name, files: files)
+      end
     end
 
     def resolve(value, ctx)

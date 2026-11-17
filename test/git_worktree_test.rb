@@ -97,8 +97,9 @@ class GitWorktreeTest < Minitest::Test
   end
 
   # Regression: invoked from an ignored dir, the mapped subdir does not exist
-  # in the worktree; herdr then opened the agent's tab in $HOME.
-  def test_an_ignored_invocation_dir_starts_the_agent_at_the_worktree_root
+  # in the worktree. Falling back to the worktree root (r-12be) put the agent
+  # in the enclosing repo, so wf refuses instead.
+  def test_an_ignored_invocation_dir_refuses_before_any_event
     with_tmp do |dir|
       repo(dir)
       File.write(File.join(dir, ".gitignore"), "tmp/\n")
@@ -107,8 +108,11 @@ class GitWorktreeTest < Minitest::Test
       demo = File.join(dir, "tmp", "demo")
       FileUtils.mkdir_p(demo)
       r, store, adapter = runner(demo, WORKTREE_HELLO)
-      assert_equal 0, (store.with_run_lock { r.start("x") })
-      assert_equal File.join(demo, ".wf", "worktrees", "r-0001"), adapter.launches.first[:cwd]
+      err = assert_raises(Wf::Runner::Error) { r.start("x") }
+      assert_match(%r{tmp/demo/ is not in .* at HEAD .*git init}, err.message)
+      assert_empty store.runs
+      assert_empty adapter.launches
+      assert_empty run_git(dir, "worktree", "list", "--porcelain").scan(/^worktree /).drop(1)
     end
   end
 

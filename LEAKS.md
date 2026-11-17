@@ -72,6 +72,20 @@ These are changes to the core (store, projection, runner loop, event types) that
 - **Why the brief did not cover it:** §10's `launch(cwd:)` assumes the multiplexer honours the cwd or fails.
 - **Cost later:** none. Every future adapter should do the same post-launch check if its multiplexer can fall back silently (not yet verified for tmux).
 
+# Iteration 3
+
+## 11. The authority rule accepts a runner-authored `step.reported`
+
+- **What I needed:** the projection accepts `step.reported` from the runner when it names the current step of a live run and nothing was accepted since that step was entered. A script step's result is observed by the runner (the exit code), not posted by an agent. Seam 1 asks for "the same event contract", so the script step ends on the same event.
+- **Why the brief did not cover it:** §6.3 defines acceptance only for agent-authored reports.
+- **Cost later:** low. A guard or `requires:` reads `step.reported` regardless of who ran the step, which is what R1→R4 promotion needs. If promotion ATs (iteration 9) want to tell who decided, the author already says it (`runner` vs `agent:…`).
+
+## 12. Step gains `run`; executor dispatch gains `:script`
+
+- **What I needed:** `Step#run`, and `Executors::Script` behind the existing `executor_for` seam. The runner exposes `workspace`, `pins`, `scripts`, `launch_context`, `resolve_value` and `script_env` to executors.
+- **Why the brief did not cover it:** this is the seam it planned. Noted only because `Step` is a core struct.
+- **Cost later:** none. `fallback:` (R3) will be another option on the same step, plus an edge from `escalate` to an agent.
+
 ## Still open from iteration 1
 
 - Item 4, the stale `WF_STEP` on session reuse, is unchanged. It still has to be decided before iteration 5.
