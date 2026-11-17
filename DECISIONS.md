@@ -94,3 +94,11 @@ These are the choices I made where the brief was silent, one line each.
 - `wf answer`: `--run` defaults to the latest run. Text is optional (empty is allowed, unlike `wf done`), from the words or from stdin when it is not a TTY. Exit codes: 64 for usage, no key, or `WF_ROLE` set (an agent's env); 65 for an exit the step does not offer, or a key other than the bound one; 66 for text over the blob cap; 67 for no run, no open owner step, already answered, or no live runner; 68 for a store failure.
 - AT harness: every AT gets an owner key in `<testdir>/state`, and an `owner: {on_turn: [...]}` script (actions `wait` and `post: {as: owner, exit, text}`) played through `Wf::Answer` in-process when an owner turn opens. Every AT also checks that each owner-authored event verifies. `expect_answer_results` checks `wf answer`'s exit codes.
 - The dogfood `workflow.rb` now loops build → tests → review → owner approve until the owner answers `approve`. Running it needs `wf owner init` once, and `wf trust` for its new digest.
+
+## Auto-delivery (AUTO-DELIVER.md)
+
+- The dogfood workflow delivers without the owner: a reviewer `approve` followed by passing tests runs `bin/deliver`, which fast-forwards `master` in the main checkout. No wf change was needed: plain Ruby, `exits:` on agent and script steps, and scripts declared at the top of the file.
+- `bin/deliver` refuses with exit 2 (the run ends blocked as `exit_escalate`) when: the worktree has uncommitted changes, the main checkout is not on `master`, there is nothing to deliver, `master` has moved, or the diff touches `workflow.rb` or `bin/`. Changes to the gate always go to the owner, because pinning protects only the current run and trust covers only `workflow.rb`.
+- The gate paths are matched from the top of the repo (`:/bin/`), not from the script's cwd. The first draft missed a `bin/` change when the run was started from a subdirectory.
+- A refusal ends the run (A(a)), `master` is hard-coded (B), and branches and worktrees are left in place (C). These were the proposal's recommendations, taken without an owner answer.
+

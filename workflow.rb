@@ -1,18 +1,20 @@
 # wf on wf (dogfooding). Each run gets its own worktree on branch wf/<run>.
-# The owner answers the approve step with: wf answer approve|changes "<text>"
-# (once: wf owner init).
+# Delivery is automatic: a passing review plus passing tests fast-forward master.
+# bin/deliver refuses (and the run ends blocked, for the owner) when it cannot.
 worktree
 agent :dev,      launch: "claude"
 agent :reviewer, launch: "claude"
 script :tests,   run: "bin/test"
-human :owner
+script :deliver, run: "bin/deliver"
 
 workflow :fix do
   loop do
-    step :build,  by: :dev,      prompt: "Implement the request. Commit your work on the run's branch."
-    step :verify, by: :tests
-    step :review, by: :reviewer, prompt: "Review the change for correctness."
-    ok = step :approve, by: :owner, prompt: "Merge it, or send it back with changes?", exits: [:approve, :changes]
-    break if ok.exit == :approve
+    step :build, by: :dev, prompt: "Implement the request. Commit your work on the run's branch."
+    review = step :review, by: :reviewer, prompt: "Review the change for correctness.",
+                           exits: [:approve, :changes]
+    next if review.exit == :changes
+    tests = step :verify, by: :tests, exits: [:done, :failed]
+    break if tests.exit == :done
   end
+  step :deliver, by: :deliver
 end

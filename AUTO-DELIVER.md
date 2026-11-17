@@ -1,6 +1,6 @@
 # Proposal: deliver to master automatically on a passing review
 
-Status: proposed, not started. Written 2026-11-17, with `master` at `a6246d3` (run r-777d merged).
+Status: implemented 2026-11-17 (`bin/deliver`, `test/deliver_test.rb`, the dogfood `workflow.rb`), taking the recommendations for A, B and C. Not yet exercised in a live run (see Rollout). Written 2026-11-17, with `master` at `a6246d3` (run r-777d merged).
 
 ## Why
 
@@ -63,7 +63,7 @@ main=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")
 [ "$(git rev-parse HEAD)" != "$(git rev-parse master)" ] || refuse "nothing to deliver: the branch is master"
 git merge-base --is-ancestor master HEAD ||
   refuse "master has moved since the run started; merge or rebase by hand"
-gate=$(git diff --name-only master...HEAD -- workflow.rb bin/)
+gate=$(git diff --name-only master...HEAD -- :/workflow.rb :/bin/)
 [ -z "$gate" ] || refuse "the change touches the delivery gate, which only the owner merges: $gate"
 git -C "$main" merge --ff-only --quiet "$branch" || exit 1
 echo "delivered $branch to master at $(git rev-parse --short HEAD)"
@@ -88,6 +88,10 @@ A merge that fails in the main checkout (for example, the owner has local edits 
 - **Happy path:** `master` fast-forwards to the branch head, the exit code is 0, and the main checkout's files are updated.
 - **Each refusal:** exit 2, `master` unchanged, and stdout names the reason.
 - **A failed merge** (conflicting local edit in the main checkout): exit 1, `master` and the main checkout unchanged.
+
+Implementation note: the first draft matched the gate paths relative to the script's cwd (`-- workflow.rb bin/`). wf runs a script in the repo-relative directory it was invoked from, so a run started from a subdirectory would have delivered a `bin/` change. The gate paths use git's top-of-repo pathspec (`:/bin/`) instead, and a test pins it.
+
+`test/runner_test.rb` also drives the repo's real `workflow.rb` through the fake adapter, with stub scripts: a review that asks for changes, then a test failure, then delivery, run once.
 
 `bin/test` runs `rake test`, so these tests also run inside every dogfood run. Because `bin/deliver` and its test live in `bin/` and `test/`, this proposal is itself a gate change. It goes in through the owner (see Rollout).
 

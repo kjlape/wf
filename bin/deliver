@@ -1,0 +1,19 @@
+#!/bin/sh
+# Delivers a wf run: fast-forwards master in the main checkout to this run's
+# branch. Exit 0 delivered, 2 refused (needs the owner), anything else failed.
+# stdin is the step's JSON; unused.
+set -u
+refuse() { echo "not delivered: $*"; exit 2; }
+
+branch=$(git symbolic-ref --quiet --short HEAD) || refuse "the worktree is not on a branch"
+[ -z "$(git status --porcelain)" ] ||
+  refuse "the worktree has uncommitted changes, so the tested files are not the committed ones"
+main=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")
+[ "$(git -C "$main" symbolic-ref --quiet --short HEAD)" = master ] || refuse "$main is not on master"
+[ "$(git rev-parse HEAD)" != "$(git rev-parse master)" ] || refuse "nothing to deliver: the branch is master"
+git merge-base --is-ancestor master HEAD ||
+  refuse "master has moved since the run started; merge or rebase by hand"
+gate=$(git diff --name-only master...HEAD -- :/workflow.rb :/bin/)
+[ -z "$gate" ] || refuse "the change touches the delivery gate, which only the owner merges: $gate"
+git -C "$main" merge --ff-only --quiet "$branch" || exit 1
+echo "delivered $branch to master at $(git rev-parse --short HEAD)"

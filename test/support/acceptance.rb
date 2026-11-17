@@ -162,12 +162,20 @@ end
 
 # Plays an inline fake-adapter script against an inline workflow.
 module PlayScript
-  def play(script = {}, workflow: WfTestHelpers::HELLO, **rest)
+  # files: { "bin/x" => "#!/bin/sh\n..." } are added to the test repo; files
+  # under bin/ are made executable.
+  def play(script = {}, workflow: WfTestHelpers::HELLO, files: {}, **rest)
     script = script.merge(rest.transform_keys(&:to_s))
     with_tmp do |tmp|
       dir = File.join(tmp, "at")
       FileUtils.mkdir_p(dir)
       File.write(File.join(dir, "workflow.rb"), workflow)
+      files.each do |path, text|
+        file = File.join(dir, path)
+        FileUtils.mkdir_p(File.dirname(file))
+        File.write(file, text)
+        File.chmod(0o755, file) if path.start_with?("bin/")
+      end
       File.write(File.join(dir, "script.yml"),
                  JSON.parse(JSON.generate({ "run" => { "workflow" => "fix", "request" => "do it" } }.merge(script))).to_yaml)
       work = File.join(tmp, "work")

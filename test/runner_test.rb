@@ -184,4 +184,31 @@ class RunnerTest < Minitest::Test
       assert_operator prompt.length, :<, 2600
     end
   end
+
+  # The repo's own dogfood workflow (AUTO-DELIVER.md), with stub scripts: a
+  # review asking for changes and a failing test run each go back to build;
+  # deliver runs once, only after an approving review and passing tests.
+  def test_dogfood_workflow_delivers_only_after_approval_and_passing_tests
+    workflow = File.read(File.expand_path("../workflow.rb", __dir__))
+    files = {
+      # Fails on its first run, passes after.
+      "bin/test" => "#!/bin/sh\nf=\"$WF_STATE_DIR/test-runs\"\necho x >> \"$f\"\n" \
+                    "[ \"$(wc -l < \"$f\")\" -gt 1 ] && { echo pass; exit 0; }\necho '1 failure'; exit 1\n",
+      "bin/deliver" => "#!/bin/sh\necho delivered\n"
+    }
+    build = ->(text) { turn_with({ "post" => { "exit" => "done", "text" => text } }) }
+    review = ->(exit, text) { turn_with({ "post" => { "exit" => exit, "text" => text } }) }
+    script = { "roles" => {
+      "dev" => { "on_prompt" => [build["v1"], build["v2"], build["v3"]] },
+      "reviewer" => { "on_prompt" => [review["changes", "rename it"], review["approve", "ok"], review["approve", "ok"]] }
+    } }
+    play(script, workflow: workflow, files: files) do |at, events|
+      entered = events.select { |e| e["type"] == "step.entered" }.map { |e| e["payload"].values_at("to", "trigger") }
+      assert_equal [%w[build start], %w[review done], %w[build changes], %w[review done], %w[verify approve],
+                    %w[build failed], %w[review done], %w[verify approve], %w[deliver done], %w[done done]], entered
+      assert_equal 1, events.count { |e| e["type"] == "script.started" && e["payload"]["step"] == "deliver" }
+      assert_equal({ "cause" => "done", "rc" => 0 }, events.last["payload"])
+      assert_includes at.adapter.prompts.find { |p| p[:role] == "reviewer" }[:text], "exit=approve"
+    end
+  end
 end
