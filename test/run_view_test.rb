@@ -84,6 +84,17 @@ class RunViewTest < Minitest::Test
     end
   end
 
+  # Logs from before step.entered marked script steps still name the script.
+  def test_a_script_step_without_the_marker_is_named_by_its_script_started
+    with_store do |store, clock|
+      store.append("r-1", type: "workflow.bound", author: "runner", payload: { "workflow" => "fix" })
+      store.append("r-1", type: "run.started", author: "runner", payload: {})
+      store.append("r-1", type: "step.entered", author: "runner", payload: { "to" => "verify", "trigger" => "start" })
+      store.append("r-1", type: "script.started", author: "runner", payload: { "step" => "verify", "command" => "bin/test" })
+      assert_equal "script bin/test", Wf::Views::Run.build(store, run: "r-1", now: clock.now).steps.last.by
+    end
+  end
+
   def test_a_running_run_under_the_lock_is_running
     with_store do |store, clock|
       running(store, "r-1")
