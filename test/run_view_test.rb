@@ -1,0 +1,124 @@
+# frozen_string_literal: true
+
+require "test_helper"
+require "support/acceptance"
+
+# Wf::Views::Run.build: one run's projection, step history and event tail.
+class RunViewTest < Minitest::Test
+  AT7 = File.expand_path("../acceptance/007-owner-sends-it-back", __dir__)
+
+  def at7
+    Dir.mktmpdir("wf-run-view") do |tmp|
+      at = AcceptanceRun.new(AT7, File.realpath(tmp)).call
+      yield at, Wf::Views::Run.build(at.store, run: AcceptanceRun::RUN, now: Time.utc(2026, 11, 16, 22, 1, 0))
+    end
+  end
+
+  def test_at7_step_rows_tell_the_bounce_and_the_owners_two_answers
+    at7 do |_, view|
+      assert_equal [
+        %w[build dev start done 3],
+        %w[review reviewer done done 3],
+        ["approve", "human owner", "done", "changes", "3"],
+        %w[build dev changes done 3],
+        %w[review reviewer done done 3],
+        ["approve", "human owner", "done", "approve", "1"],
+        ["done", nil, "approve", nil, "0"]
+      ], view.steps.map { |r| [r.step, r.by, r.trigger, r.outcome, r.duration.to_s] }
+      assert_equal [false, false, true, false, false, true, false], view.steps.map(&:human)
+    end
+  end
+
+  def test_step_refs_are_the_accepted_results
+    at7 do |at, view|
+      texts = view.steps.map { |r| r.ref && at.store.blob(r.ref) }
+      assert_equal ["Added the button.", "Looks fine.", "Rename copyBtn to copyButton.", "Renamed copyBtn.",
+                    "Looks fine.", "Ship it.", nil], texts
+    end
+  end
+
+  def test_header_sessions_and_tail
+    at7 do |at, view|
+      h = view.header
+      assert_equal ["r-0001", "fix", :done, "done", 6, nil], [h.run, h.workflow, h.state, h.step, h.turns, h.blocked_reason]
+      assert_equal({ "dev" => ["fake-tab-1", "fake-pane-1", "idle"], "reviewer" => ["fake-tab-2", "fake-pane-2", "idle"] },
+                   view.sessions.to_h { |s| [s.role, [s.tab, s.pane, s.status]] })
+      assert_equal [], view.anomalies
+      assert_equal (22..41).to_a, view.tail.map(&:seq)
+      last = view.tail.last
+      assert_equal ["run.ended", "runner", 44, "cause=done rc=0"], [last.type, last.author, last.age, last.summary]
+      reported = view.tail.find { |e| e.seq == 38 }
+      ref = at.events[37]["payload"]["text_ref"]
+      assert_equal "step=approve exit=approve text_ref=#{ref[0, 12]}", reported.summary
+    end
+  end
+
+  # Hand-written logs for the states AT-7 does not reach.
+  def with_store
+    Dir.mktmpdir("wf-run-view") do |tmp|
+      clock = Wf::FakeClock.new
+      store = Wf::Store.new(File.join(File.realpath(tmp), ".wf"), clock: clock)
+      yield store, clock
+    end
+  end
+
+  def running(store, run)
+    a = ->(type, payload) { store.append(run, type: type, author: "runner", payload: payload) }
+    a.("workflow.bound", { "workflow" => "fix", "digest" => "d" })
+    a.("run.started", { "cause" => "start" })
+    a.("worktree.created", { "path" => "/w/#{run}", "branch" => "wf/#{run}", "base" => "main", "head" => "a" * 40 })
+    a.("script.pinned", { "script" => "tests", "files" => [{ "path" => "bin/test", "sha256" => "b" * 64 }] })
+    a.("step.entered", { "from" => nil, "to" => "verify", "trigger" => "start", "script" => true })
+    a.("script.started", { "step" => "verify", "command" => "bin/test", "pins" => [{ "path" => "bin/test", "sha256" => "b" * 64 }] })
+  end
+
+  def test_a_running_run_without_a_live_runner_is_stale
+    with_store do |store, clock|
+      running(store, "r-1")
+      clock.sleep(90)
+      view = Wf::Views::Run.build(store, run: "r-1", now: clock.now)
+      assert_equal :stale, view.header.state
+      row = view.steps.last
+      assert_equal ["verify", "script tests", "open", 90], [row.step, row.by, row.outcome, row.duration]
+      assert_equal({ path: "/w/r-1", branch: "wf/r-1", base: "main", head: "a" * 40 }, view.header.worktree)
+    end
+  end
+
+  def test_a_running_run_under_the_lock_is_running
+    with_store do |store, clock|
+      running(store, "r-1")
+      view = store.with_run_lock { Wf::Views::Run.build(store, run: "r-1", now: clock.now) }
+      assert_equal :running, view.header.state
+    end
+  end
+
+  def test_a_blocked_run_shows_its_reason_and_the_last_steps_exit
+    with_store do |store, clock|
+      running(store, "r-1")
+      store.append("r-1", type: "step.reported", author: "runner",
+                          payload: { "step" => "verify", "exit" => "failed", "text_ref" => store.put_blob("1 failure") })
+      store.append("r-1", type: "run.ended", author: "runner", payload: { "cause" => "blocked", "reason" => "exit_failed" })
+      view = Wf::Views::Run.build(store, run: "r-1", now: clock.now)
+      assert_equal [:blocked, "exit_failed"], [view.header.state, view.header.blocked_reason]
+      assert_equal ["failed", "1 failure"], [view.steps.last.outcome, store.blob(view.steps.last.ref)]
+    end
+  end
+
+  def test_anomalies_are_listed
+    with_store do |store, clock|
+      running(store, "r-1")
+      store.append("r-1", type: "step.reported", author: "agent:r-1/dev", payload: { "step" => "verify", "exit" => "done" })
+      view = Wf::Views::Run.build(store, run: "r-1", now: clock.now)
+      assert_equal [6 + 1], view.anomalies.map { |a| a[:seq] }
+    end
+  end
+
+  def test_the_tail_is_the_last_20_events
+    with_store do |store, clock|
+      running(store, "r-1")
+      30.times { |i| store.append("r-1", type: "agent.signaled", author: "runner", payload: { "role" => "dev", "signal" => i.even? ? "busy" : "idle" }) }
+      view = Wf::Views::Run.build(store, run: "r-1", now: clock.now)
+      assert_equal (17..36).to_a, view.tail.map(&:seq)
+    end
+  end
+end

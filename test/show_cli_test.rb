@@ -1,0 +1,119 @@
+# frozen_string_literal: true
+
+require "test_helper"
+
+# `wf show [run]` and `wf show <run> <ref>`.
+class ShowCLITest < Minitest::Test
+  def setup
+    @tmp = File.realpath(Dir.mktmpdir("wf-show-cli"))
+    @env = { "WF_STATE_DIR" => File.join(@tmp, ".wf"), "XDG_STATE_HOME" => File.join(@tmp, "state") }
+    @clock = Wf::FakeClock.new
+    @store = Wf::Store.new(@env["WF_STATE_DIR"], clock: @clock)
+  end
+
+  def teardown = FileUtils.rm_rf(@tmp)
+
+  def append(run, type, payload, author: "runner") = @store.append(run, type: type, author: author, payload: payload)
+
+  def show(*args)
+    out = StringIO.new
+    err = StringIO.new
+    code = Wf::CLI.start(["show", *args], env: @env, cwd: @tmp, out: out, err: err, clock: @clock)
+    [code, out.string, err.string]
+  end
+
+  def a_run(run = "r-1")
+    append(run, "workflow.bound", { "workflow" => "fix", "digest" => "d" })
+    append(run, "run.started", { "cause" => "start", "request_ref" => @store.put_blob("add a button") })
+    append(run, "step.entered", { "from" => nil, "to" => "build", "trigger" => "start", "cause_ref" => "#{run}:1" })
+    append(run, "session.opened", { "role" => "dev", "tab_id" => "t1", "pane_id" => "p1" })
+    append(run, "turn.started", { "role" => "dev", "turn" => 1, "prompt_ref" => @store.put_blob("Build it.") })
+    @clock.sleep(65)
+    @text_ref = @store.put_blob("Added the button.\nAnd a test.\n")
+    append(run, "step.reported", { "step" => "build", "exit" => "done", "text_ref" => @text_ref }, author: "agent:#{run}/dev")
+    append(run, "turn.ended", { "role" => "dev", "turn" => 1, "outcome" => "reported" })
+    append(run, "step.entered", { "from" => "build", "to" => "done", "trigger" => "done", "cause_ref" => "#{run}:6" })
+    append(run, "run.ended", { "cause" => "done", "rc" => 0 })
+    @clock.sleep(120)
+  end
+
+  def test_the_sections_in_order
+    a_run
+    code, out, = show("r-1")
+    assert_equal 0, code
+    assert_equal <<~TEXT, out
+      run:      r-1 (workflow fix)
+      state:    done
+      step:     done
+      turns:    1
+
+      steps
+        build  dev  start  done  1m  #{@text_ref[0, 12]}
+        done   -    done   -     0s  -
+
+      sessions
+        dev  tab t1  pane p1  -
+
+      events (last 9)
+        #1  3m  workflow.bound   runner         workflow=fix digest=d
+        #2  3m  run.started      runner         cause=start request_ref=#{@store.put_blob("add a button")[0, 12]}
+        #3  3m  step.entered     runner         to=build trigger=start cause_ref=r-1:1
+        #4  3m  session.opened   runner         role=dev tab_id=t1 pane_id=p1
+        #5  3m  turn.started     runner         role=dev turn=1 prompt_ref=#{@store.put_blob("Build it.")[0, 12]}
+        #6  2m  step.reported    agent:r-1/dev  step=build exit=done text_ref=#{@text_ref[0, 12]}
+        #7  2m  turn.ended       runner         role=dev turn=1 outcome=reported
+        #8  2m  step.entered     runner         from=build to=done trigger=done cause_ref=r-1:6
+        #9  2m  run.ended        runner         cause=done rc=0
+    TEXT
+  end
+
+  def test_the_latest_run_when_none_is_given
+    a_run("r-1")
+    a_run("r-2")
+    assert_match(/\Arun:      r-2 /, show[1])
+  end
+
+  def test_anomalies_get_their_own_section
+    a_run
+    append("r-1", "step.reported", { "step" => "build", "exit" => "done" }, author: "agent:r-1/dev")
+    out = show("r-1")[1]
+    assert_match(/\n\nanomalies\n  #11 step.reported by agent:r-1\/dev: .+\n\nevents/, out)
+  end
+
+  def test_a_blob_by_its_full_ref
+    a_run
+    assert_equal [0, "Added the button.\nAnd a test.\n", ""], show("r-1", @text_ref)
+  end
+
+  def test_a_blob_by_a_unique_prefix
+    a_run
+    assert_equal [0, "Added the button.\nAnd a test.\n", ""], show("r-1", @text_ref[0, 8])
+  end
+
+  def test_a_prefix_shorter_than_8_is_refused
+    a_run
+    code, out, err = show("r-1", @text_ref[0, 7])
+    assert_equal [1, ""], [code, out]
+    assert_match(/at least 8/, err)
+  end
+
+  def test_an_unknown_prefix_is_refused
+    a_run
+    code, _, err = show("r-1", "ffffffff")
+    assert_equal 1, code
+    assert_match(/no ref ffffffff in run r-1/, err)
+  end
+
+  def test_an_ambiguous_prefix_is_refused
+    a_run
+    append("r-1", "script.ended", { "step" => "x", "stdout_ref" => "abcdef12#{"0" * 56}" })
+    append("r-1", "script.ended", { "step" => "x", "stdout_ref" => "abcdef12#{"1" * 56}" })
+    code, _, err = show("r-1", "abcdef12")
+    assert_equal 1, code
+    assert_match(/abcdef12 is ambiguous in run r-1/, err)
+  end
+
+  def test_an_unknown_run_is_refused
+    assert_equal 1, show("r-nope")[0]
+  end
+end
