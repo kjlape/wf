@@ -54,3 +54,12 @@ What the run showed:
 - **No permission stop.** The owner's Claude ran in auto mode, so `wf done` did not need approval. A default-mode Claude would show a permission dialog. herdr reports that as `blocked`, which wf treats as busy, so the run waits for the owner rather than failing.
 - **Settle worked as designed.** The agent posted 2 s before going idle. The runner waited for the idle edge before `turn.ended`, as §9.2 specifies.
 - **The tab was left open** (`w42:t7`) and is idle at the Claude prompt.
+
+## Live two-role run (r-446a, 2026-11-17)
+
+The owner ran iteration 4's two-role workflow (`dev` builds, `reviewer` reviews) in `tmp/demo` with a worktree. It ended `done` in 44 s, with one turn per role and no retries.
+
+- **Two tabs in one linked workspace:** `w4P:t2` (dev) and `w4P:t3` (reviewer). Each `step.reported` was authored by its own role.
+- **Timings:** each launch took about 4 s to the first idle. dev went prompt → report in 10 s and reached idle 9 s later. The reviewer went prompt → report in 13 s and reached idle 4 s later.
+- **Decision A(a) worked as intended.** The reviewer's result says it "reviewed the change to hello.txt against base 2aa3497" (the `WF_BASE` commit), and repeats build's note that the change was left uncommitted, "as the build step said". It had both the base and build's summary without being told to look for them.
+- **Worth watching:** the dev left its change uncommitted, and the reviewer still saw it, because both roles share the worktree. Delivery (iteration 8) will need to decide whether a step's work is committed before the next role starts.
