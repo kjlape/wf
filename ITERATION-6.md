@@ -18,6 +18,33 @@ The log is the only interface between the TUI and the runner. The TUI reads the 
 
 Not in the MVP: starting runs from the TUI, controlling herdr tabs, notifications, more than one human, editing workflows, and remote state directories.
 
+## Slice 1: the view model, and `wf inbox` (dogfood first)
+
+This slice can ship before the gem decision. It is the TUI's main screen as a pure function, plus a plain-text command that prints it. The TUI renders the same view model later, so nothing here is thrown away.
+
+**`Wf::Inbox.build(store, owner_key_id:, now:)`** is pure over what the store returns. It reads events and blobs, and takes no clock of its own. It returns one entry per run in the state directory that needs the owner, newest first:
+
+- **Waiting:** the run is live, a turn is open, and the turn's role is a bound human (`principal.bound`). The entry shows the run, step, question (the open turn's prompt blob), offered exits, how long it has been waiting (from `turn.started.ts`), and whether the run's bound key matches `owner_key_id`. A run bound to another key is listed, marked read-only.
+- **Blocked:** the run ended `blocked`. The entry shows the run, step, reason (`exit_escalate`, `no_result`, …), and the last result text. That text is `bin/deliver`'s refusal for an auto-deliver escalation, so the owner can see why the gate stopped.
+- **Stale:** the projection says the run is running, but no runner holds the state directory's lock (`store.live?`). The runner died, and nothing will happen until the owner acts.
+
+Runs that ended `done`, and running runs with no human turn open, are not listed. Signatures are checked through `Signatures.project`, as `wf status` does.
+
+**`wf inbox`** prints those entries as plain text, one block per run. Each Waiting entry ends with the exact command to answer it:
+
+```
+waiting  r-3f2a  approve  (4m)  Merge it, or send it back with changes?
+         answer: wf answer --run r-3f2a approve|changes "<text>"
+blocked  r-777e  deliver  exit_escalate
+         not delivered: the change touches the delivery gate, which only the owner merges: bin/test
+```
+
+It exits 0 when the inbox is empty (and prints `nothing needs you`), and 1 when something is listed, so a script or a status line can poll it.
+
+**Tests:** unit tests for `Inbox.build` with hand-written logs: one human turn open, one blocked run, one stale run, one done run (not listed), and one run bound to another key. Plus a CLI test for the output and exit codes. No AT changes.
+
+**Why it dogfoods well:** it touches only `lib/`, `test/`, and docs, never `workflow.rb` or `bin/`, so the auto-deliver workflow can deliver it without the owner. And as soon as it lands, it is the owner's view of auto-deliver's escalations.
+
 ## Decisions for the owner
 
 ### A. Which gem? (blocking)
