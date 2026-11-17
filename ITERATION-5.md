@@ -6,6 +6,7 @@ Status: proposed, not started. Written 2026-11-17 after iteration 4 (`ac6a9ac`).
 
 - **As little DSL as possible.** If we wanted static checks, we would write workflows in YAML. Ruby lets us build a small, tight set of tools for any workflow that passes work between collaborators: agents, deterministic scripts and humans, all behind one interface. See how far plain Ruby gets, then decide what is worth making first-class.
 - **The target is a human in the loop through a TUI.** The workflow can ask an authorized human for something, whoever is really asking (a script, an agent, or another human), and the human answers through an MVP TUI that identifies them. The answers become owner-authored events in the log. From there, iterate quickly on the TUI ↔ workflow integration.
+- **Ahead-of-time facts are declared at the top of the file.** Anything the runner must know before the block runs (agents, humans, verifiable scripts, worktree, mux) is a top-level declaration. Everything else is Ruby inside the block.
 - **Dogfood now.** `workflow.rb` and `bin/test` at the repo root run wf on itself: build, then `rake test`, then review, in a per-run worktree.
 
 This replaces part of the brief:
@@ -103,7 +104,7 @@ Pinning hashes the files a `run:` string names at run start. Once the block runs
 - **(b) Keep `by: :script, run:` inline, and pin lazily.** At step time, compare each named file against the commit the run started from. That needs git, and `script.pinned` moves later in AT-5.
 - **(c) Keep it inline, and find `run:` literals by parsing `workflow.rb` with Prism.** AT-5 stays unchanged, but the result is brittle.
 
-Owner:
+Owner: (a). The general rule: anything that needs to be known ahead of time, such as verifiable scripts, is declared at the top of the file. Agreed to change AT-5's `workflow.rb` and its `script.pinned` payload to match.
 
 ### B. The author string for humans (non-blocking)
 
