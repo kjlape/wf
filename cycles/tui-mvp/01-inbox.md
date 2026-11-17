@@ -1,6 +1,6 @@
 # 01: the inbox view, and `wf inbox`
 
-Status: not started.
+Status: done (r-dae2).
 
 ## Goal
 

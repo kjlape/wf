@@ -109,5 +109,6 @@ These are the choices I made where the brief was silent, one line each.
 - A missing or malformed blob shows as `(blob <sha> missing)` in its entry instead of failing the whole inbox.
 - Known gap, out of this slice: `wf answer --run <old>` checks only that some runner holds the lock, so it can still append to a crashed older run. The inbox no longer offers that command for it.
 - "Newest first" orders by the run's first event `ts`, as `latest_run` does.
+- Cycle tui-mvp 01: the inbox moved to `Wf::Views::Inbox` (`lib/wf/views/inbox.rb`), where the pure view models live. `render` now takes `now:` too, so a stale entry can say how long ago its last event was without reading a clock. Waiting questions and blocked result text show only their first line, plus `…`; the full text is for the run view (iteration 02).
 - Without an owner key `wf inbox` still works and marks every waiting entry read-only, instead of refusing as the TUI will; a status-line poller should not fail on a fresh machine.
 - Exit codes: 0 empty, 1 something listed, 2 when the store cannot be read (so a poller can tell "needs you" from "broken").

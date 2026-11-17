@@ -141,8 +141,8 @@ module Wf
 
     def inbox
       key_id = OwnerKey.load(OwnerKey.dir(@env))&.key_id
-      entries = Inbox.build(store, owner_key_id: key_id, now: @clock.now)
-      @out.print Inbox.render(entries, owner_key_id: key_id)
+      entries = Views::Inbox.build(store, owner_key_id: key_id, now: @clock.now)
+      @out.print Views::Inbox.render(entries, owner_key_id: key_id, now: @clock.now)
       entries.empty? ? 0 : 1
     rescue Store::Error, OwnerKey::Error => e
       @err.puts "wf: #{e.message}"
