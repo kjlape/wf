@@ -134,11 +134,12 @@ module Wf
     def resolve_value(value, ctx) = resolve(value, ctx)
 
     # A script sees the runner's environment plus the wf contract, minus
-    # WF_ROLE: a script reports through its exit code, not `wf done`.
+    # WF_ROLE: a script reports through its exit code, not `wf done`. WF_BASE
+    # is this run's (or unset), never one inherited from an enclosing run.
     def script_env(step)
       {
         "WF_STATE_DIR" => store.root, "WF_RUN" => run, "WF_STEP" => step.name, "WF_WORKTREE" => @workspace.root,
-        "WF_ROLE" => nil, "PATH" => [@wf_bin_dir, @env["PATH"]].compact.join(File::PATH_SEPARATOR)
+        "WF_ROLE" => nil, "WF_BASE" => @workspace.base, "PATH" => [@wf_bin_dir, @env["PATH"]].compact.join(File::PATH_SEPARATOR)
       }
     end
 
