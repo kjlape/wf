@@ -9,7 +9,7 @@ class AnswerActionTest < Minitest::Test
 
   def setup
     @tmp = File.realpath(Dir.mktmpdir("wf-answer-action"))
-    @key = Wf::OwnerKey.init!(File.join(@tmp, "key"))
+    @key = Wf::OwnerKey.init!(Wf::OwnerKey.dir(env_for("a"))) # both state dirs share it
   end
 
   def teardown = FileUtils.rm_rf(@tmp)
@@ -35,12 +35,9 @@ class AnswerActionTest < Minitest::Test
 
   def cli(name, *argv, live: true)
     env = env_for(name)
-    FileUtils.mkdir_p(File.join(@tmp, "state"))
-    FileUtils.rm_rf(Wf::OwnerKey.dir(env))
-    FileUtils.cp_r(File.join(@tmp, "key"), Wf::OwnerKey.dir(env))
     err = StringIO.new
     code = nil
-    run = -> { code = Wf::Answer.new(env: env, cwd: @tmp).call(argv, out: StringIO.new, err: err) }
+    run = -> { code = Wf::Answer.new(env: env, cwd: @tmp, clock: Wf::FakeClock.new).call(argv, out: StringIO.new, err: err) }
     live ? store_for(name).with_run_lock(&run) : run.call
     [code, err.string]
   end
@@ -72,17 +69,19 @@ class AnswerActionTest < Minitest::Test
 
   # Each rejection the action can make, with the CLI's code and text for the
   # same store and inputs.
+  # Rejections record nothing, so the action and the CLI can share one store.
   def assert_same_rejection(code, pattern, exit: "approve", text: "ok", live: true, key: @key, run: nil)
-    stores = %w[a c].to_h { |n| [n, store_for(n)] }
-    stores.each_value { |s| yield s }
-    result = act(stores["a"], run: run, exit: exit, text: text, key: key, live: live)
+    store = store_for("a")
+    yield store
+    lines = -> { Dir[File.join(store.root, "runs", "*", "events.jsonl")].sum { |f| File.readlines(f).size } }
+    before = lines.call
+    result = act(store, run: run, exit: exit, text: text, key: key, live: live)
     assert_instance_of Wf::Actions::Answer::Rejected, result
     assert_equal code, result.code
     assert_match pattern, result.message
-    before = stores["c"].runs.sum { |r| stores["c"].events(r).size }
     argv = [*(run ? ["--run", run] : []), exit, text]
-    assert_equal [code, "#{result.message}\n"], cli("c", *argv, live: live)
-    assert_equal before, stores["c"].runs.sum { |r| stores["c"].events(r).size }, "nothing was recorded"
+    assert_equal [code, "#{result.message}\n"], cli("a", *argv, live: live)
+    assert_equal before, lines.call, "nothing was recorded"
   end
 
   def test_64_without_a_key
