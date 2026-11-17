@@ -93,9 +93,10 @@ module Wf
       end
 
       def performer(entered, span, s, pinned)
-        if entered["script"] == true
-          started = span.find { |x| x["type"] == "script.started" }&.dig("payload")
-          return ["script", false] unless started
+        started = span.find { |x| x["type"] == "script.started" }&.dig("payload")
+        return ["script", false] if entered["script"] == true && !started
+
+        if started
 
           paths = Array(started["pins"]).map { |f| f["path"] }
           name = pinned.find { |x| Array(x["files"]).map { |f| f["path"] } == paths && !paths.empty? }&.fetch("script", nil)
