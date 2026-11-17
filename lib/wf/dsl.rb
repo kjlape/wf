@@ -62,6 +62,7 @@ module Wf
         @agents = {}
         @workflows = {}
         @mux = nil
+        @worktree = nil
       end
 
       def agent(name, **opts)
@@ -111,13 +112,27 @@ module Wf
         nil
       end
 
+      # `worktree` (optionally `worktree base: "main"`): run each run in its own
+      # git worktree. The base is resolved to a commit at run start.
+      def worktree(**opts)
+        loc = location
+        check_options!("worktree", opts, %i[base], loc)
+        raise Error, "#{loc}: worktree is declared twice" if @worktree
+
+        base = opts.fetch(:base, "HEAD")
+        raise Error, "#{loc}: worktree base: must be a non-empty string" unless base.is_a?(String) && !base.empty?
+
+        @worktree = WorktreeSpec.new(base: base, location: loc)
+        nil
+      end
+
       def build(digest:, source:)
         workflows = @workflows.transform_values { |b| b.build(@agents) }
         raise Error, "#{@path}: no workflow is declared" if workflows.empty?
 
         deep_freeze(Definition.new(
           agents: @agents, workflows: workflows,
-          mux: @mux || Mux.new(kind: :herdr, options: {}, location: nil),
+          mux: @mux || Mux.new(kind: :herdr, options: {}, location: nil), worktree: @worktree,
           digest: digest, source: source, path: @path
         ))
       end

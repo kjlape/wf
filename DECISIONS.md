@@ -33,3 +33,19 @@ These are the choices I made where the brief was silent, one line each.
 - Herdr `alive?` is true while the pane's foreground process group is not the shell. Before the command is first seen running, it also counts as alive (startup).
 - Herdr workspace: inside a pane (`HERDR_ENV=1`) the adapter uses `HERDR_WORKSPACE_ID`. Outside, it uses the workspace whose `worktree.repo_root` equals the invocation dir's git toplevel; otherwise it refuses with a hint.
 - Herdr bind refuses `compatible: false` or `endpoint_compatible: false`, and warns on `server_binary_stale: true` (observed: client 0.9.5, server 0.9.1).
+
+## Iteration 2 (a git worktree per run)
+
+- The worktree is opt-in with one top-level line, `worktree` (optionally `worktree base: "<ref>"`, default `HEAD`). This was the owner's choice: hello-world and AT-1 to AT-3 are unchanged.
+- The branch is `wf/<run>`. The path is `<state dir>/worktrees/<run>`, so it is covered by `.wf/.gitignore`; the main checkout's `git status` stays clean.
+- The base ref is resolved to a commit at bind, before any event, so a bad base or a non-repository refuses the run without creating one. The resolved sha is recorded in `worktree.created{path, branch, base, head}`.
+- A worktree starts from a commit: uncommitted changes in the main checkout are not carried into it.
+- Worktrees and their branches are left in place when a run ends, like tabs. Merging and cleanup belong to delivery (iteration 8).
+- The default agent cwd is the worktree plus the repo-relative directory `wf run` was invoked from. When that directory is untracked or ignored (so it is absent from the worktree), the agent starts at the worktree root and the runner warns. A relative `cwd:` resolves inside the worktree. Callables get `ctx.worktree`.
+- `WF_WORKTREE` is now the worktree root (the invocation dir without a worktree), not the agent's cwd. The brief said "equal to cwd for now".
+- `Wf::Git` is the only code that runs git (`toplevel`, `resolve`, `add_worktree`), using plain `git worktree add`. herdr is not used to create worktrees, so ATs exercise real git with the fake adapter.
+- `:group` adapter capability: `group(path:, repo:, label:)` returns an opaque id, and `launch` takes `group:`. The runner opens one group per run right after `worktree.created` and records `group.opened{group_id, path, label}`. Adapters without `:group` (the fake) skip it.
+- herdr `group` = `herdr worktree open --cwd <repo> --path <worktree> --label <run> --no-focus`. The workspace's initial shell tab is closed after the first role's tab opens. A failure to close it is ignored (cosmetic).
+- AT harness: every AT runs in a fresh git repo (one deterministic commit holding `workflow.rb`). The temp dir is scrubbed to `TESTDIR` wherever it appears in a string, not only on exact match. An expected `ANY` matches any non-null value, generalizing the old `digest: ANY`. After every AT, each `worktree.created` is checked on disk against `git worktree list`, and every launch's cwd must lie inside it.
+- An agent is never launched in a directory that does not exist. The runner checks the resolved cwd before `launch`; a missing one ends the run `error` without opening a tab.
+- The herdr adapter compares the `tab create` response's `root_pane.cwd` with the requested cwd. On a mismatch it closes the tab and refuses before typing the launch command.

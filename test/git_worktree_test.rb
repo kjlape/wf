@@ -1,0 +1,151 @@
+# frozen_string_literal: true
+
+require "test_helper"
+require "support/acceptance"
+
+# The git module and the runner's use of it, beyond AT-4.
+class GitWorktreeTest < Minitest::Test
+  include WfTestHelpers
+
+  WORKTREE_HELLO = "worktree\n#{HELLO}"
+
+  def repo(dir)
+    run_git(dir, "init", "--quiet", "--initial-branch=main")
+    File.write(File.join(dir, "README"), "hi\n")
+    FileUtils.mkdir_p(File.join(dir, "app", "ui"))
+    File.write(File.join(dir, "app", "ui", "x"), "x\n")
+    run_git(dir, "add", "-A")
+    run_git(dir, "commit", "--quiet", "-m", "init")
+    run_git(dir, "rev-parse", "HEAD").strip
+  end
+
+  def run_git(dir, *args)
+    out, err, st = Open3.capture3(AcceptanceRun::GIT_ENV, "git", "-C", dir, *args)
+    raise err unless st.success?
+
+    out
+  end
+
+  def runner(dir, source, invocation_dir: dir, script: nil)
+    definition, trust = trusted_definition(dir, source)
+    clock = Wf::FakeClock.new
+    store = Wf::Store.new(File.join(dir, ".wf"), clock: clock)
+    post = lambda do |env, exit_name, text|
+      Wf::WritePath.new(env: env, trust: trust, clock: clock)
+                   .call(["step.reported", "exit=#{exit_name}", text], out: StringIO.new, err: StringIO.new)
+    end
+    adapter = Wf::Adapters::Fake.new(script || { "on_prompt" => [[{ "post" => { "exit" => "done", "text" => "ok" } }]] },
+                                     clock: clock, post: post)
+    r = Wf::Runner.new(store: store, definition: definition, workflow: definition.workflow(:fix), adapter: adapter,
+                       clock: clock, ids: Wf::SequenceIds.new(["r-0001"]), invocation_dir: invocation_dir,
+                       wf_bin_dir: "/wf", env: {}, log: StringIO.new)
+    [r, store, adapter]
+  end
+
+  def test_git_module
+    with_tmp do |dir|
+      sha = repo(dir)
+      assert_equal dir, Wf::Git.toplevel(File.join(dir, "app"))
+      assert_equal sha, Wf::Git.resolve(dir, "HEAD")
+      assert_raises(Wf::Git::Error) { Wf::Git.resolve(dir, "no-such-branch") }
+      path = Wf::Git.add_worktree(dir, path: File.join(dir, "wt"), branch: "wf/x", sha: sha)
+      assert File.exist?(File.join(path, "README"))
+      err = assert_raises(Wf::Git::Error) { Wf::Git.add_worktree(dir, path: File.join(dir, "wt2"), branch: "wf/x", sha: sha) }
+      assert_match(/could not create worktree/, err.message)
+    end
+    with_tmp { |dir| assert_nil Wf::Git.toplevel(dir) }
+  end
+
+  def test_dsl_worktree
+    d = Wf::DSL.load(%(worktree base: "main"\n#{HELLO}), path: "workflow.rb", digest: "d")
+    assert_equal "main", d.worktree.base
+    assert_nil Wf::DSL.load(HELLO, path: "workflow.rb", digest: "d").worktree
+    err = assert_raises(Wf::DSL::Error) { Wf::DSL.load(%(worktree branch: "x"\n#{HELLO}), path: "workflow.rb", digest: "d") }
+    assert_match(/\Aworkflow\.rb:1: worktree: unknown option :branch/, err.message)
+  end
+
+  def test_outside_a_repository_refuses_before_any_event
+    with_tmp do |dir|
+      r, store, = runner(dir, WORKTREE_HELLO)
+      err = assert_raises(Wf::Runner::Error) { r.start("x") }
+      assert_match(/worktree needs a git repository/, err.message)
+      assert_empty store.runs
+    end
+  end
+
+  def test_a_bad_base_refuses_before_any_event
+    with_tmp do |dir|
+      repo(dir)
+      r, store, = runner(dir, %(worktree base: "nope"\n#{HELLO}))
+      assert_raises(Wf::Git::Error) { r.start("x") }
+      assert_empty store.runs
+    end
+  end
+
+  def test_invoked_from_a_subdirectory_the_agent_starts_in_the_same_subdirectory
+    with_tmp do |dir|
+      repo(dir)
+      r, store, adapter = runner(dir, WORKTREE_HELLO, invocation_dir: File.join(dir, "app", "ui"))
+      assert_equal 0, (store.with_run_lock { r.start("x") })
+      wt = File.join(dir, ".wf", "worktrees", "r-0001")
+      assert_equal File.join(wt, "app", "ui"), adapter.launches.first[:cwd]
+      assert_equal wt, adapter.launches.first[:env]["WF_WORKTREE"]
+      assert_equal "wf/r-0001", run_git(dir, "-C", wt, "branch", "--show-current").strip
+      refute_includes run_git(dir, "status", "--porcelain"), ".wf", "the worktree shows up in the main checkout"
+      assert_equal %w[workflow.bound run.started worktree.created step.entered], store.events("r-0001").first(4).map { |e| e["type"] }
+    end
+  end
+
+  # Regression: invoked from an ignored dir, the mapped subdir does not exist
+  # in the worktree; herdr then opened the agent's tab in $HOME.
+  def test_an_ignored_invocation_dir_starts_the_agent_at_the_worktree_root
+    with_tmp do |dir|
+      repo(dir)
+      File.write(File.join(dir, ".gitignore"), "tmp/\n")
+      run_git(dir, "add", ".gitignore")
+      run_git(dir, "commit", "--quiet", "-m", "ignore")
+      demo = File.join(dir, "tmp", "demo")
+      FileUtils.mkdir_p(demo)
+      r, store, adapter = runner(demo, WORKTREE_HELLO)
+      assert_equal 0, (store.with_run_lock { r.start("x") })
+      assert_equal File.join(demo, ".wf", "worktrees", "r-0001"), adapter.launches.first[:cwd]
+    end
+  end
+
+  def test_a_missing_cwd_ends_the_run_without_launching
+    with_tmp do |dir|
+      repo(dir)
+      r, store, adapter = runner(dir, WORKTREE_HELLO.sub(%(launch: "claude"), %(launch: "claude", cwd: "nope")))
+      assert_equal 2, (store.with_run_lock { r.start("x") })
+      assert_empty adapter.launches
+      assert_match(/cwd .*nope does not exist/, store.events("r-0001").last["payload"]["reason"])
+    end
+  end
+
+  def test_a_relative_cwd_resolves_inside_the_worktree_and_callables_see_it
+    with_tmp do |dir|
+      repo(dir)
+      source = WORKTREE_HELLO.sub(%(launch: "claude"), %(launch: ->(c) { "claude \#{c.worktree}" }, cwd: "app"))
+      r, store, adapter = runner(dir, source)
+      store.with_run_lock { r.start("x") }
+      wt = File.join(dir, ".wf", "worktrees", "r-0001")
+      assert_equal File.join(wt, "app"), adapter.launches.first[:cwd]
+      assert_equal "claude #{wt}", adapter.launches.first[:command]
+    end
+  end
+
+  def test_a_group_capable_adapter_gets_one_group_per_run
+    with_tmp do |dir|
+      repo(dir)
+      r, store, adapter = runner(dir, WORKTREE_HELLO,
+                                 script: { "capabilities" => %w[status group],
+                                           "on_prompt" => [[{ "post" => { "exit" => "done", "text" => "ok" } }]] })
+      def adapter.group(path:, repo:, label:) = (@groups ||= []) << [path, repo, label] && "g-1"
+      store.with_run_lock { r.start("x") }
+      opened = store.events("r-0001").find { |e| e["type"] == "group.opened" }
+      assert_equal({ "group_id" => "g-1", "path" => File.join(dir, ".wf", "worktrees", "r-0001"), "label" => "r-0001" },
+                   opened["payload"])
+      assert_equal "g-1", adapter.launches.first[:group]
+    end
+  end
+end

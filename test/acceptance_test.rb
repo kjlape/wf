@@ -15,8 +15,10 @@ class AcceptanceTest < Minitest::Test
       Dir.mktmpdir("wf-at") do |tmp|
         at = AcceptanceRun.new(dir, File.realpath(tmp)).call
         check_events(at, YAML.load_file(File.join(dir, "expected_events.yml")))
-        assert_equal YAML.load_file(File.join(dir, "expected_projection.yml")), at.normalized_projection,
+        actual = at.normalized_projection
+        assert_equal resolve_any(YAML.load_file(File.join(dir, "expected_projection.yml")), actual), actual,
                      "#{name}: projection"
+        check_worktrees(at)
         if (expected = at.script["expect_post_results"])
           assert_equal expected, at.adapter.post_results, "#{name}: post exit codes seen by the fake agent"
         end
@@ -42,9 +44,8 @@ class AcceptanceTest < Minitest::Test
       where = "event ##{i + 1} (#{exp["type"]})"
       assert_equal exp["type"], act["type"], "#{where}: type\n#{dump(actual)}"
       assert_equal exp.fetch("author", "runner"), act["author"], "#{where}: author"
-      exp_payload = exp["payload"].dup
       act_payload = act["payload"].dup
-      exp_payload.delete("digest") == "ANY" && assert_match(/\A[0-9a-f]{64}\z/, act_payload.delete("digest"))
+      exp_payload = resolve_any(exp["payload"], act_payload)
       if (includes = exp_payload.delete("prompt_includes"))
         prompt = act_payload.delete("prompt").to_s
         includes.each { |piece| assert_includes prompt, piece, "#{where}: prompt" }
@@ -52,6 +53,32 @@ class AcceptanceTest < Minitest::Test
       assert_equal exp_payload, act_payload, "#{where}: payload"
     end
     assert_equal expected.size, actual.size, "event count\n#{dump(actual)}"
+  end
+
+  # An expected value "ANY" matches any non-null actual value.
+  def resolve_any(expected, actual)
+    case expected
+    when "ANY" then actual.nil? ? expected : actual
+    when Hash then expected.to_h { |k, v| [k, resolve_any(v, actual.is_a?(Hash) ? actual[k] : nil)] }
+    else expected
+    end
+  end
+
+  # Every recorded worktree is a real linked worktree of the test repo, on
+  # its recorded branch and head, and sessions that run in it say so.
+  def check_worktrees(at)
+    at.events.select { |e| e["type"] == "worktree.created" }.each do |e|
+      p = e["payload"]
+      assert Dir.exist?(p["path"]), "worktree #{p["path"]} does not exist"
+      listing = at.git("worktree", "list", "--porcelain")
+      assert_includes listing, "worktree #{p["path"]}\nHEAD #{p["head"]}\nbranch refs/heads/#{p["branch"]}\n"
+      launches = at.adapter.launches
+      refute_empty launches
+      launches.each do |l|
+        assert l[:cwd].start_with?(p["path"]), "agent cwd #{l[:cwd]} is outside the run's worktree"
+        assert_equal p["path"], l[:env]["WF_WORKTREE"]
+      end
+    end
   end
 
   def dump(events) = events.each_with_index.map { |e, i| "  #{i + 1} #{e["type"]} #{e["author"]} #{e["payload"]}" }.join("\n")

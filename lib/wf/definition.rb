@@ -36,7 +36,10 @@ module Wf
 
   Mux = Struct.new(:kind, :options, :location, keyword_init: true)
 
-  Definition = Struct.new(:agents, :workflows, :mux, :digest, :source, :path, keyword_init: true) do
+  # Opt-in: each run gets its own git worktree on branch wf/<run>, from base.
+  WorktreeSpec = Struct.new(:base, :location, keyword_init: true)
+
+  Definition = Struct.new(:agents, :workflows, :mux, :worktree, :digest, :source, :path, keyword_init: true) do
     def workflow(name) = workflows[name.to_s]
     def agent(name) = agents[name.to_s]
   end

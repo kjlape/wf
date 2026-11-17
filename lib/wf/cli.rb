@@ -72,7 +72,7 @@ module Wf
                    clock: @clock, ids: RunIds.new, invocation_dir: @cwd, wf_bin_dir: BIN_DIR, env: @env,
                    log: @err).start(request)
       end
-    rescue Store::Locked, Loader::Untrusted, DSL::Error, Adapter::Error, NotImplementedError => e
+    rescue Store::Locked, Loader::Untrusted, DSL::Error, Adapter::Error, Runner::Error, Git::Error, NotImplementedError => e
       @err.puts e.message
       1
     end
@@ -130,6 +130,7 @@ module Wf
       @out.puts "state:    #{s.state}#{" (no live runner)" if s.running? && !live}"
       @out.puts "step:     #{s.step}"
       @out.puts "turns:    #{s.turns}"
+      @out.puts "worktree: #{s.worktree[:path]} (#{s.worktree[:branch]} from #{s.worktree[:head][0, 12]})" if s.worktree
       @out.puts "blocked:  #{s.blocked_reason}" if s.blocked_reason
       s.sessions.each do |role, sess|
         @out.puts "session:  #{role} tab #{sess[:tab_id]} pane #{sess[:pane_id]} status #{sess[:status] || "-"}"

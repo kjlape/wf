@@ -35,9 +35,10 @@ module Wf
         @shell = shell
         @seen_running = {}
         @prompted = {}
+        @group_roots = {}
       end
 
-      def capabilities = [:status]
+      def capabilities = %i[status group]
 
       # Refuses an incompatible server and finds the workspace to open tabs in.
       def bind!
@@ -58,17 +59,44 @@ module Wf
         warnings
       end
 
-      def launch(command:, env:, cwd:, label:)
-        args = ["tab", "create", "--workspace", @workspace, "--cwd", cwd, "--label", label, "--no-focus"]
+      # :group — open the run's worktree as a herdr workspace linked to (and
+      # shown under) the repo's workspace. herdr finds the source repo from
+      # --cwd. Returns the new workspace id.
+      def group(path:, repo:, label:)
+        res = herdr("worktree", "open", "--cwd", repo, "--path", path, "--label", label, "--no-focus").fetch("result")
+        ws = res.dig("workspace", "workspace_id") or raise Error, "herdr: worktree open returned no workspace id"
+        # worktree open starts the workspace with a plain shell tab; it is
+        # closed once the first role's tab exists.
+        @group_roots[ws] = res.dig("tab", "tab_id") unless res["already_open"]
+        ws
+      end
+
+      def launch(command:, env:, cwd:, label:, group: nil)
+        args = ["tab", "create", "--workspace", group || @workspace, "--cwd", cwd, "--label", label, "--no-focus"]
         env.each { |k, v| args.push("--env", "#{k}=#{v}") unless k == "PATH" }
         res = herdr(*args).fetch("result")
         handle = Handle.new(res.dig("tab", "tab_id"), res.dig("root_pane", "pane_id"))
         raise Error, "herdr: tab create returned no tab or pane id" unless handle.tab_id && handle.pane_id
 
+        # herdr opens the tab in $HOME when --cwd is unusable, without an error.
+        # Refuse to start the agent anywhere but where it was asked to run.
+        actual = res.dig("root_pane", "cwd")
+        if actual && !same_dir?(actual, cwd)
+          close(handle)
+          raise Error, "herdr: opened the tab in #{actual} instead of #{cwd}; the agent was not started"
+        end
+
         # Shell rc files commonly rebuild PATH, so --env cannot carry it: set it
         # on the command line that starts the agent.
         line = env["PATH"] ? "export PATH=#{shell_quote(env["PATH"])}; #{command}" : command
         herdr("pane", "run", handle.pane_id, line)
+        if (root = @group_roots.delete(group))
+          begin
+            herdr("tab", "close", root)
+          rescue CommandError
+            nil # cosmetic: an extra shell tab is left in the run's workspace
+          end
+        end
         handle
       end
 
@@ -193,6 +221,12 @@ module Wf
         out.strip.empty? ? {} : JSON.parse(out)
       rescue JSON::ParserError
         raise Error, "herdr #{args.first(2).join(" ")}: unparseable output: #{out.to_s[0, 200]}"
+      end
+
+      def same_dir?(a, b)
+        File.realpath(a) == File.realpath(b)
+      rescue SystemCallError
+        a == b
       end
 
       def shell_quote(s) = "'#{s.gsub("'", %q('"'"'))}'"

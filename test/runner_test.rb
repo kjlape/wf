@@ -16,7 +16,7 @@ class RunnerTest < Minitest::Test
       File.write(File.join(dir, "script.yml"),
                  JSON.parse(JSON.generate({ "run" => { "workflow" => "fix", "request" => "do it" } }.merge(script))).to_yaml)
       work = File.join(tmp, "work")
-      FileUtils.mkdir_p(work)
+      FileUtils.mkdir_p(File.join(work, "sub")) # an existing relative cwd for the callable test
       at = AcceptanceRun.new(dir, work).call
       yield at, at.normalized_events
     end
@@ -108,7 +108,7 @@ class RunnerTest < Minitest::Test
          workflow: wf) do |at, events|
       opened = events.find { |e| e["type"] == "session.opened" }["payload"]
       assert_equal "claude --name dev", opened["command"]
-      assert_equal File.join(at.tmp, "sub"), opened["cwd"]
+      assert_equal "TESTDIR/sub", opened["cwd"]
       env = at.adapter.launches.first[:env]
       assert_equal %w[PATH WF_ROLE WF_RUN WF_STATE_DIR WF_STEP WF_WORKTREE], env.keys.sort
       assert env["PATH"].start_with?("#{Wf::CLI::BIN_DIR}:")

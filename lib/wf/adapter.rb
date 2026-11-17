@@ -10,8 +10,13 @@ module Wf
     # Any of :status, :group, :notify, :read. All are optional.
     def capabilities = []
 
-    # => Handle. env values are non-secret.
-    def launch(command:, env:, cwd:, label:) = raise(NotImplementedError)
+    # => Handle. env values are non-secret. group is an id from #group, when
+    # the adapter has the :group capability and the run has one.
+    def launch(command:, env:, cwd:, label:, group: nil) = raise(NotImplementedError)
+
+    # Optional (:group): open a container for a run's tabs around its worktree.
+    # Returns an opaque group id.
+    def group(path:, repo:, label:) = raise(NotImplementedError)
 
     # Paste-aware; the agent receives text as one prompt.
     def send_text(handle, text) = raise(NotImplementedError)

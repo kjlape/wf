@@ -10,12 +10,16 @@ module Wf
   # and recorded as an anomaly.
   module Projection
     State = Struct.new(:run, :workflow, :state, :step, :turns, :result, :blocked_reason, :sessions, :anomalies,
-                       :turn, :turn_open, :report, keyword_init: true) do
+                       :turn, :turn_open, :report, :worktree, :group, keyword_init: true) do
+      # worktree appears only for runs that have one, so the iteration-1 shape
+      # is unchanged for runs without it.
       def to_h
-        {
+        h = {
           state: state, step: step, turns: turns, result: result, blocked_reason: blocked_reason,
           sessions: sessions.transform_values(&:dup), anomalies: anomalies.map(&:dup)
         }
+        h[:worktree] = worktree.dup if worktree
+        h
       end
 
       def running? = state == :running
@@ -107,6 +111,10 @@ module Wf
         s.state = p["cause"].to_s.to_sym
         s.turn_open = false
         s.blocked_reason = p["reason"] if p["cause"] == "blocked"
+      when "worktree.created"
+        s.worktree = { path: p["path"], branch: p["branch"], head: p["head"] }
+      when "group.opened"
+        s.group = p["group_id"]
       when "request.rejected"
         nil
       else

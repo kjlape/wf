@@ -61,6 +61,43 @@ class HerdrAdapterTest < Minitest::Test
     assert_equal ["pane", "run", "w1:p9", "export PATH='/wf/exe:/usr/bin'; claude"], shell.calls.last
   end
 
+  def test_group_opens_the_worktree_as_a_linked_workspace_and_drops_its_shell_tab
+    shell = ScriptedShell.new do |args|
+      case args.first(2)
+      when %w[worktree open]
+        { "result" => { "already_open" => false, "workspace" => { "workspace_id" => "w7" },
+                        "tab" => { "tab_id" => "w7:t1" }, "root_pane" => { "pane_id" => "w7:p1" } } }
+      when %w[tab create] then { "result" => { "tab" => { "tab_id" => "w7:t2" }, "root_pane" => { "pane_id" => "w7:p2" } } }
+      else ["", "", 0]
+      end
+    end
+    a = adapter(shell)
+    assert_includes a.capabilities, :group
+    assert_equal "w7", a.group(path: "/r/.wf/worktrees/r-1", repo: "/r", label: "r-1")
+    assert_equal %w[worktree open --cwd /r --path /r/.wf/worktrees/r-1 --label r-1 --no-focus], shell.calls.last
+    a.launch(command: "claude", env: {}, cwd: "/r/.wf/worktrees/r-1", label: "r-1/dev", group: "w7")
+    assert_equal "w7", shell.calls.find { |c| c.first(2) == %w[tab create] }[3]
+    assert_equal %w[tab close w7:t1], shell.calls.last
+    a.launch(command: "claude", env: {}, cwd: "/x", label: "r-1/rev", group: "w7")
+    assert_equal 1, shell.calls.count { |c| c.first(2) == %w[tab close] }, "the shell tab is closed only once"
+  end
+
+  def test_launch_refuses_a_tab_herdr_opened_somewhere_else
+    shell = ScriptedShell.new do |args|
+      case args.first(2)
+      when %w[tab create]
+        { "result" => { "tab" => { "tab_id" => "w1:t3" }, "root_pane" => { "pane_id" => "w1:p3", "cwd" => "/home/someone" } } }
+      else ["", "", 0]
+      end
+    end
+    err = assert_raises(Wf::Adapter::Error) do
+      adapter(shell).launch(command: "claude", env: {}, cwd: "/nonexistent/worktree", label: "r-1/dev")
+    end
+    assert_match(%r{opened the tab in /home/someone instead of /nonexistent/worktree}, err.message)
+    assert_equal %w[tab close w1:t3], shell.calls.last
+    refute(shell.calls.any? { |c| c.first(2) == %w[pane run] }, "the agent was started")
+  end
+
   def test_status_maps_herdr_states_and_latches_a_missed_busy
     state = { "agent" => "claude", "agent_status" => "idle", "state_change_seq" => 5 }
     shell = ScriptedShell.new do |args|

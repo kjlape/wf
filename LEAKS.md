@@ -45,3 +45,33 @@ These are changes to the core (store, projection, runner loop, event types) that
 - **What I needed:** nothing changed, but I note it here. `adapter.launch` is `tab create` followed by `pane run`. If `pane run` fails, a tab exists with no `session.opened` event. I hit this once while developing and closed the tab by hand.
 - **Why the brief did not cover it:** the adapter interface has one `launch` call.
 - **Cost later:** recovery or adoption (`adopted: true`) work will want either an event before the command starts, or the adapter closing its own tab on a partial failure.
+
+# Iteration 2
+
+## 7. The projection's public shape gains `worktree`, only when a run has one
+
+- **What I needed:** `to_h` includes `worktree: {path, branch, head}` for runs that have one. A projection should show where its agents work, and `wf status` prints it.
+- **Why the brief did not cover it:** §6.4's shape predates worktrees. Adding the key unconditionally would have changed AT-1 to AT-3's expected projections, which need owner agreement.
+- **Cost later:** the shape is conditional, so a consumer must treat `worktree` as optional. If worktrees become the default, make the key unconditional (`nil` without one) and update AT-1 to AT-3 with the owner.
+
+## 8. The adapter interface grew `group` and `launch(group:)`
+
+- **What I needed:** a way to place a run's tabs in the herdr workspace opened around its worktree.
+- **Why the brief did not cover it:** §10 lists `group` as optional, with no signature.
+- **Cost later:** low. `group:` defaults to nil, and adapters without `:group` ignore it. A tmux adapter could map a group to a session.
+
+## 9. The AT harness changed how it compares (no AT file changed)
+
+- **What I needed:** a real git repo in every AT, `TESTDIR` scrubbing inside paths, a general `ANY` sentinel, and an on-disk worktree check.
+- **Why the brief did not cover it:** §11.1's normalization had no paths below the test dir and no git.
+- **Cost later:** none expected. These loosen nothing: `ANY` still requires a non-null value, and the only previous use (`digest`) behaves as before. AT-1 to AT-3 pass unchanged. They now also run inside a git repo, which they never observe.
+
+## 10. The runner checks the agent's cwd exists before launching
+
+- **What I needed:** a check in `session_for`, plus a matching check in the herdr adapter. The owner's first worktree run started Claude in `$HOME`, because herdr silently replaces a missing `--cwd`.
+- **Why the brief did not cover it:** §10's `launch(cwd:)` assumes the multiplexer honours the cwd or fails.
+- **Cost later:** none. Every future adapter should do the same post-launch check if its multiplexer can fall back silently (not yet verified for tmux).
+
+## Still open from iteration 1
+
+- Item 4, the stale `WF_STEP` on session reuse, is unchanged. It still has to be decided before iteration 5.

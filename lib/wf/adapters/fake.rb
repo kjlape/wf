@@ -34,8 +34,8 @@ module Wf
 
       def capabilities = Array(@script.fetch("capabilities", ["status"])).map(&:to_sym)
 
-      def launch(command:, env:, cwd:, label:)
-        @launches << { command: command, env: env, cwd: cwd, label: label }
+      def launch(command:, env:, cwd:, label:, group: nil)
+        @launches << { command: command, env: env, cwd: cwd, label: label, group: group }
         @env = env
         @alive = true
         @status = @script.fetch("status_after_launch", "idle").to_sym

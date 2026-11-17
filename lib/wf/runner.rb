@@ -3,6 +3,7 @@
 require "socket"
 require_relative "projection"
 require_relative "render"
+require_relative "git"
 require_relative "executors/agent"
 
 module Wf
@@ -17,6 +18,14 @@ module Wf
     Session = Struct.new(:role, :handle, :signal, keyword_init: true)
 
     AUTHOR = "runner"
+
+    class Error < StandardError; end
+
+    # Where a run's agents work: the invocation dir, or the run's worktree.
+    # subdir keeps the agent in the same repo-relative directory wf ran from.
+    Workspace = Struct.new(:root, :subdir, :group, keyword_init: true) do
+      def default_cwd = subdir.empty? ? root : File.join(root, subdir)
+    end
 
     attr_reader :store, :definition, :workflow, :adapter, :clock, :run, :request, :limits, :poll_interval
 
@@ -40,7 +49,7 @@ module Wf
     # Runs to the end and returns the process exit code.
     def start(request)
       @request = request
-      bind
+      repo = bind
       @run = new_run_id
       # The bound source is the blob the digest names; readers load it from there.
       stored = store.put_blob(definition.source)
@@ -49,6 +58,7 @@ module Wf
       bound = append("workflow.bound", workflow: workflow.name, digest: definition.digest)
       append("run.started", host: Socket.gethostname, pid: Process.pid, cause: "start", runner_version: VERSION,
                             request_ref: store.put_blob(request))
+      @workspace = repo ? open_worktree(repo) : Workspace.new(root: @invocation_dir, subdir: "", group: nil)
       step = workflow.first_step
       append("step.entered", from: nil, to: step.name, trigger: "start", cause_ref: bound["id"], guards: [], round: 0,
                              turn: 0)
@@ -77,13 +87,18 @@ module Wf
     # One tab per role per run; a later step of the same role reuses it.
     def session_for(agent, step)
       @sessions[agent.name] ||= begin
-        ctx = LaunchContext.new(run: run, role: agent.name, step: step.name, invocation_dir: @invocation_dir)
+        ctx = LaunchContext.new(run: run, role: agent.name, step: step.name, invocation_dir: @invocation_dir,
+                                worktree: @workspace.root)
         command = resolve(agent.launch, ctx)
         raise Error, "agent :#{agent.name}: launch: resolved to an empty command" if command.to_s.strip.empty?
 
-        cwd = File.expand_path(resolve(agent.cwd, ctx) || @invocation_dir, @invocation_dir)
+        cwd = File.expand_path(resolve(agent.cwd, ctx) || @workspace.default_cwd, @workspace.default_cwd)
+        # Never launch anywhere but the recorded cwd: a terminal given a missing
+        # directory may silently start somewhere else (herdr falls back to $HOME).
+        raise Error, "agent :#{agent.name}: cwd #{cwd} does not exist" unless Dir.exist?(cwd)
         label = "#{run}/#{agent.name}"
-        handle = adapter.launch(command: command, env: agent_env(agent, step, cwd), cwd: cwd, label: label)
+        handle = adapter.launch(command: command, env: agent_env(agent, step, cwd), cwd: cwd, label: label,
+                                group: @workspace.group)
         append("session.opened", role: agent.name, command: command, cwd: cwd, tab_id: handle.tab_id,
                                  pane_id: handle.pane_id, label: label, adopted: false)
         say "#{agent.name} launched in tab #{label} (#{handle.tab_id})"
@@ -111,17 +126,48 @@ module Wf
 
     private
 
-    class Error < StandardError; end
+    LaunchContext = Struct.new(:run, :role, :step, :invocation_dir, :worktree, keyword_init: true)
 
-    LaunchContext = Struct.new(:run, :role, :step, :invocation_dir, keyword_init: true)
-
+    # Returns the repo top level when the workflow opts into worktrees.
     def bind
+      repo = nil
+      if (spec = definition.worktree)
+        repo = Git.toplevel(@invocation_dir)
+        raise Error, "wf: #{spec.location}: worktree needs a git repository, and #{@invocation_dir} is not in one" unless repo
+
+        @base_sha = Git.resolve(repo, spec.base)
+      end
       adapter.bind!.each { |w| say "warning: #{w}" }
       explicit = workflow.explicit_turn_timeout || workflow.steps.any?(&:turn_timeout)
-      return if status_capable? || explicit
+      unless status_capable? || explicit
+        say "warning: the adapter reports no agent status, so turns end only by a result or turn_timeout " \
+            "(#{limits[:turn_timeout]}s); set limits turn_timeout: explicitly to silence this"
+      end
+      repo
+    end
 
-      say "warning: the adapter reports no agent status, so turns end only by a result or turn_timeout " \
-          "(#{limits[:turn_timeout]}s); set limits turn_timeout: explicitly to silence this"
+    # One worktree per run on branch wf/<run>, at <state>/worktrees/<run>. The
+    # resolved base commit is recorded; nothing re-resolves it later.
+    def open_worktree(repo)
+      base = definition.worktree.base
+      sha = @base_sha
+      branch = "wf/#{run}"
+      path = Git.add_worktree(repo, path: File.join(store.root, "worktrees", run), branch: branch, sha: sha)
+      append("worktree.created", path: path, branch: branch, base: base, head: sha)
+      say "worktree #{path} (branch #{branch} from #{base})"
+      group = nil
+      if adapter.capabilities.include?(:group)
+        group = adapter.group(path: path, repo: repo, label: run)
+        append("group.opened", group_id: group, path: path, label: run)
+      end
+      subdir = File.realpath(@invocation_dir).delete_prefix(repo).delete_prefix("/")
+      # An untracked or ignored invocation dir has no counterpart in the
+      # worktree; the agent then starts at the worktree root.
+      unless subdir.empty? || Dir.exist?(File.join(path, subdir))
+        say "warning: #{subdir}/ is not in the worktree (untracked or ignored); agents start at the worktree root"
+        subdir = ""
+      end
+      Workspace.new(root: path, subdir: subdir, group: group)
     end
 
     def drive(step)
@@ -171,7 +217,7 @@ module Wf
     def agent_env(agent, step, cwd)
       {
         "WF_STATE_DIR" => store.root, "WF_RUN" => run, "WF_ROLE" => agent.name, "WF_STEP" => step.name,
-        "WF_WORKTREE" => cwd, "PATH" => [@wf_bin_dir, @env["PATH"]].compact.join(File::PATH_SEPARATOR)
+        "WF_WORKTREE" => @workspace.root, "PATH" => [@wf_bin_dir, @env["PATH"]].compact.join(File::PATH_SEPARATOR)
       }
     end
 

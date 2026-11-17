@@ -1,0 +1,78 @@
+---
+- type: workflow.bound
+  payload:
+    workflow: fix
+    digest: ANY
+- type: run.started
+  payload:
+    cause: start
+    request: add a copy-to-clipboard button
+- type: worktree.created
+  payload:
+    path: TESTDIR/.wf/worktrees/RUN
+    branch: wf/RUN
+    base: HEAD
+    head: ANY
+- type: step.entered
+  payload:
+    from:
+    to: build
+    trigger: start
+    cause_ref: "#1"
+    guards: []
+    round: 0
+    turn: 0
+- type: session.opened
+  payload:
+    role: dev
+    command: claude
+    cwd: TESTDIR/.wf/worktrees/RUN
+    tab_id: fake-tab-1
+    pane_id: fake-pane-1
+    label: RUN/dev
+    adopted: false
+- type: agent.signaled
+  payload:
+    role: dev
+    signal: idle
+- type: turn.started
+  payload:
+    role: dev
+    turn: 1
+    round: 0
+    prompt_includes:
+    - add a copy-to-clipboard button
+    - Implement the request.
+    - wf done
+- type: agent.signaled
+  payload:
+    role: dev
+    signal: busy
+- type: step.reported
+  author: agent:RUN/dev
+  payload:
+    step: build
+    exit: done
+    text: Added the button.
+- type: agent.signaled
+  payload:
+    role: dev
+    signal: idle
+- type: turn.ended
+  payload:
+    role: dev
+    turn: 1
+    outcome: reported
+- type: step.entered
+  payload:
+    from: build
+    to: done
+    trigger: done
+    cause_ref: "#9"
+    guards: []
+    round: 0
+    turn: 1
+- type: run.ended
+  payload:
+    cause: done
+    rc: 0

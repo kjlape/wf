@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "fileutils"
+require "open3"
 
 # Runs one acceptance directory with the fake adapter, the fake clock and the
 # run id "r-0001", then normalizes the log for comparison.
@@ -16,8 +17,27 @@ class AcceptanceRun
     @script = YAML.load_file(File.join(dir, "script.yml"))
   end
 
+  # A deterministic git repository (one commit holding workflow.rb), so ATs
+  # that opt into worktrees have a repository to branch from.
+  GIT_ENV = {
+    "GIT_AUTHOR_NAME" => "wf-at", "GIT_AUTHOR_EMAIL" => "wf-at@example.invalid",
+    "GIT_COMMITTER_NAME" => "wf-at", "GIT_COMMITTER_EMAIL" => "wf-at@example.invalid",
+    "GIT_AUTHOR_DATE" => "2026-11-16T22:00:00Z", "GIT_COMMITTER_DATE" => "2026-11-16T22:00:00Z",
+    "GIT_CONFIG_GLOBAL" => "/dev/null", "GIT_CONFIG_NOSYSTEM" => "1"
+  }.freeze
+
+  def git(*args)
+    out, err, st = Open3.capture3(GIT_ENV, "git", "-C", tmp, *args)
+    raise "git #{args.join(" ")}: #{err}" unless st.success?
+
+    out
+  end
+
   def call
     FileUtils.cp(File.join(dir, "workflow.rb"), tmp)
+    git("init", "--quiet", "--initial-branch=main")
+    git("add", "workflow.rb")
+    git("commit", "--quiet", "-m", "workflow")
     trust = Wf::Trust.new(File.join(tmp, "trust"))
     trust.trust!(Wf::Loader.digest(File.binread(File.join(tmp, "workflow.rb"))))
     clock = Wf::FakeClock.new
@@ -69,7 +89,7 @@ class AcceptanceRun
   def scrub(v)
     return v unless v.is_a?(String)
 
-    v.gsub(RUN, "RUN").then { |s| s == tmp ? "TESTDIR" : s }
+    v.gsub(RUN, "RUN").gsub(tmp, "TESTDIR")
   end
 
   def deep_stringify(v)
@@ -77,6 +97,7 @@ class AcceptanceRun
     when Hash then v.to_h { |k, x| [k.to_s, deep_stringify(x)] }
     when Array then v.map { |x| deep_stringify(x) }
     when Symbol then v.to_s
+    when String then scrub(v)
     else v
     end
   end

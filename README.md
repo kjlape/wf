@@ -19,6 +19,12 @@ wf status        # projection of the latest run
 wf events        # the raw log (.wf/runs/<run>/events.jsonl)
 ```
 
+To give each run its own git worktree (branch `wf/<run>` under `.wf/worktrees/`, shown in herdr as a workspace under the repo's), add one line at the top of `workflow.rb`:
+
+```ruby
+worktree                 # or: worktree base: "main"
+```
+
 Inside its tab, the agent finishes a step with `wf done "<summary>"` or `wf blocked "<why>"`.
 
 ## Tests
