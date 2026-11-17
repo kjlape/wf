@@ -62,7 +62,7 @@ module Wf
 
       store = Store.new(@env["WF_STATE_DIR"], clock: @clock)
       events = load_run(store, run)
-      state = Projection.fold(events)
+      state = Signatures.project(events)
       # A post is always for the step the run is in now.
       step_name = state.step
       exits = state.exits

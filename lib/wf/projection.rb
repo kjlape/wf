@@ -9,10 +9,15 @@ module Wf
   # is one the step offers (step.entered.exits, default done and blocked), and
   # no result was accepted for the turn yet. Every other agent-authored event
   # is inert and recorded as an anomaly.
+  #
+  # An owner-authored step.reported follows the same rule (its role is
+  # "owner"), and must also be in verified: the seqs whose signature checks
+  # against the run's bound owner key (Signatures.verified, which needs
+  # OpenSSL and so stays outside the fold).
   module Projection
     State = Struct.new(:run, :workflow, :state, :step, :turns, :result, :blocked_reason, :sessions, :anomalies,
                        :turn, :turn_open, :report, :worktree, :group, :completed, :turn_role, :exits,
-                     keyword_init: true) do
+                     :principals, keyword_init: true) do
       # worktree appears only for runs that have one, so the iteration-1 shape
       # is unchanged for runs without it.
       def to_h
@@ -28,25 +33,36 @@ module Wf
     end
 
     AGENT_AUTHOR = %r{\Aagent:(?<run>[^/]+)/(?<role>.+)\z}
+    RUNNER = "runner"
+    OWNER = "owner"
+    NO_SIGNATURES = [].freeze
 
     module_function
 
     def initial
       State.new(run: nil, workflow: nil, state: nil, step: nil, turns: 0, result: nil, blocked_reason: nil,
                 sessions: {}, anomalies: [], turn: 0, turn_open: false, report: nil, completed: [],
-                turn_role: nil, exits: DEFAULT_EXITS)
+                turn_role: nil, exits: DEFAULT_EXITS, principals: {})
     end
 
-    def fold(events)
-      events.each_with_object(initial) { |e, s| apply!(s, e) }
+    def fold(events, verified: NO_SIGNATURES)
+      events.each_with_object(initial) { |e, s| apply!(s, e, verified) }
     end
 
     # Why an agent-authored step.reported would not be accepted in state s,
     # or nil when it would be. The write path dry-runs with this.
     def report_rejection(s, event)
-      m = AGENT_AUTHOR.match(event["author"].to_s)
-      return "the event is not authored by an agent" unless m
-      return "the event names run #{m[:run]}, not #{s.run}" unless m[:run] == s.run
+      if event["author"] == OWNER
+        return "no owner is bound to this run" unless s.principals.key?(OWNER)
+
+        role = OWNER
+      else
+        m = AGENT_AUTHOR.match(event["author"].to_s)
+        return "the event is not authored by an agent or the owner" unless m
+        return "the event names run #{m[:run]}, not #{s.run}" unless m[:run] == s.run
+
+        role = m[:role]
+      end
 
       p = event["payload"] || {}
       step_name = p["step"]
@@ -55,8 +71,8 @@ module Wf
       end
       return "the run is not live (it is #{s.state || "not started"})" unless s.running?
       return "step \"#{step_name}\" is not accepting a result right now (no turn is open)" unless s.turn_open
-      unless m[:role] == s.turn_role
-        return "role #{m[:role]} does not perform step \"#{step_name}\" (#{s.turn_role} does)"
+      unless role == s.turn_role
+        return "role #{role} does not perform step \"#{step_name}\" (#{s.turn_role} does)"
       end
       return "exit \"#{p["exit"]}\" is not allowed in step \"#{step_name}\"" unless s.exits.include?(p["exit"])
       return "a result was already accepted for this turn" if s.report
@@ -64,12 +80,14 @@ module Wf
       nil
     end
 
-    def apply!(s, e)
+    def apply!(s, e, verified)
       author = e["author"]
-      if author == "runner"
+      if author == RUNNER
         apply_runner!(s, e)
-      elsif e["type"] == "step.reported" && AGENT_AUTHOR.match?(author.to_s)
-        if (why = report_rejection(s, e))
+      elsif e["type"] == "step.reported" && (author == OWNER || AGENT_AUTHOR.match?(author.to_s))
+        if author == OWNER && !verified.include?(e["seq"])
+          s.anomalies << anomaly(e, "the event is not signed by the run's owner key; ignored")
+        elsif (why = report_rejection(s, e))
           s.anomalies << anomaly(e, why)
         else
           p = e["payload"]
@@ -124,6 +142,8 @@ module Wf
         s.worktree = { path: p["path"], branch: p["branch"], head: p["head"] }
       when "group.opened"
         s.group = p["group_id"]
+      when "principal.bound"
+        s.principals[p["role"]] = p["key_id"]
       when "step.reported"
         # A script step's result: the runner ran it and observed the exit.
         if p["step"] == s.step && s.running? && !s.report

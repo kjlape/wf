@@ -4,6 +4,7 @@ require "socket"
 require "shellwords"
 require "digest"
 require_relative "projection"
+require_relative "signatures"
 require_relative "render"
 require_relative "git"
 require_relative "script_runner"
@@ -47,7 +48,7 @@ module Wf
                 :workspace, :pins, :scripts
 
     def initialize(store:, definition:, workflow:, adapter:, clock:, ids:, invocation_dir:, wf_bin_dir:,
-                   env: ENV.to_h, log: $stderr, poll_interval: 1, scripts: ScriptRunner.new)
+                   env: ENV.to_h, log: $stderr, poll_interval: 1, scripts: ScriptRunner.new, owner_key: nil)
       @store = store
       @definition = definition
       @workflow = workflow
@@ -63,6 +64,7 @@ module Wf
       @poll_interval = poll_interval
       @sessions = {}
       @scripts = scripts
+      @owner_key = owner_key
       @pins = {}
     end
 
@@ -78,6 +80,11 @@ module Wf
       bound = append("workflow.bound", workflow: workflow.name, digest: definition.digest)
       append("run.started", host: Socket.gethostname, pid: Process.pid, cause: "start", runner_version: VERSION,
                             request_ref: store.put_blob(request))
+      # Recorded resolution: replays verify the owner against this key, not
+      # against whatever key is on disk later.
+      if definition.human?
+        append("principal.bound", role: Projection::OWNER, key_id: @owner_key.key_id, public_key: @owner_key.public_key)
+      end
       @workspace = repo ? open_worktree(repo) : Workspace.new(root: @invocation_dir, subdir: "", group: nil)
       pin_scripts
       # The step being left: where the next step.entered comes from.
@@ -137,7 +144,7 @@ module Wf
 
     def say(message) = @log.puts("wf: #{message}")
 
-    def projection = Projection.fold(store.events(run))
+    def projection = Signatures.project(store.events(run))
 
     def status_capable? = adapter.capabilities.include?(:status)
 
@@ -228,6 +235,10 @@ module Wf
                        "(untracked, ignored, or uncommitted), so the run's worktree would not contain it. " \
                        "Make it its own repository (git init) or commit it first."
         end
+      end
+      if definition.human? && @owner_key.nil?
+        human = definition.collaborator(Projection::OWNER)
+        raise Error, "wf: #{human.location}: human :owner needs the owner's key, and there is none. Run: wf owner init"
       end
       adapter.bind!.each { |w| say "warning: #{w}" }
       repo

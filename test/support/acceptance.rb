@@ -70,7 +70,7 @@ class AcceptanceRun
   end
 
   def normalized_projection
-    h = Wf::Projection.fold(events).to_h
+    h = Wf::Signatures.project(events).to_h
     h[:result] = store.blob(h[:result]) if h[:result]
     deep_stringify(h)
   end

@@ -123,7 +123,7 @@ module Wf
       return 1 unless run
 
       events = st.events(run)
-      s = Projection.fold(events)
+      s = Signatures.project(events)
       live = s.running? && st.live?
       @out.puts "run:      #{run} (workflow #{s.workflow})"
       @out.puts "state:    #{s.state}#{" (no live runner)" if s.running? && !live}"

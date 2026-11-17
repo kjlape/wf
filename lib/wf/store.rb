@@ -4,6 +4,7 @@ require "json"
 require "fileutils"
 require "digest"
 require "securerandom"
+require_relative "signatures"
 
 module Wf
   # The append-only event log and the content-addressed blob store.
@@ -59,8 +60,10 @@ module Wf
     end
 
     # Appends one event and returns it (string keys). seq is assigned under an
-    # exclusive flock on the log; the line is written in a single write.
-    def append(run, type:, author:, payload:)
+    # exclusive flock on the log; the line is written in a single write. A
+    # signer (key_id, sign(bytes)) signs the event as stored, seq and ts
+    # included, so signing has to happen here, under the lock.
+    def append(run, type:, author:, payload:, signer: nil)
       check_inline!(payload)
       path = events_path(run)
       FileUtils.mkdir_p(File.dirname(path))
@@ -74,6 +77,10 @@ module Wf
           "seq" => seq, "id" => "#{run}:#{seq}", "run" => run, "ts" => @clock.now.utc.iso8601,
           "type" => type, "author" => author, "payload" => payload
         }
+        if signer
+          event = JSON.parse(JSON.generate(event)).merge("key_id" => signer.key_id)
+          event["sig"] = signer.sign(Signatures.canonical(event))
+        end
         line = JSON.generate(event)
         f.write("#{line}\n")
         f.flush
