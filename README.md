@@ -16,6 +16,8 @@ wf run fix "add a copy-to-clipboard button"   # refused until trusted: prints th
 wf trust <digest>
 wf run fix "add a copy-to-clipboard button"
 wf status        # projection of the latest run
+wf show          # the run view: header, one row per step, sessions, anomalies, the last 20 events
+wf show <run> <ref>   # one blob in full, by a step row's ref (or any *_ref in the log); 8+ char unique prefix
 wf events        # the raw log (.wf/runs/<run>/events.jsonl)
 ```
 

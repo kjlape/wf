@@ -1,6 +1,6 @@
 # 02: the run view, and `wf show <run>`
 
-Status: not started.
+Status: done (r-dcfc).
 
 ## Goal
 

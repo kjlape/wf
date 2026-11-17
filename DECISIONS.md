@@ -112,3 +112,11 @@ These are the choices I made where the brief was silent, one line each.
 - Cycle tui-mvp 01: the inbox moved to `Wf::Views::Inbox` (`lib/wf/views/inbox.rb`), where the pure view models live. `render` now takes `now:` too, so a stale entry can say how long ago its last event was without reading a clock. Waiting questions and blocked result text show only their first line, plus `…`; the full text is for the run view (iteration 02).
 - Without an owner key `wf inbox` still works and marks every waiting entry read-only, instead of refusing as the TUI will; a status-line poller should not fail on a fresh machine.
 - Exit codes: 0 empty, 1 something listed, 2 when the store cannot be read (so a poller can tell "needs you" from "broken").
+
+## Cycle tui-mvp 02 (`wf show`)
+
+- `Wf::Views::Run.build(store, run:, now:)` (`lib/wf/views/run.rb`) is the run screen as a pure function; `Run.render` is what `wf show` prints. The "only the newest running run is live" rule moved to `Views.live_run` (`lib/wf/views/support.rb`), shared with the inbox, so both say `stale` for the same runs.
+- Step rows read the log, not the workflow: a row's outcome and ref come from the accepted report that the next `step.entered.cause_ref` names, or, for the last row, from the projection's accepted report. The last row of a running (or stale) run is `open`; a row with no accepted result (the terminal `done` row, a `no_result` block) has no outcome. Duration runs to the next `step.entered`, else `run.ended`, else `now`.
+- Who performs a step: `script <name>` when a `script.started` follows it (named through the matching `script.pinned`, else by its command, which covers logs from before the `script: true` marker); `human <role>` when the turn's role has a `principal.bound`; else the turn's role. A step that opened no turn has none.
+- The tail's one-line summary is `key=value` for each non-nil payload field; 64-hex refs are cut to 12 characters, other values to their first line and 40 characters, with `…`.
+- `wf show <run> <ref>` resolves only refs that appear as a 64-hex `*_ref` value in that run's log, at any depth (so not `cause_ref`, and not the workflow digest). It refuses a prefix under 8 hex characters, an unknown one, and an ambiguous one, each with exit 1. `Views::Run.find_ref` does this so the TUI can reuse it.
