@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require_relative "definition"
+
 module Wf
   # fold(events) -> State. Pure: no IO, no clock, no workflow definition.
   #
