@@ -13,6 +13,7 @@ module Wf
     module Frame
       HELP = "up/down select  enter answer  v run  r runs  q quit"
       FORM_HELP = "tab exit  enter newline  ctrl-s submit  esc cancel"
+      REPLY_HELP = "enter newline  ctrl-s submit  esc cancel"
       RUNS_HELP = "up/down select  enter view  esc back  q quit"
       RUN_HELP = "up/down step  enter result  a answer  esc back  q quit"
       PAGER_HELP = "up/down scroll  space/pgdn page  home/end  esc back  q quit"
@@ -23,7 +24,7 @@ module Wf
       def build(app, width:, height:)
         header = "wf  owner #{app.owner_key_id}  #{app.state_dir}#{"  live #{app.live}" if app.live.positive?}"
         footer = if app.error then "error: #{app.error}"
-                 elsif app.mode == :form then FORM_HELP
+                 elsif app.mode == :form then app.form.kind == :reply ? REPLY_HELP : FORM_HELP
                  else app.notice || HELPS.fetch(app.mode)
                  end
         room = [height - 3, 0].max
@@ -66,7 +67,8 @@ module Wf
         return ["loading #{app.viewing}…"].first(room) unless v
 
         fixed = [*Views::Run.header_lines(v.header), ""]
-        rest = v.steps.empty? ? ["steps", "  none yet"] : ["steps", *mark(Views::Run.step_rows(v.steps), app.row)]
+        rows = [*Views::Run.step_rows(v.steps), *Views::Run.question_rows(v.question)]
+        rest = v.steps.empty? ? ["steps", "  none yet"] : ["steps", *mark(rows, app.row)]
         Views::Run.sections_after_steps(v).each { |s| rest.push("", *s) }
         avail = room - fixed.size
         return [*fixed, *rest].first(room) if avail <= 0
@@ -88,10 +90,13 @@ module Wf
       def form(app, room, width)
         f = app.form
         exits = f.exits.each_with_index.map { |x, i| i == f.choice ? "[#{x}]" : " #{x} " }.join(" ")
-        rest = ["", "exit:  #{exits}", "", *wrap("#{app.text}_", width),
+        # A reply has no exits to pick.
+        picker = f.kind == :reply ? [] : ["", "exit:  #{exits}"]
+        rest = [*picker, "", *wrap("#{app.text}_", width),
                 *(["", *wrap(f.message, width)] if f.message), *(["", "submitting…"] if app.submit)]
         question = wrap(f.question, width).first([room - 1 - rest.size, 0].max)
-        ["answer  #{f.run}  #{f.step}", *question, *rest].first(room)
+        title = f.kind == :reply ? "reply  #{f.run}  #{f.step}  #{f.role}" : "answer  #{f.run}  #{f.step}"
+        [title, *question, *rest].first(room)
       end
 
       def wrap(text, width) = Text.wrap(text, width)
@@ -112,6 +117,9 @@ module Wf
         case e.kind
         when :waiting
           ["waiting  #{e.run}  #{e.step}  (#{Views.age(e.waiting)})", ("[read-only]" if e.read_only),
+           Views::Inbox.first_line(e.question)].compact.join("  ")
+        when :asked
+          ["asked    #{e.run}  #{e.step}  #{e.role} (#{Views.age(e.waiting)})", ("[read-only]" if e.read_only),
            Views::Inbox.first_line(e.question)].compact.join("  ")
         when :blocked
           ["blocked  #{e.run}  #{e.step}  #{e.reason}", (Views::Inbox.first_line(e.text) if e.text)].compact.join("  ")

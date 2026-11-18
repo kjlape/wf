@@ -6,6 +6,7 @@ require_relative "../definition"
 require_relative "../projection"
 require_relative "../signatures"
 require_relative "support"
+require_relative "inbox"
 
 module Wf
   module Views
@@ -22,7 +23,10 @@ module Wf
     module Run
       class RefError < StandardError; end
 
-      View = Struct.new(:header, :steps, :sessions, :anomalies, :tail, keyword_init: true)
+      # question: the run's open question (Question), or nil.
+      View = Struct.new(:header, :steps, :sessions, :anomalies, :tail, :question, keyword_init: true)
+      # status: :open, :answered (not yet delivered) or :delivered.
+      Question = Struct.new(:step, :role, :text, :answer, :status, :seq, keyword_init: true)
       # dismissed: { seq:, age:, note: } once the owner dismissed a blocked run.
       Header = Struct.new(:run, :workflow, :state, :step, :turns, :worktree, :blocked_reason, :halt_message,
                           :dismissed, :asked, keyword_init: true)
@@ -56,8 +60,34 @@ module Wf
           steps: steps(events, s, now),
           sessions: s.sessions.map { |role, x| Session.new(role: role, tab: x[:tab_id], pane: x[:pane_id], status: x[:status]) },
           anomalies: s.anomalies,
-          tail: events.last(TAIL).map { |e| tail_event(e, now) }
+          tail: events.last(TAIL).map { |e| tail_event(e, now) },
+          question: question(store, s.question)
         )
+      end
+
+      def question(store, q)
+        return unless q
+
+        status = if q[:delivered] then :delivered
+                 elsif q[:answer_ref] then :answered
+                 else :open
+                 end
+        Question.new(step: q[:step], role: q[:role], text: Views.blob_text(store, q[:text_ref]).to_s,
+                     answer: q[:answer_ref] && Views.blob_text(store, q[:answer_ref]).to_s, status: status, seq: q[:seq])
+      end
+
+      # The question's row, under the step rows (an open question is always
+      # the current step's, the last row), as `wf show` and the TUI show it.
+      def question_rows(q)
+        return [] unless q
+
+        ["    asked: #{Inbox.first_line(q.text)}#{"  #{q.status}" unless q.status == :open}"]
+      end
+
+      # The question and its answer, as the TUI's pager shows them.
+      def question_text(q)
+        text = "#{q.role} asked (##{q.seq}):\n#{q.text.chomp}\n"
+        q.answer ? "#{text}\nThe owner's answer:\n#{q.answer.chomp}\n" : text
       end
 
       # A running run whose lock no runner holds is stale.
@@ -163,7 +193,7 @@ module Wf
 
       def render(view)
         sections = [header_lines(view.header)]
-        sections << ["steps", *step_rows(view.steps)] unless view.steps.empty?
+        sections << ["steps", *step_rows(view.steps), *question_rows(view.question)] unless view.steps.empty?
         sections.concat(sections_after_steps(view))
         sections.map { |s| s.map { |l| "#{l.rstrip}\n" }.join }.join("\n")
       end

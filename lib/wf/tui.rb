@@ -2,6 +2,7 @@
 
 require "io/console"
 require_relative "actions/answer"
+require_relative "actions/reply"
 require_relative "views/runs"
 require_relative "tui/app"
 require_relative "tui/frame"
@@ -48,14 +49,22 @@ module Wf
         app = app.update(load(store, app.load)) if app.load
         next unless app.submit
 
-        s = app.submit
-        app = app.update(App::Answered.new(Actions::Answer.call(store: store, run: s.run, exit: s.exit, text: s.text,
-                                                                key: key)))
+        app = app.update(App::Answered.new(submit(store, app.submit, key)))
         polled = nil unless app.mode == :form
       end
       0
     ensure
       painter.close
+    end
+
+    # An answer goes through Actions::Answer and a reply through
+    # Actions::Reply, exactly as `wf answer` and `wf reply` do.
+    def submit(store, s, key, answer: Actions::Answer, reply: Actions::Reply)
+      if s.kind == :reply
+        reply.call(store: store, run: s.run, text: s.text, key: key)
+      else
+        answer.call(store: store, run: s.run, exit: s.exit, text: s.text, key: key)
+      end
     end
 
     # The inbox always (a from the run view needs its entry), plus the run

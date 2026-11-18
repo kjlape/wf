@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative "../actions/answer"
+require_relative "../actions/reply"
 require_relative "text"
 
 module Wf
@@ -21,8 +22,9 @@ module Wf
     #           runs list), polled live; up/down pick a step row.
     #   :pager  a step's result blob (enter on a step row), scrollable.
     #   :form   the answer form (enter on a waiting inbox entry you own, or a
-    #           on the run view of one). It copies what it needs, so a poll
-    #           that drops the entry leaves it open.
+    #           on the run view of one), or the reply form, with no exits,
+    #           for an asked entry. It copies what it needs, so a poll that
+    #           drops the entry leaves it open.
     # Esc goes back one level; q quits everywhere but the form.
     #
     # The App does no I/O. It asks: wants_poll? when it lacks the run view or
@@ -89,8 +91,10 @@ module Wf
         steps = view ? view.steps : []
         case event
         when :up then with(row: [row - 1, 0].max)
-        when :down then with(row: [[row + 1, steps.size - 1].min, 0].max)
+        when :down then with(row: [[row + 1, run_rows - 1].min, 0].max)
         when :enter
+          return question_pager if view&.question && row == steps.size
+
           step = steps[row]
           return self unless step
           return with(notice: "#{step.step} has no result yet") unless step.ref
@@ -124,7 +128,7 @@ module Wf
         return self unless e
 
         case e.kind
-        when :waiting then answer_form(e, from: :inbox)
+        when :waiting, :asked then answer_form(e, from: :inbox)
         when :blocked then with(notice: "#{e.run} is blocked (#{e.reason}); see wf show #{e.run}")
         when :stale then with(notice: "#{e.run} is stale (no runner); see wf show #{e.run}")
         else self
@@ -137,8 +141,16 @@ module Wf
         with(mode: :run, viewing: run, view: nil, row: 0, run_from: from)
       end
 
+      # Step rows, then the question's row when the run has one.
+      def run_rows = (view ? view.steps.size : 0) + (view&.question ? 1 : 0)
+
+      def question_pager
+        q = view.question
+        with(mode: :pager, pager: App::Pager.new(title: "#{viewing}  #{q.step}  question", text: Views::Run.question_text(q)))
+      end
+
       def answer_from_run
-        e = entries.find { |x| x.run == viewing && x.kind == :waiting }
+        e = entries.find { |x| x.run == viewing && %i[waiting asked].include?(x.kind) }
         return with(notice: "#{viewing} is not waiting for an answer") unless e
 
         answer_form(e, from: :run)
@@ -149,8 +161,9 @@ module Wf
           return with(notice: "#{e.run} is read-only here: it is bound to key #{e.bound_key_id}, not yours")
         end
 
+        kind = e.kind == :asked ? :reply : :answer
         with(mode: :form, text: "", form: App::Form.new(run: e.run, step: e.step, question: e.question.to_s,
-                                                        exits: e.exits, from: from))
+                                                        exits: Array(e.exits), from: from, kind: kind, role: e.role))
       end
 
       def form_key(event)
@@ -162,16 +175,16 @@ module Wf
         when :left then with(form: form.pick(-1))
         when :enter then with(text: "#{text}\n")
         when :backspace then with(text: text[0...-1])
-        when :submit then with(submit: App::Submit.new(run: form.run, exit: form.exit, text: text))
+        when :submit then with(submit: App::Submit.new(run: form.run, exit: form.exit, text: text, kind: form.kind))
         when String then with(text: text + event)
         else self
         end
       end
 
       def answered(result)
-        if result.is_a?(Actions::Answer::Ok)
-          with(mode: form&.from || :inbox, notice: "answered #{submit&.run}: #{submit&.exit}", form: nil, submit: nil,
-               text: "")
+        if result.is_a?(Actions::Answer::Ok) || result.is_a?(Actions::Reply::Ok)
+          notice = submit&.kind == :reply ? "replied #{submit.run}" : "answered #{submit&.run}: #{submit&.exit}"
+          with(mode: form&.from || :inbox, notice: notice, form: nil, submit: nil, text: "")
         else
           with(submit: nil, form: form&.with(message: result.message))
         end
@@ -221,8 +234,9 @@ module Wf
 
     # The answer form's fixed part; the text being typed is App#text. from:
     # the mode Esc and an Ok go back to.
-    App::Form = Data.define(:run, :step, :question, :exits, :choice, :message, :from) do
-      def initialize(run:, step:, question:, exits:, choice: 0, message: nil, from: :inbox) = super
+    # kind: :answer (an owner step, with exits) or :reply (a question, none).
+    App::Form = Data.define(:run, :step, :question, :exits, :choice, :message, :from, :kind, :role) do
+      def initialize(run:, step:, question:, exits:, choice: 0, message: nil, from: :inbox, kind: :answer, role: nil) = super
 
       def exit = exits[choice]
       def pick(by) = exits.empty? ? self : with(choice: (choice + by) % exits.size)
@@ -247,9 +261,12 @@ module Wf
     end
     App::Pager::CHROME = 4
 
-    # What the owner asked to answer; the loop hands it to Actions::Answer.
-    App::Submit = Data.define(:run, :exit, :text)
-    # What Actions::Answer returned: Ok or Rejected.
+    # What the owner asked to answer; the loop hands it to Actions::Answer,
+    # or to Actions::Reply when kind is :reply.
+    App::Submit = Data.define(:run, :exit, :text, :kind) do
+      def initialize(run:, exit:, text:, kind: :answer) = super
+    end
+    # What Actions::Answer or Actions::Reply returned: Ok or Rejected.
     App::Answered = Data.define(:result)
     # A blob the App wants the loop to read, and what the loop read.
     App::Load = Data.define(:run, :step, :ref)

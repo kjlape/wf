@@ -57,6 +57,16 @@ class QuestionShowTest < Minitest::Test
     end
   end
 
+  def test_wf_show_puts_the_question_under_its_step_row
+    asked
+    out = cli("show", "r-1")
+    assert_match(/^  build  dev  start  open .*\n    asked: Tabs or spaces\?…\n/, out)
+    reply
+    assert_includes cli("show", "r-1"), "    asked: Tabs or spaces?…  answered\n"
+    append("question.delivered", { "question" => "r-1:6" })
+    assert_includes cli("show", "r-1"), "    asked: Tabs or spaces?…  delivered\n"
+  end
+
   def test_a_closed_question_is_not_shown
     asked
     append("step.entered", { "from" => "build", "to" => "review", "trigger" => "done" })

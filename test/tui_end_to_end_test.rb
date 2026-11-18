@@ -67,14 +67,40 @@ class TuiEndToEndTest < Minitest::Test
   end
 
   def test_the_tui_answers_at7s_bounce_and_approval
+    drive(AT7, stages) do |at, reached|
+      assert_equal 9, reached.size
+      owner = at.events.select { |e| e["author"] == "owner" }.map { |e| e["seq"] }
+      assert_equal 2, owner.size
+      assert_equal "done", at.normalized_projection["state"]
+    end
+  end
+
+  AT8 = File.expand_path("../acceptance/008-dev-asks-the-owner", __dir__)
+
+  # Cycle ask-the-owner 02: dev's question, replied to from the TUI.
+  def test_the_tui_replies_to_at8s_question
+    asked = [
+      [->(f) { f.any? { |l| l.start_with?("> asked    r-0001  build  dev") && l.include?("Use tabs or spaces?") } }, "\r"],
+      [->(f) { f.include?("reply  r-0001  build  dev") && f.none? { |l| l.start_with?("exit:") } }, "Spaces."],
+      [->(f) { f.include?("Spaces._") }, "\x13"],
+      [->(f) { f.include?("  nothing needs you") && f.last == "replied r-0001" }, ""]
+    ]
+    drive(AT8, asked) do |at, reached|
+      assert_equal 4, reached.size
+      assert_equal %w[question.answered], at.events.select { |e| e["author"] == "owner" }.map { |e| e["type"] }
+    end
+  end
+
+  # Runs an AT with no scripted owner, answered from the TUI's real loop by
+  # the stages' keys; its events must be exactly the AT's.
+  def drive(dir, todo)
     Dir.mktmpdir("wf-e2e") do |tmp|
       r, w = IO.pipe
       out = StringIO.new
       screen = Screen.new(out)
-      todo = stages
       reached = []
       tui = nil
-      at = AcceptanceRun.new(AT7, File.realpath(tmp), scripted_owner: false).call do |run|
+      at = AcceptanceRun.new(dir, File.realpath(tmp), scripted_owner: false).call do |run|
         key = run.owner_key
         tui = Fiber.new do
           Wf::Tui.run(store: run.store, owner_key_id: key.key_id, key: key, input: TickInput.new(Wf::Tui::Input.new(r)),
@@ -92,8 +118,7 @@ class TuiEndToEndTest < Minitest::Test
       end
 
       assert_empty todo, "stages left: #{todo.size}; last frame:\n#{screen.frame&.join("\n")}"
-      assert_equal 9, reached.size
-      header = "wf  owner #{at.owner_key.key_id}  #{at.store.root}  live 1" # the AT-7 run, while it runs
+      header = "wf  owner #{at.owner_key.key_id}  #{at.store.root}  live 1" # the run, while it runs
       assert(reached.all? { |f| f.first == header && f.size == SIZE.first }, "every frame shows the owner's key")
 
       # The run is done and the TUI is back on the inbox; q ends it, which
@@ -104,11 +129,10 @@ class TuiEndToEndTest < Minitest::Test
       assert out.string.end_with?(Wf::Tui::Painter::ALT_OFF)
 
       assert_equal 0, at.rc
-      check_events(at, YAML.load_file(File.join(AT7, "expected_events.yml")))
+      check_events(at, YAML.load_file(File.join(dir, "expected_events.yml")))
       owner = at.events.select { |e| e["author"] == "owner" }.map { |e| e["seq"] }
-      assert_equal 2, owner.size
       assert_equal owner, owner & Wf::Signatures.verified(at.events).to_a, "the TUI's answers are signed"
-      assert_equal "done", at.normalized_projection["state"]
+      yield at, reached
     ensure
       r&.close
       w&.close
