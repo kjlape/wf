@@ -1,6 +1,6 @@
 # Cycle: resume after the runner dies
 
-Status: 01–04 done; 05 done in part (r-c4ba). Written 2026-11-18. Roadmap cycle 7 (`ROADMAP.md`).
+Status: done (01–04; 05 in part, r-c4ba: adopting a live tab and a resume from the TUI not yet seen for real; Ctrl-C ending a run for good deferred). Written 2026-11-18. Roadmap cycle 7 (`ROADMAP.md`).
 
 ## Goal
 

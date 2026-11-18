@@ -15,11 +15,11 @@ Written 2026-11-17, after the TUI MVP cycle. Each cycle is planned under `cycles
 | `cycles/archive/ask-the-owner/` | `wf ask` and `wf reply`: an agent asks the owner mid-turn without ending its step, the answer is typed into its tab when idle, and questions show in the inbox and the TUI's reply form (first real one: r-57ce) |
 | `cycles/archive/tui-v2/` | The owner's whole loop in the TUI: it says when it is out of date and `R` restarts it, `ctrl-o` reads any prompt in full, `d` dismisses and `c` cleans, `t` reviews and trusts `workflow.rb`, `n` starts a run in its own herdr tab, herdr notifications and `g` to an agent's tab; plus the cycle checkpoint's `done` (01–06 in one run, r-2d68; 07 r-ed28) |
 | `cycles/archive/prompt-shaping/` | Prompts that stay small: a reused tab is sent only results it has not seen, a long result is its opening and a path to read (never a silent cut), `step ..., shows: [results]` picks a turn's earlier results, and `workflow.rb` shows review its build and build only what sent it back (01–03 r-1866; 04 r-cc68) |
+| `cycles/archive/resume/` | `wf resume <run>`: a stale run replays its workflow's Ruby with each recorded step answered from the log and goes on live from the open step (`diverged` if the Ruby asks for another), adopts an open agent tab or opens a new one, reruns an open script step, keeps an open owner step and question, and Enter then `y` resumes a stale run from the TUI (first real one: r-c4ba, `kill -9` in `verify`; Ctrl-C ending a run for good is deferred) |
 
 ## Next
 
 | # | Cycle | Adds | Size | Why |
 |---|---|---|---|---|
 | 6 | **Signed runner events** | A runner key signs runner events, and they are verified like owner events. Possibly also trust for the scripts a workflow runs (brief §16) | M | Closes LEAKS §17: today anyone who can write the log can append runner events that move a run |
-| 7 | **Resume after the runner dies** (`cycles/resume/`) | Re-run the workflow's Ruby, answering each `step` from the log, and adopt the existing tabs (`adopted: true`) | M–L | Today a crashed runner means starting over |
 | 9 | **Hardening and promotion** | Replay recorded inputs through the old and new version of a step and list where they disagree, then promote one LLM decision (for example the reviewer's verdict) to a script | L | The brief's long-term payoff (its iteration 9). It needs recorded runs to replay |
