@@ -21,8 +21,8 @@
 # (exit 2, decision B1) and the run goes back to build: dev rebases onto
 # master, and review and tests run again. That round counts toward the cap.
 worktree
-agent :dev,      launch: "claude"
-agent :reviewer, launch: "claude"
+agent :dev,      launch: "claude --model sonnet"
+agent :reviewer, launch: "claude --model opus"
 script :tests,   run: "bin/test"
 script :deliver, run: "bin/deliver"
 script :pick,    run: "bin/cycle pick"
