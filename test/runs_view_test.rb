@@ -33,8 +33,20 @@ class RunsViewTest < Minitest::Test
   def test_the_live_run_is_running
     started("r-1")
     @store.with_run_lock do
+      @store.claim("r-1")
       assert_equal [:running], Wf::Views::Runs.build(@store, now: @clock.now).map(&:state)
     end
+  end
+
+  # r-1 crashed without run.ended; the lock names r-2. Then the reverse: the
+  # lock, not the start time, picks the live run.
+  def test_the_lock_names_the_live_run_and_any_other_running_run_is_stale
+    started("r-1")
+    @clock.sleep(60)
+    started("r-2")
+    states = ->(live) { @store.with_run_lock { @store.claim(live); Wf::Views::Runs.build(@store, now: @clock.now).map { |r| [r.run, r.state] } } }
+    assert_equal [["r-2", :running], ["r-1", :stale]], states.call("r-2")
+    assert_equal [["r-2", :stale], ["r-1", :running]], states.call("r-1")
   end
 
   def test_no_runs

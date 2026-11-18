@@ -53,9 +53,10 @@ class InboxTest < Minitest::Test
     append(run, "turn.started", { "role" => "dev", "turn" => 1, "round" => 0, "prompt_ref" => @store.put_blob("Build it.") })
   end
 
+  # live: true holds the lock for r-1; a run id holds it for that run.
   def build(live: true, key_id: @key.key_id)
     go = -> { Wf::Views::Inbox.build(@store, owner_key_id: key_id, now: @clock.now) }
-    live ? @store.with_run_lock(&go) : go.call
+    live ? @store.with_run_lock { @store.claim(live == true ? "r-1" : live); go.call } : go.call
   end
 
   def test_an_open_owner_turn_is_waiting
@@ -127,27 +128,33 @@ class InboxTest < Minitest::Test
     assert_equal [:stale], build(live: false).map(&:kind)
   end
 
-  # The lock is per directory, so only the newest running run can be the one
-  # the live runner holds; an older running run's runner died without run.ended.
-  def test_with_the_lock_held_only_the_newest_running_run_is_live
-    owner_turn("r-old")
+  # The lock names the live run; a running run it does not name lost its
+  # runner without a run.ended.
+  def test_a_crashed_run_is_stale_while_another_run_holds_the_lock
+    owner_turn("r-a")
     @clock.sleep(60)
-    agent_turn("r-new")
-    assert_equal [[:stale, "r-old"]], build.map { |e| [e.kind, e.run] }
+    owner_turn("r-b")
+    assert_equal [[:waiting, "r-b"], [:stale, "r-a"]], build(live: "r-b").map { |e| [e.kind, e.run] }
   end
 
-  def test_an_older_crashed_run_with_an_owner_turn_is_stale_and_the_newer_is_waiting
-    owner_turn("r-old")
+  def test_the_lock_not_the_newest_run_decides_which_run_is_live
+    owner_turn("r-a")
     @clock.sleep(60)
-    owner_turn("r-new")
-    assert_equal [[:waiting, "r-new"], [:stale, "r-old"]], build.map { |e| [e.kind, e.run] }
+    owner_turn("r-b")
+    assert_equal [[:stale, "r-b"], [:waiting, "r-a"]], build(live: "r-a").map { |e| [e.kind, e.run] }
+  end
+
+  def test_a_held_lock_that_names_no_run_leaves_every_run_stale
+    owner_turn("r-1")
+    entries = @store.with_run_lock { Wf::Views::Inbox.build(@store, owner_key_id: @key.key_id, now: @clock.now) }
+    assert_equal [:stale], entries.map(&:kind)
   end
 
   def test_an_ended_newer_run_does_not_make_an_older_running_run_stale
     owner_turn("r-old")
     @clock.sleep(60)
     done("r-new")
-    assert_equal [[:waiting, "r-old"]], build.map { |e| [e.kind, e.run] }
+    assert_equal [[:waiting, "r-old"]], build(live: "r-old").map { |e| [e.kind, e.run] }
   end
 
   def test_a_missing_blob_does_not_hide_other_entries
@@ -164,13 +171,13 @@ class InboxTest < Minitest::Test
   def test_done_runs_and_agent_turns_are_not_listed
     done("r-1")
     agent_turn("r-2")
-    assert_equal [], build
+    assert_equal [], build(live: "r-2")
   end
 
   def test_an_answered_owner_turn_is_not_waiting
     owner_turn("r-1")
     Wf::Answer.new(env: @env, cwd: @tmp, clock: @clock)
-              .then { |a| @store.with_run_lock { a.call(%w[approve ok], out: StringIO.new, err: StringIO.new) } }
+              .then { |a| @store.with_run_lock { @store.claim("r-1"); a.call(%w[approve ok], out: StringIO.new, err: StringIO.new) } }
     assert_equal [], build
   end
 
@@ -185,7 +192,7 @@ class InboxTest < Minitest::Test
     blocked("r-a")
     @clock.sleep(60)
     owner_turn("r-b")
-    assert_equal %w[r-b r-a], build.map(&:run)
+    assert_equal %w[r-b r-a], build(live: "r-b").map(&:run)
   end
 
   def test_an_empty_state_directory_is_an_empty_inbox

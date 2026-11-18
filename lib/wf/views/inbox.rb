@@ -13,7 +13,7 @@ module Wf
     #
     #   waiting  the run is live and a bound human's turn is open
     #   blocked  the run ended blocked
-    #   stale    the projection says running, but no runner holds the lock
+    #   stale    the projection says running, but the lock does not name this run
     module Inbox
       Entry = Struct.new(:kind, :run, :workflow, :step, :started_at, :question, :exits, :waiting, :bound_key_id,
                          :read_only, :reason, :text, :last_event_at, keyword_init: true)
@@ -77,7 +77,7 @@ module Wf
                 ["blocked  #{e.run}  #{e.step}  #{e.reason}", *(INDENT + first_line(e.text) if e.text)]
               when :stale
                 ago = [(now - Time.iso8601(e.last_event_at)).to_i, 0].max
-                ["stale    #{e.run}  #{e.step}  last event #{age(ago)} ago (no runner holds the lock)"]
+                ["stale    #{e.run}  #{e.step}  last event #{age(ago)} ago (no runner holds this run)"]
               end
         out.map { |l| "#{l.rstrip}\n" }.join
       end

@@ -43,7 +43,40 @@ module Wf
         f.truncate(0)
         f.write("#{Process.pid}\n")
         f.flush
-        yield
+        @lock = f
+        begin
+          yield
+        ensure
+          @lock = nil
+        end
+      end
+    end
+
+    # Names the run this process's lock is held for: the lock file then reads
+    # "<pid> <run>". Valid only inside with_run_lock, before the run's first
+    # event, so readers can tell the live run from an older one that crashed.
+    def claim(run)
+      raise Error, "wf: claim needs the run lock" unless @lock
+
+      @lock.truncate(0)
+      @lock.rewind
+      @lock.write("#{Process.pid} #{run}\n")
+      @lock.flush
+    end
+
+    # The run the live runner holds the lock for, or nil when no process
+    # holds it or the holder has not claimed a run (callers treat that as
+    # "not this run").
+    def live_run
+      return nil unless File.exist?(lock_path)
+
+      File.open(lock_path, File::RDONLY) do |f|
+        got = f.flock(File::LOCK_SH | File::LOCK_NB)
+        if got
+          f.flock(File::LOCK_UN)
+          return nil
+        end
+        f.read.split[1]
       end
     end
 
@@ -57,6 +90,16 @@ module Wf
         f.flock(File::LOCK_UN) if got
         !got
       end
+    end
+
+    # Why run is not the live one, or nil when it is.
+    def not_live_reason(run)
+      live = live_run
+      return nil if run && live == run
+      return "run #{run} is not live (the runner holds #{live})" if live
+      return "run #{run} is not live (the runner holding #{lock_path} has not named its run)" if live?
+
+      "the run is not live (no runner holds #{lock_path})"
     end
 
     # Appends one event and returns it (string keys). seq is assigned under an

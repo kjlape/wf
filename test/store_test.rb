@@ -91,4 +91,37 @@ class StoreTest < Minitest::Test
       refute s.live?
     end
   end
+
+  def test_the_lock_names_its_run_once_claimed
+    with_tmp do |dir|
+      s = store(dir)
+      assert_nil s.live_run
+      s.with_run_lock do
+        assert_nil s.live_run, "held but not yet claimed"
+        s.claim("r-1")
+        assert_equal "r-1", s.live_run
+        assert_equal "r-1", store(dir).live_run, "a second Store on the same root reads it too"
+        assert_equal "#{Process.pid} r-1\n", File.read(s.lock_path)
+      end
+      assert_nil s.live_run
+      assert_nil store(dir).live_run
+    end
+  end
+
+  def test_a_lock_file_left_behind_names_no_live_run
+    with_tmp do |dir|
+      s = store(dir)
+      s.with_run_lock { s.claim("r-1") }
+      assert_nil s.live_run
+    end
+  end
+
+  def test_claim_needs_the_lock
+    with_tmp do |dir|
+      s = store(dir)
+      assert_raises(Wf::Store::Error) { s.claim("r-1") }
+      s.with_run_lock { nil }
+      assert_raises(Wf::Store::Error) { s.claim("r-1") }
+    end
+  end
 end

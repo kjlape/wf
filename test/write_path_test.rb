@@ -23,12 +23,13 @@ class WritePathTest < Minitest::Test
     append("turn.started", "role" => "dev", "turn" => 1)
   end
 
+  # live: true claims the lock for r-1; a run id claims it for that run.
   def post(*argv, env: @env, stdin: nil, live: true)
     out = StringIO.new
     err = StringIO.new
     code = nil
     run = -> { code = Wf::WritePath.new(env: env).call(argv, stdin: stdin, out: out, err: err) }
-    live ? @store.with_run_lock(&run) : run.call
+    live ? @store.with_run_lock { @store.claim(live == true ? "r-1" : live); run.call } : run.call
     [code, out.string, err.string]
   end
 
@@ -142,6 +143,23 @@ class WritePathTest < Minitest::Test
     code, _, err = post("step.reported", "exit=done", "x", live: false)
     assert_equal 67, code
     assert_match(/not live/, err)
+  end
+
+  def test_67_no_live_runner_message
+    open_turn
+    _, _, err = post("step.reported", "exit=done", "x", live: false)
+    assert_match(/\Awf: the run is not live \(no runner holds #{Regexp.escape(@store.lock_path)}\)\./, err)
+  end
+
+  # r-1 crashed without run.ended; r-2's runner holds the lock.
+  def test_67_a_crashed_run_is_refused_while_another_run_is_live
+    open_turn
+    before = File.read(@store.events_path("r-1"))
+    code, out, err = post("step.reported", "exit=done", "x", live: "r-2")
+    assert_equal 67, code
+    assert_equal "", out
+    assert_match(/\Awf: run r-1 is not live \(the runner holds r-2\)\./, err)
+    assert_equal before, File.read(@store.events_path("r-1"))
   end
 
   def test_67_unknown_run

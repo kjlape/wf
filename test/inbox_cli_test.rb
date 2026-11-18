@@ -16,11 +16,12 @@ class InboxCLITest < Minitest::Test
 
   def append(run, type, payload) = @store.append(run, type: type, author: "runner", payload: payload)
 
+  # live: true holds the lock for r-1; a run id holds it for that run.
   def inbox(live: true, env: @env)
     out = StringIO.new
     err = StringIO.new
     go = -> { Wf::CLI.start(["inbox"], env: env, cwd: @tmp, out: out, err: err, clock: @clock) }
-    code = live ? @store.with_run_lock(&go) : go.call
+    code = live ? @store.with_run_lock { @store.claim(live == true ? "r-1" : live); go.call } : go.call
     [code, out.string, err.string]
   end
 
@@ -51,7 +52,7 @@ class InboxCLITest < Minitest::Test
     @clock.sleep(60)
     owner_turn("r-3f2a")
     @clock.sleep(240)
-    code, out, = inbox
+    code, out, = inbox(live: "r-3f2a")
     assert_equal 1, code
     assert_equal <<~TEXT, out
       waiting  r-3f2a  approve  (4m)  Merge it, or send it back with changes?
@@ -75,7 +76,7 @@ class InboxCLITest < Minitest::Test
     @clock.sleep(7200)
     code, out, = inbox(live: false)
     assert_equal 1, code
-    assert_equal "stale    r-1  approve  last event 2h ago (no runner holds the lock)\n", out
+    assert_equal "stale    r-1  approve  last event 2h ago (no runner holds this run)\n", out
   end
 
   def test_multi_line_text_is_cut_to_its_first_line

@@ -199,7 +199,7 @@ module Wf
 
       events = st.events(run)
       s = Signatures.project(events)
-      live = s.running? && st.live?
+      live = s.running? && st.live_run == run
       @out.puts "run:      #{run} (workflow #{s.workflow})"
       @out.puts "state:    #{s.state}#{" (no live runner)" if s.running? && !live}"
       @out.puts "step:     #{s.step}"

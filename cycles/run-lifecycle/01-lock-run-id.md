@@ -1,6 +1,6 @@
 # 01: the lock names its run
 
-Status: not started.
+Status: done (r-aee7).
 
 ## Goal
 

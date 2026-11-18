@@ -53,7 +53,9 @@ module Wf
         if text.bytesize > Store::BLOB_CAP
           reject WritePath::BAD_SHAPE, "wf: the answer is #{text.bytesize} bytes; the limit is #{Store::BLOB_CAP}."
         end
-        reject WritePath::BAD_STATE, "wf: the run is not live (no runner holds #{store.lock_path})." unless store.live?
+        if (why = store.not_live_reason(run))
+          reject WritePath::BAD_STATE, "wf: #{why}."
+        end
 
         payload = { "step" => state.step, "exit" => exit_name }
         if (why = Projection.report_rejection(state, { "author" => Projection::OWNER, "payload" => payload }))

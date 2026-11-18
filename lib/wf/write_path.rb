@@ -88,7 +88,9 @@ module Wf
       end
 
       payload = { "step" => step_name, "exit" => fields["exit"] }
-      reject BAD_STATE, "wf: the run is not live (no runner holds #{store.lock_path}).", "wf: nothing was recorded. Do not retry." unless store.live?
+      if (why = store.not_live_reason(run))
+        reject BAD_STATE, "wf: #{why}.", "wf: nothing was recorded. Do not retry."
+      end
 
       candidate = { "seq" => (events.last&.fetch("seq") || 0) + 1, "run" => run, "type" => type,
                     "author" => "agent:#{run}/#{role}", "payload" => payload.merge("text_ref" => "") }

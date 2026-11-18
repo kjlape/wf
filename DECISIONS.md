@@ -189,3 +189,11 @@ These are the choices I made where the brief was silent, one line each.
 - `Runner#cap!` runs first in `perform`, reading `projection.entered` (the same count `entries` reads), so a resumed run counts the same and the refused entry is never recorded.
 - The message uses a real ordinal ("a 3rd time", "a 6th time") rather than a literal `<n+1>th`.
 - The projection's `halt_message` is now set for any blocked reason in `MESSAGE_REASONS` (`halted`, `step_limit`), so every view shows the cap's message the way it shows a halt's.
+
+## Cycle run-lifecycle 01 (the lock names its run)
+
+- `Store#claim(run)` rewrites the open lock file to `<pid> <run>\n`; it raises `Store::Error` outside `with_run_lock`. `Runner#start` claims right after `new_run_id`, before `workflow.bound`.
+- `Store#live_run` reads the second word of the lock file only while the lock is held; a lock left behind, or held but unclaimed, is nil.
+- `Store#not_live_reason(run)` builds the refusal both write paths print. A held lock with no run named yet gets its own wording ("the runner holding <lock> has not named its run"), still `BAD_STATE`.
+- `wf status`'s "(no live runner)" also uses `live_run == run`.
+- The stale label in the inbox and the run view now reads "(no runner holds this run)", not "(no runner holds the lock)", because a stale run's lock can be held by another run. The state is `stale` as before; no AT pins this text.

@@ -13,7 +13,7 @@ module Wf
     # returns, plus the plain-text rendering `wf show` prints. Like the inbox,
     # it takes now as an argument and needs no gem.
     #
-    #   header     run, workflow, state (stale when no runner holds the lock),
+    #   header     run, workflow, state (stale when the lock does not name the run),
     #              step, turns, worktree, blocked reason
     #   steps      one row per step.entered, oldest first
     #   sessions   one row per agent tab
@@ -45,7 +45,7 @@ module Wf
       def build(store, run:, now:)
         events = store.events(run)
         s = Signatures.project(events)
-        state = s.running? && !live?(store, run, events, s) ? :stale : s.state
+        state = s.running? && !live?(store, run, s) ? :stale : s.state
         wt = events.find { |e| e["author"] == Projection::RUNNER && e["type"] == "worktree.created" }&.dig("payload")
         View.new(
           header: Header.new(run: run, workflow: s.workflow, state: state, step: s.step, turns: s.turns,
@@ -58,16 +58,8 @@ module Wf
         )
       end
 
-      # Only the newest running run in the directory can be the live one.
-      def live?(store, run, events, s)
-        return false unless store.live?
-
-        runs = store.runs.map do |r|
-          ev = r == run ? events : store.events(r)
-          [r, r == run ? s : Signatures.project(ev), ev.first&.fetch("ts", nil)]
-        end
-        Views.live_run(store, runs) == run
-      end
+      # The lock names the live run; any other running run is stale.
+      def live?(store, run, s) = Views.live_run(store, [[run, s, nil]]) == run
 
       def steps(events, s, now)
         runner = events.select { |e| e["author"] == Projection::RUNNER }
@@ -177,7 +169,7 @@ module Wf
       # The header block, as `wf show` prints it and the TUI shows it.
       def header_lines(h)
         lines = ["run:      #{h.run} (workflow #{h.workflow})",
-                 "state:    #{h.state}#{" (no runner holds the lock)" if h.state == :stale}",
+                 "state:    #{h.state}#{" (no runner holds this run)" if h.state == :stale}",
                  "step:     #{h.step}",
                  "turns:    #{h.turns}"]
         if (w = h.worktree)

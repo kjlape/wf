@@ -32,7 +32,7 @@ class AnswerTest < Minitest::Test
     err = StringIO.new
     code = nil
     run = -> { code = Wf::Answer.new(env: env, cwd: @tmp).call(argv, stdin: stdin, out: out, err: err) }
-    live ? @store.with_run_lock(&run) : run.call
+    live ? @store.with_run_lock { @store.claim("r-1"); run.call } : run.call
     [code, out.string, err.string]
   end
 
@@ -122,10 +122,10 @@ class AnswerTest < Minitest::Test
     owner_turn
     agent_env = { "WF_STATE_DIR" => @env["WF_STATE_DIR"], "WF_RUN" => "r-1", "WF_ROLE" => "owner" }
     code = nil
-    @store.with_run_lock { code = Wf::WritePath.new(env: agent_env).call(%w[step.reported exit=approve author=owner x], out: StringIO.new, err: StringIO.new) }
+    @store.with_run_lock { @store.claim("r-1"); code = Wf::WritePath.new(env: agent_env).call(%w[step.reported exit=approve author=owner x], out: StringIO.new, err: StringIO.new) }
     assert_equal 66, code
     err = StringIO.new
-    @store.with_run_lock { code = Wf::WritePath.new(env: agent_env).call(%w[step.reported exit=approve x], out: StringIO.new, err: err) }
+    @store.with_run_lock { @store.claim("r-1"); code = Wf::WritePath.new(env: agent_env).call(%w[step.reported exit=approve x], out: StringIO.new, err: err) }
     assert_equal 67, code, "an agent whose role shares the owner's name cannot answer for them"
     assert_match(/waiting for the owner; only they can answer it/, err.string)
     assert_equal 5, @store.events("r-1").size

@@ -75,6 +75,7 @@ module Wf
       @request = request
       repo = bind
       @run = new_run_id
+      store.claim(@run) # before the first event: the lock names its run
       # The bound source is the blob the digest names; readers load it from there.
       stored = store.put_blob(definition.source)
       raise Error, "workflow source digest mismatch" unless stored == definition.digest

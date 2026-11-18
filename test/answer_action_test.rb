@@ -30,7 +30,7 @@ class AnswerActionTest < Minitest::Test
 
   def act(store, run: nil, exit: "approve", text: "ok", key: @key, live: true)
     call = -> { Wf::Actions::Answer.call(store: store, run: run, exit: exit, text: text, key: key) }
-    live ? store.with_run_lock(&call) : call.call
+    live ? store.with_run_lock { store.claim(live == true ? "r-1" : live); call.call } : call.call
   end
 
   def cli(name, *argv, live: true)
@@ -38,7 +38,8 @@ class AnswerActionTest < Minitest::Test
     err = StringIO.new
     code = nil
     run = -> { code = Wf::Answer.new(env: env, cwd: @tmp, clock: Wf::FakeClock.new).call(argv, out: StringIO.new, err: err) }
-    live ? store_for(name).with_run_lock(&run) : run.call
+    holder = store_for(name)
+    live ? holder.with_run_lock { holder.claim(live == true ? "r-1" : live); run.call } : run.call
     [code, err.string]
   end
 
@@ -128,6 +129,13 @@ class AnswerActionTest < Minitest::Test
 
   def test_67_not_live
     assert_same_rejection(67, /not live/, live: false) { |s| owner_turn(s) }
+  end
+
+  # r-1 crashed with its owner turn open and no run.ended; r-2 holds the lock.
+  def test_67_a_crashed_run_is_refused_while_another_run_is_live
+    assert_same_rejection(67, /\Awf: run r-1 is not live \(the runner holds r-2\)\./, run: "r-1", live: "r-2") do |s|
+      owner_turn(s)
+    end
   end
 
   def test_68_unreadable_run
