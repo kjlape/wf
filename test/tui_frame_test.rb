@@ -40,7 +40,7 @@ class TuiFrameTest < Minitest::Test
   end
 
   def test_a_read_only_entry_is_marked
-    lines = frame(app([waiting("r-1", read_only: true)])).map(&:rstrip)
+    lines = frame(app([waiting("r-1", read_only: true)]), width: 100).map(&:rstrip)
     assert_includes lines, "> waiting  r-1  approve  (4m)  [read-only]  Merge it, or send it back with changes?"
   end
 

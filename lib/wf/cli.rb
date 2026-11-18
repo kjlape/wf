@@ -15,6 +15,7 @@ module Wf
         wf answer [--run <id>] <exit> [text]        (owner) answer the run's open owner step
         wf owner init                               create the owner's signing key
         wf inbox                                    list what needs the owner (exit 1 if anything)
+        wf tui                                      the owner's terminal UI (q quits)
         wf status [run]                             show the latest (or named) run
         wf show [run] [ref]                         a run's steps, sessions and event tail; or one blob
         wf events [run]                             dump a run's event log
@@ -43,6 +44,7 @@ module Wf
       when "answer" then Answer.new(env: @env, cwd: @cwd, clock: @clock).call(args, stdin: @stdin, out: @out, err: @err)
       when "owner" then owner(args)
       when "inbox" then inbox
+      when "tui" then tui
       when "status" then status(args)
       when "show" then show(args)
       when "events" then events(args)
@@ -149,6 +151,22 @@ module Wf
     rescue Store::Error, OwnerKey::Error => e
       @err.puts "wf: #{e.message}"
       2
+    end
+
+    # Refuses before touching the terminal when there is no owner key. The TUI
+    # gem is required only here, so the other commands never load it.
+    def tui
+      key = OwnerKey.load(OwnerKey.dir(@env))
+      unless key
+        @err.puts "wf: no owner key; run: wf owner init"
+        return 64
+      end
+
+      require_relative "tui"
+      Tui.start(store: store, owner_key_id: key.key_id, stdin: @stdin, out: @out, clock: @clock)
+    rescue OwnerKey::Error => e
+      @err.puts e.message
+      1
     end
 
     # `wf show [run]` renders the run view; `wf show <run> <ref>` prints one

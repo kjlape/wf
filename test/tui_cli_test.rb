@@ -35,7 +35,7 @@ class TuiCLITest < Minitest::Test
     attr_reader :frames, :opened, :closed
 
     def initialize = @frames = []
-    def size = [8, 60]
+    def size = [8, 120]
     def open = @opened = true
     def close = @closed = true
     def paint(lines) = @frames << lines
