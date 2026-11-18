@@ -343,3 +343,11 @@ These are the choices I made where the brief was silent, one line each.
 - The clean runs in the loop, between keys. A herdr that is slow to answer holds the screen until it returns; that is acceptable for a one-key action.
 - The runs list's state column says `dismissed` for a dismissed run (stale still wins for a running log no runner holds). `wf status` and `wf show` are unchanged.
 - The inbox help line becomes `up/down select  enter read  d dismiss  v run  r runs  q quit` while a blocked entry is selected.
+
+## Cycle tui-v2 04 (trust)
+
+- `Wf::Trust.digest` is new (the slice names it); `Loader.digest` now calls it. `Trust#trust!(digest, note:)` was already the one "trust this digest, with this note" function: `wf trust` and the TUI both call it, `wf trust` with its `trusted <time> from <cwd>` note and the TUI with the commit's short sha.
+- `Wf::Tui::WorkflowTrust` does the I/O: the digest check (nil without a `workflow.rb`), the review text, and a trust that re-reads the file first and returns `:changed` when its digest moved. The loop checks on every poll, so `untrusted` clears by itself after a `wf trust` in a shell too. Unlike `outdated`, it is not sticky.
+- The review text is `sha256 <digest>`, a blank line, `git log -p -1 -- workflow.rb` run in `workflow.rb`'s directory, then `uncommitted changes:` and `git diff HEAD -- workflow.rb` when the file differs from HEAD, since the digest is of the file on disk, not of the commit. Without a commit that changed it (or outside a repository) it says `no commit has changed workflow.rb`, and the note is `trusted from wf tui (no commit)`.
+- The trust pager is `App::Pager` with a `trust:` offer (`App::TrustIt`, the digest and the note), back to the inbox. `t` in any other pager does nothing. Its help line is `up/down scroll  space/pgdn page  t trust  esc back  q quit`.
+- When `workflow.rb` is gone by the time `t` is pressed, the pager closes with `workflow.rb is gone; nothing was trusted`.

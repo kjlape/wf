@@ -1,6 +1,6 @@
 # 04: trust
 
-Status: not started.
+Status: done.
 
 ## Goal
 
