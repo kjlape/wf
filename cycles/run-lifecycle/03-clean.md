@@ -1,6 +1,6 @@
 # 03: `wf clean`
 
-Status: not started.
+Status: done (r-d3a9).
 
 ## Goal
 

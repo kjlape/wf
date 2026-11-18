@@ -204,3 +204,15 @@ These are the choices I made where the brief was silent, one line each.
 - The projection's `script_step` is now three-valued: true or false from the marker, nil for a pre-marker step. Only nil lets a `script.started` make the step a script step, so a marked agent step ignores a forged one.
 - The rejection reuses the existing anomaly text ("which is not a script step; ignored").
 - Checked by hand: all 18 runs under `.wf/runs/` on this machine fold to the same state and anomalies before and after the change.
+
+## Cycle run-lifecycle 03 (`wf clean`)
+
+- Decision C was left open; `wf clean` follows its recommendation as written.
+- `Wf::Clean` does the work; `CLI#clean` parses arguments and builds it. `CLI.new` takes an optional `adapter:` so tests inject the fake; otherwise it is `Adapters::Herdr`, unbound (closing and checking a tab need no workspace).
+- The repo is the main worktree (`Git.main_worktree`, the first entry of `git worktree list`), so a recorded base of `HEAD` means the owner's checkout even when `wf clean` runs from inside a run's worktree. "On the base" is `git rev-list --count <base>..<branch>` being 0, the same test as `merge-base --is-ancestor`, and it gives the count to print.
+- `Adapter#tab_exists?` joins the interface (herdr already had it). The fake adapter gains `open_tabs:` (tabs left by earlier runs) and `unreachable:` (`close` and `tab_exists?` raise). Clean closes only tabs that still exist, so "already cleaned" (no worktree directory, no branch, no open tab) prints nothing.
+- herdr groups (the per-run herdr workspace) are not closed; the slice names only tabs.
+- `--force` on a running or stale run prints the refusal and exits 1, since the one thing asked for was not done. A run that is merely skipped without `--force` does not change the exit code.
+- A git error for one run prints `<run>: failed: ...`, exits 1, and does not stop the other runs.
+- When herdr cannot be reached, a run whose git part has nothing left to do still prints `tabs left open (...)` and exits 1, because the tabs cannot be checked.
+- Line shapes: `cleaned: ...`, `would clean: ...` (`--dry-run`), `left alone: ...`, with `; tabs left open (...)` and `; threw away <branch> at <sha> (... recover with: git branch <branch> <sha>)` appended when they apply.

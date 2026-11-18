@@ -19,6 +19,8 @@ wf status        # projection of the latest run
 wf show          # the run view: header, one row per step, sessions, anomalies, the last 20 events
 wf show <run> <ref>   # one blob in full, by a step row's ref (or any *_ref in the log); 8+ char unique prefix
 wf events        # the raw log (.wf/runs/<run>/events.jsonl)
+wf clean [--dry-run]   # remove ended runs' worktrees, wf/<run> branches and tabs once their work is on the base
+wf clean --force <run> # drop one ended run's worktree and branch anyway; prints the sha to recover it
 ```
 
 To give each run its own git worktree (branch `wf/<run>` under `.wf/worktrees/`, shown in herdr as a workspace under the repo's), add one line at the top of `workflow.rb`:
