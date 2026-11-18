@@ -56,6 +56,16 @@ module Wf
       @runner.halt!(message)
     end
 
+    # How many times this run has entered the step, counting the current
+    # entry; read from the log, so a resumed run counts the same.
+    def entries(name)
+      loc = location
+      name = check_name!("entries", name, loc)
+      raise Error, "#{loc}: entries :#{name}: the name #{name.inspect} is reserved" if RESERVED_STEP_NAMES.include?(name)
+
+      @runner.projection.entered[name]
+    end
+
     # Applies from where it is called on.
     def limits(**opts)
       loc = location

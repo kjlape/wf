@@ -27,7 +27,7 @@ module Wf
   module Projection
     State = Struct.new(:run, :workflow, :state, :step, :turns, :result, :blocked_reason, :sessions, :anomalies,
                        :turn, :turn_open, :report, :worktree, :group, :completed, :turn_role, :exits,
-                     :principals, :script_step, :halt_message, keyword_init: true) do
+                     :principals, :script_step, :halt_message, :entered, keyword_init: true) do
       # worktree appears only for runs that have one, so the iteration-1 shape
       # is unchanged for runs without it.
       def to_h
@@ -52,7 +52,7 @@ module Wf
     def initial
       State.new(run: nil, workflow: nil, state: nil, step: nil, turns: 0, result: nil, blocked_reason: nil,
                 sessions: {}, anomalies: [], turn: 0, turn_open: false, report: nil, completed: [],
-                turn_role: nil, exits: DEFAULT_EXITS, principals: {}, script_step: false)
+                turn_role: nil, exits: DEFAULT_EXITS, principals: {}, script_step: false, entered: Hash.new(0))
     end
 
     def fold(events, verified: NO_SIGNATURES)
@@ -132,6 +132,8 @@ module Wf
                            "id" => s.report["id"] }
         end
         s.step = p["to"]
+        # Bookkeeping for `entries`: how often this run entered each step.
+        s.entered[p["to"]] += 1
         s.exits = p["exits"] || DEFAULT_EXITS
         s.script_step = p["script"] == true
         s.turn = 0

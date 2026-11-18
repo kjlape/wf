@@ -1,6 +1,6 @@
 # 02: `entries(:step)`
 
-Status: not started.
+Status: done.
 
 ## Goal
 

@@ -61,6 +61,16 @@ workflow :fix do
 end
 ```
 
+`entries(:step)` is how many times this run has entered a step, the current entry included (0 for one never entered). It is counted from the log, never from Ruby variables, so a loop can cap its own rounds:
+
+```ruby
+loop do
+  halt "#{entries(:build)} rounds without delivery; over to the owner" if entries(:build) >= 3
+  step :build, by: :dev, prompt: "Implement the request."
+  # …
+end
+```
+
 Inside its tab, the agent finishes a step with `wf done "<summary>"` or `wf blocked "<why>"` (or, for an exit its step offers, `wf post step.reported exit=<exit> "<text>"`).
 
 A collaborator can be you. `human :owner` declares the owner, and a step `by: :owner` waits, with no timeout, until you answer. Answers are signed with your ed25519 key (under `$XDG_STATE_HOME/wf/owner/`), whose public half is bound to the run when it starts; an unsigned or wrongly signed owner event is ignored.

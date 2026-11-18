@@ -198,4 +198,47 @@ class RunContextTest < Minitest::Test
     assert_run_error(%(  halt ""\n), /\Aworkflow\.rb:4: halt: the message must be a non-empty string/)
     assert_run_error(%(  halt "  "\n), /\Aworkflow\.rb:4: halt: the message must be a non-empty string/)
   end
+
+  def test_entries_counts_this_runs_entries_of_a_step_from_the_log
+    top = %(agent :dev, launch: "claude"\nhuman :owner\n)
+    body = <<~RUBY
+      seen = []
+      loop do
+        seen << entries(:build) << entries("approve")
+        step :build, by: :dev, prompt: "Build."
+        seen << entries(:build)
+        ok = step :approve, by: :owner, prompt: "Ship it?", exits: [:approve, :changes]
+        break if ok.exit == :approve
+      end
+      step :report, by: :dev, prompt: "seen \#{seen.inspect}, approve \#{entries(:approve)}, never \#{entries(:never)}"
+    RUBY
+    owner = { "on_turn" => [[{ "post" => { "as" => "owner", "exit" => "changes", "text" => "again" } }],
+                            [{ "post" => { "as" => "owner", "exit" => "approve", "text" => "ok" } }]] }
+    play({ "on_prompt" => [done, done, done], "owner" => owner }, workflow: workflow(body, top: top)) do |at, _events|
+      assert_equal 0, at.rc
+      assert_includes at.adapter.prompts.last[:text], "seen [0, 0, 1, 1, 1, 2], approve 2, never 0"
+    end
+  end
+
+  def test_a_cap_in_ruby_lets_three_rounds_run_and_halts_before_the_fourth
+    body = <<~RUBY
+      loop do
+        halt "\#{entries(:build)} rounds without delivery; over to the owner" if entries(:build) >= 3
+        r = step :build, by: :dev, prompt: "Build.", exits: [:done, :again]
+        break if r.exit == :done
+      end
+    RUBY
+    play({ "on_prompt" => [post("again", "1"), post("again", "2"), post("again", "3")] },
+         workflow: workflow(body)) do |at, events|
+      assert_equal 1, at.rc
+      assert_equal %w[build build build], entered(events).map { |e| e["to"] }
+      assert_equal({ "cause" => "blocked", "reason" => "halted",
+                     "message" => "3 rounds without delivery; over to the owner", "rc" => 1 }, events.last["payload"])
+    end
+  end
+
+  def test_entries_needs_a_step_name
+    assert_run_error(%(  entries(3)\n), /\Aworkflow\.rb:4: entries name must be a symbol, got 3/)
+    assert_run_error(%(  entries(:done)\n), /\Aworkflow\.rb:4: entries :done: the name "done" is reserved/)
+  end
 end

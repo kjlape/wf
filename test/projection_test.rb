@@ -29,6 +29,16 @@ class ProjectionTest < Minitest::Test
 
   def fold(events) = Wf::Projection.fold(events)
 
+  def test_entered_counts_runner_step_entered_per_step_and_ignores_agent_authored_ones
+    events = started + [ev("step.entered", { "from" => "build", "to" => "build" }, author: "agent:r-1/dev"),
+                        ev("step.entered", "from" => "build", "to" => "review", "trigger" => "done"),
+                        ev("step.entered", "from" => "review", "to" => "build", "trigger" => "done")]
+    s = fold(events)
+    assert_equal({ "build" => 2, "review" => 1 }, s.entered)
+    refute s.to_h.key?(:entered), "to_h is unchanged"
+    assert_equal({}, fold([]).entered)
+  end
+
   def test_agent_authored_step_entered_is_inert_and_flagged
     events = started + [ev("step.entered", { "from" => "build", "to" => "done" }, author: "agent:r-1/dev"),
                         ev("run.ended", { "cause" => "done", "rc" => 0 }, author: "agent:r-1/dev")]

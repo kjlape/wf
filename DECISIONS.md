@@ -176,3 +176,9 @@ These are the choices I made where the brief was silent, one line each.
 - `run.ended.message` is written only when present, so every other `run.ended` (and every AT event) is unchanged.
 - The projection keeps it as `halt_message`, set only for `blocked`/`halted`; `to_h` is unchanged.
 - `Views.blocked(reason, halt_message)` formats `halted: <why>` for `wf status` and the run view's header (so `wf show` and the TUI's run screen). The inbox entry's `text` is the halt message in place of the last result text, which the inbox and the TUI's inbox row already show.
+
+## Cycle run-limits 02 (`entries`)
+
+- The projection keeps `entered`, a count per step name of runner-authored `step.entered` events (`to`), including `done`. Agent-authored ones never reach it, because they are anomalies before the runner branch. `to_h` is unchanged.
+- `RunContext#entries(name)` reads `Runner#projection.entered[name]`, a fresh fold of the log on each call; there is no counter in Ruby.
+- "A valid step name" means what `step` accepts: a Symbol or a String, and not `done` or `blocked`. Anything else is a `DSL::Error` naming `workflow.rb:<line>`. Any other name returns 0 until the step is entered.
