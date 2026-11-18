@@ -63,7 +63,7 @@ module Wf
     def poll(store, owner_key_id, now, app = nil)
       App::Poll.new(entries: Views::Inbox.build(store, owner_key_id: owner_key_id, now: now), now: now,
                     view: app&.viewing && Views::Run.build(store, run: app.viewing, now: now),
-                    runs: (Views::Runs.build(store, now: now) if app&.mode == :runs))
+                    runs: (Views::Runs.build(store, now: now) if app&.mode == :runs), live: store.live_runs.size)
     rescue Store::Error => e
       App::Poll.new(entries: nil, now: now, error: e.message)
     end

@@ -1,6 +1,9 @@
 # frozen_string_literal: true
 
 require "set"
+require_relative "../projection"
+require_relative "../signatures"
+require_relative "../store"
 
 module Wf
   module Views
@@ -12,6 +15,43 @@ module Wf
     def live_runs(store, runs)
       live = store.live_runs
       runs.filter_map { |run, s, _| run if s.running? && live.include?(run) }.to_set
+    end
+
+    # A run waiting on the owner: live, with an open owner turn that has no
+    # report yet. opened: the runner's turn.started.
+    Waiting = Struct.new(:run, :step, :exits, :question, :bound_key_id, :opened_at, keyword_init: true)
+
+    # Every run waiting on the owner, newest run first. The inbox's waiting
+    # entries and `wf answer` without --run both come from here. runs:
+    # [[run, events, projection, started_at]], as the inbox loads them.
+    def waiting_on_owner(store, runs = load_runs(store))
+      live = live_runs(store, runs.map { |run, _, s, ts| [run, s, ts] })
+      runs.sort_by { |run, _, _, ts| [ts, run] }.reverse.filter_map do |run, events, s, _|
+        next unless live.include?(run) && waiting?(s)
+
+        opened = events.reverse_each.find { |e| e["author"] == Projection::RUNNER && e["type"] == "turn.started" }
+        Waiting.new(run: run, step: s.step, exits: s.exits, question: blob_text(store, opened&.dig("payload", "prompt_ref")),
+                    bound_key_id: s.principals[Projection::OWNER], opened_at: opened&.fetch("ts"))
+      end
+    end
+
+    def waiting?(s)
+      s.running? && s.turn_open && s.turn_role == Projection::OWNER && s.principals.key?(Projection::OWNER) && !s.report
+    end
+
+    # [[run, events, projection, started_at]] for every run in the store.
+    def load_runs(store)
+      store.runs.map do |run|
+        events = store.events(run)
+        [run, events, Signatures.project(events), events.first&.fetch("ts", nil).to_s]
+      end
+    end
+
+    # One bad ref must not hide the rest of a view.
+    def blob_text(store, ref)
+      ref && store.blob(ref)
+    rescue Store::Error
+      "(blob #{ref} missing)"
     end
 
     # A blocked reason as the header and `wf status` print it: a halt adds the

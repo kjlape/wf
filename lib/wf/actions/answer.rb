@@ -3,6 +3,8 @@
 require_relative "../store"
 require_relative "../signatures"
 require_relative "../write_path"
+require_relative "../views/support"
+require_relative "../views/inbox"
 
 module Wf
   module Actions
@@ -28,8 +30,7 @@ module Wf
         reject WritePath::ENV_MISSING, "usage: wf answer [--run <id>] <exit> [text]" if exit_name.to_s.empty?
         reject WritePath::ENV_MISSING, "wf: there is no owner key. Run: wf owner init" unless key
 
-        run ||= store.latest_run
-        reject WritePath::BAD_STATE, "wf: no runs in #{store.root}." unless run
+        run ||= waiting_run(store, key)
         events = begin
           store.events(run)
         rescue Store::Error => e
@@ -68,6 +69,23 @@ module Wf
         rescue Store::Error => e
           reject WritePath::STORE_FAILED, "wf: could not record the answer: #{e.message}", "wf: run the same command again."
         end
+      end
+
+      # With no --run: the one run waiting on this owner's key. A run bound to
+      # another key could not take this answer, so it is not counted.
+      def waiting_run(store, key)
+        waiting = Views.waiting_on_owner(store).select { |w| w.bound_key_id == key.key_id }
+        reject WritePath::BAD_STATE, "wf: no run is waiting on the owner in #{store.root}." if waiting.empty?
+        return waiting.first.run if waiting.one?
+
+        commands = waiting.map { |w| "wf answer --run #{w.run} #{w.exits.join("|")}" }
+        width = commands.map(&:size).max
+        lines = waiting.zip(commands).map do |w, cmd|
+          note = [w.step, Views::Inbox.first_line(w.question)].reject(&:empty?).join(": ")
+          "  #{cmd.ljust(width)}  # #{note}"
+        end
+        reject WritePath::BAD_STATE, "wf: #{waiting.size} runs are waiting on the owner; name one:", *lines,
+               "wf: nothing was recorded."
       end
 
       def reject(code, *lines)

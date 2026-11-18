@@ -48,6 +48,16 @@ class RunsViewTest < Minitest::Test
     assert_equal [["r-2", :stale], ["r-1", :running]], states.call("r-1")
   end
 
+  def test_two_live_runs_are_both_running_and_a_third_is_stale
+    started("r-1")
+    @clock.sleep(60)
+    started("r-2")
+    @clock.sleep(60)
+    started("r-3")
+    rows = @store.hold_run("r-1") { @store.hold_run("r-3") { Wf::Views::Runs.build(@store, now: @clock.now) } }
+    assert_equal [["r-3", :running], ["r-2", :stale], ["r-1", :running]], rows.map { |r| [r.run, r.state] }
+  end
+
   def test_no_runs
     assert_equal [], Wf::Views::Runs.build(@store, now: @clock.now)
   end

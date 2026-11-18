@@ -105,7 +105,7 @@ class AnswerActionTest < Minitest::Test
 
   def test_65_a_key_other_than_the_bound_one
     other = Wf::OwnerKey.init!(File.join(@tmp, "other"))
-    assert_same_rejection(65, /not the key bound to run r-1/) { |s| owner_turn(s, key: other) }
+    assert_same_rejection(65, /not the key bound to run r-1/, run: "r-1") { |s| owner_turn(s, key: other) }
   end
 
   def test_66_text_over_the_blob_cap
@@ -113,7 +113,7 @@ class AnswerActionTest < Minitest::Test
   end
 
   def test_67_no_runs
-    assert_same_rejection(67, /no runs in/) { |_| }
+    assert_same_rejection(67, /\Awf: no run is waiting on the owner in /) { |_| }
   end
 
   def test_67_no_such_run
@@ -121,14 +121,14 @@ class AnswerActionTest < Minitest::Test
   end
 
   def test_67_no_owner_step_open
-    assert_same_rejection(67, /no owner step is waiting/) do |s|
+    assert_same_rejection(67, /no owner step is waiting/, run: "r-1") do |s|
       owner_turn(s)
       s.append("r-1", type: "turn.ended", author: "runner", payload: { "role" => "owner", "turn" => 1, "outcome" => "reported" })
     end
   end
 
   def test_67_not_live
-    assert_same_rejection(67, /not live/, live: false) { |s| owner_turn(s) }
+    assert_same_rejection(67, /not live/, run: "r-1", live: false) { |s| owner_turn(s) }
   end
 
   # r-1 crashed with its owner turn open and no run.ended; r-2 holds only its own lock.

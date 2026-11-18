@@ -21,7 +21,7 @@ module Wf
       module_function
 
       def build(app, width:, height:)
-        header = "wf  owner #{app.owner_key_id}  #{app.state_dir}"
+        header = "wf  owner #{app.owner_key_id}  #{app.state_dir}#{"  live #{app.live}" if app.live.positive?}"
         footer = if app.error then "error: #{app.error}"
                  elsif app.mode == :form then FORM_HELP
                  else app.notice || HELPS.fetch(app.mode)

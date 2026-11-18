@@ -93,7 +93,7 @@ class TuiEndToEndTest < Minitest::Test
 
       assert_empty todo, "stages left: #{todo.size}; last frame:\n#{screen.frame&.join("\n")}"
       assert_equal 9, reached.size
-      header = "wf  owner #{at.owner_key.key_id}  #{at.store.root}"
+      header = "wf  owner #{at.owner_key.key_id}  #{at.store.root}  live 1" # the AT-7 run, while it runs
       assert(reached.all? { |f| f.first == header && f.size == SIZE.first }, "every frame shows the owner's key")
 
       # The run is done and the TUI is back on the inbox; q ends it, which

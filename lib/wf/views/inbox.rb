@@ -11,7 +11,7 @@ module Wf
     # plain-text rendering `wf inbox` prints. No clock of its own (now is
     # passed in), and no dependencies, so a native app can embed it.
     #
-    #   waiting  the run is live and a bound human's turn is open
+    #   waiting  the run is waiting on the owner (Views.waiting_on_owner)
     #   blocked  the run ended blocked, and the owner has not dismissed it
     #   stale    the projection says running, but no runner holds this run's lock
     module Inbox
@@ -22,26 +22,23 @@ module Wf
 
       # One entry per run that needs the owner, newest run first.
       def build(store, owner_key_id:, now:)
-        runs = store.runs.map do |run|
-          events = store.events(run)
-          [run, events, Signatures.project(events), events.first&.fetch("ts", nil).to_s]
-        end
+        runs = Views.load_runs(store)
         newest_first = runs.sort_by { |run, _, _, ts| [ts, run] }.reverse
         live = Views.live_runs(store, runs.map { |run, _, s, ts| [run, s, ts] })
+        waiting = Views.waiting_on_owner(store, runs).to_h { |w| [w.run, w] }
         newest_first.filter_map do |run, events, s, ts|
-          entry(store, run, events, s, ts, live.include?(run), owner_key_id, now)
+          entry(store, run, events, s, ts, live.include?(run), waiting[run], owner_key_id, now)
         end
       end
 
-      def entry(store, run, events, s, started_at, live, owner_key_id, now)
+      def entry(store, run, events, s, started_at, live, waiting, owner_key_id, now)
         base = { run: run, workflow: s.workflow, step: s.step, started_at: started_at }
         if s.running? && !live
           Entry.new(kind: :stale, **base, last_event_at: events.last["ts"])
-        elsif s.running? && s.turn_open && s.principals.key?(s.turn_role) && !s.report
-          opened = events.reverse_each.find { |e| e["author"] == Projection::RUNNER && e["type"] == "turn.started" }
-          bound = s.principals[s.turn_role]
-          Entry.new(kind: :waiting, **base, question: blob_text(store, opened&.dig("payload", "prompt_ref")),
-                    exits: s.exits, waiting: [(now - Time.iso8601(opened["ts"])).to_i, 0].max,
+        elsif waiting
+          bound = waiting.bound_key_id
+          Entry.new(kind: :waiting, **base, question: waiting.question, exits: waiting.exits,
+                    waiting: [(now - Time.iso8601(waiting.opened_at)).to_i, 0].max,
                     bound_key_id: bound, read_only: owner_key_id.nil? || bound != owner_key_id)
         elsif s.state == :blocked && !s.dismissed
           Entry.new(kind: :blocked, **base, reason: s.blocked_reason, text: blocked_text(store, s))
@@ -51,12 +48,7 @@ module Wf
       # A halt's message says why better than the last result does.
       def blocked_text(store, s) = s.halt_message || blob_text(store, s.result)
 
-      # One bad ref must not hide the rest of the inbox.
-      def blob_text(store, ref)
-        ref && store.blob(ref)
-      rescue Store::Error
-        "(blob #{ref} missing)"
-      end
+      def blob_text(store, ref) = Views.blob_text(store, ref)
 
       # The inbox as plain text, one block per entry; detail lines are indented
       # under the kind column.

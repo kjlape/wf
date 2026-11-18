@@ -1,6 +1,6 @@
 # 02: answering among several runs
 
-Status: not started.
+Status: done (2026-11-17).
 
 ## Goal
 

@@ -29,10 +29,11 @@ module Wf
     # runs list its mode shows, `load` for a blob, `submit` for an answer.
     App = Data.define(:owner_key_id, :state_dir, :entries, :selected_run, :now, :mode, :text, :quit, :error,
                       :form, :submit, :notice, :viewing, :view, :row, :run_from, :runs, :runs_selected, :load,
-                      :pager, :height, :width) do
+                      :pager, :height, :width, :live) do
       def initialize(owner_key_id:, state_dir:, entries: [], selected_run: nil, now: nil, mode: :inbox, text: "",
                      quit: false, error: nil, form: nil, submit: nil, notice: nil, viewing: nil, view: nil, row: 0,
-                     run_from: :inbox, runs: nil, runs_selected: nil, load: nil, pager: nil, height: 24, width: 80)
+                     run_from: :inbox, runs: nil, runs_selected: nil, load: nil, pager: nil, height: 24, width: 80,
+                     live: 0)
         super
       end
 
@@ -191,7 +192,8 @@ module Wf
         app = app.with(runs: event.runs, runs_selected: follow_runs(event.runs)) if event.runs && mode == :runs
         return app.with(now: event.now, error: event.error) unless event.entries
 
-        app.with(entries: event.entries, now: event.now, error: event.error, selected_run: follow(event.entries))
+        app.with(entries: event.entries, now: event.now, error: event.error, selected_run: follow(event.entries),
+                 live: event.live)
       end
 
       def follow_runs(fresh)
@@ -212,8 +214,9 @@ module Wf
     # What the store returned. entries nil: the poll failed (error says why).
     # view and runs are polled only when the App shows them; nil keeps what
     # it has.
-    App::Poll = Data.define(:entries, :now, :error, :view, :runs) do
-      def initialize(entries:, now:, error: nil, view: nil, runs: nil) = super
+    # live: how many runs some runner holds.
+    App::Poll = Data.define(:entries, :now, :error, :view, :runs, :live) do
+      def initialize(entries:, now:, error: nil, view: nil, runs: nil, live: 0) = super
     end
 
     # The answer form's fixed part; the text being typed is App#text. from:

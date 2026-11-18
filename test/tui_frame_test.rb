@@ -32,6 +32,14 @@ class TuiFrameTest < Minitest::Test
     assert_equal "wf  owner abc123  /home/me/.wf", frame(app([])).first.rstrip
   end
 
+  def test_the_header_counts_the_live_runs
+    live = Wf::Tui::App.new(owner_key_id: "abc123", state_dir: "/home/me/.wf")
+                       .update(Wf::Tui::App::Poll.new(entries: [], now: NOW, live: 2))
+    assert_equal "wf  owner abc123  /home/me/.wf  live 2", frame(live).first.rstrip
+    none = live.update(Wf::Tui::App::Poll.new(entries: [], now: NOW, live: 0))
+    assert_equal "wf  owner abc123  /home/me/.wf", frame(none).first.rstrip
+  end
+
   def test_one_row_of_each_kind_with_the_selection_marked
     lines = frame(app([waiting("r-1"), blocked("r-2"), stale("r-3")])).map(&:rstrip)
     assert_includes lines, "> waiting  r-1  approve  (4m)  Merge it, or send it back with changes?"

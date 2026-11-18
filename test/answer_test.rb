@@ -91,7 +91,7 @@ class AnswerTest < Minitest::Test
   def test_65_a_key_other_than_the_bound_one
     other = Wf::OwnerKey.init!(File.join(@tmp, "other"))
     owner_turn(key: other)
-    code, _, err = answer("approve")
+    code, _, err = answer("--run", "r-1", "approve")
     assert_equal 65, code
     assert_match(/not the key bound to run r-1/, err)
     assert_equal 5, @store.events("r-1").size
@@ -100,7 +100,7 @@ class AnswerTest < Minitest::Test
   def test_67_no_human_step_open
     owner_turn
     append("turn.ended", { "role" => "owner", "turn" => 1, "outcome" => "reported" })
-    code, _, err = answer("approve")
+    code, _, err = answer("--run", "r-1", "approve")
     assert_equal 67, code
     assert_match(/no owner step is waiting for an answer in run r-1/, err)
   end
@@ -113,7 +113,7 @@ class AnswerTest < Minitest::Test
 
   def test_67_no_live_runner
     owner_turn
-    code, _, err = answer("approve", live: false)
+    code, _, err = answer("--run", "r-1", "approve", live: false)
     assert_equal 67, code
     assert_match(/not live/, err)
   end

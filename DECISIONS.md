@@ -238,3 +238,12 @@ These are the choices I made where the brief was silent, one line each.
 - An old `<state>/lock` that someone holds but that names no run makes no run live, and still refuses a new claim.
 - `Store::Error` from `wf run` (such as `wf: could not generate an unused run id`) is printed like the other start errors, exit 1.
 - Git: two runners adding worktrees at once did not fail on a git lock (30 runs of the two-run test, and 40 rounds of two simultaneous `git worktree add` by hand), so `Git.add_worktree` has no retry.
+
+## Cycle parallel-runs 02 (answering among several runs)
+
+- `Views.waiting_on_owner(store)` (in `views/support.rb`) is the one test for "waiting on the owner": live, running, an open turn whose role is `owner`, an owner key bound, no report yet. It returns `Waiting(run, step, exits, question, bound_key_id, opened_at)`, newest run first. `Views::Inbox.build` makes its `waiting` entries from it, and `Actions::Answer` picks from it when no run is named.
+- The inbox's old test was "a bound human's turn" (`principals.key?(turn_role)`). Only `:owner` can be a human today, so narrowing it to the owner changes nothing; a second human would need its own `waiting_on_<role>`.
+- No `--run` and nothing waiting is one message whether the directory has no runs or only runs not waiting: `wf: no run is waiting on the owner in <state dir>.` ("no runs in" is gone). It is `BAD_STATE`, like the several-runs refusal.
+- The several-runs refusal pads the commands to one width, so the `#` comments line up, and ends with `wf: nothing was recorded.` like every rejection. The comment is `<step>: <first line of the question>`, cut by `Views::Inbox.first_line`; just the step when there is no question.
+- Without `--run`, checks that only make sense for a named run (wrong key, not live, no owner step open) cannot fire: such a run is never picked. Their tests now name the run.
+- The TUI's `live <n>` is `store.live_runs.size`, carried on `App::Poll` (`live:`, default 0) and kept on the App with the entries. A poll that fails keeps the last count.

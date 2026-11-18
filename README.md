@@ -96,10 +96,12 @@ end
 
 ```sh
 wf owner init                                       # once
-wf answer changes "Rename copyBtn to copyButton."   # for the latest run; --run <id> names one
+wf answer changes "Rename copyBtn to copyButton."   # for the run waiting on you; --run <id> names one
 wf answer approve "Ship it."
 wf inbox                                            # what needs you, across runs; exit 1 if anything
 ```
+
+Without `--run`, `wf answer` answers the one run waiting on you: live, with an owner step open and not yet answered, bound to your key (the inbox's `waiting` entries, from the same function). With none it refuses (`wf: no run is waiting on the owner in <state dir>.`). With several live runs waiting it refuses too, and prints one `wf answer --run <run> <exits>` line per waiting run, newest first, with the step and the first line of its question, ready to paste. Nothing is recorded either way. A run bound to another owner key is not counted.
 
 `wf answer` is a thin wrapper over `Wf::Actions::Answer`, which the TUI uses too, so both answer with the same checks, codes and text.
 
@@ -120,7 +122,7 @@ wf tui
 
 Without the TUI, `wf inbox` prints the same list once (for a status line or a script), and `wf show [<run>]` prints the run view.
 
-The top line shows `owner <key_id>` and the state directory. The inbox below it is `wf inbox`, re-read every second, with the selection held on the same run across redraws. To answer, select a `waiting` entry you own and press Enter: the form shows the question in full, the step's exits and a multi-line text box. Tab picks the exit, Ctrl-S submits through `Wf::Actions::Answer` (the same checks, codes, signature and event as `wf answer`), and Esc cancels without writing anything. A rejection stays on the form, verbatim; after an answer, `answered <run>: <exit>` shows on the bottom line and the entry goes away. Enter on a read-only, `blocked` or `stale` entry only says why.
+The top line shows `owner <key_id>` and the state directory, then `live <n>` when any run is live. The inbox below it is `wf inbox`, re-read every second, with the selection held on the same run across redraws. To answer, select a `waiting` entry you own and press Enter: the form shows the question in full, the step's exits and a multi-line text box. Tab picks the exit, Ctrl-S submits through `Wf::Actions::Answer` (the same checks, codes, signature and event as `wf answer`), and Esc cancels without writing anything. A rejection stays on the form, verbatim; after an answer, `answered <run>: <exit>` shows on the bottom line and the entry goes away. Enter on a read-only, `blocked` or `stale` entry only says why.
 
 `v` opens a run view: `wf show`'s screen, polled live (header, step rows, sessions, anomalies, event tail). Enter on a step row opens its result blob in a pager, so a long verify output or review reads in full. `a` there answers a waiting run you own, and returns to the run view. `r` lists every run, newest first.
 
