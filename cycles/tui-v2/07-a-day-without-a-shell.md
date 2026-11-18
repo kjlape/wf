@@ -1,6 +1,6 @@
 # 07: a day without a shell
 
-Status: not started. Waits on the owner: a dogfood check the owner runs by hand, in the TUI alone.
+Status: done (r-ed28). One shell: setting this Status: line, since the checkpoint's `again` needs it and the TUI cannot write it (r-2d68 asked checkpoint_7 to checkpoint_9); the fix is `tasks/04-checkpoint-done-exit.sh`.
 
 ## Goal
 
