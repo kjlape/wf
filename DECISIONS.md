@@ -397,3 +397,11 @@ These are the choices I made where the brief was silent, one line each.
 - A `Result` anywhere in a script's `input:` (nested in hashes and arrays too) is written as `{step, exit, text_path}`, the blob's absolute path. Other values are unchanged.
 - A turn with `shows:` still counts as the tab's latest turn (`last_turn`), so a later default turn in that tab is sent only what was reported after it; results the workflow left out of `shows:` (a passing verify, say) are not sent later either. That is what an author who chose `shows:` wants; the default turn's "not repeated" line then means "not sent again", and `wf show $WF_RUN` still lists them all.
 - The slice names USAGE; the repo has no USAGE file, so `shows:` is documented in the README only.
+
+## Cycle prompt-shaping 04 (a cycle run that stays small)
+
+- `workflow.rb` only. Each loop keeps `sent_back`, a local set by every `next` to the `Result`s that sent the round back, and `build`/`build_N` is `shows: sent_back`; `review`/`review_N` is `shows: [build]`. A first build is `shows: []`, so it has no `## Earlier steps` and no `$WF_BASE` line (the base line belongs to that section; the env var is still set).
+- A blocked review sends back both the review and the owner's `unblock` (dev never saw the reviewer's text). A blocked build sends back only the owner's `unblock`: dev wrote its own question. Likewise `question_N` alone after a blocked `build_N`.
+- `rounds_N` `continue` adds the owner's text to whatever sent the round back. A `checkpoint_N` `build` sends back the checkpoint; a `done` that came back behind sends back that `deliver_N`.
+- `deliver_iteration` returns the behind `Result` (or nil) instead of true/false, so the caller can show it.
+- Owner steps (`unblock`, `approve`, `gate_N`, `undelivered_N`, ...) get no `shows:`: their prompts already quote what they ask about.

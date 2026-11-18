@@ -64,35 +64,42 @@ end
 # the owner's gate step; any other refusal or failure ends the run blocked. A blocked build or review goes to the owner
 # (unblock): retry goes round again, as a round, and the owner's text reaches
 # dev's next build under "Earlier steps"; stop ends the run.
+# What each turn is shown (shows:, cycle prompt-shaping 04): review, its build
+# only. build, only what sent it back (sent_back, which each next sets), and
+# nothing on the first round: the review that asked for changes or was
+# blocked, the failed verify, the owner's unblock or approve text, a behind
+# delivery. A passing verify and a delivery go nowhere.
 build_until_delivered = proc do |gated|
+  sent_back = []
   unblocked = lambda do |said|
     ok = step :unblock, by: :owner, exits: [:retry, :stop],
                         prompt: "#{said.step} is blocked:\n#{said.text.strip}\nretry: you fixed it, and your text " \
                                 "goes to dev's next build. stop: end the run."
     halt "the owner stopped the run at #{said.step}" if ok.exit == :stop
+    ok
   end
 
   loop do
     halt "#{entries(:build)} rounds without delivery; over to the owner" if entries(:build) >= 3
-    build = step :build, by: :dev, exits: [:done, :blocked],
+    build = step :build, by: :dev, exits: [:done, :blocked], shows: sent_back,
                          prompt: "Implement the request. Commit your work on the run's branch. #{rebase}"
-    next unblocked.(build) if build.exit == :blocked
+    next sent_back = [unblocked.(build)] if build.exit == :blocked
 
-    review = step :review, by: :reviewer, prompt: "Review the change for correctness.",
+    review = step :review, by: :reviewer, prompt: "Review the change for correctness.", shows: [build],
                            exits: [:approve, :changes, :blocked]
-    next unblocked.(review) if review.exit == :blocked
-    next if review.exit == :changes
+    next sent_back = [review, unblocked.(review)] if review.exit == :blocked
+    next sent_back = [review] if review.exit == :changes
     tests = step :verify, by: :tests, exits: [:done, :failed]
-    next if tests.exit == :failed
+    next sent_back = [tests] if tests.exit == :failed
 
     if gated
       ok = step :approve, by: :owner, prompt: "Deliver it, or send it back with changes?", exits: [:approve, :changes]
-      next if ok.exit == :changes
+      next sent_back = [ok] if ok.exit == :changes
     end
     shipped = step :deliver, by: :deliver, exits: [:done, :escalate, :failed]
     shipped = instance_exec(shipped, :gate, :gate_diff, :deliver_gate, &at_the_gate) if gate_refused.(shipped)
     break if shipped.exit == :done
-    next if shipped.exit == :escalate && shipped.text.start_with?("behind: ")
+    next sent_back = [shipped] if shipped.exit == :escalate && shipped.text.start_with?("behind: ")
 
     halt "#{shipped.step} #{shipped.exit}: #{shipped.text.strip}"
   end
@@ -120,13 +127,19 @@ workflow(:gated) { instance_exec(true, &build_until_delivered) }
 #     and anything but done or behind from it halts the run);
 #   - bin/deliver refuses otherwise or fails (undelivered_N).
 # A behind delivery goes back to build_N instead, and counts as a round.
-# The owner's answer text reaches dev's next build under "Earlier steps".
+# What each turn is shown (shows:, cycle prompt-shaping 04): review_N, its
+# build_N only. build_N, only what sent it back, and nothing on the first
+# round: the review_N that asked for changes, the failed verify_N, a behind
+# deliver_N, and the owner's checkpoint_N, question_N or rounds_N text. It is
+# kept in sent_back, which each next sets. pick_N, a passing verify_N and
+# deliver_N go nowhere; the owner's gate and undelivered steps are shown
+# only the result they ask about, in their prompt.
 # Reviewers see `git diff master...HEAD`: from the merge base, so only this
 # iteration's commits, rebased or not, since every earlier one is on master.
 # Delivers iteration n's branch as deliver_N, through the gate when it
-# refuses for it; returns true when it was behind (back to build_N).
+# refuses for it; returns the behind delivery (back to build_N), or nil.
 deliver_iteration = proc do |n|
-  behind = false
+  behind = nil
   loop do
     shipped = step :"deliver_#{n}", by: :deliver, exits: [:done, :escalate, :failed]
     gated = gate_refused.(shipped)
@@ -134,7 +147,7 @@ deliver_iteration = proc do |n|
       shipped = instance_exec(shipped, :"gate_#{n}", :"gate_diff_#{n}", :"deliver_gate_#{n}", &at_the_gate)
     end
     break if shipped.exit == :done
-    break if (behind = shipped.exit == :escalate && shipped.text.start_with?("behind: "))
+    break behind = shipped if shipped.exit == :escalate && shipped.text.start_with?("behind: ")
     halt "#{shipped.step} #{shipped.exit}: #{shipped.text.strip}" if gated
 
     again = step :"undelivered_#{n}", by: :owner, exits: [:retry, :stop],
@@ -155,6 +168,7 @@ workflow(:cycle) do
 
     request = pick.text.lines.first.strip
     marked = false
+    sent_back = []
     if pick.exit == :escalate
       asked = pick.text.lines.drop(1).join.strip
       by_hand = asked.lines.first.to_s.split("waits on you:", 2).last.match?(/by hand/i)
@@ -174,9 +188,12 @@ workflow(:cycle) do
       if ok.exit == :done
         mark = step :"mark_#{n}", by: :mark, exits: [:done, :failed], input: { pick: request, note: ok.text }
         halt "bin/cycle mark failed: #{mark.text.strip}" if mark.exit == :failed
-        next unless instance_exec(n, &deliver_iteration)
+        next unless (behind = instance_exec(n, &deliver_iteration))
 
         marked = true
+        sent_back = [behind]
+      else
+        sent_back = [ok]
       end
     end
 
@@ -187,10 +204,11 @@ workflow(:cycle) do
                                     prompt: "#{request}\n#{rounds} rounds without delivery. continue: one more round " \
                                             "(your text goes to dev). stop: end the cycle."
         halt "the owner stopped the cycle at rounds_#{n}" if more.exit == :stop
+        sent_back += [more]
       end
       todo = marked ? "#{request}\nThe owner did it by hand; its Status: is already marked done (mark_#{n}) " \
                       "on the branch. Build nothing else." : request
-      build = step :"build_#{n}", by: :dev, exits: [:done, :blocked],
+      build = step :"build_#{n}", by: :dev, exits: [:done, :blocked], shows: sent_back,
                                   prompt: "#{todo}\nCommit your work on the run's branch. #{rebase} If it needs " \
                                           "a decision only the owner can make, run wf blocked with the question."
       if build.exit == :blocked
@@ -198,17 +216,17 @@ workflow(:cycle) do
                                        prompt: "dev asks:\n#{build.text.strip}\ncontinue: answer it (your text goes " \
                                                "to dev). stop: end the cycle."
         halt "the owner stopped the cycle at question_#{n}" if reply.exit == :stop
-        next
+        next sent_back = [reply]
       end
-      review = step :"review_#{n}", by: :reviewer, exits: [:approve, :changes],
+      review = step :"review_#{n}", by: :reviewer, exits: [:approve, :changes], shows: [build],
                                     prompt: "Review this iteration's change for correctness (#{request}). " \
                                             "Only this iteration: git diff master...HEAD."
-      next if review.exit == :changes
+      next sent_back = [review] if review.exit == :changes
 
       tests = step :"verify_#{n}", by: :tests, exits: [:done, :failed]
-      next if tests.exit == :failed
+      next sent_back = [tests] if tests.exit == :failed
 
-      next if instance_exec(n, &deliver_iteration)
+      next sent_back = [behind] if (behind = instance_exec(n, &deliver_iteration))
 
       break
     end

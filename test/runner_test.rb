@@ -210,6 +210,20 @@ class RunnerTest < Minitest::Test
       assert_equal 1, events.count { |e| e["type"] == "script.started" && e["payload"]["step"] == "deliver" }
       assert_equal({ "cause" => "done", "rc" => 0 }, events.last["payload"])
       assert_includes at.adapter.prompts.find { |p| p[:role] == "reviewer" }[:text], "exit=approve"
+      # shows: (prompt-shaping 04): review sees its build only; build sees
+      # only what sent it back, and nothing on the first round.
+      builds = at.adapter.prompts.select { |p| p[:role] == "dev" }.map { |p| p[:text] }
+      reviews = at.adapter.prompts.select { |p| p[:role] == "reviewer" }.map { |p| p[:text] }
+      refute_includes builds[0], "Earlier steps"
+      assert_includes builds[1], "rename it"
+      refute_includes builds[1], "v1"
+      assert_includes builds[2], "1 failure"
+      refute_includes builds[2], "rename it"
+      reviews.each_with_index do |r, i|
+        assert_includes r, "Earlier steps (chosen for this step)"
+        assert_includes r, "v#{i + 1}"
+        refute_includes r, "1 failure"
+      end
     end
   end
 

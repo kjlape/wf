@@ -96,6 +96,19 @@ class CycleWorkflowTest < Minitest::Test
       last_build = prompts.select { |p| p[:role] == "dev" }.last[:text]
       assert_includes last_build, "Build cycles/alpha/02-two.md."
       assert_includes last_build, "use A1"
+      # shows: (prompt-shaping 04): review_N sees its build only; build_N sees
+      # only what sent it back; pick_N, a passing verify_N and deliver_N go nowhere.
+      builds = prompts.select { |p| p[:role] == "dev" }.map { |p| p[:text] }
+      refute_includes builds[0], "Earlier steps"
+      assert_includes builds[1], "rename it"
+      refute_includes builds[2], "Earlier steps"
+      refute_includes last_build, "A1 or A2?"
+      assert_equal %w[v1 v2 built], reviews.map { |r| r[/Earlier steps.*?\n.*?(v1|v2|built)/m, 1] }
+      (builds + reviews).each do |t|
+        refute_match(/^### (pick|verify|deliver)_/, t)
+        refute_includes t, "delivered wf/x"
+        refute_includes t, "exit=pass"
+      end
     end
   end
 
