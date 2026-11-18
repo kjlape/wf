@@ -40,6 +40,9 @@ class CycleWorkflowTest < Minitest::Test
 
   GATE = "not delivered: the change touches the delivery gate, which only the owner merges: bin/test"
   DIRTY = "not delivered: the worktree has uncommitted changes, so the tested files are not the committed ones"
+  DONE_OFFER = "done: you have done it; your text is the note, and wf sets its Status: to done (<note>) and picks " \
+               "the next slice"
+  AGAIN_OFFER = "again: check its Status: again (after you set it yourself); pick the next slice if it is done"
   BEHIND = "behind: master moved to 1234567 since the branch left it; rebase onto master and test again"
 
   def files(second_status: "not started.", second_tail: "", deliver_says: [])
@@ -111,20 +114,19 @@ class CycleWorkflowTest < Minitest::Test
       assert_equal({ "cause" => "blocked", "reason" => "halted",
                      "message" => "the owner stopped the cycle at checkpoint_2", "rc" => 1 }, events.last["payload"])
       checkpoint = events.find { |e| e["type"] == "step.entered" && e["payload"]["to"] == "checkpoint_2" }
-      assert_equal %w[build again stop blocked], checkpoint["payload"]["exits"]
+      assert_equal %w[done build again stop blocked], checkpoint["payload"]["exits"]
       prompt = owner_prompt(at)
       assert_equal "Slice 02 two waits on you: not started. Needs the owner's decision", prompt.lines.first.chomp
       assert_includes prompt, "Make the second thing."
       refute_includes prompt, "To run it yourself:"
-      assert_equal ["build: dev builds this slice now (your text goes to dev)",
-                    "again: you have done it and set its Status: to done; pick the next slice",
-                    "stop: end the cycle"], prompt.lines.last(3).map(&:chomp)
+      assert_equal [DONE_OFFER, "build: dev builds this slice now (your text goes to dev)", AGAIN_OFFER,
+                    "stop: end the cycle"], prompt.lines.last(4).map(&:chomp)
       refute_includes prompt, "Build cycles/alpha/02-two.md"
     end
   end
 
   # A slice the owner runs by hand: dev cannot run it, so build is not offered.
-  def test_a_by_hand_checkpoint_offers_only_again_and_stop
+  def test_a_by_hand_checkpoint_offers_done_again_and_stop
     script = {
       "roles" => { "dev" => { "on_prompt" => [post("done", "v1")] },
                    "reviewer" => { "on_prompt" => [post("approve", "ok")] } },
@@ -133,13 +135,96 @@ class CycleWorkflowTest < Minitest::Test
     run = "\n## The run\n\n```sh\nexe/wf run fix \"try it\"\n```\n"
     play_cycle(script, second_status: "not started. Run by hand by the owner.", second_tail: run) do |at, events|
       checkpoint = events.find { |e| e["type"] == "step.entered" && e["payload"]["to"] == "checkpoint_2" }
-      assert_equal %w[again stop blocked], checkpoint["payload"]["exits"]
+      assert_equal %w[done again stop blocked], checkpoint["payload"]["exits"]
       prompt = owner_prompt(at)
       assert_equal "Slice 02 two waits on you: not started. Run by hand by the owner", prompt.lines.first.chomp
       assert_includes prompt, "To run it yourself:\nexe/wf run fix \"try it\"\n"
       refute_includes prompt, "build:"
-      assert_equal ["again: you have done it and set its Status: to done; pick the next slice",
-                    "stop: end the cycle"], prompt.lines.last(2).map(&:chomp)
+      assert_equal [DONE_OFFER, AGAIN_OFFER, "stop: end the cycle"], prompt.lines.last(3).map(&:chomp)
+    end
+  end
+
+  BY_HAND = "not started. Run by hand by the owner."
+
+  # The git identity mark commits with, unsigned, whatever the owner's config.
+  def with_git_identity
+    saved = AcceptanceRun::GIT_ENV.keys.to_h { |k| [k, ENV.fetch(k, nil)] }
+    ENV.update(AcceptanceRun::GIT_ENV)
+    yield
+  ensure
+    ENV.update(saved)
+  end
+
+  def worktree(events) = events.find { |e| e["type"] == "worktree.created" }["payload"]["path"]
+
+  def git_in(dir, *args)
+    out, err, st = Open3.capture3(AcceptanceRun::GIT_ENV, "git", "-C", dir, *args)
+    raise "git #{args.join(" ")}: #{err}" unless st.success?
+
+    out
+  end
+
+  # done at a by-hand checkpoint: mark_N sets the Status: and commits it,
+  # deliver_N delivers that commit, and pick_(N+1) goes on; dev never builds it.
+  def test_done_at_a_checkpoint_marks_delivers_and_picks_the_next_slice
+    script = {
+      "roles" => { "dev" => { "on_prompt" => [post("done", "v1")] },
+                   "reviewer" => { "on_prompt" => [post("approve", "ok")] } },
+      "owner" => { "on_turn" => [owner("done", "ran it by hand;\nlooked fine")] }
+    }
+    with_git_identity do
+      play_cycle(script, second_status: BY_HAND) do |at, events|
+        assert_equal %w[pick_1 build_1 review_1 verify_1 deliver_1 pick_2 checkpoint_2 mark_2 deliver_2 pick_3 done],
+                     entered(events)
+        assert_equal({ "cause" => "done", "rc" => 0 }, events.last["payload"])
+        assert_equal 1, at.adapter.prompts.count { |p| p[:role] == "dev" }
+        mark = events.find { |e| e["type"] == "script.started" && e["payload"]["step"] == "mark_2" }
+        assert_equal "bin/cycle mark", mark["payload"]["command"]
+        input = JSON.parse(at.store.blob(at.events.find { |e| e["type"] == "script.started" && e["payload"]["step"] == "mark_2" }["payload"]["input_ref"]))
+        assert_equal({ "pick" => "Build cycles/alpha/02-two.md. Read cycles/alpha/00-overview.md first.",
+                       "note" => "ran it by hand;\nlooked fine" }, input["input"])
+        dir = worktree(at.events)
+        assert_equal "cycles: alpha 02 done (marked at checkpoint)\n", git_in(dir, "log", "-1", "--format=%s")
+        assert_match(/^Status: done \(ran it by hand; looked fine\)\.$/, File.read(File.join(dir, "cycles/alpha/02-two.md")))
+      end
+    end
+  end
+
+  # A mark whose delivery is behind goes back to build_N, as any delivery
+  # does: dev rebases onto master, and review and tests run again.
+  def test_a_behind_delivery_after_a_mark_goes_back_to_build
+    script = {
+      "roles" => { "dev" => { "on_prompt" => [post("done", "v1"), post("done", "rebased")] },
+                   "reviewer" => { "on_prompt" => [post("approve", "ok"), post("approve", "ok")] } },
+      "owner" => { "on_turn" => [owner("done", "")] }
+    }
+    with_git_identity do
+      play_cycle(script, second_status: BY_HAND, deliver_says: ["", BEHIND]) do |at, events|
+        assert_equal %w[pick_1 build_1 review_1 verify_1 deliver_1 pick_2 checkpoint_2 mark_2 deliver_2
+                        build_2 review_2 verify_2 deliver_2 pick_3 done], entered(events)
+        build = at.adapter.prompts.select { |p| p[:role] == "dev" }.last[:text]
+        assert_includes build, BEHIND
+        assert_includes build, "its Status: is already marked done (mark_2)"
+      end
+    end
+  end
+
+  # A mark that fails halts the run with mark's message; nothing is delivered.
+  def test_a_failed_mark_halts_with_its_message
+    fake = "#!/bin/sh\n[ \"$1\" = mark ] || exec ruby bin/cycle-real \"$@\"\necho 'cycle: git commit failed: no'\nexit 1\n"
+    script = {
+      "roles" => { "dev" => { "on_prompt" => [post("done", "v1")] },
+                   "reviewer" => { "on_prompt" => [post("approve", "ok")] } },
+      "owner" => { "on_turn" => [owner("done", "x")] }
+    }
+    f = files(second_status: BY_HAND)
+    f["bin/cycle-real"] = f["bin/cycle"]
+    f["bin/cycle"] = fake
+    play({ "run" => { "workflow" => "cycle", "request" => "alpha" } }.merge(script),
+         workflow: f.delete("workflow.rb"), files: f) do |_at, events|
+      assert_equal %w[pick_1 build_1 review_1 verify_1 deliver_1 pick_2 checkpoint_2 mark_2], entered(events)
+      assert_equal({ "cause" => "blocked", "reason" => "halted",
+                     "message" => "bin/cycle mark failed: cycle: git commit failed: no", "rc" => 1 }, events.last["payload"])
     end
   end
 

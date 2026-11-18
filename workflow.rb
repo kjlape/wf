@@ -26,6 +26,7 @@ agent :reviewer, launch: "claude"
 script :tests,   run: "bin/test"
 script :deliver, run: "bin/deliver"
 script :pick,    run: "bin/cycle pick"
+script :mark,    run: "bin/cycle mark"
 # The main checkout's (master's) scripts: callable, so not pinned to the branch.
 main_checkout = ->(ctx, script) { Shellwords.escape(File.join(ctx.repo_root, script)) }
 script :deliver_gate, run: ->(ctx) { "#{main_checkout.(ctx, "bin/deliver")} --gate" }
@@ -106,7 +107,13 @@ workflow(:gated) { instance_exec(true, &build_until_delivered) }
 # iteration. The owner is asked, never bypassed, when:
 #   - the next iteration's Status: says it waits on the owner (checkpoint_N):
 #     the prompt says which slice and why first, then its goal and command;
-#     a slice run by hand (Status: says "by hand") is not offered build;
+#     a slice run by hand (Status: says "by hand") is not offered build.
+#     done runs mark_N (bin/cycle mark, given pick's request line and the
+#     owner's text as its input:), which sets the Status: to done (<text>)
+#     and commits it on the branch; that commit is delivered as an
+#     iteration's is (behind goes to build_N, where dev only rebases), and
+#     a failed mark halts the run. again picks once more, for a Status: the
+#     owner set by hand;
 #   - dev runs `wf blocked` with a question (question_N);
 #   - 3 rounds have not delivered (rounds_N);
 #   - bin/deliver refuses for the gate (gate_N; merge runs deliver_gate_N,
@@ -116,6 +123,28 @@ workflow(:gated) { instance_exec(true, &build_until_delivered) }
 # The owner's answer text reaches dev's next build under "Earlier steps".
 # Reviewers see `git diff master...HEAD`: from the merge base, so only this
 # iteration's commits, rebased or not, since every earlier one is on master.
+# Delivers iteration n's branch as deliver_N, through the gate when it
+# refuses for it; returns true when it was behind (back to build_N).
+deliver_iteration = proc do |n|
+  behind = false
+  loop do
+    shipped = step :"deliver_#{n}", by: :deliver, exits: [:done, :escalate, :failed]
+    gated = gate_refused.(shipped)
+    if gated
+      shipped = instance_exec(shipped, :"gate_#{n}", :"gate_diff_#{n}", :"deliver_gate_#{n}", &at_the_gate)
+    end
+    break if shipped.exit == :done
+    break if (behind = shipped.exit == :escalate && shipped.text.start_with?("behind: "))
+    halt "#{shipped.step} #{shipped.exit}: #{shipped.text.strip}" if gated
+
+    again = step :"undelivered_#{n}", by: :owner, exits: [:retry, :stop],
+                                      prompt: "#{shipped.text.strip}\nretry: you fixed it, deliver again. " \
+                                              "stop: end the cycle."
+    halt "the owner stopped the cycle at undelivered_#{n}" if again.exit == :stop
+  end
+  behind
+end
+
 workflow(:cycle) do
   n = 0
   loop do
@@ -125,12 +154,15 @@ workflow(:cycle) do
     break if pick.text.start_with?("complete")
 
     request = pick.text.lines.first.strip
+    marked = false
     if pick.exit == :escalate
       asked = pick.text.lines.drop(1).join.strip
       by_hand = asked.lines.first.to_s.split("waits on you:", 2).last.match?(/by hand/i)
       offered = {
+        done: "done: you have done it; your text is the note, and wf sets its Status: to done (<note>) and " \
+              "picks the next slice",
         build: "build: dev builds this slice now (your text goes to dev)",
-        again: "again: you have done it and set its Status: to done; pick the next slice",
+        again: "again: check its Status: again (after you set it yourself); pick the next slice if it is done",
         stop: "stop: end the cycle"
       }
       offered.delete(:build) if by_hand
@@ -138,6 +170,14 @@ workflow(:cycle) do
                                     prompt: "#{asked}\n\n#{offered.values.join("\n")}"
       halt "the owner stopped the cycle at checkpoint_#{n}" if ok.exit == :stop
       next if ok.exit == :again
+
+      if ok.exit == :done
+        mark = step :"mark_#{n}", by: :mark, exits: [:done, :failed], input: { pick: request, note: ok.text }
+        halt "bin/cycle mark failed: #{mark.text.strip}" if mark.exit == :failed
+        next unless instance_exec(n, &deliver_iteration)
+
+        marked = true
+      end
     end
 
     loop do
@@ -148,8 +188,10 @@ workflow(:cycle) do
                                             "(your text goes to dev). stop: end the cycle."
         halt "the owner stopped the cycle at rounds_#{n}" if more.exit == :stop
       end
+      todo = marked ? "#{request}\nThe owner did it by hand; its Status: is already marked done (mark_#{n}) " \
+                      "on the branch. Build nothing else." : request
       build = step :"build_#{n}", by: :dev, exits: [:done, :blocked],
-                                  prompt: "#{request}\nCommit your work on the run's branch. #{rebase} If it needs " \
+                                  prompt: "#{todo}\nCommit your work on the run's branch. #{rebase} If it needs " \
                                           "a decision only the owner can make, run wf blocked with the question."
       if build.exit == :blocked
         reply = step :"question_#{n}", by: :owner, exits: [:continue, :stop],
@@ -166,23 +208,7 @@ workflow(:cycle) do
       tests = step :"verify_#{n}", by: :tests, exits: [:done, :failed]
       next if tests.exit == :failed
 
-      behind = false
-      loop do
-        shipped = step :"deliver_#{n}", by: :deliver, exits: [:done, :escalate, :failed]
-        gated = gate_refused.(shipped)
-        if gated
-          shipped = instance_exec(shipped, :"gate_#{n}", :"gate_diff_#{n}", :"deliver_gate_#{n}", &at_the_gate)
-        end
-        break if shipped.exit == :done
-        break if (behind = shipped.exit == :escalate && shipped.text.start_with?("behind: "))
-        halt "#{shipped.step} #{shipped.exit}: #{shipped.text.strip}" if gated
-
-        again = step :"undelivered_#{n}", by: :owner, exits: [:retry, :stop],
-                                          prompt: "#{shipped.text.strip}\nretry: you fixed it, deliver again. " \
-                                                  "stop: end the cycle."
-        halt "the owner stopped the cycle at undelivered_#{n}" if again.exit == :stop
-      end
-      next if behind
+      next if instance_exec(n, &deliver_iteration)
 
       break
     end
