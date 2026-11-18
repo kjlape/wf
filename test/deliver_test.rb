@@ -48,17 +48,17 @@ class DeliverTest < Minitest::Test
     git(dir, "commit", "--quiet", "-m", message)
   end
 
-  def deliver(subdir: nil, env: {})
-    out, err, st = Open3.capture3(GIT_ENV.merge(env), DELIVER, chdir: subdir ? File.join(@wt, subdir) : @wt,
+  def deliver(*args, subdir: nil, env: {})
+    out, err, st = Open3.capture3(GIT_ENV.merge(env), DELIVER, *args, chdir: subdir ? File.join(@wt, subdir) : @wt,
                                                                stdin_data: "{}")
     [st.exitstatus, out + err]
   end
 
   def master = git(@main, "rev-parse", "master")
 
-  def assert_refused(pattern)
+  def assert_refused(pattern, *args)
     before = master
-    rc, out = deliver
+    rc, out = deliver(*args)
     assert_equal 2, rc, out
     assert_match pattern, out
     assert_equal before, master, "a refusal must not move master"
@@ -192,6 +192,91 @@ class DeliverTest < Minitest::Test
       assert_equal 2, rc, out
       assert_match %r{touches the delivery gate.*bin/test}m, out
       assert_equal before, master
+    end
+  end
+
+  # The refusal shows the owner what they would merge: the gate diff.
+  def test_a_gate_refusal_shows_the_gate_diff
+    repos do
+      write(@wt, "app.rb", "v2\n")
+      write(@wt, "bin/test", "changed\n")
+      commit(@wt, "change bin/test")
+      rc, out = deliver
+      assert_equal 2, rc, out
+      assert_equal "not delivered: the change touches the delivery gate, which only the owner merges: bin/test",
+                   out.lines.first.chomp
+      assert_includes out, "diff --git a/bin/test b/bin/test"
+      assert_includes out, "+changed"
+      refute_includes out, "app.rb", "only the gate's files are shown"
+    end
+  end
+
+  def test_a_long_gate_diff_is_cut_at_200_lines_with_the_full_command
+    repos do
+      write(@wt, "bin/long", (1..400).map { |i| "line #{i}\n" }.join)
+      commit(@wt, "a long gate change")
+      rc, out = deliver
+      assert_equal 2, rc, out
+      assert_includes out, "+line 100\n"
+      refute_includes out, "+line 300\n"
+      assert_equal 1 + 200 + 1, out.lines.size, out
+      assert_match %r{\A\[diff cut at 200 lines; the full diff: git diff master\.\.\.HEAD -- :/workflow\.rb :/bin/\]\z},
+                   out.lines.last.chomp
+    end
+  end
+
+  # --gate: the owner approved the gate change, so only the gate refusal is
+  # skipped; every other check still holds.
+  def test_gate_flag_delivers_a_gate_change
+    repos do
+      write(@wt, "bin/test", "changed\n")
+      commit(@wt, "change bin/test")
+      rc, out = deliver("--gate")
+      assert_equal 0, rc, out
+      head = git(@wt, "rev-parse", "HEAD")
+      assert_equal head, master
+      assert_equal "delivered wf/r-1 to master at #{head[0, 7]} (gate change approved by the owner)\n", out
+    end
+  end
+
+  def test_gate_flag_still_refuses_uncommitted_changes
+    repos do
+      write(@wt, "bin/test", "changed\n")
+      commit(@wt, "change bin/test")
+      write(@wt, "bin/test", "changed again, not committed\n")
+      assert_refused(/uncommitted changes/, "--gate")
+    end
+  end
+
+  def test_gate_flag_still_reports_behind
+    repos do
+      write(@wt, "bin/test", "changed\n")
+      commit(@wt, "change bin/test")
+      write(@main, "other.rb", "x\n")
+      commit(@main, "meanwhile on master")
+      before = master
+      rc, out = deliver("--gate")
+      assert_equal 2, rc, out
+      assert_match(/\Abehind: /, out)
+      assert_equal before, master
+    end
+  end
+
+  def test_gate_flag_still_refuses_when_there_is_nothing_to_deliver
+    repos { assert_refused(/nothing to deliver/, "--gate") }
+  end
+
+  # A changed workflow.rb is not trusted until the owner trusts its digest,
+  # the one wf computes (sha256 of the file's bytes), so the line says how.
+  def test_gate_flag_names_the_digest_to_trust_when_workflow_rb_changed
+    repos do
+      source = "workflow(:x) { }\n"
+      write(@wt, "workflow.rb", source)
+      commit(@wt, "change workflow.rb")
+      rc, out = deliver("--gate")
+      assert_equal 0, rc, out
+      assert_equal "trust it: wf trust #{Wf::Loader.digest(source)}", out.lines[1].chomp
+      assert_equal 2, out.lines.size, out
     end
   end
 

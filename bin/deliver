@@ -4,11 +4,23 @@
 # line starts "behind: "; the workflow sends the run back to rebase), anything
 # else failed. stdin is the step's JSON; unused.
 #
+# A change to the gate (workflow.rb or bin/) is refused, with its diff (cut at
+# 200 lines) for the owner to read. --gate skips only that refusal, after the
+# owner approved the merge at the workflow's gate step; every other check and
+# the lock still apply. The workflow runs the main checkout's (master's)
+# bin/deliver --gate, never the branch's.
+#
 # Deliveries take turns: flock(1) on <git common dir>/wf-deliver.lock, shared
 # by every worktree of the repo, is held from the first check to the end of
 # the merge, waiting up to WF_DELIVER_LOCK_WAIT seconds (default 60).
 set -u
 refuse() { echo "not delivered: $*"; exit 2; }
+gate_ok=
+case "${1-}" in
+  --gate) gate_ok=1 ;;
+  "") ;;
+  *) echo "usage: bin/deliver [--gate]"; exit 1 ;;
+esac
 
 common=$(git rev-parse --path-format=absolute --git-common-dir) || exit 1
 wait=${WF_DELIVER_LOCK_WAIT:-60}
@@ -26,6 +38,20 @@ if ! git merge-base --is-ancestor master HEAD; then
   exit 2
 fi
 gate=$(git diff --name-only master...HEAD -- :/workflow.rb :/bin/)
-[ -z "$gate" ] || refuse "the change touches the delivery gate, which only the owner merges: $gate"
+if [ -n "$gate" ] && [ -z "$gate_ok" ]; then
+  echo "not delivered: the change touches the delivery gate, which only the owner merges: $gate"
+  full="git diff master...HEAD -- :/workflow.rb :/bin/"
+  diff=$(git diff --no-color master...HEAD -- :/workflow.rb :/bin/)
+  printf '%s\n' "$diff" | head -n 200
+  [ "$(printf '%s\n' "$diff" | wc -l)" -le 200 ] || echo "[diff cut at 200 lines; the full diff: $full]"
+  exit 2
+fi
 git -C "$main" merge --ff-only --quiet "$branch" || exit 1
-echo "delivered $branch to master at $(git rev-parse --short HEAD)"
+if [ -n "$gate" ]; then
+  echo "delivered $branch to master at $(git rev-parse --short HEAD) (gate change approved by the owner)"
+  if printf '%s\n' "$gate" | grep -qx workflow.rb; then
+    echo "trust it: wf trust $(git show HEAD:workflow.rb | sha256sum | cut -d' ' -f1)"
+  fi
+else
+  echo "delivered $branch to master at $(git rev-parse --short HEAD)"
+fi
