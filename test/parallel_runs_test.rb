@@ -112,7 +112,8 @@ class ParallelRunsTest < Minitest::Test
   end
 
   # Two Runners on one state directory, in two threads, each with its own
-  # fake adapter. Neither sends its first prompt until both runs are live.
+  # fake adapter. Neither sends its first prompt until both runs are live
+  # and both have seen the other live.
   def test_two_runs_end_to_end_share_a_state_directory
     repo = File.join(@tmp, "repo")
     FileUtils.mkdir_p(repo)
@@ -124,6 +125,9 @@ class ParallelRunsTest < Minitest::Test
     definition, = trusted_definition(@tmp, "worktree\n#{HELLO}")
     state = File.join(repo, ".wf")
     barrier = Barrier.new(2)
+    # Neither sends (and so can finish and release its lock) until both have
+    # read live_runs: without it, one run could end before the other looks.
+    seen = Barrier.new(2)
     seen_live = Queue.new
 
     threads = %w[r-1 r-2].map do |first|
@@ -139,6 +143,7 @@ class ParallelRunsTest < Minitest::Test
         adapter.define_singleton_method(:send_text) do |handle, text|
           barrier.wait
           seen_live << store.live_runs
+          seen.wait
           super(handle, text)
         end
         runner = Wf::Runner.new(store: store, definition: definition, workflow: definition.workflow(:fix),
