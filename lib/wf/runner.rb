@@ -40,6 +40,23 @@ module Wf
       end
     end
 
+    # The files a script's string `run:` names by relative path, hashed from
+    # dir: what pin_scripts records, and what Resume uses to tell whether a
+    # dead runner finished pinning. Callable run: values are not pinned.
+    def self.pin_files(script, dir)
+      return [] unless script.run.is_a?(String)
+
+      tokens = begin
+        Shellwords.split(script.run)
+      rescue ArgumentError
+        []
+      end
+      tokens.select { |t| t.include?("/") && !t.start_with?("/") }.uniq.filter_map do |t|
+        file = File.join(dir, t)
+        { path: t, sha256: Digest::SHA256.file(file).hexdigest } if File.file?(file)
+      end
+    end
+
     # Where a run's agents work: the invocation dir, or the run's worktree.
     # subdir keeps the agent in the same repo-relative directory wf ran from.
     Workspace = Struct.new(:root, :subdir, :group, :base, keyword_init: true) do
@@ -114,7 +131,8 @@ module Wf
         @run = run
         append("run.started", host: Socket.gethostname, pid: Process.pid, cause: "resume", runner_version: VERSION,
                               request_ref: store.put_blob(@request))
-        say "run #{run} resumed: workflow #{workflow.name}, #{@replay.left} steps from the log"
+        say "run #{run} resumed: workflow #{workflow.name}, #{@replay.left} steps from the log" \
+            "#{" (in #{@workspace.subdir}/)" unless @workspace.subdir.empty?}"
         RunContext.new(self, definition).instance_exec(&workflow.block)
         replayed_to_the_end!
         enter(DONE) unless @replay&.done
@@ -489,16 +507,8 @@ module Wf
     # works, so a verifier the agent edits is refused rather than trusted.
     # Callable run: values resolve later and are not pinned.
     def pin_scripts
-      definition.scripts.select { |s| s.run.is_a?(String) }.each do |s|
-        tokens = begin
-          Shellwords.split(s.run)
-        rescue ArgumentError
-          []
-        end
-        files = tokens.select { |t| t.include?("/") && !t.start_with?("/") }.uniq.filter_map do |t|
-          file = File.join(@workspace.default_cwd, t)
-          { path: t, sha256: Digest::SHA256.file(file).hexdigest } if File.file?(file)
-        end
+      definition.scripts.each do |s|
+        files = Runner.pin_files(s, @workspace.default_cwd)
         next if files.empty?
 
         @pins[s.name] = files

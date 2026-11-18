@@ -188,4 +188,47 @@ class ResumeCLITest < Minitest::Test
       assert_equal before, at.events.size
     end
   end
+
+  # Setup that a dead runner left half done is refused, never resumed into the
+  # main checkout or with scripts unpinned.
+  def setup_stopped(workflow, stop_after, files: {})
+    with_tmp do |tmp|
+      dir = File.join(tmp, "at")
+      FileUtils.mkdir_p(dir)
+      File.write(File.join(dir, "workflow.rb"), workflow)
+      files.each do |path, text|
+        FileUtils.mkdir_p(File.dirname(File.join(dir, path)))
+        File.write(File.join(dir, path), text)
+      end
+      File.write(File.join(dir, "script.yml"),
+                 { "run" => { "workflow" => "fix", "request" => "do it" }, "stop_after" => stop_after,
+                   "roles" => ROLES }.to_yaml)
+      work = File.join(tmp, "work")
+      FileUtils.mkdir_p(work)
+      at = AcceptanceRun.new(dir, work).call { |a| a.resume_after_stop = false }
+      env = { "WF_STATE_DIR" => at.store.root, "XDG_STATE_HOME" => File.join(work, "state"), "PATH" => ENV.fetch("PATH") }
+      Wf::Trust.from_env(env).trust!(Wf::Loader.digest(workflow))
+      before = at.events.size
+      code, _out, err = resume(at, env, work, AcceptanceRun::RUN)
+      assert_equal 1, code
+      assert_equal before, at.events.size
+      err
+    end
+  end
+
+  def test_a_worktree_workflow_stopped_before_its_worktree_is_refused
+    err = setup_stopped("worktree\n#{WORKFLOW}", { "type" => "run.started" })
+    assert_match(/died before its worktree was created; start a fresh wf run/, err)
+  end
+
+  def test_a_human_workflow_stopped_before_the_owner_is_bound_is_refused
+    err = setup_stopped("human :owner\n#{WORKFLOW}", { "type" => "run.started" })
+    assert_match(/died before its owner was bound/, err)
+  end
+
+  def test_a_run_stopped_before_its_scripts_were_pinned_is_refused
+    wf = "script :tests, run: \"bin/test\"\n#{WORKFLOW}"
+    err = setup_stopped(wf, { "type" => "run.started" }, files: { "bin/test" => "#!/bin/sh\nexit 0\n" })
+    assert_match(/died while pinning scripts \(tests unpinned\)/, err)
+  end
 end

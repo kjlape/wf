@@ -26,7 +26,8 @@ module Wf
       raise Refused, "run #{run} ended #{state.state || "before it started"}; only a stale run can be resumed" unless state.running?
 
       definition, workflow = bound(store, events, trust)
-      check_worktree!(events, cwd, run)
+      check_worktree!(definition, events, cwd, run)
+      check_setup!(definition, events, cwd, run)
       key = check_owner!(definition, events, load_key)
       replay = Replay.new(events)
       if replay.started? && !state.report
@@ -47,8 +48,13 @@ module Wf
       [definition, workflow]
     end
 
-    def check_worktree!(events, cwd, run)
-      created = events.find { |e| e["type"] == "worktree.created" } or return
+    def check_worktree!(definition, events, cwd, run)
+      created = events.find { |e| e["type"] == "worktree.created" }
+      unless created
+        return unless definition.worktree
+
+        raise Refused, "run #{run} died before its worktree was created; start a fresh wf run"
+      end
       path = created.dig("payload", "path")
       raise Refused, "run #{run}'s worktree #{path} is gone; it cannot be resumed" unless Dir.exist?(path)
 
@@ -58,6 +64,29 @@ module Wf
 
       raise Refused, "run #{run}'s worktree #{path} belongs to #{there || "no repository"}, not #{here || cwd}; " \
                      "run wf resume from that repository"
+    end
+
+    # A runner that died during setup, before its first step, may have left it
+    # half done. Steps would then run unpinned (or unbound); say so instead.
+    def check_setup!(definition, events, cwd, run)
+      return if events.any? { |e| e["type"] == "step.entered" }
+
+      if definition.human? && events.none? { |e| e["type"] == "principal.bound" }
+        raise Refused, "run #{run} died before its owner was bound; start a fresh wf run"
+      end
+      root = events.find { |e| e["type"] == "worktree.created" }&.dig("payload", "path")
+      dir = root ? File.join(root, subdir(cwd)) : cwd
+      pinned = events.select { |e| e["type"] == "script.pinned" }.map { |e| e.dig("payload", "script") }
+      missing = definition.scripts.select { |s| !pinned.include?(s.name) && !Runner.pin_files(s, dir).empty? }
+      return if missing.empty?
+
+      raise Refused, "run #{run} died while pinning scripts (#{missing.map(&:name).join(", ")} unpinned); start a fresh wf run"
+    end
+
+    # cwd relative to its repository's top level, as bind computes it.
+    def subdir(cwd)
+      top = Git.toplevel(cwd) or return ""
+      File.realpath(cwd).delete_prefix(top).delete_prefix("/")
     end
 
     def check_owner!(definition, events, load_key)
