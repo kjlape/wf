@@ -1,6 +1,6 @@
 # 01: only what is new
 
-Status: proposed.
+Status: done.
 
 ## Goal
 

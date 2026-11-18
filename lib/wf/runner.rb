@@ -225,8 +225,10 @@ module Wf
 
     # Each completed step's name, exit and result text, oldest first, read
     # from the log (the accepted step.reported events), never kept in memory.
-    def earlier_steps
-      projection.completed.map do |c|
+    # With role:, only those that role's session has not been shown
+    # (Projection::State#unseen_by), so a reused tab gets no repeats.
+    def earlier_steps(role: nil, state: projection)
+      (role ? state.unseen_by(role) : state.completed).map do |c|
         { step: c["step"], exit: c["exit"], text: store.blob(c["text_ref"]), path: store.blob_path(c["text_ref"]) }
       end
     end

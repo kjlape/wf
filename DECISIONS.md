@@ -375,3 +375,10 @@ These are the choices I made where the brief was silent, one line each.
 - `g` uses the selected step row's performer (`Step#by`): a role with a session in the run view gets focused, after the loop checks `tab_exists?`; a human or script step, a step nothing performed, or a role with no session says `no tab for <step>`. `g` on the question row does nothing. A herdr error is the bottom line.
 - Checked against the real herdr (0.9.1 server): `notification show` with these flags prints JSON the adapter parses. `tab focus` was not run by hand, since it would move the owner's view.
 - Cycle tui-v2 07: the TUI key the owner used most was `r` (the runs list), to keep tabs on runs; the owner says they needed almost no others, as the cycle went smoothly.
+
+## Cycle prompt-shaping 01 (only what is new)
+
+- Decision A1. "New" for a role's session is worked out in the projection: `last_turn` (role → seq of its latest `turn.started`, cleared by that role's `session.opened`), and each `completed` entry now carries its report's `seq` and `role` (the agent role from the author; nil for an owner or script result). `State#unseen_by(role)` is every completed step when the session has had no turn (`fresh_for?`), else those with a seq after its last turn, other than its own role's. Neither field is in `to_h`, so no expected projection changed.
+- `Runner#earlier_steps(role:)` filters through `unseen_by`; the agent executor passes the session's role and `fresh:` to `Render.turn`, from one projection. With `fresh: true` the section is byte for byte the old one. With `fresh: false` its header is `## Earlier steps (new since your last turn)`, then the not-repeated line, and no `$WF_BASE` line. An empty list still leaves the section out, so a role that loops on its own step alone gets no section at all.
+- A reminder turn's `turn.started` counts as the session's latest turn; nothing can complete between a step's first turn and its reminder, so this changes nothing.
+- The acceptance harness gains `prompt_excludes`, the counterpart of `prompt_includes`, for AT-9.

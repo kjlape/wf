@@ -27,8 +27,10 @@ module Wf
         turn = 1
         loop do
           prompt = if turn == 1
-                     Render.turn(request: @r.request, step: step, earlier: @r.earlier_steps, base: @r.workspace.base,
-                                 owner: @r.definition.human?)
+                     state = @r.projection
+                     Render.turn(request: @r.request, step: step, earlier: @r.earlier_steps(role: session.role, state: state),
+                                 base: @r.workspace.base, owner: @r.definition.human?,
+                                 fresh: state.fresh_for?(session.role))
                    else
                      Render.reminder(step)
                    end

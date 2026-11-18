@@ -13,11 +13,13 @@ module Wf
     # earlier: [{step:, exit:, text:, path:}] for each completed step, oldest
     # first. base: the commit the run's worktree started from, if any.
     # owner: the run binds an owner, so the agent may `wf ask`.
-    def turn(request:, step:, earlier: [], base: nil, owner: false)
+    # fresh: earlier is the whole run, for a session shown nothing yet; when
+    # false it is only what is new since the session's last turn.
+    def turn(request:, step:, earlier: [], base: nil, owner: false, fresh: true)
       <<~PROMPT
         ## Request
         #{request}
-        #{earlier_section(earlier, base)}
+        #{earlier_section(earlier, base, fresh: fresh)}
         ## Your task (step: #{step.name})
         #{step.prompt}
 
@@ -49,11 +51,17 @@ module Wf
       TEXT
     end
 
-    def earlier_section(earlier, base)
+    NOT_REPEATED = "Results you were shown before are not repeated; wf show $WF_RUN lists them all."
+
+    def earlier_section(earlier, base, fresh: true)
       return "" if earlier.empty?
 
-      lines = ["", "## Earlier steps"]
-      lines << "The run started from commit #{base} ($WF_BASE); `git diff $WF_BASE` shows the run's changes so far." if base
+      lines = if fresh
+                ["", "## Earlier steps",
+                 *("The run started from commit #{base} ($WF_BASE); `git diff $WF_BASE` shows the run's changes so far." if base)]
+              else
+                ["", "## Earlier steps (new since your last turn)", NOT_REPEATED]
+              end
       earlier.each do |e|
         text = e[:text].to_s.strip
         if text.length > EARLIER_TEXT_LIMIT

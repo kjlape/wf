@@ -230,9 +230,12 @@ module CheckEvents
       assert_equal exp.fetch("author", "runner"), act["author"], "#{where}: author"
       act_payload = act["payload"].dup
       exp_payload = resolve_any(exp["payload"], act_payload)
-      if (includes = exp_payload.delete("prompt_includes"))
+      includes = exp_payload.delete("prompt_includes")
+      excludes = exp_payload.delete("prompt_excludes")
+      if includes || excludes
         prompt = act_payload.delete("prompt").to_s
-        includes.each { |piece| assert_includes prompt, piece, "#{where}: prompt" }
+        includes&.each { |piece| assert_includes prompt, piece, "#{where}: prompt" }
+        excludes&.each { |piece| refute_includes prompt, piece, "#{where}: prompt" }
       end
       assert_equal exp_payload, act_payload, "#{where}: payload"
     end

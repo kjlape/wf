@@ -29,7 +29,7 @@ module Wf
     State = Struct.new(:run, :workflow, :state, :step, :turns, :result, :blocked_reason, :sessions, :anomalies,
                        :turn, :turn_open, :report, :worktree, :group, :completed, :turn_role, :exits,
                      :principals, :script_step, :halt_message, :entered, :dismissed, :question, :closed_question,
-                     keyword_init: true) do
+                     :last_turn, keyword_init: true) do
       # worktree appears only for runs that have one, so the iteration-1 shape
       # is unchanged for runs without it.
       def to_h
@@ -42,6 +42,20 @@ module Wf
       end
 
       def running? = state == :running
+
+      # Cycle prompt-shaping 01: a role's session has been shown nothing yet
+      # when no turn has started in it (a new tab, or a replaced one).
+      def fresh_for?(role) = !last_turn.key?(role)
+
+      # The completed steps the role's session has not been shown: all of them
+      # in a fresh session; otherwise those reported since its last turn
+      # started, other than its own (the agent wrote those).
+      def unseen_by(role)
+        since = last_turn[role]
+        return completed if since.nil?
+
+        completed.select { |c| c["seq"] > since && c["role"] != role }
+      end
     end
 
     AGENT_AUTHOR = %r{\Aagent:(?<run>[^/]+)/(?<role>.+)\z}
@@ -57,7 +71,8 @@ module Wf
     def initial
       State.new(run: nil, workflow: nil, state: nil, step: nil, turns: 0, result: nil, blocked_reason: nil,
                 sessions: {}, anomalies: [], turn: 0, turn_open: false, report: nil, completed: [],
-                turn_role: nil, exits: DEFAULT_EXITS, principals: {}, script_step: nil, entered: Hash.new(0))
+                turn_role: nil, exits: DEFAULT_EXITS, principals: {}, script_step: nil, entered: Hash.new(0),
+                last_turn: {})
     end
 
     def fold(events, verified: NO_SIGNATURES)
@@ -112,7 +127,8 @@ module Wf
         else
           p = e["payload"]
           s.report = { "seq" => e["seq"], "id" => e["id"], "step" => p["step"], "exit" => p["exit"],
-                       "text_ref" => p["text_ref"], "turn" => s.turn }
+                       "text_ref" => p["text_ref"], "turn" => s.turn,
+                       "role" => AGENT_AUTHOR.match(author.to_s)&.[](:role) }
           s.result = p["text_ref"]
         end
       elsif e["type"] == "run.dismissed" && author == OWNER
@@ -224,7 +240,7 @@ module Wf
         # runner transitions only on one, so this is the run's step history.
         if s.report && p["from"] == s.report["step"]
           s.completed << { "step" => s.report["step"], "exit" => s.report["exit"], "text_ref" => s.report["text_ref"],
-                           "id" => s.report["id"] }
+                           "id" => s.report["id"], "seq" => s.report["seq"], "role" => s.report["role"] }
         end
         close_question!(s)
         s.step = p["to"]
@@ -240,12 +256,15 @@ module Wf
         s.report = nil
       when "session.opened"
         s.sessions[p["role"]] = { tab_id: p["tab_id"], pane_id: p["pane_id"], status: nil }
+        # A new tab has been shown nothing; turns in the old one do not count.
+        s.last_turn.delete(p["role"])
       when "agent.signaled"
         (s.sessions[p["role"]] ||= { tab_id: nil, pane_id: nil, status: nil })[:status] = p["signal"]
       when "turn.started"
         s.turns += 1
         s.turn = p["turn"]
         s.turn_role = p["role"]
+        s.last_turn[p["role"]] = e["seq"]
         s.turn_open = true
         s.report = nil
       when "turn.ended"

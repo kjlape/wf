@@ -60,7 +60,8 @@ class RunContextTest < Minitest::Test
       assert_equal 0, at.rc
       assert_equal [[nil, "build", "start"], %w[build build again], %w[build build again], %w[build done done]],
                    entered(events).map { |e| e.values_at("from", "to", "trigger") }
-      assert_includes at.adapter.prompts.last[:text], "### build (again)\none\n\n### build (again)\ntwo"
+      # One role in one tab: its own results are already there, so nothing repeats.
+      refute_includes at.adapter.prompts.last[:text], "## Earlier steps"
     end
   end
 

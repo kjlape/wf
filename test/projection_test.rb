@@ -127,7 +127,8 @@ class ProjectionTest < Minitest::Test
     accepted = report
     s = fold(events + [accepted, ev("turn.ended", "role" => "dev", "turn" => 1),
                         ev("step.entered", "from" => "build", "to" => "done", "trigger" => "done", "turn" => 1)])
-    assert_equal [{ "step" => "build", "exit" => "done", "text_ref" => "abc", "id" => accepted["id"] }], s.completed
+    assert_equal [{ "step" => "build", "exit" => "done", "text_ref" => "abc", "id" => accepted["id"],
+                    "seq" => accepted["seq"], "role" => "dev" }], s.completed
     refute s.to_h.key?(:completed), "completed is bookkeeping, not part of the public shape"
   end
 
@@ -269,5 +270,50 @@ class ProjectionTest < Minitest::Test
     s = fold(events)
     assert_equal({ "owner" => "k1" }, s.principals)
     assert_equal [4], s.anomalies.map { |a| a[:seq] }
+  end
+
+  # Cycle prompt-shaping 01: what a role's session has not been shown.
+  def leave(from, to, trigger = "done") = ev("step.entered", "from" => from, "to" => to, "trigger" => trigger, "turn" => 1)
+
+  def turn(role) = ev("turn.started", "role" => role, "turn" => 1)
+
+  def test_a_role_with_no_turn_is_shown_every_completed_step
+    s = fold(started + [report, leave("build", "review")])
+    assert s.fresh_for?("reviewer")
+    assert_equal %w[build], s.unseen_by("reviewer").map { |c| c["step"] }
+  end
+
+  def test_a_reused_session_is_shown_only_what_others_reported_since_its_last_turn
+    events = started + [report,
+                        ev("step.entered", "from" => "build", "to" => "review", "trigger" => "done", "turn" => 1,
+                                           "exits" => %w[approve changes blocked]),
+                        ev("session.opened", "role" => "reviewer", "tab_id" => "t2", "pane_id" => "p2"), turn("reviewer"),
+                        report("approve", step: "review", author: "agent:r-1/reviewer"),
+                        ev("step.entered", "from" => "review", "to" => "verify", "trigger" => "approve", "turn" => 1,
+                                           "script" => true),
+                        report("failed", step: "verify", author: "runner"), leave("verify", "build", "failed")]
+    s = fold(events)
+    refute s.fresh_for?("dev")
+    assert_equal %w[review verify], s.unseen_by("dev").map { |c| c["step"] }
+    assert_equal %w[verify], s.unseen_by("reviewer").map { |c| c["step"] }
+  end
+
+  def test_a_replaced_tab_is_shown_all_then_only_new
+    events = started + [report, leave("build", "review"), turn("reviewer"),
+                        report("done", step: "review", author: "agent:r-1/reviewer"), leave("review", "build"),
+                        ev("session.opened", "role" => "dev", "tab_id" => "t3", "pane_id" => "p3")]
+    s = fold(events)
+    assert s.fresh_for?("dev"), "a turn.started before the session.opened belongs to the old tab"
+    assert_equal %w[build review], s.unseen_by("dev").map { |c| c["step"] }
+
+    s = fold(events + [turn("dev"), report, leave("build", "review"), turn("reviewer"),
+                       report("done", step: "review", author: "agent:r-1/reviewer"), leave("review", "build")])
+    refute s.fresh_for?("dev")
+    assert_equal %w[review], s.unseen_by("dev").map { |c| c["step"] }
+  end
+
+  def test_a_rejected_report_is_never_shown
+    s = fold(started + [report("maybe"), report, leave("build", "review")])
+    assert_equal 1, s.unseen_by("reviewer").size
   end
 end

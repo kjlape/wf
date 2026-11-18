@@ -1,0 +1,221 @@
+---
+- type: workflow.bound
+  payload:
+    workflow: fix
+    digest: ANY
+- type: run.started
+  payload:
+    cause: start
+    request: add a copy-to-clipboard button
+- type: step.entered
+  payload:
+    from:
+    to: build
+    trigger: start
+    cause_ref: "#1"
+    guards: []
+    round: 0
+    turn: 0
+    script: false
+- type: session.opened
+  payload:
+    role: dev
+    command: claude
+    cwd: TESTDIR
+    tab_id: fake-tab-1
+    pane_id: fake-pane-1
+    label: RUN/dev
+    adopted: false
+- type: agent.signaled
+  payload:
+    role: dev
+    signal: idle
+- type: turn.started
+  payload:
+    role: dev
+    turn: 1
+    round: 0
+    prompt_includes:
+    - add a copy-to-clipboard button
+    - Implement the request.
+    prompt_excludes:
+    - "## Earlier steps"
+- type: agent.signaled
+  payload:
+    role: dev
+    signal: busy
+- type: step.reported
+  author: agent:RUN/dev
+  payload:
+    step: build
+    exit: done
+    text: First try.
+- type: agent.signaled
+  payload:
+    role: dev
+    signal: idle
+- type: turn.ended
+  payload:
+    role: dev
+    turn: 1
+    outcome: reported
+- type: step.entered
+  payload:
+    from: build
+    to: review
+    trigger: done
+    cause_ref: "#8"
+    guards: []
+    round: 0
+    turn: 1
+    exits:
+    - approve
+    - changes
+    - blocked
+    script: false
+- type: session.opened
+  payload:
+    role: reviewer
+    command: claude
+    cwd: TESTDIR
+    tab_id: fake-tab-2
+    pane_id: fake-pane-2
+    label: RUN/reviewer
+    adopted: false
+- type: agent.signaled
+  payload:
+    role: reviewer
+    signal: idle
+- type: turn.started
+  payload:
+    role: reviewer
+    turn: 1
+    round: 0
+    prompt_includes:
+    - |-
+      ## Earlier steps
+
+      ### build (done)
+      First try.
+    - Review the change.
+- type: agent.signaled
+  payload:
+    role: reviewer
+    signal: busy
+- type: step.reported
+  author: agent:RUN/reviewer
+  payload:
+    step: review
+    exit: changes
+    text: Name it better.
+- type: agent.signaled
+  payload:
+    role: reviewer
+    signal: idle
+- type: turn.ended
+  payload:
+    role: reviewer
+    turn: 1
+    outcome: reported
+- type: step.entered
+  payload:
+    from: review
+    to: build
+    trigger: changes
+    cause_ref: "#16"
+    guards: []
+    round: 0
+    turn: 1
+    script: false
+- type: turn.started
+  payload:
+    role: dev
+    turn: 1
+    round: 0
+    prompt_includes:
+    - "## Earlier steps (new since your last turn)"
+    - |-
+      ### review (changes)
+      Name it better.
+    - Implement the request.
+    prompt_excludes:
+    - First try.
+- type: agent.signaled
+  payload:
+    role: dev
+    signal: busy
+- type: step.reported
+  author: agent:RUN/dev
+  payload:
+    step: build
+    exit: done
+    text: Renamed.
+- type: agent.signaled
+  payload:
+    role: dev
+    signal: idle
+- type: turn.ended
+  payload:
+    role: dev
+    turn: 1
+    outcome: reported
+- type: step.entered
+  payload:
+    from: build
+    to: review
+    trigger: done
+    cause_ref: "#22"
+    guards: []
+    round: 0
+    turn: 1
+    exits:
+    - approve
+    - changes
+    - blocked
+    script: false
+- type: turn.started
+  payload:
+    role: reviewer
+    turn: 1
+    round: 0
+    prompt_includes:
+    - "## Earlier steps (new since your last turn)"
+    - |-
+      ### build (done)
+      Renamed.
+    - Review the change.
+    prompt_excludes:
+    - Name it better.
+    - First try.
+- type: agent.signaled
+  payload:
+    role: reviewer
+    signal: busy
+- type: step.reported
+  author: agent:RUN/reviewer
+  payload:
+    step: review
+    exit: approve
+    text: Good.
+- type: agent.signaled
+  payload:
+    role: reviewer
+    signal: idle
+- type: turn.ended
+  payload:
+    role: reviewer
+    turn: 1
+    outcome: reported
+- type: step.entered
+  payload:
+    from: review
+    to: done
+    trigger: approve
+    cause_ref: "#28"
+    guards: []
+    round: 0
+    turn: 1
+- type: run.ended
+  payload:
+    cause: done
+    rc: 0

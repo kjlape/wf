@@ -1,0 +1,10 @@
+run: { workflow: fix, request: "add a copy-to-clipboard button" }
+roles:
+  dev:
+    on_prompt:
+      - [ {status: busy}, {post: {exit: done, text: "First try."}}, {status: idle} ]
+      - [ {status: busy}, {post: {exit: done, text: "Renamed."}}, {status: idle} ]
+  reviewer:
+    on_prompt:
+      - [ {status: busy}, {post: {exit: changes, text: "Name it better."}}, {status: idle} ]
+      - [ {status: busy}, {post: {exit: approve, text: "Good."}}, {status: idle} ]
