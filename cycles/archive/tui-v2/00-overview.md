@@ -1,6 +1,6 @@
 # Cycle: TUI v2, the owner's whole loop
 
-Status: proposed, not started. Written 2026-11-18. Roadmap cycle 5 (`ROADMAP.md`).
+Status: done (01–06 r-2d68, one unattended cycle run; 07 r-ed28). Written and closed 2026-11-18. Roadmap cycle 5 (`ROADMAP.md`). 07 found one shell left, marking a by-hand slice done, fixed by `tasks/04-checkpoint-done-exit.sh` (r-8860: the checkpoint's `done`).
 
 ## Goal
 

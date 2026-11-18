@@ -13,12 +13,12 @@ Written 2026-11-17, after the TUI MVP cycle. Each cycle is planned under `cycles
 | `cycles/archive/run-lifecycle/` | The lock names its run (`Store#live_run`), agent steps marked `script: false` (LEAKS §17's new-run half), `wf clean`, a live refusal at the gate, and `wf dismiss` |
 | `cycles/archive/parallel-runs/` | Several live runs in one state directory: a lock per run (`runs/<run>/lock`, replacing brief rule 6), `wf answer` without `--run` picks the one run waiting on the owner, the TUI's `live <n>`, and `bin/deliver` under a lock reporting `behind:` so a behind run rebases and re-tests (first two-run delivery: r-5308, r-2130) |
 | `cycles/archive/ask-the-owner/` | `wf ask` and `wf reply`: an agent asks the owner mid-turn without ending its step, the answer is typed into its tab when idle, and questions show in the inbox and the TUI's reply form (first real one: r-57ce) |
+| `cycles/archive/tui-v2/` | The owner's whole loop in the TUI: it says when it is out of date and `R` restarts it, `ctrl-o` reads any prompt in full, `d` dismisses and `c` cleans, `t` reviews and trusts `workflow.rb`, `n` starts a run in its own herdr tab, herdr notifications and `g` to an agent's tab; plus the cycle checkpoint's `done` (01–06 in one run, r-2d68; 07 r-ed28) |
 
 ## Next
 
 | # | Cycle | Adds | Size | Why |
 |---|---|---|---|---|
-| 5 | **TUI v2** (`cycles/tui-v2/`) | Reading only new log lines or watching the directory, cursor movement and paste in the text box, wide characters, several state directories, herdr notifications, jumping to an agent's tab, starting runs | M–L | The MVP's list of what it lacks (`cycles/archive/tui-mvp/00-overview.md`) |
 | 6 | **Signed runner events** | A runner key signs runner events, and they are verified like owner events. Possibly also trust for the scripts a workflow runs (brief §16) | M | Closes LEAKS §17: today anyone who can write the log can append runner events that move a run |
 | 7 | **Resume after the runner dies** | Re-run the workflow's Ruby, answering each `step` from the log, and adopt the existing tabs (`adopted: true`) | M–L | Today a crashed runner means starting over |
 | 8 | **Step inputs and prompt shaping** | Ruby-built prompts from earlier results, choosing which earlier steps a prompt shows, and long results delivered as file paths instead of cut at 2000 characters | S–M | Prompts carry test dots, and reviews get cut |
