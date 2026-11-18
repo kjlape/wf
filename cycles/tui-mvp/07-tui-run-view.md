@@ -16,7 +16,7 @@ See what a run did, and read its results, without leaving the TUI. This renders 
 
 - `App#update`: the inbox → run view → blob pager → back navigation, the runs list, and `a` from a waiting run.
 - The pager scrolls a blob longer than the screen, and the last line is reachable.
-- Rendering one run view (through the spike's screen-capture method).
+- `Frame.build` for one run view, with the header, step rows and pager lines exactly `width` wide.
 
 ## Done when
 

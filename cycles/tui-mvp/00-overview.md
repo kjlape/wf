@@ -41,7 +41,7 @@ Every iteration follows these rules. Each iteration file repeats only what is sp
 | 02 | [run view](02-run-view.md) | `Wf::Views::Run` and `wf show <run>` | no |
 | 03 | [answer action](03-answer-action.md) | `Wf::Actions::Answer`, shared by `wf answer` and the TUI | no |
 | 04 | [gem spike](04-gem-spike.md) | A recommendation in SPIKES; **owner checkpoint** | evaluates |
-| 05 | [TUI shell](05-tui-shell.md) | `wf tui`: identity, the live inbox, quit | yes |
+| 05 | [TUI shell](05-tui-shell.md) | `wf tui` on the tty-\* trio: identity, the live inbox, quit | yes |
 | 06 | [answer form](06-answer-form.md) | Answering from the TUI | yes |
 | 07 | [run view in the TUI](07-tui-run-view.md) | The run view and blobs in the TUI | yes |
 | 08 | [end to end](08-end-to-end.md) | Scripted keys through AT-7; the MVP is complete | yes |
@@ -50,7 +50,7 @@ Iterations 01 to 03 are useful on their own, as plain-text commands, before any 
 
 ## Owner checkpoints
 
-- **After 04:** pick the gem from the spike's recommendation. Write it in `04-gem-spike.md` under `Owner:`, and commit that before running 05. Iteration 05 refuses to start without it.
+- **After 04 (done):** the owner picked the tty-\* trio over the spike's recommendation (`ratatui_ruby`): pure Ruby, no Rust toolchain, no LGPL. The cost is that wf owns frame building and painting, and tests read a pure `Frame` instead of a headless terminal (see 05).
 - **Before 06, by hand (this is a gate change):** add a second workflow to `workflow.rb` that still asks the owner, so the TUI has real human steps to answer:
   ```ruby
   workflow :gated do

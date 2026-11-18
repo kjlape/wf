@@ -9,7 +9,7 @@ One test drives the real TUI against a real run (the fake adapter and the fake c
 ## Behavior and test
 
 - Start AT-7's workflow with the AT harness, without the scripted owner (the `owner:` entries), so the run waits at `approve`.
-- Drive `wf tui`'s app with scripted keys against the screen-capture method from iteration 04. Expect the waiting entry, open it, pick `changes`, type `Rename copyBtn to copyButton.`, and submit. The run bounces to build.
+- Drive `wf tui`'s real loop (`Input` over a pipe of escape bytes, `App`, `Frame`, and `Painter` writing to a `StringIO`) with scripted keys and the fake clock. After each step, assert on `Frame.build`'s lines: tty-\* has no screen to read back, so the frame is the screen under test. Expect the waiting entry, open it, pick `changes`, type `Rename copyBtn to copyButton.`, and submit. The run bounces to build.
 - Then expect the second waiting entry, answer `approve`, and the run ends `done`.
 - Assert the run's normalized events equal AT-7's `expected_events.yml`. The owner events came from the TUI, signed with the test key, and nothing else differs.
 - Do not edit AT-7. If the stream differs, stop and run `wf blocked` with the difference.
