@@ -184,6 +184,8 @@ Each reviewer sees only its iteration's diff (`git diff master...HEAD`, from the
 
 ## Tests
 
+The dev toolchain (Ruby and herdr) is pinned to exact versions in `mise.toml` and locked, with each platform's download URL and checksum, in `mise.lock`; the gems are locked in `Gemfile.lock`. `mise install` then `bundle install` sets it up. After changing a version in `mise.toml`, run `mise lock` and commit both files.
+
 ```sh
 rake            # unit tests + acceptance tests (fake adapter, fake clock, no network)
 rake at         # acceptance tests only (acceptance/NNN-*/)

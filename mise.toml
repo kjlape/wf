@@ -1,0 +1,9 @@
+# Dev tooling for wf, pinned to exact versions and locked (with checksums) in
+# mise.lock. `mise install` sets up the toolchain; `mise lock` refreshes
+# mise.lock after a version here changes.
+[tools]
+ruby = "4.0.6"     # runs wf, rake and the tests
+herdr = "0.9.5"    # the terminal multiplexer wf drives (rake smoke)
+
+[settings]
+lockfile = true
