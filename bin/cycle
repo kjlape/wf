@@ -9,6 +9,7 @@
 #   bin/cycle run <N|next> [opts] wf run the iteration's build request
 #   bin/cycle run all [-n]        wf run cycle <current>: every iteration, unattended
 #   bin/cycle pick                (the cycle workflow's script step) see below
+#   bin/cycle mark                (the cycle workflow's script step) see below
 #
 # run options:
 #   -g, --gated        use `wf run gated` (the owner approves) instead of `fix`
@@ -29,6 +30,17 @@
 # the owner is asked (its Status: mentions the owner): "Slice NN <title> waits
 # on you: <Status:>", a blank line, the Goal, and the first command under
 # "## The run" when there is one; exit 1 is an error.
+#
+# mark also reads wf's script input on stdin: "input" carries "pick", pick's
+# request line (Build cycles/<cycle>/<NN-name>.md. ...), which names the slice,
+# and "note", the owner's answer text at the checkpoint. It replaces the
+# slice's Status: line with "Status: done (<note>)." ("Status: done." for an
+# empty note; a note's lines are joined by spaces) and commits that file on
+# the branch checked out where it runs (the run's worktree), with the message
+# "cycles: <cycle> <NN> done (marked at checkpoint)". It refuses a slice with
+# no Status: line, one already done, and one whose Status: does not mention
+# the owner (dev builds those). Exit 0 marked; 1 is an error, and its message
+# is on stdout, so the workflow can halt with it.
 #
 # CYCLE_ROOT overrides the repo root (for tests); it defaults to the git top level.
 
@@ -160,6 +172,50 @@ module CycleHelper
     2
   end
 
+  MARK_SLICE = %r{\ABuild cycles/([^/\s]+)/(\d\d-[^/\s]+\.md)\.}
+
+  def mark(stdin, out)
+    input = begin
+      JSON.parse(stdin.read.to_s)
+    rescue JSON::ParserError
+      nil
+    end
+    given = input.is_a?(Hash) && input["input"].is_a?(Hash) ? input["input"] : {}
+    cycle, file = given["pick"].to_s.strip.match(MARK_SLICE)&.captures
+    unless cycle
+      raise Error, "mark needs input.pick, pick's request line (Build cycles/<cycle>/<NN-name>.md. ...), " \
+                   "in wf's script input on stdin"
+    end
+    path = "cycles/#{cycle}/#{file}"
+    full = File.join(root, path)
+    raise Error, "#{path} does not exist" unless File.file?(full)
+
+    text = File.read(full)
+    it = Iteration.new(file[0, 2].to_i, file, status_line(text))
+    raise Error, "#{path} has no Status: line" if it.status.nil?
+    raise Error, "#{path} is already #{it.status}" if it.done?
+    raise Error, "#{path} does not wait on the owner (#{it.status}), so dev builds it" unless waits_on_owner?(it)
+
+    note = given["note"].to_s.split(/\s*\n\s*/).map(&:strip).reject(&:empty?).join(" ")
+    status = note.empty? ? "Status: done." : "Status: done (#{note})."
+    git!("symbolic-ref", "--quiet", "HEAD", fail: "#{root} is not on a branch, so there is no run branch to commit on")
+    File.write(full, text.sub(/^Status:.*$/) { status })
+    message = "cycles: #{cycle} #{file[0, 2]} done (marked at checkpoint)"
+    git!("add", "--", path)
+    git!("commit", "--quiet", "-m", message, "--", path)
+    out.puts "#{message}: #{path} says #{status}"
+    0
+  end
+
+  def git!(*args, fail: nil)
+    said, st = Open3.capture2e("git", "-C", root, *args)
+    return said if st.success?
+
+    raise Error, fail || "git #{args.first} failed: #{said.strip}"
+  rescue SystemCallError => e
+    raise Error, "git #{args.first} failed: #{e.message}"
+  end
+
   # What the owner is asked at a checkpoint, reason first: the "waits on you"
   # line, a blank line, the slice's Goal paragraph, and, when it has a
   # "## The run" section, that section's first fenced block.
@@ -212,6 +268,13 @@ module CycleHelper
   def main(argv, out: $stdout, err: $stderr, stdin: $stdin)
     case (cmd = argv.shift)
     when "pick" then return pick(stdin, out)
+    when "mark"
+      begin
+        return mark(stdin, out)
+      rescue Error => e
+        out.puts "cycle: #{e.message}"
+        return 1
+      end
     when nil, "show" then show(out)
     when "list"
       cycles.each { |c| out.puts "#{c == current ? "*" : " "} #{c}" }

@@ -4,7 +4,8 @@ require "test_helper"
 require "open3"
 
 # bin/cycle, the repo's DX helper for running a cycle's iterations. Every
-# run here is a dry run against fixture cycles under a temp CYCLE_ROOT.
+# run here is a dry run against fixture cycles under a temp CYCLE_ROOT; mark
+# commits in a fixture repository there.
 class CycleBinTest < Minitest::Test
   include WfTestHelpers
 
@@ -162,12 +163,7 @@ class CycleBinTest < Minitest::Test
 
   # A git repo at the fixture root: commit the fixture on <branch>.
   def commit_fixture(branch)
-    env = { "GIT_AUTHOR_NAME" => "t", "GIT_AUTHOR_EMAIL" => "t@t", "GIT_COMMITTER_NAME" => "t",
-            "GIT_COMMITTER_EMAIL" => "t@t", "GIT_CONFIG_GLOBAL" => File::NULL, "GIT_CONFIG_NOSYSTEM" => "1" }
-    [%W[init -q -b #{branch}], %w[add -A], %w[commit -q -m fixture]].each do |args|
-      _, err, st = Open3.capture3(env, "git", "-C", @root, *args)
-      raise "git #{args.join(" ")}: #{err}" unless st.success?
-    end
+    [%W[init -q -b #{branch}], %w[add -A], %w[commit -q -m fixture]].each { |args| git(*args) }
   end
 
   # The owner sets a by-hand slice's Status: on master; the run's worktree
@@ -211,6 +207,112 @@ class CycleBinTest < Minitest::Test
       out, err, st = Open3.capture3({ "CYCLE_ROOT" => @root }, SCRIPT, "pick", stdin_data: "not json")
       assert_equal [1, ""], [st.exitstatus, out]
       assert_includes err, "pick reads wf's script input"
+    end
+  end
+
+  GIT_ENV = { "GIT_AUTHOR_NAME" => "t", "GIT_AUTHOR_EMAIL" => "t@t", "GIT_COMMITTER_NAME" => "t",
+              "GIT_COMMITTER_EMAIL" => "t@t", "GIT_CONFIG_GLOBAL" => File::NULL, "GIT_CONFIG_NOSYSTEM" => "1" }.freeze
+
+  # mark is the cycle workflow's script step after the owner says done at a
+  # checkpoint: input.pick is pick's request line, input.note the owner's text.
+  def mark(note, file: "02-second.md")
+    input = { "run" => "r-1", "request" => "alpha",
+              "input" => { "pick" => "Build cycles/alpha/#{file}. Read cycles/alpha/00-overview.md first.",
+                           "note" => note } }
+    out, err, st = Open3.capture3(GIT_ENV.merge("CYCLE_ROOT" => @root), SCRIPT, "mark", stdin_data: JSON.generate(input))
+    [st.exitstatus, out, err]
+  end
+
+  def git(*args)
+    out, err, st = Open3.capture3(GIT_ENV, "git", "-C", @root, *args)
+    raise "git #{args.join(" ")}: #{err}" unless st.success?
+
+    out
+  end
+
+  def by_hand_fixture
+    fixture do
+      write("cycles/alpha/02-second.md", "# 02\n\nStatus: not started. Run by hand by the owner.\n\n## Goal\n\nGo.\n")
+      commit_fixture("master")
+      git("checkout", "-q", "-b", "wf/r-1")
+      yield
+    end
+  end
+
+  def status_of(file = "02-second.md") = File.read(File.join(@root, "cycles/alpha", file))[/^Status:.*$/]
+
+  def test_mark_sets_the_status_with_the_note_and_commits_on_the_branch
+    by_hand_fixture do
+      rc, out, = mark("ran it; looked fine")
+      assert_equal 0, rc
+      assert_equal "Status: done (ran it; looked fine).", status_of
+      assert_equal "wf/r-1", git("symbolic-ref", "--short", "HEAD").strip
+      assert_equal "cycles: alpha 02 done (marked at checkpoint)\n", git("log", "-1", "--format=%s")
+      assert_equal "cycles/alpha/02-second.md\n", git("show", "--format=", "--name-only", "HEAD")
+      assert_equal "", git("status", "--porcelain")
+      assert_includes File.read(File.join(@root, "cycles/alpha/02-second.md")), "## Goal\n\nGo.\n"
+      assert_includes out, "cycles: alpha 02 done (marked at checkpoint)"
+    end
+  end
+
+  def test_mark_without_a_note_says_done
+    by_hand_fixture do
+      assert_equal 0, mark("  \n")[0]
+      assert_equal "Status: done.", status_of
+    end
+  end
+
+  def test_mark_joins_a_multi_line_note_with_spaces
+    by_hand_fixture do
+      assert_equal 0, mark("ran it\n  twice\n\nboth fine\n")[0]
+      assert_equal "Status: done (ran it twice both fine).", status_of
+    end
+  end
+
+  def test_mark_refuses_a_slice_without_a_status_line
+    by_hand_fixture do
+      write("cycles/alpha/02-second.md", "# 02\n\nNo status here.\n")
+      git("commit", "-qam", "no status")
+      rc, out, = mark("x")
+      assert_equal 1, rc
+      assert_includes out, "cycles/alpha/02-second.md has no Status: line"
+      assert_equal "no status\n", git("log", "-1", "--format=%s")
+    end
+  end
+
+  def test_mark_refuses_a_slice_already_done
+    by_hand_fixture do
+      rc, out, = mark("x", file: "01-first.md")
+      assert_equal 1, rc
+      assert_includes out, "cycles/alpha/01-first.md is already done (r-1)"
+      assert_equal "Status: done (r-1).", status_of("01-first.md")
+    end
+  end
+
+  def test_mark_refuses_a_slice_that_does_not_wait_on_the_owner
+    by_hand_fixture do
+      rc, out, = mark("x", file: "03-third.md")
+      assert_equal 1, rc
+      assert_includes out, "cycles/alpha/03-third.md does not wait on the owner (not started), so dev builds it"
+      assert_equal "Status: not started.", status_of("03-third.md")
+      assert_equal "fixture\n", git("log", "-1", "--format=%s")
+    end
+  end
+
+  def test_mark_fails_with_gits_message_when_it_cannot_commit
+    by_hand_fixture do
+      git("checkout", "-q", "--detach")
+      rc, out, = mark("x")
+      assert_equal 1, rc
+      assert_includes out, "not on a branch"
+    end
+  end
+
+  def test_mark_fails_on_bad_input
+    by_hand_fixture do
+      out, _, st = Open3.capture3({ "CYCLE_ROOT" => @root }, SCRIPT, "mark", stdin_data: JSON.generate({ "input" => { "pick" => "complete: x" } }))
+      assert_equal 1, st.exitstatus
+      assert_includes out, "mark needs input.pick, pick's request line (Build cycles/<cycle>/<NN-name>.md. ...)"
     end
   end
 
