@@ -131,3 +131,9 @@ These are the choices I made where the brief was silent, one line each.
 ## Cycle tui-mvp 05 (`wf tui`)
 
 - The TUI runs on the tty-\* trio (`tty-reader`, `tty-cursor`, `tty-screen`), the owner's pick over the spike's `ratatui_ruby`: pure Ruby and MIT, no Rust toolchain, no LGPL (SPIKES "TUI gem spike").
+- The tty gems are required only by `lib/wf/tui.rb`, and `wf tui` requires that file lazily, so every other command runs without them.
+- `App` is a `Data`: `update` returns a new state. Events are the symbols `:up`, `:down`, `:enter`, `:quit` and an `App::Poll` (entries, now, error). `:enter` does nothing until the answer form (06).
+- A vanished selected run moves the selection to the first entry after it in the old list that still exists, else to the new last entry.
+- A poll that raises `Store::Error` keeps the previous entries and shows `error: <message>` on the bottom line in place of the key help, instead of crashing the TUI.
+- Rows reuse the inbox's text: `[read-only]` sits before a read-only entry's question, a blocked row carries the first line of its result text, and a stale row says `last event <age> ago (no runner)`. One character is one column (no wide-character handling). When the list is taller than the screen it scrolls to keep the selection visible.
+- `Input#next_event` returns `:quit` at end of input, so a closed stdin cannot spin the loop. The Painter uses the alternate screen (`\e[?1049h`/`l`) and hides the cursor while open; neither is a clear.

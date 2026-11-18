@@ -1,6 +1,6 @@
 # 05: the TUI shell, with identity and the live inbox
 
-Status: not started.
+Status: done (r-e787).
 
 ## Before starting
 
