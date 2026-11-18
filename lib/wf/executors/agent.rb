@@ -27,10 +27,7 @@ module Wf
         turn = 1
         loop do
           prompt = if turn == 1
-                     state = @r.projection
-                     Render.turn(request: @r.request, step: step, earlier: @r.earlier_steps(role: session.role, state: state),
-                                 base: @r.workspace.base, owner: @r.definition.human?,
-                                 fresh: state.fresh_for?(session.role))
+                     render_turn(step, session)
                    else
                      Render.reminder(step)
                    end
@@ -57,6 +54,19 @@ module Wf
       end
 
       private
+
+      # shows: picks the earlier results; without it, what this session has
+      # not been shown (cycle prompt-shaping 01, 03).
+      def render_turn(step, session)
+        state = @r.projection
+        earlier, fresh = if step.shows
+                           [@r.shown_steps(step.shows, state: state), :chosen]
+                         else
+                           [@r.earlier_steps(role: session.role, state: state), state.fresh_for?(session.role)]
+                         end
+        Render.turn(request: @r.request, step: step, earlier: earlier, base: @r.workspace.base,
+                    owner: @r.definition.human?, fresh: fresh)
+      end
 
       def ended(reason) = Runner::Ended.new(cause: "blocked", reason: reason, rc: 1)
 

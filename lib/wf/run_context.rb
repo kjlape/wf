@@ -13,8 +13,8 @@ module Wf
     Error = DSL::Error
 
     OPTIONS = {
-      agent: %i[by prompt exits turn_timeout],
-      human: %i[by prompt exits],
+      agent: %i[by prompt exits turn_timeout shows],
+      human: %i[by prompt exits shows],
       script: %i[by exits turn_timeout input]
     }.freeze
     EXIT_NAME = /\A[a-z][a-z0-9_]*\z/
@@ -43,10 +43,13 @@ module Wf
         raise Error, "#{loc}: step :#{name}: input: must be a hash, got #{opts[:input].inspect}"
       end
 
+      shows = shows!(name, opts[:shows], loc) if opts.key?(:shows)
+
       handled = exits!(name, who, opts.fetch(:exits, [DONE]), loc)
       offered = who.kind == :script ? handled : (handled + [BLOCKED]).uniq
       @runner.perform(Step.new(name: name, kind: who.kind, by: by, prompt: opts[:prompt], exits: offered.freeze,
-                               handled: handled.freeze, turn_timeout: opts[:turn_timeout], input: opts[:input], location: loc).freeze)
+                               handled: handled.freeze, turn_timeout: opts[:turn_timeout], input: opts[:input], shows: shows,
+                               location: loc).freeze)
     end
 
     # Ends the run blocked, reason halted, with the author's message.
@@ -101,6 +104,15 @@ module Wf
       end
 
       list.uniq
+    end
+
+    # shows: is a list of Results this run's step returned: each one's ref is
+    # an accepted report in this log. Returns their refs.
+    def shows!(name, shows, loc)
+      ok = shows.is_a?(Array) && shows.all? { |r| r.is_a?(Result) && @runner.accepted_report(r.ref) }
+      raise Error, "#{loc}: step :#{name}: shows: must be a list of results that step returned, got #{shows.inspect}" unless ok
+
+      shows.map(&:ref).freeze
     end
 
     def undeclared(name, by, loc)

@@ -18,7 +18,8 @@ module Wf
     # first. base: the commit the run's worktree started from, if any.
     # owner: the run binds an owner, so the agent may `wf ask`.
     # fresh: earlier is the whole run, for a session shown nothing yet; when
-    # false it is only what is new since the session's last turn.
+    # false it is only what is new since the session's last turn; :chosen,
+    # the results the step's shows: names.
     def turn(request:, step:, earlier: [], base: nil, owner: false, fresh: true)
       <<~PROMPT
         ## Request
@@ -55,14 +56,23 @@ module Wf
       TEXT
     end
 
+    # An owner step with shows: (cycle prompt-shaping 03): its question, then
+    # the chosen results. Without shows: the prompt is the question alone.
+    def owner(step:, earlier:, base: nil)
+      "#{step.prompt}\n#{earlier_section(earlier, base, fresh: :chosen)}"
+    end
+
     NOT_REPEATED = "Results you were shown before are not repeated; wf show $WF_RUN lists them all."
 
     def earlier_section(earlier, base, fresh: true)
       return "" if earlier.empty?
 
-      lines = if fresh
+      base_line = "The run started from commit #{base} ($WF_BASE); `git diff $WF_BASE` shows the run's changes so far."
+      lines = if fresh == :chosen
+                ["", "## Earlier steps (chosen for this step)", *(base_line if base)]
+              elsif fresh
                 ["", "## Earlier steps",
-                 *("The run started from commit #{base} ($WF_BASE); `git diff $WF_BASE` shows the run's changes so far." if base)]
+                 *(base_line if base)]
               else
                 ["", "## Earlier steps (new since your last turn)", NOT_REPEATED]
               end

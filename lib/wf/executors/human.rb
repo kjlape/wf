@@ -14,7 +14,8 @@ module Wf
 
       def call(step)
         role = step.by
-        @r.append("turn.started", role: role, turn: TURN, round: 0, prompt_ref: @r.blob(step.prompt))
+        prompt = step.shows ? Render.owner(step: step, earlier: @r.shown_steps(step.shows), base: @r.workspace.base) : step.prompt
+        @r.append("turn.started", role: role, turn: TURN, round: 0, prompt_ref: @r.blob(prompt))
         @r.say "#{role}, step #{step.name} asks: #{step.prompt}"
         @r.say "waiting for #{role}: wf answer #{step.exits.join("|")} \"<text>\""
         loop do

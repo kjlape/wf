@@ -387,3 +387,12 @@ These are the choices I made where the brief was silent, one line each.
 
 - `<n>` is the length of the result as the prompt would show it (stripped of leading and trailing whitespace), the same text the 2000-character limit is checked against, so the header and the limit never disagree. For a script's output that ends in a newline, it is one less than the blob's size.
 - The opening is the first 20 lines, then cut to 1,000 characters, with trailing whitespace dropped so the `[wf: ...]` line starts on its own line. Constants: `Render::EARLIER_HEAD_LINES`, `Render::EARLIER_HEAD_CHARS`.
+
+## Cycle prompt-shaping 03 (`shows:`)
+
+- Decision C1. `Result` gains `ref`, the accepted `step.reported`'s event id (`Reported#cause_ref`). `Result#==`, `eql?` and `hash` compare `step`, `exit` and `text` only, so workflows that compare results are unaffected.
+- `step ..., shows:` is an agent and owner option; a script refuses it as an unknown option (decision D: a script has `input:`). It is checked when the call runs: an array whose every element is a `Result` whose `ref` is an accepted report in this run's log (a completed step, or the one just left, whose `step.entered` is not recorded yet). Anything else, `nil`s included, is `<file>:<line>: step :<name>: shows: must be a list of results that step returned, got <inspect>`. The `Step` keeps only the refs.
+- With `shows:`, the turn lists exactly those reports, in the order given, by slice 02's rules, under `## Earlier steps (chosen for this step)` with the `$WF_BASE` line when there is a worktree. 01's default is not used. `shows: []` leaves the section out. `Render.turn`'s `fresh:` takes `:chosen` for this header.
+- An owner step with `shows:` records the prompt `<question>\n` then the section (`Render.owner`); without it the prompt is the question alone, as before.
+- A `Result` anywhere in a script's `input:` (nested in hashes and arrays too) is written as `{step, exit, text_path}`, the blob's absolute path. Other values are unchanged.
+- The slice names USAGE; the repo has no USAGE file, so `shows:` is documented in the README only.

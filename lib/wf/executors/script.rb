@@ -30,7 +30,7 @@ module Wf
 
         contract = { run: @r.run, workflow: @r.workflow.name, step: step.name, request: @r.request,
                      worktree: @r.workspace.root, cwd: cwd }
-        contract[:input] = step.input if step.input
+        contract[:input] = plain(step.input) if step.input
         input = JSON.generate(contract)
         timeout = @r.turn_timeout_for(step)
         @r.append("script.started", step: step.name, command: command, cwd: cwd, input_ref: @r.blob(input),
@@ -56,6 +56,19 @@ module Wf
       def report(step, exit_name, text)
         ev = @r.append("step.reported", step: step.name, exit: exit_name, text_ref: @r.blob(text))
         Runner::Reported.new(exit: exit_name, cause_ref: ev["id"], turn: 0, text_ref: ev["payload"]["text_ref"])
+      end
+
+      # A Result in input: reaches the script as its step, exit and the path
+      # of its text, not the text itself (cycle prompt-shaping 03, decision D).
+      def plain(value)
+        case value
+        when Result
+          c = @r.accepted_report(value.ref)
+          { step: value.step, exit: value.exit, text_path: c && @r.store.blob_path(c["text_ref"]) }
+        when Hash then value.transform_values { |v| plain(v) }
+        when Array then value.map { |v| plain(v) }
+        else value
+        end
       end
 
       def changed_pins(pinned, cwd)

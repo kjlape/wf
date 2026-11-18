@@ -119,7 +119,8 @@ module Wf
       end
 
       @last = { step: step.name, exit: outcome.exit, cause_ref: outcome.cause_ref, turn: outcome.turn }
-      Result.new(step: step.name.to_sym, exit: outcome.exit.to_sym, text: store.blob(outcome.text_ref)).freeze
+      Result.new(step: step.name.to_sym, exit: outcome.exit.to_sym, text: store.blob(outcome.text_ref),
+                 ref: outcome.cause_ref).freeze
     end
 
     # `halt` from the workflow block: end the run blocked, through the same
@@ -229,6 +230,24 @@ module Wf
     # (Projection::State#unseen_by), so a reused tab gets no repeats.
     def earlier_steps(role: nil, state: projection)
       (role ? state.unseen_by(role) : state.completed).map do |c|
+        { step: c["step"], exit: c["exit"], text: store.blob(c["text_ref"]), path: store.blob_path(c["text_ref"]) }
+      end
+    end
+
+    # The accepted report with this event id, as a completed entry, or nil:
+    # a step the run has left, or the one it is leaving (whose step.entered
+    # has not been recorded yet).
+    def accepted_report(ref, state: projection)
+      return if ref.nil?
+
+      state.completed.find { |c| c["id"] == ref } || (state.report if state.report&.dig("id") == ref)
+    end
+
+    # The results a step's shows: names, in that order, shaped like
+    # earlier_steps.
+    def shown_steps(refs, state: projection)
+      refs.map do |ref|
+        c = accepted_report(ref, state: state) or raise Error, "shows: #{ref} is not an accepted report in run #{run}"
         { step: c["step"], exit: c["exit"], text: store.blob(c["text_ref"]), path: store.blob_path(c["text_ref"]) }
       end
     end

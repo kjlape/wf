@@ -41,10 +41,19 @@ module Wf
   # One `step` call, made at run time. exits is what the step offers (an agent
   # or human is always offered blocked too); handled is what the workflow's
   # Ruby asked to have returned. Anything else ends the run blocked.
-  Step = Struct.new(:name, :kind, :by, :prompt, :exits, :handled, :turn_timeout, :input, :location, keyword_init: true)
+  # shows: the refs of the Results the turn's ## Earlier steps lists, or nil
+  # for the default (cycle prompt-shaping 03).
+  Step = Struct.new(:name, :kind, :by, :prompt, :exits, :handled, :turn_timeout, :input, :shows, :location,
+                    keyword_init: true)
 
-  # What `step` returns to the workflow's Ruby.
-  Result = Struct.new(:step, :exit, :text, keyword_init: true)
+  # What `step` returns to the workflow's Ruby. ref is the id of the accepted
+  # step.reported it was read from, so `shows:` and a script's input: can
+  # name that exact report; equality ignores it.
+  Result = Struct.new(:step, :exit, :text, :ref, keyword_init: true) do
+    def ==(other) = other.is_a?(Result) && [step, exit, text] == [other.step, other.exit, other.text]
+    alias_method :eql?, :==
+    def hash = [Result, step, exit, text].hash
+  end
 
   # The block is kept unevaluated; the runner runs it.
   Workflow = Struct.new(:name, :block, :location, keyword_init: true)

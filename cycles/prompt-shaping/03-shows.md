@@ -1,6 +1,6 @@
 # 03: `shows:`
 
-Status: proposed.
+Status: done.
 
 ## Goal
 

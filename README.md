@@ -31,7 +31,7 @@ To give each run its own git worktree (branch `wf/<run>` under `.wf/worktrees/`,
 worktree                 # or: worktree base: "main"
 ```
 
-The workflow block is plain Ruby, run when the run starts. `step` is the one primitive: it asks a collaborator to do something, waits for the recorded result, and returns it as `Result(step, exit, text)`. Sequence, loops and branches are ordinary Ruby. `exits:` lists the outcomes your Ruby handles (default `[:done]`); any other outcome ends the run blocked. Anything the runner must know ahead of time (agents, scripts, humans, `worktree`, `mux`) is declared at the top of the file.
+The workflow block is plain Ruby, run when the run starts. `step` is the one primitive: it asks a collaborator to do something, waits for the recorded result, and returns it as `Result(step, exit, text, ref)` (`ref` is the id of the report it was read from). Sequence, loops and branches are ordinary Ruby. `exits:` lists the outcomes your Ruby handles (default `[:done]`); any other outcome ends the run blocked. Anything the runner must know ahead of time (agents, scripts, humans, `worktree`, `mux`) is declared at the top of the file.
 
 A collaborator can be a script: its exit code decides the outcome (0 done, 2 escalate, anything else failed), its stdout is the result, and files it names by relative path (`bin/test`) are pinned at run start, so a verifier the agent edits is refused rather than run:
 
@@ -55,6 +55,21 @@ workflow :fix do
   step :review, by: :reviewer, prompt: "Review the change for correctness."
 end
 ```
+
+A tab that is reused (the same role in a later step) is sent only what was reported since its last turn, by someone else, under `## Earlier steps (new since your last turn)`. A result over 2000 characters is shown as its first 20 lines (at most 1,000 characters) and the path of the whole result, with a line telling the agent to read it.
+
+To choose a turn's earlier results yourself, pass `shows:` a list of the `Result`s `step` returned. The section then lists exactly those, in that order, under `## Earlier steps (chosen for this step)`; `shows: []` shows none. It works for agent and owner steps (an owner step without it shows none, as before):
+
+```ruby
+loop do
+  build = step :build, by: :dev, prompt: "Implement the request."
+  tests = step :verify, by: :tests, exits: [:done, :failed]
+  review = step :review, by: :reviewer, prompt: "Review.", shows: [build, (tests if tests.exit == :failed)].compact
+  # …
+end
+```
+
+A `Result` in a script's `input:` reaches the script's JSON as `{"step": ..., "exit": ..., "text_path": <path>}`, not its text.
 
 `halt "<why>"` ends the run blocked from the workflow's own Ruby (reason `halted`), and nothing after it runs. The message (a non-empty string, cut to 300 characters) is recorded on `run.ended` and shown by `wf status`, `wf show`, `wf inbox` and `wf tui`:
 
