@@ -18,7 +18,7 @@ Written 2026-11-17, after the TUI MVP cycle. Each cycle is planned under `cycles
 
 | # | Cycle | Adds | Size | Why |
 |---|---|---|---|---|
-| 5 | **TUI v2** | Reading only new log lines or watching the directory, cursor movement and paste in the text box, wide characters, several state directories, herdr notifications, jumping to an agent's tab, starting runs | M–L | The MVP's list of what it lacks (`cycles/archive/tui-mvp/00-overview.md`) |
+| 5 | **TUI v2** (`cycles/tui-v2/`) | Reading only new log lines or watching the directory, cursor movement and paste in the text box, wide characters, several state directories, herdr notifications, jumping to an agent's tab, starting runs | M–L | The MVP's list of what it lacks (`cycles/archive/tui-mvp/00-overview.md`) |
 | 6 | **Signed runner events** | A runner key signs runner events, and they are verified like owner events. Possibly also trust for the scripts a workflow runs (brief §16) | M | Closes LEAKS §17: today anyone who can write the log can append runner events that move a run |
 | 7 | **Resume after the runner dies** | Re-run the workflow's Ruby, answering each `step` from the log, and adopt the existing tabs (`adopted: true`) | M–L | Today a crashed runner means starting over |
 | 8 | **Step inputs and prompt shaping** | Ruby-built prompts from earlier results, choosing which earlier steps a prompt shows, and long results delivered as file paths instead of cut at 2000 characters | S–M | Prompts carry test dots, and reviews get cut |
