@@ -24,3 +24,9 @@ approval text (decision C: left as is for now).
 `step.entered` into `approve` records `exits: [approve, changes, blocked]`,
 because they differ from the default. Steps with the default exits record
 none, so AT-1 to AT-6 are unchanged.
+
+Each of its 6 agent and human `step.entered` events records `script: false`
+(cycle run-lifecycle 02, owner's decision A1): an agent or human step never
+takes a runner `step.reported`.
+The `step.entered` into `done` has no collaborator and records no `script` key.
+This AT's expected events gained that field on those 6 events; nothing else changed.

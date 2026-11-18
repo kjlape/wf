@@ -197,3 +197,10 @@ These are the choices I made where the brief was silent, one line each.
 - `Store#not_live_reason(run)` builds the refusal both write paths print. A held lock with no run named yet gets its own wording ("the runner holding <lock> has not named its run"), still `BAD_STATE`.
 - `wf status`'s "(no live runner)" also uses `live_run == run`.
 - The stale label in the inbox and the run view now reads "(no runner holds this run)", not "(no runner holds the lock)", because a stale run's lock can be held by another run. The state is `stale` as before; no AT pins this text.
+
+## Cycle run-lifecycle 02 (agent steps are marked)
+
+- Owner's decision A1: `Runner#enter` takes `script:` as true, false or nil; nil (only `done`) records no key. Agent and human steps pass `script: false`.
+- The projection's `script_step` is now three-valued: true or false from the marker, nil for a pre-marker step. Only nil lets a `script.started` make the step a script step, so a marked agent step ignores a forged one.
+- The rejection reuses the existing anomaly text ("which is not a script step; ignored").
+- Checked by hand: all 18 runs under `.wf/runs/` on this machine fold to the same state and anomalies before and after the change.

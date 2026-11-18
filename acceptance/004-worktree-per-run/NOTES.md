@@ -9,3 +9,9 @@ names it. Without the line (AT-1 to AT-3) nothing changes.
 The harness also checks on disk: the recorded path is a real linked worktree
 of the test repo, on the recorded branch and head, and every launch's cwd is
 inside it.
+
+The `step.entered` into `build` records `script: false`
+(cycle run-lifecycle 02, owner's decision A1): an agent or human step never
+takes a runner `step.reported`.
+The `step.entered` into `done` has no collaborator and records no `script` key.
+This AT's expected events gained that one field; nothing else changed.

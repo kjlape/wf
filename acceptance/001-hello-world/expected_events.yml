@@ -3,7 +3,7 @@
 - type: run.started
   payload: { cause: start, request: "add a copy-to-clipboard button" }
 - type: step.entered
-  payload: { from: null, to: build, trigger: start, cause_ref: "#1", guards: [], round: 0, turn: 0 }
+  payload: { from: null, to: build, trigger: start, cause_ref: "#1", guards: [], round: 0, turn: 0, script: false }
 - type: session.opened
   payload: { role: dev, command: claude, cwd: TESTDIR, tab_id: fake-tab-1, pane_id: fake-pane-1, label: RUN/dev, adopted: false }
 - type: agent.signaled

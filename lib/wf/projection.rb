@@ -19,11 +19,12 @@ module Wf
   #
   # Runner events are unsigned. A runner step.reported (a script step's
   # result) is accepted only in a step that step.entered marked script: true
-  # and only while no turn is open, and only the first
-  # principal.bound per role binds; later ones are anomalies. Logs recorded
-  # before that mark have none; in a step without it, a
-  # runner script.started for the step, before any turn opened in it, makes it
-  # a script step, so old logs project as they did when recorded.
+  # and only while no turn is open; a step marked script: false (an agent or
+  # a human step) never takes one. Only the first principal.bound per role
+  # binds; later ones are anomalies. Logs recorded before the marker have no
+  # script key; in such a step, a runner script.started for the step, before
+  # any turn opened in it, makes it a script step, so old logs project as
+  # they did when recorded.
   module Projection
     State = Struct.new(:run, :workflow, :state, :step, :turns, :result, :blocked_reason, :sessions, :anomalies,
                        :turn, :turn_open, :report, :worktree, :group, :completed, :turn_role, :exits,
@@ -55,7 +56,7 @@ module Wf
     def initial
       State.new(run: nil, workflow: nil, state: nil, step: nil, turns: 0, result: nil, blocked_reason: nil,
                 sessions: {}, anomalies: [], turn: 0, turn_open: false, report: nil, completed: [],
-                turn_role: nil, exits: DEFAULT_EXITS, principals: {}, script_step: false, entered: Hash.new(0))
+                turn_role: nil, exits: DEFAULT_EXITS, principals: {}, script_step: nil, entered: Hash.new(0))
     end
 
     def fold(events, verified: NO_SIGNATURES)
@@ -138,7 +139,9 @@ module Wf
         # Bookkeeping for `entries`: how often this run entered each step.
         s.entered[p["to"]] += 1
         s.exits = p["exits"] || DEFAULT_EXITS
-        s.script_step = p["script"] == true
+        # true or false is the marker; nil is a log from before it, where
+        # the legacy script.started rule decides.
+        s.script_step = p.key?("script") ? p["script"] == true : nil
         s.turn = 0
         s.turn_open = false
         s.turn_role = nil
@@ -189,7 +192,7 @@ module Wf
         end
       when "script.started"
         # The legacy path for unmarked steps (see the module comment).
-        s.script_step = true if p["step"] == s.step && s.turn_role.nil?
+        s.script_step = true if s.script_step.nil? && p["step"] == s.step && s.turn_role.nil?
       when "script.pinned", "script.ended", "script.refused", "request.rejected"
         nil
       else

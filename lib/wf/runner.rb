@@ -289,12 +289,14 @@ module Wf
     # step.entered is the recorded decision: replays read it, never re-run
     # the Ruby. exits is recorded only when it differs from the default, and
     # never for a script, whose result the runner reports itself. script: true
-    # marks a script step, the only kind whose result the runner may report.
-    def enter(to, exits: nil, script: false)
+    # marks a script step, the only kind whose result the runner may report;
+    # script: false marks an agent or human step, which never takes one.
+    # done has no collaborator, so its step.entered has no script key.
+    def enter(to, exits: nil, script: nil)
       payload = { from: @last[:step], to: to, trigger: @last[:exit], cause_ref: @last[:cause_ref], guards: [],
                   round: 0, turn: @last[:turn] }
       payload[:exits] = exits if exits && exits != DEFAULT_EXITS
-      payload[:script] = true if script
+      payload[:script] = script unless script.nil?
       append("step.entered", **payload)
     end
 

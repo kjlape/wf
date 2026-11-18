@@ -57,7 +57,7 @@ Every assertion on events in the ATs compares payloads exactly, and agent steps'
 - **A1 (recommended): an explicit `script: false`** on every agent and human `step.entered`. The fold's rule becomes: `script: true` takes a runner report, `script: false` never does, and a missing key is a log recorded before the marker, which keeps the legacy rule. The AT change is mechanical: one `script: false` line under each agent or human `step.entered` in those ATs' `expected_events.yml`, plus a line in each `NOTES.md`. That is how AT-5 gained `script: true` (r-777d).
 - **A2: no event change, gate on the runner version.** Bump `Wf::VERSION` to 0.2.0, and apply the legacy rule only in runs whose `run.started.runner_version` is older. The ATs already drop `runner_version`, so they pass unchanged. But the fold's behavior then depends on a version string, and every later format change has to keep that table right.
 
-Owner:
+Owner: A1 (run r-d3a9's checkpoint).
 
 ### B. Should a run close its own tabs when it ends? (non-blocking)
 

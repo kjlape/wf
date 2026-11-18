@@ -15,3 +15,9 @@ is covered in `test/runner_test.rb`, so this AT stays about two tabs.
 
 The fake script plays each role from its own `roles:` entry. A post from the
 wrong role's tab (rejected, 67) is covered in `test/runner_test.rb`.
+
+Each of its 2 agent and human `step.entered` events records `script: false`
+(cycle run-lifecycle 02, owner's decision A1): an agent or human step never
+takes a runner `step.reported`.
+The `step.entered` into `done` has no collaborator and records no `script` key.
+This AT's expected events gained that field on those 2 events; nothing else changed.

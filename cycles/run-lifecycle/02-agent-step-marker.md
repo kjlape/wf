@@ -1,6 +1,6 @@
 # 02: agent steps are marked
 
-Status: not started. Needs the owner's decision A in `00-overview.md` before it runs.
+Status: done (r-d3a9), with the owner's decision A1.
 
 ## Goal
 

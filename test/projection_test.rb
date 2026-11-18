@@ -206,6 +206,26 @@ class ProjectionTest < Minitest::Test
     assert_nil after_turn.report
   end
 
+  # A forger appends a script.started and a runner step.reported into a new
+  # agent step before its first turn. The step is marked script: false, so
+  # the legacy rule does not apply.
+  def test_runner_report_in_a_step_marked_not_script_is_rejected_even_after_a_script_started
+    events = started.first(2) +
+             [ev("step.entered", "from" => nil, "to" => "build", "trigger" => "start", "turn" => 0, "script" => false),
+              ev("script.started", "step" => "build", "command" => "x"), report(author: "runner")]
+    s = fold(events)
+    assert_nil s.report
+    assert_equal ["runner step.reported in step build, which is not a script step; ignored"],
+                 s.anomalies.map { |a| a[:reason] }
+  end
+
+  def test_runner_report_in_an_unmarked_step_before_any_turn_after_a_script_started_is_still_accepted
+    events = started.first(3) + [ev("script.started", "step" => "build", "command" => "x"), report(author: "runner")]
+    s = fold(events)
+    assert_equal "done", s.report["exit"]
+    assert_empty s.anomalies
+  end
+
   def test_only_the_first_principal_bound_per_role_counts
     events = [ev("workflow.bound", "workflow" => "fix", "digest" => "d"), ev("run.started", "cause" => "start"),
               ev("principal.bound", "role" => "owner", "key_id" => "k1", "public_key" => "pk1"),

@@ -22,6 +22,7 @@
     guards: []
     round: 0
     turn: 0
+    script: false
 - type: session.opened
   payload:
     role: dev

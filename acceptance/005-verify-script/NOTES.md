@@ -18,3 +18,9 @@ The `step.entered` into `verify` records `script: true` (run r-777d, after
 the owner's review). Runner events are unsigned, so the projection accepts a
 runner-authored `step.reported` only in a step marked that way; this AT's
 expected events gained that one field.
+
+The `step.entered` into `build` records `script: false`
+(cycle run-lifecycle 02, owner's decision A1): an agent or human step never
+takes a runner `step.reported`.
+The `step.entered` into `done` has no collaborator and records no `script` key.
+This AT's expected events gained that one field; nothing else changed.

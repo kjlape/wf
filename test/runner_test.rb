@@ -249,6 +249,9 @@ class RunnerTest < Minitest::Test
       entered = events.select { |e| e["type"] == "step.entered" }.map { |e| e["payload"].values_at("to", "trigger") }
       assert_equal [%w[build start], %w[review done], %w[verify approve], %w[approve done], %w[build changes],
                     %w[review done], %w[verify approve], %w[approve done], %w[deliver approve], %w[done done]], entered
+      marks = events.select { |e| e["type"] == "step.entered" }.first(5).map { |e| e["payload"].values_at("to", "script") }
+      assert_equal [["build", false], ["review", false], ["verify", true], ["approve", false], ["build", false]], marks
+      refute events.select { |e| e["type"] == "step.entered" }.last["payload"].key?("script")
       assert_equal %w[owner owner], events.select { |e| e["type"] == "step.reported" && e["payload"]["step"] == "approve" }
                                           .map { |e| e["author"] }
       assert_equal({ "cause" => "done", "rc" => 0 }, events.last["payload"])

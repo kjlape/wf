@@ -21,6 +21,7 @@
     guards: []
     round: 0
     turn: 0
+    script: false
 - type: session.opened
   payload:
     role: dev
@@ -71,6 +72,7 @@
     guards: []
     round: 0
     turn: 1
+    script: false
 - type: session.opened
   payload:
     role: reviewer
@@ -126,6 +128,7 @@
     - approve
     - changes
     - blocked
+    script: false
 - type: turn.started
   payload:
     role: owner
@@ -154,6 +157,7 @@
     guards: []
     round: 0
     turn: 1
+    script: false
 - type: turn.started
   payload:
     role: dev
@@ -194,6 +198,7 @@
     guards: []
     round: 0
     turn: 1
+    script: false
 - type: turn.started
   payload:
     role: reviewer
@@ -236,6 +241,7 @@
     - approve
     - changes
     - blocked
+    script: false
 - type: turn.started
   payload:
     role: owner
