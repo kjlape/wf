@@ -9,6 +9,8 @@ require_relative "support/acceptance"
 # is not started as done, and reports a per-iteration sha. Its output is
 # scriptable per call: line N of deliver-says, when not empty, is what the
 # Nth delivery prints instead, with exit 2 (a "behind: " or "not delivered: ").
+# A call with --gate (deliver_gate, from the main checkout) is logged in
+# <git common dir>/gate-calls and says so in its delivered line.
 class CycleWorkflowTest < Minitest::Test
   include WfTestHelpers
   include PlayScript
@@ -18,14 +20,18 @@ class CycleWorkflowTest < Minitest::Test
     #!/bin/sh
     common=$(git rev-parse --path-format=absolute --git-common-dir)
     n=$(( $(cat "$common/deliver-calls" 2>/dev/null || echo 0) + 1 ))
+    suffix=
+    [ "${1-}" != --gate ] || { echo "$PWD" >> "$common/gate-calls"; suffix=" (gate change approved by the owner)"; }
     echo "$n" > "$common/deliver-calls"
     says=$(sed -n "${n}p" "$(git rev-parse --show-toplevel)/deliver-says")
     [ -z "$says" ] || { echo "$says"; exit 2; }
     f=$(grep -l '^Status: not started' cycles/alpha/0[1-9]-*.md 2>/dev/null | head -1)
     [ -z "$f" ] || sed -i 's/^Status: not started\\./Status: done./' "$f"
-    echo "delivered wf/x to master at $(basename "${f:-00}" | cut -c1-2)abcdef"
+    echo "delivered wf/x to master at $(basename "${f:-00}" | cut -c1-2)abcdef$suffix"
   SH
 
+  GATE = "not delivered: the change touches the delivery gate, which only the owner merges: bin/test"
+  DIRTY = "not delivered: the worktree has uncommitted changes, so the tested files are not the committed ones"
   BEHIND = "behind: master moved to 1234567 since the branch left it; rebase onto master and test again"
 
   def files(second_status: "not started.", second_tail: "", deliver_says: [])
@@ -179,10 +185,10 @@ class CycleWorkflowTest < Minitest::Test
   def test_fix_a_refusal_ends_the_run_blocked
     script = { "roles" => { "dev" => { "on_prompt" => [post("done", "v")] },
                             "reviewer" => { "on_prompt" => [post("approve", "ok")] } } }
-    play_fix(script, deliver_says: ["not delivered: the change touches the delivery gate"]) do |_at, events|
+    play_fix(script, deliver_says: [DIRTY]) do |_at, events|
       assert_equal %w[build review verify deliver], entered(events)
       assert_equal({ "cause" => "blocked", "reason" => "halted", "rc" => 1,
-                     "message" => "deliver escalate: not delivered: the change touches the delivery gate" },
+                     "message" => "deliver escalate: #{DIRTY}" },
                    events.last["payload"])
     end
   end
@@ -255,9 +261,101 @@ class CycleWorkflowTest < Minitest::Test
     script = { "roles" => { "dev" => { "on_prompt" => [post("done", "v1")] },
                             "reviewer" => { "on_prompt" => [post("approve", "ok")] } },
                "owner" => { "on_turn" => [owner("stop", "I will look")] } }
-    play_cycle(script, second_status: "done.", deliver_says: ["not delivered: the change touches the delivery gate"]) do |_at, events|
+    play_cycle(script, second_status: "done.", deliver_says: [DIRTY]) do |_at, events|
       assert_equal %w[pick_1 build_1 review_1 verify_1 deliver_1 undelivered_1], entered(events)
       assert_equal "the owner stopped the cycle at undelivered_1", events.last["payload"]["message"]
+    end
+  end
+
+  def approve_and_ship = { "roles" => { "dev" => { "on_prompt" => [post("done", "v1")] },
+                                        "reviewer" => { "on_prompt" => [post("approve", "ok")] } } }
+
+  def gate_calls(at) = File.read(File.join(at.tmp, ".git", "gate-calls")).lines.map(&:chomp)
+  def gate_called?(at) = File.exist?(File.join(at.tmp, ".git", "gate-calls"))
+
+  # A gate refusal asks the owner, with deliver's text; merge runs the main
+  # checkout's bin/deliver --gate (master's, not the branch's), and its
+  # delivery ends the run done.
+  def test_fix_a_gate_refusal_asks_the_owner_and_merge_delivers_it
+    script = approve_and_ship.merge("owner" => { "on_turn" => [owner("merge", "read it, fine")] })
+    play_fix(script, deliver_says: [GATE]) do |at, events|
+      assert_equal %w[build review verify deliver gate deliver_gate done], entered(events)
+      assert_equal({ "cause" => "done", "rc" => 0 }, events.last["payload"])
+      prompt = owner_prompt(at)
+      assert_equal "This change touches the delivery gate; read it before you merge:", prompt.lines.first.chomp
+      assert_includes prompt, GATE
+      assert_equal "merge: deliver it to master now. stop: end the run; nothing is merged.", prompt.lines.last.chomp
+      gate = events.find { |e| e["type"] == "step.entered" && e["payload"]["to"] == "gate" }
+      assert_equal %w[merge stop blocked], gate["payload"]["exits"]
+      started = events.select { |e| e["type"] == "script.started" }.map { |e| e["payload"]["command"] }
+      assert_equal "TESTDIR/bin/deliver --gate", started.last
+      assert_equal 1, gate_calls(at).size
+      refute events.any? { |e| e["type"] == "script.pinned" && e["payload"]["script"] == "deliver_gate" },
+             "a callable run: is not pinned"
+    end
+  end
+
+  def test_fix_owner_stop_at_the_gate_halts_and_merges_nothing
+    script = approve_and_ship.merge("owner" => { "on_turn" => [owner("stop", "not this")] })
+    play_fix(script, deliver_says: [GATE]) do |at, events|
+      assert_equal %w[build review verify deliver gate], entered(events)
+      assert_equal({ "cause" => "blocked", "reason" => "halted", "rc" => 1,
+                     "message" => "the owner stopped the run at the gate" }, events.last["payload"])
+      refute gate_called?(at), "bin/deliver --gate never ran"
+      assert_equal 1, at.git("rev-list", "--count", "main").to_i, "the main checkout's branch did not move"
+    end
+  end
+
+  # A change to bin/deliver itself: the runner refuses the pinned script,
+  # and that refusal reaches the owner's gate step too.
+  def test_fix_a_pinned_deliver_refusal_reaches_the_gate
+    script = { "roles" => { "dev" => { "on_prompt" => [turn_with({ "write" => { "path" => "bin/deliver",
+                                                                                 "text" => "#!/bin/sh\nexit 0\n" } },
+                                                                 { "post" => { "exit" => "done", "text" => "v1" } })] },
+                            "reviewer" => { "on_prompt" => [post("approve", "ok")] } },
+               "owner" => { "on_turn" => [owner("merge", "fine")] } }
+    play_fix(script, deliver_says: []) do |at, events|
+      assert_equal %w[build review verify deliver gate deliver_gate done], entered(events)
+      assert events.any? { |e| e["type"] == "script.refused" }
+      prompt = owner_prompt(at)
+      assert_match(/^wf: not run: bin\/deliver .*changed since the run started/, prompt)
+      assert_equal 1, gate_calls(at).size
+    end
+  end
+
+  # A behind deliver_gate goes back to build, as a delivery does.
+  def test_fix_a_behind_deliver_gate_goes_back_to_build
+    script = { "roles" => { "dev" => { "on_prompt" => [post("done", "v1"), post("done", "rebased")] },
+                            "reviewer" => { "on_prompt" => [post("approve", "ok")] * 2 } },
+               "owner" => { "on_turn" => [owner("merge", "fine")] } }
+    play_fix(script, deliver_says: [GATE, BEHIND]) do |_at, events|
+      assert_equal %w[build review verify deliver gate deliver_gate build review verify deliver done], entered(events)
+    end
+  end
+
+  def test_fix_a_failing_deliver_gate_halts_with_its_text
+    script = approve_and_ship.merge("owner" => { "on_turn" => [owner("merge", "fine")] })
+    play_fix(script, deliver_says: [GATE, DIRTY]) do |_at, events|
+      assert_equal %w[build review verify deliver gate deliver_gate], entered(events)
+      assert_equal "deliver_gate escalate: #{DIRTY}", events.last["payload"]["message"]
+    end
+  end
+
+  def test_cycle_a_gate_refusal_asks_the_owner_at_gate_n
+    script = approve_and_ship.merge("owner" => { "on_turn" => [owner("merge", "fine")] })
+    play_cycle(script, second_status: "done.", deliver_says: [GATE]) do |at, events|
+      assert_equal %w[pick_1 build_1 review_1 verify_1 deliver_1 gate_1 deliver_gate_1 pick_2 done], entered(events)
+      assert_equal "This change touches the delivery gate; read it before you merge:", owner_prompt(at).lines.first.chomp
+      assert_equal 1, gate_calls(at).size
+    end
+  end
+
+  def test_cycle_owner_stop_at_gate_n_halts
+    script = approve_and_ship.merge("owner" => { "on_turn" => [owner("stop", "no")] })
+    play_cycle(script, second_status: "done.", deliver_says: [GATE]) do |at, events|
+      assert_equal %w[pick_1 build_1 review_1 verify_1 deliver_1 gate_1], entered(events)
+      assert_equal "the owner stopped the run at the gate", events.last["payload"]["message"]
+      refute gate_called?(at)
     end
   end
 end

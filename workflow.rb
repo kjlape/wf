@@ -5,7 +5,14 @@
 #   wf run cycle <cycle> builds every iteration of cycles/<cycle>/ in order,
 #                        unattended, asking the owner only when it has to
 #                        (bin/cycle run all starts it for the current cycle).
-# bin/deliver refuses (and the run ends blocked, for the owner) when it cannot.
+# bin/deliver refuses (and the run ends blocked, for the owner) when it cannot,
+# except for a change to the delivery gate (workflow.rb or bin/): that refusal,
+# with the gate diff, or the runner's refusal of a changed, pinned bin/deliver
+# ("wf: not run:"), goes to the owner's gate step (gate_N in cycle). merge runs
+# deliver_gate: the main checkout's (master's, trusted) bin/deliver --gate,
+# which skips only the gate check; its run: is callable, so it is not pinned to
+# the branch's copy. stop ends the run with nothing merged. Only this trusted
+# workflow calls --gate, and only after the owner's signed merge.
 # When master has moved since the branch left it, bin/deliver says "behind: "
 # (exit 2, decision B1) and the run goes back to build: dev rebases onto
 # master, and review and tests run again. That round counts toward the cap.
@@ -15,14 +22,31 @@ agent :reviewer, launch: "claude"
 script :tests,   run: "bin/test"
 script :deliver, run: "bin/deliver"
 script :pick,    run: "bin/cycle pick"
+script :deliver_gate, run: ->(ctx) { "#{ctx.invocation_dir}/bin/deliver --gate" }
 human :owner
 
 rebase = "If the last delivery said behind, rebase the branch onto master first and resolve any conflicts."
 
+# A delivery the gate refused, by bin/deliver or by the runner's pin check.
+gate_refused = lambda do |shipped|
+  shipped.exit == :escalate &&
+    shipped.text.start_with?("not delivered: the change touches the delivery gate", "wf: not run:")
+end
+
+# The owner reads the gate change; merge delivers it with deliver_gate, whose
+# result comes back for the caller to treat as a delivery's.
+at_the_gate = proc do |shipped, gate, deliver|
+  ok = step gate, by: :owner, exits: [:merge, :stop],
+                  prompt: "This change touches the delivery gate; read it before you merge:\n" \
+                          "#{shipped.text.strip}\nmerge: deliver it to master now. stop: end the run; nothing is merged."
+  halt "the owner stopped the run at the gate" if ok.exit == :stop
+  step deliver, by: :deliver_gate, exits: [:done, :escalate, :failed]
+end
+
 # The one loop both workflows run; gated adds the owner's approval before
 # delivering. At most 3 rounds: the check sees 0, 1, 2 earlier builds, then
-# halts the 4th. A behind delivery goes round again; any other refusal or
-# failure ends the run blocked. A blocked build or review goes to the owner
+# halts the 4th. A behind delivery goes round again; a gate refusal goes to
+# the owner's gate step; any other refusal or failure ends the run blocked. A blocked build or review goes to the owner
 # (unblock): retry goes round again, as a round, and the owner's text reaches
 # dev's next build under "Earlier steps"; stop ends the run.
 build_until_delivered = proc do |gated|
@@ -51,10 +75,11 @@ build_until_delivered = proc do |gated|
       next if ok.exit == :changes
     end
     shipped = step :deliver, by: :deliver, exits: [:done, :escalate, :failed]
+    shipped = instance_exec(shipped, :gate, :deliver_gate, &at_the_gate) if gate_refused.(shipped)
     break if shipped.exit == :done
     next if shipped.exit == :escalate && shipped.text.start_with?("behind: ")
 
-    halt "deliver #{shipped.exit}: #{shipped.text.strip}"
+    halt "#{shipped.step} #{shipped.exit}: #{shipped.text.strip}"
   end
 end
 
@@ -70,7 +95,9 @@ workflow(:gated) { instance_exec(true, &build_until_delivered) }
 #     a slice run by hand (Status: says "by hand") is not offered build;
 #   - dev runs `wf blocked` with a question (question_N);
 #   - 3 rounds have not delivered (rounds_N);
-#   - bin/deliver refuses or fails (undelivered_N).
+#   - bin/deliver refuses for the gate (gate_N; merge runs deliver_gate_N,
+#     and anything but done or behind from it halts the run);
+#   - bin/deliver refuses otherwise or fails (undelivered_N).
 # A behind delivery goes back to build_N instead, and counts as a round.
 # The owner's answer text reaches dev's next build under "Earlier steps".
 # Reviewers see `git diff master...HEAD`: from the merge base, so only this
@@ -128,8 +155,11 @@ workflow(:cycle) do
       behind = false
       loop do
         shipped = step :"deliver_#{n}", by: :deliver, exits: [:done, :escalate, :failed]
+        gated = gate_refused.(shipped)
+        shipped = instance_exec(shipped, :"gate_#{n}", :"deliver_gate_#{n}", &at_the_gate) if gated
         break if shipped.exit == :done
         break if (behind = shipped.exit == :escalate && shipped.text.start_with?("behind: "))
+        halt "#{shipped.step} #{shipped.exit}: #{shipped.text.strip}" if gated
 
         again = step :"undelivered_#{n}", by: :owner, exits: [:retry, :stop],
                                           prompt: "#{shipped.text.strip}\nretry: you fixed it, deliver again. " \
