@@ -82,6 +82,14 @@ class QuestionProjectionTest < Minitest::Test
     assert_equal ["this run already has an open question (asked at ##{q["seq"]})"], reasons(s)
   end
 
+  def test_an_ask_after_the_last_answer_was_delivered_opens_a_new_question
+    events = started + [q = ask, a = answer(q["id"]), ev("question.delivered", "question" => q["id"]), q2 = ask]
+    s = fold(events, verified: [a["seq"]])
+    assert_empty s.anomalies
+    assert_equal q2["seq"], s.question[:seq]
+    assert_nil s.question[:answer_ref]
+  end
+
   def test_an_ask_from_the_wrong_role_outside_a_turn_or_without_an_owner_is_an_anomaly
     assert_equal ["role reviewer does not perform step \"build\" (dev does)"],
                  reasons(fold(started + [ask(author: "agent:r-1/reviewer")]))

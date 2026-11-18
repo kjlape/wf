@@ -12,7 +12,8 @@ module Wf
 
     # earlier: [{step:, exit:, text:, path:}] for each completed step, oldest
     # first. base: the commit the run's worktree started from, if any.
-    def turn(request:, step:, earlier: [], base: nil)
+    # owner: the run binds an owner, so the agent may `wf ask`.
+    def turn(request:, step:, earlier: [], base: nil, owner: false)
       <<~PROMPT
         ## Request
         #{request}
@@ -22,8 +23,27 @@ module Wf
 
         ## How to finish
         #{finish_lines(step)}
-        Run exactly one of these, then stop.
+        Run exactly one of these, then stop.#{"\n#{ASK_LINE}" if owner}
       PROMPT
+    end
+
+    ASK_LINE = 'To ask the owner something without ending this step, run:  wf ask "<question>"  ' \
+               "(if you cannot go on without the answer, stop; it will arrive as your next message)"
+
+    # What the runner types into the agent's tab once the owner has replied
+    # to its question (cycle ask-the-owner 01).
+    def answer(question:, answer:, step:)
+      <<~TEXT
+        ## The owner's answer
+        You asked: #{question.strip}
+
+        #{answer.strip}
+
+        Continue step "#{step.name}".
+        #{finish_lines(step)}
+        Run exactly one of these, then stop.
+        #{ASK_LINE}
+      TEXT
     end
 
     def earlier_section(earlier, base)

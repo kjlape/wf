@@ -158,10 +158,14 @@ module Wf
       end
       return "role #{m[:role]} does not perform step \"#{step_name}\" (#{s.turn_role} does)" unless m[:role] == s.turn_role
       return "a result was already accepted for this turn" if s.report
-      return "this run already has an open question (asked at ##{s.question[:seq]})" if s.question
+      return "this run already has an open question (asked at ##{s.question[:seq]})" if open_question?(s)
 
       nil
     end
+
+    # Asked and not yet delivered: a delivered question has been dealt with,
+    # and the agent may ask another in the same step.
+    def open_question?(s) = s.question && !s.question[:delivered]
 
     def answer!(s, e, verified)
       why = answer_rejection(s, e, verified)

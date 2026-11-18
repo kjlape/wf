@@ -83,7 +83,8 @@ module Wf
       if (why = store.not_live_reason(run))
         reject BAD_STATE, "wf: #{why}.", "wf: nothing was recorded. Do not retry."
       end
-      if (q = state.question)
+      if Projection.open_question?(state)
+        q = state.question
         reject BAD_STATE, "wf: this run already has an open question (asked at ##{q[:seq]}); wait for the answer",
                "wf: nothing was recorded."
       end
