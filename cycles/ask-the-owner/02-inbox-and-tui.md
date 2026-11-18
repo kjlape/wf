@@ -1,6 +1,6 @@
 # 02: questions in the inbox and the TUI
 
-Status: not started.
+Status: done (2026-11-18).
 
 ## Goal
 

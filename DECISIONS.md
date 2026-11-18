@@ -282,3 +282,16 @@ These are the choices I made where the brief was silent, one line each.
 - The question's answer is delivered when the agent's status is `idle` or `unknown`, without needing a fresh idle edge; a waiting agent is already idle.
 - `Actions::Reply` refuses an already answered question even before delivery; there is no way to change an answer.
 - The fake adapter's `ask` action results go to `ask_results`, the fake owner's `reply` results to `reply_results` (0 or the rejection's code); `expect_ask_results` and `expect_reply_results` in a script check them.
+
+## Cycle ask-the-owner 02 (questions in the inbox and the TUI)
+
+- An `asked` entry's age counts from the `question.asked` event (`Asked#asked_at`), and its step is the question's step.
+- In the inbox the order of precedence is stale, waiting, asked, blocked; a run is only ever one of them (an owner turn and an agent turn are never both open).
+- `wf reply` without `--run` refuses with 67 (`BAD_STATE`) when none or several questions are open, like `wf answer`. `wf reply --run` with no id is the usage message, now `usage: wf reply [--run <id>] <text>`.
+- The several-questions listing pads the commands to one width, then `# <step>, <role>: <first line>`, newest run first, as `wf answer`'s does.
+- The run view's question row is `    asked: <first line>`, then two spaces and `answered` or `delivered`. It goes after the step rows, since an open question always belongs to the current step, which is the last row. The `asked:` header line from 01 stays.
+- The TUI's reply form is `App::Form` with `kind: :reply`, no exits and the asking role in the title (`reply <run> <step> <role>`). `App::Submit` gained `kind`, and `Tui.submit` sends a `:reply` to `Actions::Reply`. Tab does nothing on the reply form, and its footer leaves out `tab exit`.
+- `a` on the run view replies too, when the viewed run is an `asked` entry.
+- The pager shows `<role> asked (#<seq>):`, the question, and then `The owner's answer:` with the answer once there is one. Its title is `<run>  <step>  question`.
+- `test/tui_end_to_end_test.rb` also drives AT-8 with no scripted owner and replies from the real loop; the events must be exactly AT-8's.
+- A full `rake test` failed once without showing which test, then passed four times in a row. It was not reproduced.
