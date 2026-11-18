@@ -19,6 +19,7 @@ wf status        # projection of the latest run
 wf show          # the run view: header, one row per step, sessions, anomalies, the last 20 events
 wf show <run> <ref>   # one blob in full, by a step row's ref (or any *_ref in the log); 8+ char unique prefix
 wf events        # the raw log (.wf/runs/<run>/events.jsonl)
+wf resume <run>  # carry on a stale run (its runner died) from its log
 wf clean [--dry-run]   # remove ended runs' worktrees, wf/<run> branches and tabs once their work is on the base
 wf clean --force <run> # drop one ended run's worktree and branch anyway; prints the sha to recover it
 ```
@@ -121,6 +122,8 @@ Without `--run`, `wf answer` answers the one run waiting on you: live, with an o
 `wf answer` is a thin wrapper over `Wf::Actions::Answer`, which the TUI uses too, so both answer with the same checks, codes and text.
 
 `wf inbox` lists, newest run first: owner steps waiting for an answer (`waiting`, with the exact `wf answer` command, or `read-only` when the run is bound to another key), agents' open questions (`asked`, with the role, how long ago, the first line of the question and the exact `wf reply` command, or `read-only` likewise; a question already answered but not yet delivered is not listed), runs that ended `blocked` (reason and the first line of the last result text, such as `bin/deliver`'s refusal), and `stale` runs that the projection calls running but no runner holds, with the time of their last event. Questions and result text are cut to their first line, with `…` when more follows. It prints `nothing needs you` and exits 0 when empty.
+
+`wf resume <run>` carries on a stale run: one the log says is running but whose runner died, so no process holds its lock. Run it from the same directory as `wf run`. It takes the run's lock, appends `run.started` with `cause: resume`, and runs the workflow's Ruby again with each step the log recorded answered from the log, never run twice, then goes on live from the step that was open. The Ruby that runs is the one the run was bound to (the blob `workflow.bound` names, under the usual trust check), not whatever `workflow.rb` says now. If the Ruby asks for a different step than the log recorded (another name, other exits, a block that ends or halts early), the run ends `blocked` with reason `diverged`, naming both steps. It refuses, writing nothing, a run that is live or has ended, an untrusted bound digest, a missing or foreign worktree, an owner key that is not the one the run bound, and (for now) a run whose open step had already started a turn or a script and has no accepted result. `wf show` says `resumed <n>×` in the header of a run that was resumed.
 
 Once you have dealt with a blocked run (delivered it by hand, say), `wf dismiss <run> [text]` takes it out of `wf inbox` and the TUI. It appends one owner-signed `run.dismissed` to that run's log, with the text as a note ("delivered by hand at 6f05b99"). The log still says why the run blocked: `wf status` still says `blocked` with its reason, and `wf show` adds a `dismissed:` line with the note. It refuses, recording nothing, a run that is not `blocked` (running, stale or `done`), a run already dismissed, and a run with no owner key bound (its workflow has no `human :owner`), since a dismissal could not be verified.
 

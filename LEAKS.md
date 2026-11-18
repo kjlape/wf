@@ -13,6 +13,7 @@ These are changes to the core (store, projection, runner loop, event types) that
 - **What I needed:** the runner writes `workflow.rb`'s bytes to `blobs/<digest>` at bind. The write path (a separate process) has to know the current step's exits and role. Re-reading `./workflow.rb` would be wrong, because the agent may have edited it.
 - **Why the brief did not cover it:** §8.1 says the CLI dry-runs through the projection, but not where the CLI gets the definition.
 - **Cost later:** none. It matches seam 6 (recorded resolution) and lets replays reconstruct the exact definition. One consequence: loading re-checks trust, so the runner and the agent must share the user-level trust dir.
+- **Addendum (cycle resume 01):** `wf resume` now reads it: the resumed Ruby is this blob, loaded under the same trust check (decision B1).
 
 ## 3. Projection state carries turn bookkeeping
 
@@ -65,6 +66,7 @@ These are changes to the core (store, projection, runner loop, event types) that
 - **What I needed:** a real git repo in every AT, `TESTDIR` scrubbing inside paths, a general `ANY` sentinel, and an on-disk worktree check.
 - **Why the brief did not cover it:** §11.1's normalization had no paths below the test dir and no git.
 - **Cost later:** none expected. These loosen nothing: `ANY` still requires a non-null value, and the only previous use (`digest`) behaves as before. AT-1 to AT-3 pass unchanged. They now also run inside a git repo, which they never observe.
+- **Addendum (cycle resume 01):** the harness gains `stop_after:` in `script.yml` (stop the runner as an event lands, with no `run.ended`, then resume with a new runner over the same store and adapter) for AT-10. No existing AT is read differently.
 
 ## 10. The runner checks the agent's cwd exists before launching
 
@@ -127,6 +129,7 @@ This iteration replaced parts of the brief, on the owner's direction (see `ITERA
 - **What I needed:** `Workflow` holds the unevaluated block, and `RunContext#step` validates and performs each call. `Step` is built per call and carries `exits` (offered) and `handled` (what Ruby asked for). `Runner#perform` replaced `drive` and the edge lookup. `Reported` gained `text_ref`, so `step` can return the text.
 - **Why the brief did not cover it:** §5 assumed a definition-time graph.
 - **Cost later:** the owner accepted that a typo in a later step's call is found only when the run gets there. Resuming a run after the runner dies (out of scope) would need the block to branch only on step results and the run context, never on the wall clock or external state. This is documented, not enforced (decision D).
+- **Addendum (cycle resume 01):** `wf resume` now runs the block again against the log. The rule is checked by step name, recorded exits and script marker, per call: a run whose Ruby asks for something else ends `blocked`/`diverged`. A different prompt, or a branch on the clock, still goes unnoticed until the step it changes is performed live (the replayed steps send no prompt again).
 
 ## 17. Owner events carry `key_id` and `sig` in the envelope, and `Store#append` takes a signer
 

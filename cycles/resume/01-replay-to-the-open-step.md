@@ -1,6 +1,6 @@
 # 01: replay to the open step
 
-Status: not started.
+Status: done. `wf resume <run>`, `Replay` and `Resume`, `Runner#resume`, `diverged`, the run view's `resumed <n>×`, AT-10, `test/resume_test.rb` and `test/resume_cli_test.rb`. Choices as built are in DECISIONS (cycle resume 01). A started open step is refused until 02 and 03.
 
 ## Goal
 

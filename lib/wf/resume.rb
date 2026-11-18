@@ -10,13 +10,14 @@ module Wf
   module Resume
     class Refused < StandardError; end
 
-    Plan = Struct.new(:definition, :workflow, :events, keyword_init: true)
+    Plan = Struct.new(:definition, :workflow, :events, :owner_key, keyword_init: true)
 
     module_function
 
-    # key: the owner key on disk, or nil. Returns a Plan, or raises Refused
+    # load_key: a callable returning the owner key on disk (or nil), called only
+    # when the workflow binds an owner. Returns a Plan, or raises Refused
     # (or Loader::Untrusted when the bound source is no longer trusted).
-    def prepare(store:, run:, trust:, cwd:, key:)
+    def prepare(store:, run:, trust:, cwd:, load_key:)
       raise Refused, run ? "wf: no run #{run} in #{store.root}" : "wf: no runs in #{store.root}" unless run && File.exist?(store.events_path(run))
 
       events = store.events(run)
@@ -26,13 +27,13 @@ module Wf
 
       definition, workflow = bound(store, events, trust)
       check_worktree!(events, cwd, run)
-      check_owner!(definition, events, key)
+      key = check_owner!(definition, events, load_key)
       replay = Replay.new(events)
       if replay.started? && !state.report
         raise Refused, "run #{run} was in step #{replay.name(replay.open)} when its runner died; " \
                        "resuming a started step comes in a later wf"
       end
-      Plan.new(definition: definition, workflow: workflow, events: events)
+      Plan.new(definition: definition, workflow: workflow, events: events, owner_key: key)
     end
 
     # The bound source, loaded under the trust check. Errors still name
@@ -59,14 +60,15 @@ module Wf
                      "run wf resume from that repository"
     end
 
-    def check_owner!(definition, events, key)
+    def check_owner!(definition, events, load_key)
       return unless definition.human?
 
+      key = load_key.call
       raise Refused, "wf: this workflow has a human :owner and there is no owner key. Run: wf owner init" unless key
 
       bound = events.find { |e| e["type"] == "principal.bound" && e.dig("payload", "role") == Projection::OWNER }
       recorded = bound&.dig("payload", "key_id")
-      return if recorded == key.key_id
+      return key if recorded == key.key_id
 
       raise Refused, "wf: the owner key #{key.key_id} is not the one this run bound (#{recorded}); it cannot be resumed with it"
     end

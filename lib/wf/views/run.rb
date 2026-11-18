@@ -15,7 +15,7 @@ module Wf
     # it takes now as an argument and needs no gem.
     #
     #   header     run, workflow, state (stale when no runner holds the run's lock),
-    #              step, turns, worktree, blocked reason
+    #              step, turns, worktree, blocked reason, times resumed
     #   steps      one row per step.entered, oldest first
     #   sessions   one row per agent tab
     #   anomalies  as the projection records them
@@ -29,7 +29,7 @@ module Wf
       Question = Struct.new(:step, :role, :text, :answer, :status, :seq, keyword_init: true)
       # dismissed: { seq:, age:, note: } once the owner dismissed a blocked run.
       Header = Struct.new(:run, :workflow, :state, :step, :turns, :worktree, :blocked_reason, :halt_message,
-                          :dismissed, :asked, keyword_init: true)
+                          :dismissed, :asked, :resumed, keyword_init: true)
       # by: the role, "script <name>", "human <role>", or nil when nothing
       # performed the step (done, or a step that never opened a turn).
       # outcome: the accepted exit, "open" while the step is current in a
@@ -56,6 +56,7 @@ module Wf
           header: Header.new(run: run, workflow: s.workflow, state: state, step: s.step, turns: s.turns,
                              blocked_reason: s.blocked_reason, halt_message: s.halt_message,
                              dismissed: dismissed(store, events, s, now), asked: Views.asked(store, s.question),
+                             resumed: resumed(events),
                              worktree: wt && { path: wt["path"], branch: wt["branch"], base: wt["base"], head: wt["head"] }),
           steps: steps(events, s, now),
           sessions: s.sessions.map { |role, x| Session.new(role: role, tab: x[:tab_id], pane: x[:pane_id], status: x[:status]) },
@@ -63,6 +64,12 @@ module Wf
           tail: events.last(TAIL).map { |e| tail_event(e, now) },
           question: question(store, s.question)
         )
+      end
+
+      # How many times a runner took the run back after its own died; nil for none.
+      def resumed(events)
+        n = events.count { |e| e["type"] == "run.started" && e.dig("payload", "cause") == "resume" }
+        n if n.positive?
       end
 
       def question(store, q)
@@ -208,6 +215,7 @@ module Wf
           lines << "worktree: #{w[:path]} (#{w[:branch]} from #{w[:base]} at #{w[:head].to_s[0, SHORT]})"
         end
         lines << "blocked:  #{Views.blocked(h.blocked_reason, h.halt_message)}" if h.blocked_reason
+        lines << "resumed:  #{h.resumed}×" if h.resumed
         lines << h.asked if h.asked
         if (d = h.dismissed)
           lines << "dismissed: ##{d[:seq]} #{Views.age(d[:age])} ago#{"  #{d[:note]}" unless d[:note].empty?}"

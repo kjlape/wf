@@ -13,6 +13,9 @@ class AcceptanceRun
   # Set in the block given to #call: the source the resumed runner's workflow
   # is loaded from instead of the bound one (to make it diverge).
   attr_accessor :resume_source
+  # false leaves the run stopped (stale) instead of resuming it, for a test
+  # that resumes it some other way (wf resume).
+  attr_accessor :resume_after_stop
 
   # Raised after the event script.yml's stop_after: names is in the log. It is
   # not a StandardError, so the runner cannot rescue it: the run is left with
@@ -125,7 +128,7 @@ class AcceptanceRun
     begin
       @rc = store.claim_run(Wf::SequenceIds.new([RUN])) { |id| runner.start(run.fetch("request"), run: id) }
     rescue Stopped
-      @rc = resume(trust, run, owner_key)
+      @rc = resume(trust, run, owner_key) unless resume_after_stop == false
     end
     self
   end

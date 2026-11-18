@@ -1,0 +1,191 @@
+# frozen_string_literal: true
+
+require "test_helper"
+require "support/acceptance"
+
+# `wf resume <run>`: the refusals (each writes no event) and the happy path.
+class ResumeCLITest < Minitest::Test
+  include WfTestHelpers
+
+  WORKFLOW = <<~RUBY
+    agent :dev, launch: "claude"
+    agent :reviewer, launch: "claude"
+
+    workflow :fix do
+      step :build, by: :dev, prompt: "Implement the request."
+      step :review, by: :reviewer, prompt: "Review the change."
+    end
+  RUBY
+  ROLES = {
+    "dev" => { "status_after_launch" => "idle",
+               "on_prompt" => [[{ "status" => "busy" }, { "post" => { "exit" => "done", "text" => "built" } },
+                                { "status" => "idle" }]] },
+    "reviewer" => { "status_after_launch" => "idle",
+                    "on_prompt" => [[{ "status" => "busy" }, { "post" => { "exit" => "done", "text" => "fine" } },
+                                     { "status" => "idle" }]] }
+  }.freeze
+
+  # A run the runner left (stopped when stop_after: names an event); yields
+  # the acceptance run, a CLI env and the digest of the workflow.
+  def stale(stop_after: { "type" => "step.reported", "step" => "build" }, roles: ROLES)
+    with_tmp do |tmp|
+      dir = File.join(tmp, "at")
+      FileUtils.mkdir_p(dir)
+      File.write(File.join(dir, "workflow.rb"), WORKFLOW)
+      File.write(File.join(dir, "script.yml"),
+                 { "run" => { "workflow" => "fix", "request" => "do it" }, "stop_after" => stop_after,
+                   "roles" => roles }.to_yaml)
+      work = File.join(tmp, "work")
+      FileUtils.mkdir_p(work)
+      at = AcceptanceRun.new(dir, work).call { |a| a.resume_after_stop = false }
+      env = { "WF_STATE_DIR" => at.store.root, "XDG_STATE_HOME" => File.join(tmp, "state"),
+              "PATH" => ENV.fetch("PATH") }
+      digest = Wf::Loader.digest(WORKFLOW)
+      Wf::Trust.from_env(env).trust!(digest)
+      yield at, env, work, digest
+    end
+  end
+
+  def resume(at, env, cwd, *args)
+    out = StringIO.new
+    err = StringIO.new
+    code = Wf::CLI.start(["resume", *args], env: env, cwd: cwd, out: out, err: err, clock: at.clock, adapter: at.adapter)
+    [code, out.string, err.string]
+  end
+
+  def test_resumes_a_stale_run_and_delivers_it
+    stale do |at, env, work|
+      before = at.events.size
+      code, _out, err = resume(at, env, work, AcceptanceRun::RUN)
+      assert_equal 0, code, err
+      assert_match(/run r-0001 resumed: workflow fix, 0 steps from the log/, err)
+      assert_equal "done", Wf::Signatures.project(at.events).state.to_s
+      assert_equal "resume", at.events[before]["payload"]["cause"]
+      assert_equal 1, at.events.count { |e| e["type"] == "turn.started" && e["payload"]["role"] == "dev" }
+    end
+  end
+
+  def test_no_run_argument_is_a_usage_error
+    stale do |at, env, work|
+      code, _out, err = resume(at, env, work)
+      assert_equal 64, code
+      assert_match(/usage: wf resume <run>/, err)
+    end
+  end
+
+  def test_an_unknown_run_is_refused
+    stale do |at, env, work|
+      before = at.events.size
+      code, _out, err = resume(at, env, work, "r-nope")
+      assert_equal 1, code
+      assert_match(/no run r-nope in/, err)
+      assert_equal before, at.events.size
+    end
+  end
+
+  def test_a_live_run_is_refused
+    stale do |at, env, work|
+      before = at.events.size
+      code, _out, err = at.store.hold_run(AcceptanceRun::RUN) { resume(at, env, work, AcceptanceRun::RUN) }
+      assert_equal 1, code
+      assert_match(/run r-0001 is live/, err)
+      assert_equal before, at.events.size
+    end
+  end
+
+  def test_an_ended_run_is_refused_and_says_why
+    stale do |at, env, work|
+      at.store.append(AcceptanceRun::RUN, type: "run.ended", author: "runner",
+                                          payload: { "cause" => "blocked", "reason" => "no_result", "rc" => 1 })
+      before = at.events.size
+      code, _out, err = resume(at, env, work, AcceptanceRun::RUN)
+      assert_equal 1, code
+      assert_equal "run r-0001 ended blocked; only a stale run can be resumed\n", err
+      assert_equal before, at.events.size
+    end
+  end
+
+  def test_an_untrusted_bound_digest_is_refused_with_the_trust_line
+    stale do |at, env, work, digest|
+      File.delete(File.join(Wf::Trust.from_env(env).dir, digest))
+      before = at.events.size
+      code, _out, err = resume(at, env, work, AcceptanceRun::RUN)
+      assert_equal 1, code
+      assert_includes err, "wf trust #{digest}"
+      assert_equal before, at.events.size
+    end
+  end
+
+  def test_the_bound_source_runs_not_the_current_workflow_rb
+    stale do |at, env, work|
+      File.write(File.join(work, "workflow.rb"), "this is not ruby (((")
+      code, _out, err = resume(at, env, work, AcceptanceRun::RUN)
+      assert_equal 0, code, err
+    end
+  end
+
+  def test_a_started_open_step_is_refused_with_no_event
+    stale(stop_after: { "type" => "turn.started", "role" => "dev" }) do |at, env, work|
+      before = at.events.size
+      code, _out, err = resume(at, env, work, AcceptanceRun::RUN)
+      assert_equal 1, code
+      assert_match(/run r-0001 was in step build when its runner died; resuming a started step comes in a later wf/, err)
+      assert_equal before, at.events.size
+    end
+  end
+
+  def test_a_missing_worktree_is_refused
+    wf = "worktree\n#{WORKFLOW}"
+    with_tmp do |tmp|
+      dir = File.join(tmp, "at")
+      FileUtils.mkdir_p(dir)
+      File.write(File.join(dir, "workflow.rb"), wf)
+      File.write(File.join(dir, "script.yml"),
+                 { "run" => { "workflow" => "fix", "request" => "do it" },
+                   "stop_after" => { "type" => "step.reported", "step" => "build" }, "roles" => ROLES }.to_yaml)
+      work = File.join(tmp, "work")
+      FileUtils.mkdir_p(work)
+      at = AcceptanceRun.new(dir, work).call { |a| a.resume_after_stop = false }
+      env = { "WF_STATE_DIR" => at.store.root, "XDG_STATE_HOME" => File.join(tmp, "state"), "PATH" => ENV.fetch("PATH") }
+      Wf::Trust.from_env(env).trust!(Wf::Loader.digest(wf))
+      path = at.events.find { |e| e["type"] == "worktree.created" }["payload"]["path"]
+      before = at.events.size
+
+      FileUtils.rm_rf(path)
+      code, _out, err = resume(at, env, work, AcceptanceRun::RUN)
+      assert_equal 1, code
+      assert_match(/worktree #{Regexp.escape(path)} is gone/, err)
+      assert_equal before, at.events.size
+    end
+  end
+
+  # A run that bound an owner key is resumed only with that key.
+  def test_a_different_owner_key_is_refused
+    wf = "human :owner\n#{WORKFLOW}"
+    with_tmp do |tmp|
+      dir = File.join(tmp, "at")
+      FileUtils.mkdir_p(dir)
+      File.write(File.join(dir, "workflow.rb"), wf)
+      File.write(File.join(dir, "script.yml"),
+                 { "run" => { "workflow" => "fix", "request" => "do it" },
+                   "stop_after" => { "type" => "step.reported", "step" => "build" }, "roles" => ROLES }.to_yaml)
+      work = File.join(tmp, "work")
+      FileUtils.mkdir_p(work)
+      at = AcceptanceRun.new(dir, work).call { |a| a.resume_after_stop = false }
+      env = { "WF_STATE_DIR" => at.store.root, "XDG_STATE_HOME" => File.join(tmp, "other-state"),
+              "PATH" => ENV.fetch("PATH") }
+      Wf::Trust.from_env(env).trust!(Wf::Loader.digest(wf))
+      before = at.events.size
+
+      code, _out, err = resume(at, env, work, AcceptanceRun::RUN)
+      assert_equal 1, code
+      assert_match(/no owner key/, err)
+
+      other = Wf::OwnerKey.init!(Wf::OwnerKey.dir(env))
+      code, _out, err = resume(at, env, work, AcceptanceRun::RUN)
+      assert_equal 1, code
+      assert_includes err, "#{other.key_id} is not the one this run bound (#{at.owner_key.key_id})"
+      assert_equal before, at.events.size
+    end
+  end
+end

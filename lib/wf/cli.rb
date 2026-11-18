@@ -8,6 +8,7 @@ module Wf
     USAGE = <<~TEXT
       usage:
         wf run <workflow> <request>                 run a workflow from ./workflow.rb
+        wf resume <run>                             carry on a run whose runner died (stale)
         wf trust <digest>                           trust a workflow.rb digest
         wf done [text]                              (agent) report success for the current step
         wf blocked [text]                           (agent) report the step cannot proceed
@@ -46,6 +47,7 @@ module Wf
       cmd, *args = argv
       case cmd
       when "run" then run(args)
+      when "resume" then resume(args)
       when "trust" then trust(args)
       when "done", "blocked" then write_path(["step.reported", "exit=#{cmd}", *args])
       when "post" then write_path(args)
@@ -96,6 +98,28 @@ module Wf
       st.claim_run(RunIds.new) { |id| runner.start(request, run: id) }
     rescue Store::Error, Loader::Untrusted, DSL::Error, Adapter::Error, Runner::Error, Git::Error, OwnerKey::Error,
            NotImplementedError => e
+      @err.puts e.message
+      1
+    end
+
+    # Takes a stale run's lock and carries it on from its log. Every refusal
+    # (Resume.prepare) comes before the lock and writes no event.
+    def resume(args)
+      run = args.first
+      if args.size != 1 || run.to_s.empty?
+        @err.puts "usage: wf resume <run>"
+        return 64
+      end
+
+      st = store
+      plan = Resume.prepare(store: st, run: run, trust: trust_store, cwd: @cwd,
+                            load_key: -> { OwnerKey.load(OwnerKey.dir(@env)) })
+      runner = Runner.new(store: st, definition: plan.definition, workflow: plan.workflow,
+                          adapter: @adapter || adapter_for(plan.definition.mux), clock: @clock, invocation_dir: @cwd,
+                          wf_bin_dir: BIN_DIR, env: @env, log: @err, owner_key: plan.owner_key)
+      st.hold_run(run) { runner.resume(run: run) }
+    rescue Resume::Refused, Store::Error, Loader::Untrusted, DSL::Error, Adapter::Error, Runner::Error, Git::Error,
+           OwnerKey::Error, NotImplementedError => e
       @err.puts e.message
       1
     end

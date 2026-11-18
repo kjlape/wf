@@ -144,6 +144,19 @@ class RunViewTest < Minitest::Test
     end
   end
 
+  def test_a_resumed_run_says_how_many_times_in_the_header
+    with_store do |store, clock|
+      running(store, "r-1")
+      view = Wf::Views::Run.build(store, run: "r-1", now: clock.now)
+      assert_nil view.header.resumed
+      refute(Wf::Views::Run.header_lines(view.header).any? { |l| l.include?("resumed") })
+      2.times { store.append("r-1", type: "run.started", author: "runner", payload: { "cause" => "resume" }) }
+      view = Wf::Views::Run.build(store, run: "r-1", now: clock.now)
+      assert_equal 2, view.header.resumed
+      assert_includes Wf::Views::Run.header_lines(view.header), "resumed:  2×"
+    end
+  end
+
   def test_anomalies_are_listed
     with_store do |store, clock|
       running(store, "r-1")
