@@ -227,3 +227,14 @@ These are the choices I made where the brief was silent, one line each.
 - "Not blocked" names the state the views would show: `running` for the live run, `stale` for a running log the lock does not name, else the ended cause (`done`).
 - The fold's anomalies: an owner `run.dismissed` that is unsigned or wrongly signed gets the usual "not signed" text; one while the state is not `blocked` (before `run.ended`, or after a `done`) is "run.dismissed before the run ended blocked"; a second one is "already dismissed at #<seq>". Any other author keeps "may not write run.dismissed".
 - `wf show` prints `dismissed: #<seq> <age> ago  <first line of the note>`, with no trailing note when there is none.
+
+## Cycle parallel-runs 01 (a lock per run)
+
+- Decision A was left open; the lock follows A1, `runs/<run>/lock`, next to the run's log.
+- Brief rule 6 ("runs are serial: a lock on the state directory refuses a second live run") is replaced: each run holds its own lock, and two runs in one state directory run side by side. See LEAKS §20.
+- `Store#claim_run(ids)` yields the claimed id and holds the lock for the block. `CLI#run` loads the workflow first (so `wf run` with a bad workflow name claims nothing), then claims and calls `Runner#start(request, run:)`. `Runner` no longer takes `ids:`. The runner sets its run id after `bind`, so a refusal there (no repository, no owner key) still raises and writes no event.
+- `claim_run` waits (blocking `LOCK_EX`) for the lock of a directory it just created: no other runner can hold it, and a reader checking liveness holds a shared lock only for an instant. `Store#hold_run(run)` takes an existing run's lock without waiting and raises `Locked` (`wf: run <run> is already live`); tests use it to stand in for a runner.
+- Liveness is "an exclusive `flock` is held on the file", read with a non-blocking shared lock, as before. `not_live_reason` keeps its codes; the message is `run <run> is not live (no runner holds its lock)` (or `the run ...` with no run id). The "the runner holds <other>" message is gone.
+- An old `<state>/lock` that someone holds but that names no run makes no run live, and still refuses a new claim.
+- `Store::Error` from `wf run` (such as `wf: could not generate an unused run id`) is printed like the other start errors, exit 1.
+- Git: two runners adding worktrees at once did not fail on a git lock (30 runs of the two-run test, and 40 rounds of two simultaneous `git worktree add` by hand), so `Git.add_worktree` has no retry.

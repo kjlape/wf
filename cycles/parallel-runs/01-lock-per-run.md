@@ -1,6 +1,6 @@
 # 01: a lock per run
 
-Status: not started.
+Status: done (2026-11-17). Decision A: A1, as recommended.
 
 ## Goal
 

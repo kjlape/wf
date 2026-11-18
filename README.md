@@ -23,6 +23,8 @@ wf clean [--dry-run]   # remove ended runs' worktrees, wf/<run> branches and tab
 wf clean --force <run> # drop one ended run's worktree and branch anyway; prints the sha to recover it
 ```
 
+Runs share the state directory (`.wf/`, or `WF_STATE_DIR`) and can run side by side: each `wf run` claims a fresh run id by creating `.wf/runs/<run>/`, and holds `.wf/runs/<run>/lock` (an `flock`) until it ends. A run is live while some process holds its lock; a log that says running but whose lock no one holds is `stale`, in every view, and `wf answer` and an agent's `wf post` refuse it with `run <run> is not live (no runner holds its lock)`. The lock files are left behind when a run ends. While a runner from before per-run locks holds the old directory lock (`.wf/lock`), a new `wf run` refuses to start (`wf: a run is already live in this directory`).
+
 To give each run its own git worktree (branch `wf/<run>` under `.wf/worktrees/`, shown in herdr as a workspace under the repo's), add one line at the top of `workflow.rb`:
 
 ```ruby
@@ -154,7 +156,7 @@ It refuses to re-run an iteration whose `Status:` says done, unless you pass `--
 - 3 rounds have not delivered (`rounds_N`: `continue` or `stop`);
 - `bin/deliver` refuses or fails (`undelivered_N`: `retry` or `stop`).
 
-Each reviewer sees only its iteration's diff. The run holds the state directory's lock until the cycle ends. `bin/cycle` lives in `bin/` because the cycle workflow runs it, so `bin/deliver` refuses to deliver a change to it, like any other change to the gate.
+Each reviewer sees only its iteration's diff. The run holds its own lock until the cycle ends; other runs can start beside it. `bin/cycle` lives in `bin/` because the cycle workflow runs it, so `bin/deliver` refuses to deliver a change to it, like any other change to the gate.
 
 ## Tests
 

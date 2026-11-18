@@ -13,7 +13,7 @@ module Wf
     # returns, plus the plain-text rendering `wf show` prints. Like the inbox,
     # it takes now as an argument and needs no gem.
     #
-    #   header     run, workflow, state (stale when the lock does not name the run),
+    #   header     run, workflow, state (stale when no runner holds the run's lock),
     #              step, turns, worktree, blocked reason
     #   steps      one row per step.entered, oldest first
     #   sessions   one row per agent tab
