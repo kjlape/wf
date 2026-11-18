@@ -1,12 +1,12 @@
 # 03: behind at the gate
 
-Status: not started. Waits on the owner: decision B, and the owner merges it by hand, because it changes `bin/deliver` and `workflow.rb`.
+Status: not started. Waits on the owner: decision B is B1; the owner merges it by hand, because it changes `bin/deliver` and `workflow.rb`.
 
 ## Goal
 
 When two runs work at once, the second one to finish finds master has moved. Today `bin/deliver` refuses it like any other problem ("merge or rebase by hand"), and the run ends blocked. Instead, wf should say the run is *behind*, and the dogfood workflows should send it back to dev to rebase onto master and go through review and tests again. Two deliveries at the same moment should take turns instead of racing on the main checkout.
 
-This slice is written for decisions B1 (a `behind: ` text prefix on exit 2) and C (`flock(1)`). If the owner picks B2, the workflow checks `shipped.exit == :behind` instead, and the runner and DSL changes for `codes:` come first, test-first, in `lib/`.
+The owner chose B1: a `behind: ` text prefix on exit 2, with no runner or DSL change. The slice is also written for decision C (`flock(1)`).
 
 ## Why the owner merges it
 

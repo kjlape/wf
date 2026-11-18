@@ -44,7 +44,7 @@ Until 01 is delivered, a cycle run still holds the whole directory, so run this 
 |---|---|---|
 | 01 | [a lock per run](01-lock-per-run.md) | Each run holds `runs/<run>/lock`, a run id is claimed by creating its directory, `Store#live?(run)` and `#live_runs` replace the single live run, and every caller asks about its own run. Replaces brief rule 6 |
 | 02 | [answering among several runs](02-answer-among-runs.md) | `wf answer` with no `--run` picks the one waiting run and refuses when there are several; `wf runs` and the TUI show every live run |
-| 03 | [behind at the gate](03-behind-at-the-gate.md) | `bin/deliver` locks around check and merge and reports `behind:`; `fix`, `gated` and `cycle` send a behind run back to build. **Gate change: needs decision B, and the owner merges it by hand** |
+| 03 | [behind at the gate](03-behind-at-the-gate.md) | `bin/deliver` locks around check and merge and reports `behind:`; `fix`, `gated` and `cycle` send a behind run back to build. **Gate change (B1): the owner merges it by hand** |
 | 04 | [two runs, both delivered](04-two-runs-live.md) | Two real `wf run fix` at once, both delivered. A dogfood check, not a code change |
 
 01 must come first. 02 and 03 are independent of each other, so 03 can be built while 02 runs, once 01 is delivered (which is the point of the cycle).
@@ -60,14 +60,14 @@ In both, the old `<state>/lock` is still read: while a runner from before this c
 
 Owner:
 
-### B. How "behind" reaches the workflow's Ruby (blocking for 03)
+### B. How "behind" reaches the workflow's Ruby (decided: B1)
 
 The script contract maps exit codes to three exits: 0 `done`, 2 `escalate`, anything else `failed`. Behind has to be told apart from a refusal ("touches the gate") and from a pinned-script refusal (`wf: not run: ...`, also `escalate`).
 
 - **B1 (recommended): text, not a new code.** `bin/deliver` exits 2 and prints a first line starting `behind: `. `workflow.rb` checks `shipped.exit == :escalate && shipped.text.start_with?("behind: ")`, the way the cycle workflow already reads `pick.text.start_with?("complete")` and the delivered sha. No runner change, and control flow stays in plain Ruby.
 - **B2: a new exit code, mapped by the declaration.** `script :deliver, run: "bin/deliver", codes: { 3 => :behind }`, and `exits: [:done, :behind, :escalate, :failed]`. Sturdier than a text prefix, but it grows the DSL and the script contract (lib, docs, a DECISIONS line) for one script.
 
-Owner:
+Owner: B1 (2026-11-17).
 
 ### C. The lock `bin/deliver` takes (non-blocking)
 
