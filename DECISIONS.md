@@ -214,5 +214,6 @@ These are the choices I made where the brief was silent, one line each.
 - herdr groups (the per-run herdr workspace) are not closed; the slice names only tabs.
 - `--force` on a running or stale run prints the refusal and exits 1, since the one thing asked for was not done. A run that is merely skipped without `--force` does not change the exit code.
 - A git error for one run prints `<run>: failed: ...`, exits 1, and does not stop the other runs.
-- When herdr cannot be reached, a run whose git part has nothing left to do still prints `tabs left open (...)` and exits 1, because the tabs cannot be checked.
+- The live run (`Store#live_run`) is left alone before the ended check, because the runner appends `run.ended` before it releases the lock (review of r-d3a9).
+- When herdr cannot be reached, a run with no worktree and no branch left is skipped quietly (exit 0), so a second `wf clean` stays quiet; its tabs are still in the log for a later clean once herdr is back. A run with git work left still says `tabs left open (...)` and exits 1.
 - Line shapes: `cleaned: ...`, `would clean: ...` (`--dry-run`), `left alone: ...`, with `; tabs left open (...)` and `; threw away <branch> at <sha> (... recover with: git branch <branch> <sha>)` appended when they apply.

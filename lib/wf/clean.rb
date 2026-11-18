@@ -36,8 +36,11 @@ module Wf
     def clean_run(run, force:, dry_run:)
       events = @store.events(run)
       s = Projection.fold(events)
-      unless ENDED.include?(s.state)
-        why = @store.live_run == run ? "running" : "stale (no run.ended and no runner holds it)"
+      # The live run first: the runner appends run.ended before it releases
+      # the lock, so an ended log can still be the live run's.
+      live = @store.live_run == run
+      if live || !ENDED.include?(s.state)
+        why = live ? "running" : "stale (no run.ended and no runner holds it)"
         say run, "left alone: #{why}#{"; --force cleans only an ended run" if force}"
         return !force
       end
@@ -47,7 +50,9 @@ module Wf
       path = created["path"] if created["path"] && Dir.exist?(created["path"])
       branch = created["branch"] if created["branch"] && @repo && Git.branch_head(@repo, created["branch"])
       tabs, tab_error = open_tabs(events)
-      return true if path.nil? && branch.nil? && tabs.empty? && tab_error.nil?
+      # With the mux unreachable and no worktree or branch left, there is
+      # nothing to do now; its tabs are still recorded for a later clean.
+      return true if path.nil? && branch.nil? && (tabs.empty? || tab_error)
 
       unless force
         why = unsafe(run, path, branch, base)

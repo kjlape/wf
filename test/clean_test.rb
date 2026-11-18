@@ -136,6 +136,31 @@ class CleanTest < Minitest::Test
     assert_equal %w[t1 t2 t3 t4], open_tabs
   end
 
+  # The runner appends run.ended before it releases the lock, so an ended log
+  # can still be the live run's.
+  def test_an_ended_run_the_lock_still_names_is_left_alone
+    path = a_run("r-1")
+    deliver("r-1")
+    @store.with_run_lock do
+      @store.claim("r-1")
+      assert_equal [0, "r-1: left alone: running\n"], clean.first(2)
+      assert_equal [1, "r-1: left alone: running; --force cleans only an ended run\n"], clean("--force", "r-1").first(2)
+    end
+    assert Dir.exist?(path)
+    assert branch?("r-1")
+    assert_equal %w[t1 t2], open_tabs
+  end
+
+  # With herdr down, a run whose worktree and branch are already gone has
+  # nothing wf clean could do, so a second clean stays quiet.
+  def test_herdr_failing_keeps_a_second_clean_quiet
+    a_run("r-1")
+    deliver("r-1")
+    assert_equal 0, clean.first
+    @tabs["unreachable"] = true
+    assert_equal [0, "", ""], clean
+  end
+
   def test_dry_run_prints_the_same_lines_and_changes_nothing
     path = a_run("r-1")
     deliver("r-1")
