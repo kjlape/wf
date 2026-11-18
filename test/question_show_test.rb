@@ -1,0 +1,65 @@
+# frozen_string_literal: true
+
+require "test_helper"
+
+# `wf show` and `wf status` print a run's open question (cycle ask-the-owner 01).
+class QuestionShowTest < Minitest::Test
+  def setup
+    @tmp = File.realpath(Dir.mktmpdir("wf-question-show"))
+    @env = { "WF_STATE_DIR" => File.join(@tmp, ".wf"), "XDG_STATE_HOME" => File.join(@tmp, "state") }
+    @clock = Wf::FakeClock.new
+    @store = Wf::Store.new(@env["WF_STATE_DIR"], clock: @clock)
+    @key = Wf::OwnerKey.init!(Wf::OwnerKey.dir(@env))
+  end
+
+  def teardown = FileUtils.rm_rf(@tmp)
+
+  def append(type, payload, author: "runner") = @store.append("r-1", type: type, author: author, payload: payload)
+
+  def asked
+    append("workflow.bound", { "workflow" => "fix", "digest" => "d" })
+    append("run.started", { "cause" => "start" })
+    append("principal.bound", { "role" => "owner", "key_id" => @key.key_id, "public_key" => @key.public_key })
+    append("step.entered", { "from" => nil, "to" => "build", "trigger" => "start" })
+    append("turn.started", { "role" => "dev", "turn" => 1 })
+    append("question.asked", { "step" => "build", "turn" => 1, "text_ref" => @store.put_blob("Tabs or spaces?\nOr both?") },
+           author: "agent:r-1/dev")
+  end
+
+  def cli(*argv)
+    out = StringIO.new
+    Wf::CLI.start(argv, env: @env, cwd: @tmp, out: out, err: StringIO.new, clock: @clock)
+    out.string
+  end
+
+  def reply
+    @store.hold_run("r-1") do
+      Wf::Actions::Reply.call(store: @store, run: "r-1", text: "Spaces.", key: @key)
+    end
+  end
+
+  def test_an_open_question
+    asked
+    %w[show status].each do |cmd|
+      assert_includes cli(cmd, "r-1"), "asked:    dev: Tabs or spaces? (#6)\n", cmd
+    end
+  end
+
+  def test_answered_then_delivered
+    asked
+    reply
+    %w[show status].each do |cmd|
+      assert_includes cli(cmd, "r-1"), "asked:    dev: Tabs or spaces? (#6), answered, not yet delivered\n", cmd
+    end
+    append("question.delivered", { "question" => "r-1:6" })
+    %w[show status].each do |cmd|
+      assert_includes cli(cmd, "r-1"), "asked:    dev: Tabs or spaces? (#6), delivered\n", cmd
+    end
+  end
+
+  def test_a_closed_question_is_not_shown
+    asked
+    append("step.entered", { "from" => "build", "to" => "review", "trigger" => "done" })
+    %w[show status].each { |cmd| refute_includes cli(cmd, "r-1"), "asked:", cmd }
+  end
+end

@@ -25,7 +25,7 @@ module Wf
       View = Struct.new(:header, :steps, :sessions, :anomalies, :tail, keyword_init: true)
       # dismissed: { seq:, age:, note: } once the owner dismissed a blocked run.
       Header = Struct.new(:run, :workflow, :state, :step, :turns, :worktree, :blocked_reason, :halt_message,
-                          :dismissed, keyword_init: true)
+                          :dismissed, :asked, keyword_init: true)
       # by: the role, "script <name>", "human <role>", or nil when nothing
       # performed the step (done, or a step that never opened a turn).
       # outcome: the accepted exit, "open" while the step is current in a
@@ -51,7 +51,7 @@ module Wf
         View.new(
           header: Header.new(run: run, workflow: s.workflow, state: state, step: s.step, turns: s.turns,
                              blocked_reason: s.blocked_reason, halt_message: s.halt_message,
-                             dismissed: dismissed(store, events, s, now),
+                             dismissed: dismissed(store, events, s, now), asked: Views.asked(store, s.question),
                              worktree: wt && { path: wt["path"], branch: wt["branch"], base: wt["base"], head: wt["head"] }),
           steps: steps(events, s, now),
           sessions: s.sessions.map { |role, x| Session.new(role: role, tab: x[:tab_id], pane: x[:pane_id], status: x[:status]) },
@@ -178,6 +178,7 @@ module Wf
           lines << "worktree: #{w[:path]} (#{w[:branch]} from #{w[:base]} at #{w[:head].to_s[0, SHORT]})"
         end
         lines << "blocked:  #{Views.blocked(h.blocked_reason, h.halt_message)}" if h.blocked_reason
+        lines << h.asked if h.asked
         if (d = h.dismissed)
           lines << "dismissed: ##{d[:seq]} #{Views.age(d[:age])} ago#{"  #{d[:note]}" unless d[:note].empty?}"
         end

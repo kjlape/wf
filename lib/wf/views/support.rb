@@ -56,6 +56,17 @@ module Wf
 
     # A blocked reason as the header and `wf status` print it: a halt adds the
     # workflow's message.
+    # The run's open question, as `wf show` and `wf status` print it, or nil.
+    def asked(store, question)
+      return unless question
+
+      text = blob_text(store, question[:text_ref]).to_s.lines.first.to_s.strip
+      state = if question[:delivered] then ", delivered"
+              elsif question[:answer_ref] then ", answered, not yet delivered"
+              end
+      "asked:    #{question[:role]}: #{text} (##{question[:seq]})#{state}"
+    end
+
     def blocked(reason, halt_message) = halt_message ? "#{reason}: #{halt_message}" : reason.to_s
 
     # Seconds as the largest whole unit: 45s, 4m, 2h, 3d.
