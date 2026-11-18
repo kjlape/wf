@@ -1,6 +1,6 @@
 # 03: behind at the gate
 
-Status: not started. Waits on the owner: decision B is B1; the owner merges it by hand, because it changes `bin/deliver` and `workflow.rb`.
+Status: built (r-2455), waiting for the owner to merge it by hand. Decision B is B1; the owner merges it because it changes `bin/deliver` and `workflow.rb`.
 
 ## Goal
 

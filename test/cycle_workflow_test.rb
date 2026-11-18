@@ -6,7 +6,9 @@ require_relative "support/acceptance"
 # The repo's own `cycle` workflow (workflow.rb), driven through the real
 # bin/cycle pick with stub tests and a stub deliver. The stub deliver stands in
 # for dev's Status: edit landing on master: it marks the first iteration that
-# is not started as done, and reports a per-iteration sha.
+# is not started as done, and reports a per-iteration sha. Its output is
+# scriptable per call: line N of deliver-says, when not empty, is what the
+# Nth delivery prints instead, with exit 2 (a "behind: " or "not delivered: ").
 class CycleWorkflowTest < Minitest::Test
   include WfTestHelpers
   include PlayScript
@@ -14,17 +16,25 @@ class CycleWorkflowTest < Minitest::Test
   ROOT = File.expand_path("..", __dir__)
   DELIVER = <<~SH
     #!/bin/sh
-    f=$(grep -l '^Status: not started' cycles/alpha/0[1-9]-*.md | head -1)
-    sed -i 's/^Status: not started\\./Status: done./' "$f"
-    echo "delivered wf/x to master at $(basename "$f" | cut -c1-2)abcdef"
+    common=$(git rev-parse --path-format=absolute --git-common-dir)
+    n=$(( $(cat "$common/deliver-calls" 2>/dev/null || echo 0) + 1 ))
+    echo "$n" > "$common/deliver-calls"
+    says=$(sed -n "${n}p" "$(git rev-parse --show-toplevel)/deliver-says")
+    [ -z "$says" ] || { echo "$says"; exit 2; }
+    f=$(grep -l '^Status: not started' cycles/alpha/0[1-9]-*.md 2>/dev/null | head -1)
+    [ -z "$f" ] || sed -i 's/^Status: not started\\./Status: done./' "$f"
+    echo "delivered wf/x to master at $(basename "${f:-00}" | cut -c1-2)abcdef"
   SH
 
-  def files(second_status: "not started.")
+  BEHIND = "behind: master moved to 1234567 since the branch left it; rebase onto master and test again"
+
+  def files(second_status: "not started.", deliver_says: [])
     {
       "workflow.rb" => File.read(File.join(ROOT, "workflow.rb")),
       "bin/cycle" => File.read(File.join(ROOT, "bin/cycle")),
       "bin/test" => "#!/bin/sh\necho pass\n",
       "bin/deliver" => DELIVER,
+      "deliver-says" => deliver_says.map { |l| "#{l}\n" }.join,
       "cycles/alpha/00-overview.md" => "# alpha\n",
       "cycles/alpha/01-one.md" => "# 01\n\nStatus: not started.\n",
       "cycles/alpha/02-two.md" => "# 02\n\nStatus: #{second_status}\n"
@@ -63,8 +73,8 @@ class CycleWorkflowTest < Minitest::Test
       assert_includes prompts.find { |p| p[:role] == "dev" }[:text],
                       "Build cycles/alpha/01-one.md. Read cycles/alpha/00-overview.md first."
       reviews = prompts.select { |p| p[:role] == "reviewer" }.map { |p| p[:text] }
-      assert_includes reviews.first, "Only this iteration: git diff $WF_BASE."
-      assert_includes reviews.last, "Only this iteration: git diff 01abcdef..HEAD."
+      assert_equal 3, reviews.size
+      reviews.each { |r| assert_includes r, "Only this iteration: git diff master...HEAD." }
       last_build = prompts.select { |p| p[:role] == "dev" }.last[:text]
       assert_includes last_build, "Build cycles/alpha/02-two.md."
       assert_includes last_build, "use A1"
@@ -97,6 +107,71 @@ class CycleWorkflowTest < Minitest::Test
     play_cycle(script) do |_at, events|
       assert_equal %w[pick_1] + (%w[build_1 review_1] * 3) + %w[rounds_1], entered(events)
       assert_equal "the owner stopped the cycle at rounds_1", events.last["payload"]["message"]
+    end
+  end
+
+  def play_fix(script, deliver_says:, &)
+    f = files(deliver_says: deliver_says)
+    play({ "run" => { "workflow" => "fix", "request" => "do it" } }.merge(script), workflow: f.delete("workflow.rb"),
+                                                                                   files: f, &)
+  end
+
+  # A behind delivery sends fix back to build, through review and verify again.
+  def test_fix_rebuilds_after_a_behind_delivery
+    script = { "roles" => { "dev" => { "on_prompt" => [post("done", "v1"), post("done", "rebased")] },
+                            "reviewer" => { "on_prompt" => [post("approve", "ok")] * 2 } } }
+    play_fix(script, deliver_says: [BEHIND]) do |at, events|
+      assert_equal %w[build review verify deliver build review verify deliver done], entered(events)
+      assert_equal({ "cause" => "done", "rc" => 0 }, events.last["payload"])
+      builds = at.adapter.prompts.select { |p| p[:role] == "dev" }.map { |p| p[:text] }
+      assert_includes builds.first, "If the last delivery said behind, rebase the branch onto master first"
+      assert_includes builds.last, BEHIND
+    end
+  end
+
+  # The rebase round counts toward the 3-round cap (decision D).
+  def test_fix_behind_three_times_halts_at_the_cap
+    script = { "roles" => { "dev" => { "on_prompt" => [post("done", "v")] * 3 },
+                            "reviewer" => { "on_prompt" => [post("approve", "ok")] * 3 } } }
+    play_fix(script, deliver_says: [BEHIND] * 3) do |_at, events|
+      assert_equal %w[build review verify deliver] * 3, entered(events)
+      assert_equal "3 rounds without delivery; over to the owner", events.last["payload"]["message"]
+    end
+  end
+
+  # Any other refusal still ends fix blocked: a halt with bin/deliver's
+  # words, since Ruby has to see the exit to tell behind apart (decision B1).
+  def test_fix_a_refusal_ends_the_run_blocked
+    script = { "roles" => { "dev" => { "on_prompt" => [post("done", "v")] },
+                            "reviewer" => { "on_prompt" => [post("approve", "ok")] } } }
+    play_fix(script, deliver_says: ["not delivered: the change touches the delivery gate"]) do |_at, events|
+      assert_equal %w[build review verify deliver], entered(events)
+      assert_equal({ "cause" => "blocked", "reason" => "halted", "rc" => 1,
+                     "message" => "deliver escalate: not delivered: the change touches the delivery gate" },
+                   events.last["payload"])
+    end
+  end
+
+  def test_cycle_behind_goes_back_to_build_not_to_the_owner
+    script = { "roles" => { "dev" => { "on_prompt" => [post("done", "v1"), post("done", "rebased")] },
+                            "reviewer" => { "on_prompt" => [post("approve", "ok")] * 2 } } }
+    play_cycle(script, second_status: "done.", deliver_says: [BEHIND]) do |at, events|
+      assert_equal %w[pick_1 build_1 review_1 verify_1 deliver_1 build_1 review_1 verify_1 deliver_1 pick_2 done],
+                   entered(events)
+      assert_includes at.adapter.prompts.select { |p| p[:role] == "dev" }.last[:text], BEHIND
+      at.adapter.prompts.select { |p| p[:role] == "reviewer" }.each do |p|
+        assert_includes p[:text], "Only this iteration: git diff master...HEAD."
+      end
+    end
+  end
+
+  def test_cycle_a_refusal_still_asks_the_owner
+    script = { "roles" => { "dev" => { "on_prompt" => [post("done", "v1")] },
+                            "reviewer" => { "on_prompt" => [post("approve", "ok")] } },
+               "owner" => { "on_turn" => [owner("stop", "I will look")] } }
+    play_cycle(script, second_status: "done.", deliver_says: ["not delivered: the change touches the delivery gate"]) do |_at, events|
+      assert_equal %w[pick_1 build_1 review_1 verify_1 deliver_1 undelivered_1], entered(events)
+      assert_equal "the owner stopped the cycle at undelivered_1", events.last["payload"]["message"]
     end
   end
 end

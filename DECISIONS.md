@@ -247,3 +247,16 @@ These are the choices I made where the brief was silent, one line each.
 - The several-runs refusal pads the commands to one width, so the `#` comments line up, and ends with `wf: nothing was recorded.` like every rejection. The comment is `<step>: <first line of the question>`, cut by `Views::Inbox.first_line`; just the step when there is no question.
 - Without `--run`, checks that only make sense for a named run (wrong key, not live, no owner step open) cannot fire: such a run is never picked. Their tests now name the run.
 - The TUI's `live <n>` is `store.live_runs.size`, carried on `App::Poll` (`live:`, default 0) and kept on the App with the entries. A poll that fails keeps the last count.
+
+## Cycle parallel-runs 03 (behind at the gate)
+
+- Decisions C and D were left open; the change follows both recommendations: `flock(1)` on `<git common dir>/wf-deliver.lock`, waiting 60 seconds, and a behind round counts toward the 3-round cap (`entries(:build)` / `rounds_N` already count it).
+- `WF_DELIVER_LOCK_WAIT` sets the wait (default 60), for the tests. The timeout message uses the actual wait: `not delivered: another delivery held the lock for <n>s`, exit 1.
+- The lock is taken before every check, and needs `git rev-parse --git-common-dir` to work first. Outside a repository `bin/deliver` now fails (exit 1, git's own error) instead of refusing "not on a branch".
+- `behind: master moved to <short sha of master> since the branch left it; ...`: the sha is master's current head.
+- In `fix` and `gated`, the deliver step moved inside the loop and now lists `exits: [:done, :escalate, :failed]`, because Ruby has to see an escalate to tell behind apart (B1). So a non-behind refusal or a failure can no longer end the run with reason `exit_escalate`/`exit_failed`; it ends with `halt "deliver <exit>: <text>"` (reason `halted`). The inbox, `wf show` and the TUI show that message, which is bin/deliver's own first line, as before.
+- In `gated`, `changes` at approve now goes round with `next` instead of falling through to the loop's end; the owner's approval comes before every delivery, including after a rebase.
+- In `cycle`, a delivery that comes back behind after an `undelivered_N` retry also goes back to build.
+- The build prompt's sentence lives in one local (`rebase`) in `workflow.rb`, not a constant, so loading the file twice does not redefine anything.
+- `since` and the `$WF_BASE` review diff are gone from `cycle`: every `review_N` uses `git diff master...HEAD`.
+- The cycle test's stub deliver reads line N of a committed `deliver-says` file on its Nth call (a counter in the git common dir) and prints it with exit 2 when it is not empty.

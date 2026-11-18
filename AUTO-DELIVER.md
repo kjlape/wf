@@ -69,6 +69,8 @@ git -C "$main" merge --ff-only --quiet "$branch" || exit 1
 echo "delivered $branch to master at $(git rev-parse --short HEAD)"
 ```
 
+Since parallel-runs 03, `bin/deliver` also holds `flock` on `<git common dir>/wf-deliver.lock` around its checks and the merge, and reports a branch behind `master` as `behind: ...` before the gate check. The script above is the original; `bin/deliver` is the current one.
+
 Every refusal protects against something specific:
 
 | Refusal | Why |
@@ -76,7 +78,7 @@ Every refusal protects against something specific:
 | Uncommitted changes in the worktree | `bin/test` runs on the working tree, so a pass on uncommitted files says nothing about the commit being merged |
 | The main checkout is not on `master` | The merge would land on whatever branch the owner happens to have checked out |
 | Nothing to deliver | A run that changed nothing should not report a delivery |
-| `master` has moved | `--ff-only` refuses this anyway, but saying it up front gives a clearer message |
+| `master` has moved | `--ff-only` refuses this anyway, but saying it up front gives a clearer message. Since parallel-runs 03 this is not a refusal: `bin/deliver` prints `behind: ...` (still exit 2), and the dogfood workflows send the run back to build to rebase |
 | **The diff touches `workflow.rb` or `bin/`** | Pinning protects only the current run, and `wf trust` covers only `workflow.rb`, not the scripts it runs (brief §16). Without this rule, an agent could change `bin/deliver` or `bin/test`, its reviewer could approve it, and every later run would trust the change. Changes to the gate itself always go to the owner. A changed `workflow.rb` would also need re-trusting before the next run |
 
 A merge that fails in the main checkout (for example, the owner has local edits to a file the branch changes) exits 1, which is `failed`, and the run ends blocked. Git leaves the main checkout as it was.

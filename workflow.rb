@@ -6,6 +6,9 @@
 #                        unattended, asking the owner only when it has to
 #                        (bin/cycle run all starts it for the current cycle).
 # bin/deliver refuses (and the run ends blocked, for the owner) when it cannot.
+# When master has moved since the branch left it, bin/deliver says "behind: "
+# (exit 2, decision B1) and the run goes back to build: dev rebases onto
+# master, and review and tests run again. That round counts toward the cap.
 worktree
 agent :dev,      launch: "claude"
 agent :reviewer, launch: "claude"
@@ -14,23 +17,32 @@ script :deliver, run: "bin/deliver"
 script :pick,    run: "bin/cycle pick"
 human :owner
 
-# The one loop both workflows run; gated adds the owner's approval at the end.
-# At most 3 rounds: the check sees 0, 1, 2 earlier builds, then halts the 4th.
+rebase = "If the last delivery said behind, rebase the branch onto master first and resolve any conflicts."
+
+# The one loop both workflows run; gated adds the owner's approval before
+# delivering. At most 3 rounds: the check sees 0, 1, 2 earlier builds, then
+# halts the 4th. A behind delivery goes round again; any other refusal or
+# failure ends the run blocked.
 build_until_delivered = proc do |gated|
   loop do
     halt "#{entries(:build)} rounds without delivery; over to the owner" if entries(:build) >= 3
-    step :build, by: :dev, prompt: "Implement the request. Commit your work on the run's branch."
+    step :build, by: :dev, prompt: "Implement the request. Commit your work on the run's branch. #{rebase}"
     review = step :review, by: :reviewer, prompt: "Review the change for correctness.",
                            exits: [:approve, :changes]
     next if review.exit == :changes
     tests = step :verify, by: :tests, exits: [:done, :failed]
     next if tests.exit == :failed
-    break unless gated
 
-    ok = step :approve, by: :owner, prompt: "Deliver it, or send it back with changes?", exits: [:approve, :changes]
-    break if ok.exit == :approve
+    if gated
+      ok = step :approve, by: :owner, prompt: "Deliver it, or send it back with changes?", exits: [:approve, :changes]
+      next if ok.exit == :changes
+    end
+    shipped = step :deliver, by: :deliver, exits: [:done, :escalate, :failed]
+    break if shipped.exit == :done
+    next if shipped.exit == :escalate && shipped.text.start_with?("behind: ")
+
+    halt "deliver #{shipped.exit}: #{shipped.text.strip}"
   end
-  step :deliver, by: :deliver
 end
 
 workflow(:fix)   { instance_exec(false, &build_until_delivered) }
@@ -44,9 +56,11 @@ workflow(:gated) { instance_exec(true, &build_until_delivered) }
 #   - dev runs `wf blocked` with a question (question_N);
 #   - 3 rounds have not delivered (rounds_N);
 #   - bin/deliver refuses or fails (undelivered_N).
+# A behind delivery goes back to build_N instead, and counts as a round.
 # The owner's answer text reaches dev's next build under "Earlier steps".
+# Reviewers see `git diff master...HEAD`: from the merge base, so only this
+# iteration's commits, rebased or not, since every earlier one is on master.
 workflow(:cycle) do
-  since = nil # the commit the previous iteration delivered
   n = 0
   loop do
     n += 1
@@ -63,7 +77,6 @@ workflow(:cycle) do
       next if ok.exit == :again
     end
 
-    diff = since ? "git diff #{since}..HEAD" : "git diff $WF_BASE"
     loop do
       rounds = entries(:"build_#{n}")
       if rounds >= 3
@@ -73,8 +86,8 @@ workflow(:cycle) do
         halt "the owner stopped the cycle at rounds_#{n}" if more.exit == :stop
       end
       build = step :"build_#{n}", by: :dev, exits: [:done, :blocked],
-                                  prompt: "#{request}\nCommit your work on the run's branch. If it needs a decision " \
-                                          "only the owner can make, run wf blocked with the question."
+                                  prompt: "#{request}\nCommit your work on the run's branch. #{rebase} If it needs " \
+                                          "a decision only the owner can make, run wf blocked with the question."
       if build.exit == :blocked
         reply = step :"question_#{n}", by: :owner, exits: [:continue, :stop],
                                        prompt: "dev asks:\n#{build.text.strip}\ncontinue: answer it (your text goes " \
@@ -84,23 +97,25 @@ workflow(:cycle) do
       end
       review = step :"review_#{n}", by: :reviewer, exits: [:approve, :changes],
                                     prompt: "Review this iteration's change for correctness (#{request}). " \
-                                            "Only this iteration: #{diff}."
+                                            "Only this iteration: git diff master...HEAD."
       next if review.exit == :changes
 
       tests = step :"verify_#{n}", by: :tests, exits: [:done, :failed]
       next if tests.exit == :failed
 
+      behind = false
       loop do
         shipped = step :"deliver_#{n}", by: :deliver, exits: [:done, :escalate, :failed]
-        if shipped.exit == :done
-          since = shipped.text[/ at (\h{7,})/, 1] || since
-          break
-        end
+        break if shipped.exit == :done
+        break if (behind = shipped.exit == :escalate && shipped.text.start_with?("behind: "))
+
         again = step :"undelivered_#{n}", by: :owner, exits: [:retry, :stop],
                                           prompt: "#{shipped.text.strip}\nretry: you fixed it, deliver again. " \
                                                   "stop: end the cycle."
         halt "the owner stopped the cycle at undelivered_#{n}" if again.exit == :stop
       end
+      next if behind
+
       break
     end
   end
