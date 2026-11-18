@@ -225,7 +225,8 @@ module Wf
       require_relative "tui"
       st = store
       Tui.start(store: st, owner_key_id: key.key_id, key: key, stdin: @stdin, out: @out, clock: @clock,
-                env: @env, clean: ->(run) { tui_clean(st, run) })
+                env: @env, clean: ->(run) { tui_clean(st, run) }, trust: trust_store,
+                workflow: File.join(@cwd, "workflow.rb"))
     rescue OwnerKey::Error => e
       @err.puts e.message
       1

@@ -21,6 +21,8 @@ module Wf
       RUN_HELP = "up/down step  enter result  a answer  c clean  esc back  q quit"
       PAGER_HELP = "up/down scroll  space/pgdn page  home/end  esc back  q quit"
       OUTDATED = "wf changed on disk; R restarts"
+      UNTRUSTED = "workflow.rb not trusted; t reviews"
+      TRUST_HELP = "up/down scroll  space/pgdn page  t trust  esc back  q quit"
       HELPS = { inbox: HELP, form: FORM_HELP, runs: RUNS_HELP, run: RUN_HELP, pager: PAGER_HELP }.freeze
 
       module_function
@@ -31,6 +33,7 @@ module Wf
                  elsif app.mode == :form then FORM_HELPS.fetch(app.form.kind)
                  elsif app.notice then app.notice
                  elsif app.mode == :inbox && app.selected_entry&.kind == :blocked then BLOCKED_HELP
+                 elsif app.mode == :pager && app.pager&.trust then TRUST_HELP
                  else HELPS.fetch(app.mode)
                  end
         room = [height - 3, 0].max
@@ -46,15 +49,16 @@ module Wf
         lines.map { |l| Text.fit(l, width) }
       end
 
-      # The owner key and the state directory, then live <n>. When outdated,
-      # the line ends with OUTDATED: the start is cut to make room for it,
-      # and live <n> follows it only when it fits.
+      # The owner key and the state directory, then live <n>. When outdated or
+      # untrusted, the line ends with OUTDATED, then UNTRUSTED: the start is
+      # cut to make room for them, and live <n> follows only when it fits.
       def header(app, width)
         base = "wf  owner #{app.owner_key_id}  #{app.state_dir}"
         live = app.live.positive? ? "  live #{app.live}" : ""
-        return base + live unless app.outdated
+        notes = [(OUTDATED if app.outdated), (UNTRUSTED if app.untrusted)].compact
+        return base + live if notes.empty?
 
-        tail = "  #{OUTDATED}"
+        tail = notes.map { |n| "  #{n}" }.join
         line = base + tail + live
         return line if line.length <= width
 

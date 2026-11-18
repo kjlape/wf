@@ -11,6 +11,7 @@ require_relative "tui/frame"
 require_relative "tui/painter"
 require_relative "tui/input"
 require_relative "tui/code_stamp"
+require_relative "tui/workflow_trust"
 
 module Wf
   # `wf tui`. The loop: input or tick -> App#update -> Frame.build -> Painter.
@@ -27,7 +28,7 @@ module Wf
     # and the same command line is exec'd with the same environment.
     # clean: run -> the one line a one-run clean printed (Clean.line).
     def start(store:, owner_key_id:, stdin:, out:, clock:, key: nil, stamp: -> { CodeStamp.of },
-              exec: Kernel.method(:exec), argv: own_argv, env: ENV.to_h, clean: nil)
+              exec: Kernel.method(:exec), argv: own_argv, env: ENV.to_h, clean: nil, trust: nil, workflow: nil)
       painter = Painter.new(out)
       restart = lambda do
         stdin.cooked! if stdin.tty?
@@ -35,7 +36,7 @@ module Wf
       end
       go = lambda do
         run(store: store, owner_key_id: owner_key_id, key: key, input: Input.new(stdin), painter: painter, clock: clock,
-            stamp: stamp, restart: restart, clean: clean)
+            stamp: stamp, restart: restart, clean: clean, trust: trust, workflow: workflow)
       end
       stdin.tty? ? stdin.raw { go.call } : go.call
     rescue Interrupt
@@ -52,8 +53,11 @@ module Wf
     # painter is closed before restart is called.
     # A clean the App asks for goes to clean (run -> its line), and the line
     # comes back as App::Cleaned.
+    # workflow: the workflow.rb `wf run` would read here, checked against the
+    # trust store on every poll; a review and a trust the App asks for go
+    # through WorkflowTrust.
     def run(store:, owner_key_id:, input:, painter:, clock:, interval: 1, key: nil, stamp: nil, restart: nil,
-            clean: nil)
+            clean: nil, trust: nil, workflow: nil)
       app = App.new(owner_key_id: owner_key_id, state_dir: store.root)
       painter.open
       closed = false
@@ -62,7 +66,8 @@ module Wf
       until app.quit?
         if polled.nil? || app.wants_poll? || clock.now - polled >= interval
           outdated = app.outdated || newer?(stamp, started)
-          app = app.update(poll(store, owner_key_id, clock.now, app, outdated: outdated))
+          untrusted = WorkflowTrust.untrusted(workflow, trust) if trust && workflow
+          app = app.update(poll(store, owner_key_id, clock.now, app, outdated: outdated, untrusted: untrusted))
           polled = clock.now
         end
         height, width = painter.size
@@ -77,6 +82,8 @@ module Wf
           break
         end
         app = app.update(load(store, app.load)) if app.load
+        app = app.update(reviewed(workflow, app.review.digest)) if app.review
+        app = app.update(trust_it(workflow, trust, app.trust)) if app.trust
         if app.clean
           run = app.clean.run
           app = app.update(App::Cleaned.new(text: clean ? clean.call(run) : "#{run}: wf clean is not available here"))
@@ -89,6 +96,21 @@ module Wf
       0
     ensure
       painter.close unless closed
+    end
+
+    def reviewed(workflow, digest, notice: nil)
+      text, note = WorkflowTrust.review(workflow, digest)
+      App::Reviewed.new(digest: digest, text: text, note: note, notice: notice)
+    end
+
+    # Trusted, or the new version's review when workflow.rb changed.
+    def trust_it(workflow, trust, it)
+      return App::Trusted.new(digest: it.digest) if WorkflowTrust.trust(workflow, it.digest, trust, it.note) == :trusted
+
+      fresh = WorkflowTrust.digest_of(workflow)
+      return App::Trusted.new(digest: it.digest, refused: "workflow.rb is gone; nothing was trusted") unless fresh
+
+      reviewed(workflow, fresh, notice: "workflow.rb changed while you read it; t again")
     end
 
     def newer?(stamp, started)
@@ -114,13 +136,13 @@ module Wf
 
     # The inbox always (a from the run view needs its entry), plus the run
     # view or the runs list when the App shows one.
-    def poll(store, owner_key_id, now, app = nil, outdated: false)
+    def poll(store, owner_key_id, now, app = nil, outdated: false, untrusted: nil)
       App::Poll.new(entries: Views::Inbox.build(store, owner_key_id: owner_key_id, now: now), now: now,
                     view: app&.viewing && Views::Run.build(store, run: app.viewing, now: now),
                     runs: (Views::Runs.build(store, now: now) if app&.mode == :runs), live: store.live_runs.size,
-                    outdated: outdated)
+                    outdated: outdated, untrusted: untrusted)
     rescue Store::Error => e
-      App::Poll.new(entries: nil, now: now, error: e.message, outdated: outdated)
+      App::Poll.new(entries: nil, now: now, error: e.message, outdated: outdated, untrusted: untrusted)
     end
 
     def load(store, request)

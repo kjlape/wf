@@ -10,6 +10,8 @@ module Wf
   class Trust
     DIGEST = /\A[0-9a-f]{64}\z/
 
+    def self.digest(bytes) = Digest::SHA256.hexdigest(bytes)
+
     def self.from_env(env)
       base = env["XDG_STATE_HOME"]
       base = File.join(Dir.home, ".local", "state") if base.nil? || base.empty?
@@ -24,6 +26,7 @@ module Wf
 
     def trusted?(digest) = digest.match?(DIGEST) && File.exist?(File.join(@dir, digest))
 
+    # Trusts a digest with a note: what `wf trust` and the TUI's t both call.
     def trust!(digest, note: nil)
       raise ArgumentError, "wf: #{digest.inspect} is not a sha256 digest" unless digest.match?(DIGEST)
 
@@ -36,7 +39,7 @@ module Wf
   module Loader
     class Untrusted < StandardError; end
 
-    def self.digest(bytes) = Digest::SHA256.hexdigest(bytes)
+    def self.digest(bytes) = Trust.digest(bytes)
 
     # Nothing in the file is evaluated before the trust check passes.
     def self.load_file(path, trust:, display: File.basename(path))

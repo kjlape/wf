@@ -43,11 +43,13 @@ module Wf
     # the run view).
     App = Data.define(:owner_key_id, :state_dir, :entries, :selected_run, :now, :mode, :text, :quit, :error,
                       :form, :submit, :notice, :viewing, :view, :row, :run_from, :runs, :runs_selected, :load,
-                      :pager, :height, :width, :live, :outdated, :restart, :clean) do
+                      :pager, :height, :width, :live, :outdated, :restart, :clean, :untrusted,
+                      :review, :trust) do
       def initialize(owner_key_id:, state_dir:, entries: [], selected_run: nil, now: nil, mode: :inbox, text: "",
                      quit: false, error: nil, form: nil, submit: nil, notice: nil, viewing: nil, view: nil, row: 0,
                      run_from: :inbox, runs: nil, runs_selected: nil, load: nil, pager: nil, height: 24, width: 80,
-                     live: 0, outdated: false, restart: false, clean: nil)
+                     live: 0, outdated: false, restart: false, clean: nil, untrusted: nil, review: nil,
+                     trust: nil)
         super
       end
 
@@ -64,6 +66,10 @@ module Wf
         when App::Answered then answered(event.result)
         when App::Loaded then loaded(event)
         when App::Cleaned then with(clean: nil, notice: event.text)
+        when App::Reviewed then reviewed(event)
+        when App::Trusted
+          said = event.refused || "trusted workflow.rb (#{event.digest[0, 12]})"
+          with(trust: nil, untrusted: event.refused ? untrusted : nil, mode: :inbox, pager: nil, notice: said)
         when App::Resize then with(height: event.height, width: event.width, pager: pager&.clamp(event.height, event.width))
         when :quit then with(quit: true)
         else
@@ -87,6 +93,7 @@ module Wf
         when "v" then selected_entry ? view_run(selected_run, from: :inbox) : self
         when "d" then selected_entry ? dismiss_form(selected_entry, from: :inbox) : self
         when "r" then with(mode: :runs, runs: nil)
+        when "t" then untrusted ? with(review: App::Review.new(digest: untrusted)) : self
         else self
         end
       end
@@ -131,6 +138,7 @@ module Wf
         case event
         when :escape then with(mode: pager.back, pager: nil)
         when :home, "g" then with(pager: pager.scroll(-pager.top, height, width))
+        when "t" then pager.trust ? with(trust: pager.trust) : self
         when :end, "G" then with(pager: pager.scroll(Float::INFINITY, height, width))
         else by.key?(event) ? with(pager: pager.scroll(by[event], height, width)) : self
         end
@@ -236,6 +244,13 @@ module Wf
         end
       end
 
+      # The trust pager. notice: why it was reopened (it changed meanwhile).
+      def reviewed(event)
+        pager = App::Pager.new(title: "workflow.rb  #{event.digest[0, 12]}", text: event.text, back: :inbox,
+                               trust: App::TrustIt.new(digest: event.digest, note: event.note))
+        with(review: nil, trust: nil, mode: :pager, pager: pager, notice: event.notice)
+      end
+
       def loaded(event)
         return self unless load && load.ref == event.ref
         return with(load: nil, notice: event.error) if event.error
@@ -245,6 +260,7 @@ module Wf
 
       def poll(event)
         app = event.outdated && !outdated ? with(outdated: true) : self
+        app = app.with(untrusted: event.untrusted) unless app.untrusted == event.untrusted
         if event.view && event.view.header.run == viewing
           app = app.with(view: event.view, row: row.clamp(0, [event.view.steps.size - 1, 0].max))
         end
@@ -275,8 +291,9 @@ module Wf
     # it has.
     # live: how many runs some runner holds.
     # outdated: the code on disk is newer than the code running.
-    App::Poll = Data.define(:entries, :now, :error, :view, :runs, :live, :outdated) do
-      def initialize(entries:, now:, error: nil, view: nil, runs: nil, live: 0, outdated: false) = super
+    # untrusted: workflow.rb's digest when it is not trusted.
+    App::Poll = Data.define(:entries, :now, :error, :view, :runs, :live, :outdated, :untrusted) do
+      def initialize(entries:, now:, error: nil, view: nil, runs: nil, live: 0, outdated: false, untrusted: nil) = super
     end
 
     # The answer form's fixed part; the text being typed is App#text. from:
@@ -293,8 +310,9 @@ module Wf
     # A blob in the pager. top: the first visible line of the text wrapped at
     # the screen width. CHROME: the rows that are not the blob (the header,
     # a gap, the title and the footer). back: the mode Esc returns to.
-    App::Pager = Data.define(:title, :text, :top, :back) do
-      def initialize(title:, text:, top: 0, back: :run) = super
+    # trust: the TrustIt t asks for, on the trust pager only.
+    App::Pager = Data.define(:title, :text, :top, :back, :trust) do
+      def initialize(title:, text:, top: 0, back: :run, trust: nil) = super
 
       def self.room(height) = [height - App::Pager::CHROME, 0].max
 
@@ -325,5 +343,18 @@ module Wf
     # A run the owner asked to clean (c), and the one line the clean printed.
     App::Clean = Data.define(:run)
     App::Cleaned = Data.define(:text)
+    # t on the inbox while untrusted asks for a Review of that digest; the
+    # loop reads it as Reviewed (the pager's text, and the trust record's
+    # note). t in that pager asks to TrustIt; the loop answers Trusted, or
+    # Reviewed again with a notice when workflow.rb changed meanwhile.
+    App::Review = Data.define(:digest)
+    App::Reviewed = Data.define(:digest, :text, :note, :notice) do
+      def initialize(digest:, text:, note:, notice: nil) = super
+    end
+    App::TrustIt = Data.define(:digest, :note)
+    # refused: why nothing was trusted after all (workflow.rb is gone).
+    App::Trusted = Data.define(:digest, :refused) do
+      def initialize(digest:, refused: nil) = super
+    end
   end
 end
