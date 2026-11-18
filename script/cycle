@@ -1,0 +1,162 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+# Repo DX helper (not part of wf): run a cycle's iterations through wf.
+#
+#   script/cycle                     show the current cycle and its iterations
+#   script/cycle list                list the cycles under cycles/
+#   script/cycle use <cycle>         set the current cycle (saved in tmp/cycle)
+#   script/cycle run <N|next> [opts] wf run the iteration's build request
+#
+# run options:
+#   -g, --gated        use `wf run gated` (the owner approves) instead of `fix`
+#   -w, --workflow W   use workflow W
+#   -n, --dry-run      print the wf command instead of running it
+#   -f, --force        run an iteration whose Status: is already done
+#
+# The request is the cycle convention:
+#   Build cycles/<cycle>/<NN-name>.md. Read cycles/<cycle>/00-overview.md first.
+#
+# CYCLE_ROOT overrides the repo root (for tests); it defaults to the git top level.
+
+require "optparse"
+require "fileutils"
+
+module CycleHelper
+  class Error < StandardError; end
+
+  Iteration = Struct.new(:index, :file, :status) do
+    def done? = status.to_s.match?(/\A(done|complete)\b/i)
+  end
+
+  module_function
+
+  def root
+    @root ||= ENV["CYCLE_ROOT"] || begin
+      out = IO.popen(%w[git rev-parse --show-toplevel], err: File::NULL, &:read).to_s.strip
+      raise Error, "not inside a git repository (set CYCLE_ROOT)" if out.empty?
+
+      out
+    end
+  end
+
+  def cycles_dir = File.join(root, "cycles")
+  def state_file = File.join(root, "tmp", "cycle")
+
+  def cycles
+    Dir.children(cycles_dir).select { |c| File.file?(File.join(cycles_dir, c, "00-overview.md")) }.sort
+  rescue Errno::ENOENT
+    []
+  end
+
+  def current
+    name = File.read(state_file).strip
+    name.empty? ? nil : name
+  rescue Errno::ENOENT
+    nil
+  end
+
+  def current!
+    name = current or raise Error, "no current cycle; run: script/cycle use <cycle> (cycles: #{cycles.join(", ")})"
+    raise Error, "current cycle #{name.inspect} (tmp/cycle) no longer exists under cycles/" unless cycles.include?(name)
+
+    name
+  end
+
+  def use(name)
+    name = name.to_s.delete_prefix("cycles/").chomp("/")
+    raise Error, "no cycle #{name.inspect} (cycles: #{cycles.join(", ")})" unless cycles.include?(name)
+
+    FileUtils.mkdir_p(File.dirname(state_file))
+    File.write(state_file, "#{name}\n")
+    name
+  end
+
+  def iterations(cycle)
+    Dir.glob(File.join(cycles_dir, cycle, "[0-9][0-9]-*.md")).sort.filter_map do |path|
+      index = File.basename(path)[0, 2].to_i
+      next if index.zero? # 00-overview.md
+
+      status = File.foreach(path).find { |l| l.start_with?("Status:") }&.delete_prefix("Status:")&.strip&.chomp(".")
+      Iteration.new(index, File.basename(path), status)
+    end
+  end
+
+  def pick(cycle, which)
+    list = iterations(cycle)
+    raise Error, "cycle #{cycle} has no iterations" if list.empty?
+
+    if which == "next"
+      list.find { |i| !i.done? } or raise Error, "every iteration of #{cycle} is done"
+    else
+      raise Error, "iteration must be a number or 'next', got #{which.inspect}" unless which.to_s.match?(/\A\d+\z/)
+
+      list.find { |i| i.index == which.to_i } or
+        raise Error, "cycle #{cycle} has no iteration #{which} (has: #{list.map(&:index).join(", ")})"
+    end
+  end
+
+  def request(cycle, iteration)
+    "Build cycles/#{cycle}/#{iteration.file}. Read cycles/#{cycle}/00-overview.md first."
+  end
+
+  def show(out)
+    name = current
+    unless name
+      out.puts "no current cycle; run: script/cycle use <cycle>"
+      out.puts "cycles: #{cycles.join(", ")}"
+      return
+    end
+    out.puts "cycle: #{name}#{" (missing under cycles/)" unless cycles.include?(name)}"
+    return unless cycles.include?(name)
+
+    list = iterations(name)
+    nxt = list.find { |i| !i.done? }
+    list.each do |i|
+      mark = i.equal?(nxt) ? ">" : " "
+      out.puts format("%s %02d  %-28s %s", mark, i.index, i.file.delete_suffix(".md"), i.status || "(no Status: line)")
+    end
+  end
+
+  def main(argv, out: $stdout, err: $stderr)
+    case (cmd = argv.shift)
+    when nil, "show" then show(out)
+    when "list"
+      cycles.each { |c| out.puts "#{c == current ? "*" : " "} #{c}" }
+    when "use"
+      name = argv.shift or raise Error, "usage: script/cycle use <cycle>"
+      out.puts "current cycle: #{use(name)}"
+    when "run"
+      opts = { workflow: "fix", dry: false, force: false }
+      OptionParser.new do |o|
+        o.on("-g", "--gated") { opts[:workflow] = "gated" }
+        o.on("-w", "--workflow W") { |w| opts[:workflow] = w }
+        o.on("-n", "--dry-run") { opts[:dry] = true }
+        o.on("-f", "--force") { opts[:force] = true }
+      end.parse!(argv)
+      which = argv.shift or raise Error, "usage: script/cycle run <N|next> [-g] [-w workflow] [-n] [-f]"
+      cycle = current!
+      it = pick(cycle, which)
+      if it.done? && !opts[:force]
+        raise Error, "#{cycle}/#{it.file} is already #{it.status}; pass --force to run it again"
+      end
+
+      cmd = ["exe/wf", "run", opts[:workflow], request(cycle, it)] # run from the repo root
+      if opts[:dry]
+        out.puts cmd.map { |a| a.include?(" ") ? a.inspect : a }.join(" ")
+      else
+        err.puts "cycle: #{cycle} #{it.file} via wf run #{opts[:workflow]}"
+        Dir.chdir(root)
+        exec(*cmd)
+      end
+    else
+      raise Error, "unknown command #{cmd.inspect}; see the header of script/cycle"
+    end
+    0
+  rescue Error, OptionParser::ParseError => e
+    err.puts "cycle: #{e.message}"
+    1
+  end
+end
+
+exit CycleHelper.main(ARGV.dup) if $PROGRAM_NAME == __FILE__

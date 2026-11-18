@@ -108,6 +108,20 @@ The top line shows `owner <key_id>` and the state directory. The inbox below it 
 
 The layers are `Wf::Tui::App` (pure state and `update`), `Wf::Tui::Frame` (the screen as exact-size lines, which the tests read instead of a terminal), `Wf::Tui::Input` (keys over `tty-reader`) and `Wf::Tui::Painter` (the only escape-code writer; it overwrites, never clears). The view models under `lib/wf/views/` are gem-free and shared with `wf inbox` and `wf show`. The TUI reads the store and writes only through the owner write path; it never talks to the runner. `test/tui_end_to_end_test.rb` drives the real loop with scripted keys through AT-7's bounce and approval.
 
+## Working on wf: cycles (repo helper)
+
+`script/cycle` is a DX helper for this repo, not part of wf. It runs a cycle's iterations (`cycles/<cycle>/NN-*.md`) through the dogfood workflow:
+
+```sh
+script/cycle use run-limits     # set the current cycle (saved in tmp/cycle)
+script/cycle                    # its iterations and their Status:, with > on the next one
+script/cycle run next           # wf run fix "Build cycles/run-limits/01-halt.md. Read …/00-overview.md first."
+script/cycle run 2 --gated      # wf run gated, so you approve before delivery
+script/cycle run 1 -n           # print the command instead of running it
+```
+
+It refuses to re-run an iteration whose `Status:` says done, unless you pass `--force`.
+
 ## Tests
 
 ```sh
