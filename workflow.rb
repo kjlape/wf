@@ -11,8 +11,10 @@ script :deliver, run: "bin/deliver"
 human :owner
 
 # The one loop both workflows run; gated adds the owner's approval at the end.
+# At most 3 rounds: the check sees 0, 1, 2 earlier builds, then halts the 4th.
 build_until_delivered = proc do |gated|
   loop do
+    halt "#{entries(:build)} rounds without delivery; over to the owner" if entries(:build) >= 3
     step :build, by: :dev, prompt: "Implement the request. Commit your work on the run's branch."
     review = step :review, by: :reviewer, prompt: "Review the change for correctness.",
                            exits: [:approve, :changes]

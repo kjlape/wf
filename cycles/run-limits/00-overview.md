@@ -1,6 +1,6 @@
 # Cycle: run limits and `halt`
 
-Status: proposed, not started. Written 2026-11-17. Roadmap cycle 1 (`ROADMAP.md`).
+Status: complete (r-84fa, r-30e9, r-4b41). Written 2026-11-17. Roadmap cycle 1 (`ROADMAP.md`).
 
 ## Goal
 
@@ -40,7 +40,7 @@ exe/wf run fix "Build cycles/run-limits/<NN-name>.md. Read cycles/run-limits/00-
 | 02 | [entries](02-entries.md) | `entries(:step)`, counted from the log |
 | 03 | [step cap](03-step-cap.md) | `max_step_entries` (default 5): the default safety net, reason `step_limit` |
 
-## Owner checkpoint: after 02, by hand (this is a gate change)
+## Owner checkpoint: after 02, by hand (this is a gate change). Done 2026-11-17.
 
 Cap the dogfood loop explicitly in `workflow.rb`, so the reason a run stopped is written by the workflow and not left to the default:
 

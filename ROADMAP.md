@@ -9,12 +9,13 @@ Written 2026-11-17, after the TUI MVP cycle. Each cycle is planned under `cycles
 | Iterations 1–5 (`wf-dev-brief.md`, `ITERATION-4.md`, `ITERATION-5.md`) | The walking skeleton, worktrees, script steps, a second agent, plain-Ruby workflows with `step`, `human :owner` and signed owner answers |
 | `AUTO-DELIVER.md` | `bin/deliver` and the `fix` / `gated` dogfood workflows |
 | `cycles/tui-mvp/` | `wf inbox`, `wf show`, `wf tui` (inbox, answer form, run view, end-to-end test) |
+| `cycles/run-limits/` | `halt "<why>"`, `entries(:step)`, the default `max_step_entries` cap (5), and a 3-round cap in the dogfood workflow |
 
 ## Next
 
 | # | Cycle | Adds | Size | Why |
 |---|---|---|---|---|
-| 1 | **Run limits and `halt`** (`cycles/run-limits/`) | `halt "<why>"` from Ruby, `entries(:step)`, and a default cap on how often a run re-enters a step | S | The `fix` loop has no owner in it. A reviewer that keeps answering `changes` makes dev rebuild forever, spending tokens without limit |
+| 1 | **Run limits and `halt`** (`cycles/run-limits/`, done) | `halt "<why>"` from Ruby, `entries(:step)`, and a default cap on how often a run re-enters a step | S | The `fix` loop has no owner in it. A reviewer that keeps answering `changes` makes dev rebuild forever, spending tokens without limit |
 | 2 | **Run lifecycle and housekeeping** | `wf clean` for runs that were delivered (worktrees and branches: 13 and 221 MB on 2026-11-17). The lock records its run id, which fixes stale detection per run and `wf answer` posting to a crashed older run. Agent steps record `script: false`, which closes the legacy gap in LEAKS §17. A live refusal test of `bin/deliver` | S | Small leftovers, each one a fix run |
 | 3 | **Agents ask the owner mid-turn** | `wf ask "<question>"` from an agent or a script, shown in the TUI, with the answer typed back into the agent's tab when it is idle. It is not blocking, because Claude's Bash tool times out on long commands | M | Anyone can ask an authorized human, not only the workflow at a step boundary |
 | 4 | **TUI v2** | Reading only new log lines or watching the directory, cursor movement and paste in the text box, wide characters, several state directories, herdr notifications, jumping to an agent's tab, starting runs | M–L | The MVP's list of what it lacks (`cycles/tui-mvp/00-overview.md`) |

@@ -212,6 +212,24 @@ class RunnerTest < Minitest::Test
     end
   end
 
+  # The dogfood loop caps itself: a reviewer that never approves gets 3
+  # rounds, then the workflow halts before a 4th build, and nothing delivers.
+  def test_dogfood_workflow_halts_after_three_rounds_without_delivery
+    workflow = File.read(File.expand_path("../workflow.rb", __dir__))
+    files = { "bin/test" => "#!/bin/sh\necho pass\n", "bin/deliver" => "#!/bin/sh\necho delivered\n" }
+    build = turn_with({ "post" => { "exit" => "done", "text" => "built" } })
+    changes = turn_with({ "post" => { "exit" => "changes", "text" => "again" } })
+    script = { "roles" => { "dev" => { "on_prompt" => [build] * 3 },
+                            "reviewer" => { "on_prompt" => [changes] * 3 } } }
+    play(script, workflow: workflow, files: files) do |_at, events|
+      entered = events.select { |e| e["type"] == "step.entered" }.map { |e| e["payload"]["to"] }
+      assert_equal %w[build review] * 3, entered
+      refute(events.any? { |e| e["type"] == "script.started" && e["payload"]["step"] == "deliver" })
+      assert_equal({ "cause" => "blocked", "reason" => "halted",
+                     "message" => "3 rounds without delivery; over to the owner", "rc" => 1 }, events.last["payload"])
+    end
+  end
+
   # The same workflow.rb's gated path: after an approving review and passing
   # tests, the owner's changes goes back to build, and only the owner's
   # approve delivers.
