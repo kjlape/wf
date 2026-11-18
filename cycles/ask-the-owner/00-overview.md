@@ -56,35 +56,35 @@ Runs are parallel now (cycle 3), so a quick `wf run fix` can run beside this cyc
 - **A1 (recommended): a new command, `wf reply [--run <id>] <text>`.** A question has no exits, so it does not fit `wf answer <exit> [text]`. `Actions::Reply` shares the key loading, signing and checks with `Actions::Answer`, and the TUI calls it the way it calls `Answer`.
 - **A2: `wf answer --question [--run <id>] <text>`.** One owner command, but `wf answer`'s arguments then mean two things, and its no-`--run` picking has to choose among steps and questions at once.
 
-Owner:
+Owner: A1 (2026-11-18).
 
 ### B. What the agent does after it asks (non-blocking)
 
 - **B1 (recommended): it may stop and wait, or keep working.** The turn prompt says: run `wf ask`, and if you cannot go on without the answer, stop; the answer arrives as your next message. If it keeps working and reports first, the question closes unanswered (C). The runner types the answer only when the agent is idle, so it never interrupts.
 - **B2: it must stop after asking.** Simpler to explain, but an agent with other work to do sits idle for nothing.
 
-Owner:
+Owner: B1 (2026-11-18).
 
 ### C. When the step ends with the question open (non-blocking)
 
 Recommendation: the question belongs to the step it was asked in, and closes when the run leaves that step, derived in the projection from `step.entered` (no event). The inbox drops it, and `wf reply` refuses: `wf: run <run> has no open question (it was asked in step <step>, which has ended)`. The alternative, keeping it open across steps, means an answer typed into a later step's turn that never asked.
 
-Owner:
+Owner: as recommended: the question closes with its step (2026-11-18).
 
 ### D. Who can ask (non-blocking)
 
 The roadmap says "an agent or a script". Recommendation: agents only, in this cycle. A script reports through its exit code and has no tab for an answer to be typed into. A script that needs the owner can already exit 2 (`escalate`), and the workflow's Ruby can ask with an owner step. `wf ask` from a script step (no `WF_ROLE`) is refused with that advice.
 
-Owner:
+Owner: as recommended: agents only (2026-11-18).
 
 ### E. How many open questions (non-blocking)
 
 Recommendation: one per run at a time. Only one turn is open at a time, and a second question before the first is answered is refused (`wf: this run already has an open question (asked at #<seq>); wait for the answer`). Several open questions would need ids in `wf reply` and an order in which to type the answers.
 
-Owner:
+Owner: as recommended: one open question per run (2026-11-18).
 
 ### F. `cycle`'s `question_N` (non-blocking)
 
 `workflow.rb`'s `cycle` tells dev to run `wf blocked` with a question, which goes to `question_N`. After this cycle, the turn prompt also offers `wf ask`. Recommendation: leave `workflow.rb` alone in this cycle (it is the gate, and the owner merges gate changes by hand). Once 03 has shown `wf ask` working, a later fix can replace `question_N` with the turn prompt's `wf ask`.
 
-Owner:
+Owner: as recommended: leave `workflow.rb` alone in this cycle (2026-11-18).
