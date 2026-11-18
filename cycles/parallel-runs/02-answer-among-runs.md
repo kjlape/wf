@@ -23,7 +23,7 @@ With several live runs, the owner can still type `wf answer approve` and be sure
   - A run that is waiting but bound to another owner key is not counted. It cannot take this owner's answer anyway, and the inbox already shows it as `read-only`.
 - **`wf answer --run <id>`** is unchanged.
 - **The TUI** answers the entry the owner selected, through `Actions::Answer` with an explicit run, so it is unchanged. Its top line gains `live <n>` after the state directory when at least one run is live.
-- **`wf runs`** marks each live run (`running`) and each stale one as today. Nothing new is needed beyond 01, but add a test with two live runs.
+- **The TUI's runs list** (`r`, `Views::Runs`; there is no `wf runs` command) marks each live run (`running`) and each stale one as today. Nothing new is needed beyond 01, but add a test with two live runs.
 - **README**: the `wf answer` paragraph says how a run is picked with several live.
 
 ## Tests

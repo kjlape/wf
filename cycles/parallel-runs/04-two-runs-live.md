@@ -11,7 +11,7 @@ See the cycle work for real: two `wf run fix` started at once in the same checko
 Two deliberately trivial changes to different files, so the rebase is clean. Start them within a few seconds of each other, from the main checkout, in two terminals or herdr tabs:
 
 ```sh
-exe/wf run fix "In README.md, add one sentence to the 'wf runs' paragraph saying it lists every run in the state directory, live ones first. Change nothing else."
+exe/wf run fix "In README.md, in the TUI paragraph that ends '`r` lists every run, newest first.', add one sentence after that one saying the list shows every run in the state directory, so two live runs appear as two rows. Change nothing else."
 exe/wf run fix "In DECISIONS.md, add a line under this cycle's heading saying that cycle parallel-runs 04 was the first time two runs were delivered side by side. Change nothing else."
 ```
 
@@ -19,7 +19,7 @@ Keep `wf tui` open in a third tab while they run.
 
 ## What to check
 
-- Both runs start. `wf runs` shows both as `running`, and the TUI's top line says `live 2`.
+- Both runs start. The TUI's runs list (`r`) shows both as `running`, and the TUI's top line says `live 2`.
 - The two runs have different ids, worktrees and branches, and each log has only its own events.
 - One run delivers first. The other one's deliver step says `behind: master moved to <sha> ...`, and the run goes back to build, not to blocked.
 - The second run's next build rebases onto master, goes through review and verify again, and delivers.

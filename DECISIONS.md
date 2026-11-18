@@ -264,3 +264,8 @@ These are the choices I made where the brief was silent, one line each.
 ## Cycle parallel-runs 04 (two runs, both delivered)
 
 - Cycle parallel-runs 04 was the first time two runs were delivered side by side.
+- There is no `wf runs` command. The cycle's text said `wf runs` for the TUI's runs list (`r`, `Views::Runs`); the slices now say that, and 04's README request was rerun against the runs-list sentence (the first attempt, r-6c98, blocked on it and was dismissed).
+- Snags met while closing the cycle, left for later cycles:
+  - A `wf tui` started before 01 keeps the `lib/` it loaded. It still judged liveness by `<state>/lock`, so a live run showed as `stale` and could not be answered until the TUI was restarted. Candidate for TUI v2 (roadmap 5): notice that `lib/` changed and say to restart.
+  - The checkpoint's `again` says "set its Status:" but not where. `bin/cycle pick` reads the run's worktree, so a Status set on master loops (r-40a8 asked `checkpoint_1` to `checkpoint_3` for 04) until the worktree is fast-forwarded or the cycle is stopped.
+  - The old `<state>/lock` still names r-2455. Nothing holds it, so it makes no run live; it is safe to delete.

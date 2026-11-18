@@ -1,6 +1,6 @@
 # Cycle: parallel runs
 
-Status: proposed, not started. Written 2026-11-17. Roadmap cycle 3 (`ROADMAP.md`).
+Status: done (01, 02 2026-11-17; 03 r-2455, merged by hand at e2366b4; 04 r-5308, r-2130). Written 2026-11-17. Roadmap cycle 3 (`ROADMAP.md`).
 
 ## Goal
 
@@ -15,7 +15,7 @@ What stands in the way today:
 
 The cycle is complete when:
 1. Two `wf run` in one state directory both start, each holds its own lock, they never share a run id, and every check that asks "is run X live?" gets the answer for X.
-2. `wf answer` with no `--run` answers the one run waiting on the owner, and refuses, naming each run, when several are waiting. `wf runs` and the TUI show every live run.
+2. `wf answer` with no `--run` answers the one run waiting on the owner, and refuses, naming each run, when several are waiting. The TUI's runs list (`r`, `Views::Runs`) and its `live <n>` show every live run.
 3. `bin/deliver` holds a lock while it checks and merges. A run that is behind master is reported as behind, distinct from a refusal, and the dogfood workflows send a behind run back to build to rebase and re-test.
 4. Two real `wf run fix` started at once have both been delivered, one of them after a rebase.
 
@@ -43,7 +43,7 @@ Until 01 is delivered, a cycle run still holds the whole directory, so run this 
 | # | Iteration | Delivers |
 |---|---|---|
 | 01 | [a lock per run](01-lock-per-run.md) | Each run holds `runs/<run>/lock`, a run id is claimed by creating its directory, `Store#live?(run)` and `#live_runs` replace the single live run, and every caller asks about its own run. Replaces brief rule 6 |
-| 02 | [answering among several runs](02-answer-among-runs.md) | `wf answer` with no `--run` picks the one waiting run and refuses when there are several; `wf runs` and the TUI show every live run |
+| 02 | [answering among several runs](02-answer-among-runs.md) | `wf answer` with no `--run` picks the one waiting run and refuses when there are several; the TUI's runs list and `live <n>` show every live run |
 | 03 | [behind at the gate](03-behind-at-the-gate.md) | `bin/deliver` locks around check and merge and reports `behind:`; `fix`, `gated` and `cycle` send a behind run back to build. **Gate change (B1): the owner merges it by hand** |
 | 04 | [two runs, both delivered](04-two-runs-live.md) | Two real `wf run fix` at once, both delivered. A dogfood check, not a code change |
 
@@ -58,7 +58,7 @@ Until 01 is delivered, a cycle run still holds the whole directory, so run this 
 
 In both, the old `<state>/lock` is still read: while a runner from before this change holds it, the run it names is live and a new runner refuses to start (so old and new runners never mix). New runners never take it.
 
-Owner:
+Owner: not answered. Shipped as A1, as recommended (01).
 
 ### B. How "behind" reaches the workflow's Ruby (decided: B1)
 
@@ -73,10 +73,10 @@ Owner: B1 (2026-11-17).
 
 Recommendation: `flock(1)` on `<git common dir>/wf-deliver.lock`, which every worktree of the repo shares, held from the first check to the end of the merge, waiting up to 60 seconds and then failing (exit 1). It is in util-linux and on this machine. The cost: `bin/deliver` then needs `flock` on `PATH`, which macOS does not ship. The alternative, a `mkdir` lock, works everywhere but leaves a stale lock behind if `bin/deliver` is killed.
 
-Owner:
+Owner: not answered. Shipped as recommended: `flock(1)` on `<git common dir>/wf-deliver.lock`, 60 seconds, `WF_DELIVER_LOCK_WAIT` (03, r-2455).
 
 ### D. Does a behind round count toward the 3-round cap? (non-blocking)
 
 Recommendation: yes. A rebase is a build like any other, and the cap is about rounds without delivery. With two runs that keep overtaking each other, the owner hears about it after three. Not counting it would need a second counter in `workflow.rb`, for a case that should be rare once 01 lets each run finish quickly.
 
-Owner:
+Owner: not answered. Shipped as recommended: a behind round counts toward the cap (03, r-2455).

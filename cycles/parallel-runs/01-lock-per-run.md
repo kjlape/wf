@@ -31,7 +31,7 @@ Decision A says where the lock lives. This slice is written for A1 (`runs/<run>/
   - A `runs/<id>/` created between the existence check and the `mkdir` is the `EEXIST` case. Test it by creating the directory from the ids stub before returning the id.
 - The old lock: with a process holding `<state>/lock` that names `r-old`, `live?("r-old")` is true, `live_runs` includes it, and `claim_run` raises `Locked`. With the file present and unheld, `claim_run` succeeds.
 - Liveness by run, with fake logs:
-  - Runs A and B are both running and both hold their locks. The inbox, `wf runs`, `wf show` and `wf status` show both as running, and neither is stale.
+  - Runs A and B are both running and both hold their locks. The inbox, the TUI's runs list, `wf show` and `wf status` show both as running, and neither is stale.
   - A running log with no lock held is stale, and a `wf answer --run` or a `wf post` with `WF_RUN` set to it is refused with the new message, recording nothing.
   - `wf answer --run A` and an agent's `wf post` in A are recorded while B is live.
 - Two runs end to end with the fake adapter, in a temporary git repo with `worktree`. Start two `Runner`s in two threads on one state directory. Both end `done`, with distinct ids, worktrees and branches, and each log holds only its own run's events.
