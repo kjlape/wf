@@ -41,7 +41,7 @@ module Wf
   # One `step` call, made at run time. exits is what the step offers (an agent
   # or human is always offered blocked too); handled is what the workflow's
   # Ruby asked to have returned. Anything else ends the run blocked.
-  Step = Struct.new(:name, :kind, :by, :prompt, :exits, :handled, :turn_timeout, :location, keyword_init: true)
+  Step = Struct.new(:name, :kind, :by, :prompt, :exits, :handled, :turn_timeout, :input, :location, keyword_init: true)
 
   # What `step` returns to the workflow's Ruby.
   Result = Struct.new(:step, :exit, :text, keyword_init: true)

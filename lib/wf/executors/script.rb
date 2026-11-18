@@ -5,7 +5,8 @@ require "digest"
 
 module Wf
   module Executors
-    # Executes a step performed by a script. Contract: JSON in on stdin; the
+    # Executes a step performed by a script. Contract: JSON in on stdin (with
+    # the step's input: under "input", when it has one); the
     # exit code picks the exit (0 done, 2 escalate, anything else failed);
     # stdout, in full, is the step's result text. The runner authors the
     # step.reported, so the step ends on the same event as an agent step.
@@ -27,10 +28,10 @@ module Wf
           return report(step, "escalate", "wf: not run: #{lines.join(", ")} changed since the run started.\n")
         end
 
-        input = JSON.generate(
-          run: @r.run, workflow: @r.workflow.name, step: step.name, request: @r.request,
-          worktree: @r.workspace.root, cwd: cwd
-        )
+        contract = { run: @r.run, workflow: @r.workflow.name, step: step.name, request: @r.request,
+                     worktree: @r.workspace.root, cwd: cwd }
+        contract[:input] = step.input if step.input
+        input = JSON.generate(contract)
         timeout = @r.turn_timeout_for(step)
         @r.append("script.started", step: step.name, command: command, cwd: cwd, input_ref: @r.blob(input),
                                     pins: pinned)

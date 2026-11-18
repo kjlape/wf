@@ -106,6 +106,19 @@ class ScriptStepTest < Minitest::Test
     end
   end
 
+  # input: hands a script what the workflow knows (earlier results, the
+  # owner's text) under "input"; without it the JSON has no input key.
+  def test_input_reaches_the_script_under_input
+    probe = "#!/bin/sh\ncat > input.json\necho ok\n"
+    source = workflow('"bin/probe"', build: false).sub("by: :tests", 'by: :tests, input: { note: "a\\nb", n: 2 }')
+    play(source, files: { "bin/probe" => probe }, on_prompt: []) do |at, _ev, work|
+      assert_equal 0, at.rc
+      input = JSON.parse(File.read(File.join(work, "input.json")))
+      assert_equal({ "note" => "a\nb", "n" => 2 }, input["input"])
+      assert_equal "verify", input["step"]
+    end
+  end
+
   def test_a_script_that_outlives_its_timeout_fails
     source = workflow('"sleep 30"', build: false).sub("by: :tests", "by: :tests, turn_timeout: 0.3")
     t = Process.clock_gettime(Process::CLOCK_MONOTONIC)

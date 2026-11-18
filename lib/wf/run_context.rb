@@ -15,7 +15,7 @@ module Wf
     OPTIONS = {
       agent: %i[by prompt exits turn_timeout],
       human: %i[by prompt exits],
-      script: %i[by exits turn_timeout]
+      script: %i[by exits turn_timeout input]
     }.freeze
     EXIT_NAME = /\A[a-z][a-z0-9_]*\z/
     LIMIT_OPTIONS = DEFAULT_LIMITS.keys.freeze
@@ -39,11 +39,14 @@ module Wf
         raise Error, "#{loc}: step :#{name}: prompt: must be a string"
       end
       check_duration!("step :#{name}: turn_timeout:", opts[:turn_timeout], loc)
+      if opts.key?(:input) && !opts[:input].is_a?(Hash)
+        raise Error, "#{loc}: step :#{name}: input: must be a hash, got #{opts[:input].inspect}"
+      end
 
       handled = exits!(name, who, opts.fetch(:exits, [DONE]), loc)
       offered = who.kind == :script ? handled : (handled + [BLOCKED]).uniq
       @runner.perform(Step.new(name: name, kind: who.kind, by: by, prompt: opts[:prompt], exits: offered.freeze,
-                               handled: handled.freeze, turn_timeout: opts[:turn_timeout], location: loc).freeze)
+                               handled: handled.freeze, turn_timeout: opts[:turn_timeout], input: opts[:input], location: loc).freeze)
     end
 
     # Ends the run blocked, reason halted, with the author's message.

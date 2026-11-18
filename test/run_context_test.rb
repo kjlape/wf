@@ -137,6 +137,9 @@ class RunContextTest < Minitest::Test
     assert_run_error(%(  limits poll: 3\n), /\Aworkflow\.rb:4: limits: unknown option :poll/)
     assert_run_error(%(  step :v, by: :t, prompt: "x"\n), /\Aworkflow\.rb:4: step :v: unknown option :prompt/,
                      top: %(script :t, run: "true"\n))
+    assert_run_error(%(  step :v, by: :t, input: "x"\n), /\Aworkflow\.rb:4: step :v: input: must be a hash, got "x"/,
+                     top: %(script :t, run: "true"\n))
+    assert_run_error(%(  step :build, by: :dev, prompt: "x", input: {}\n), /\Aworkflow\.rb:4: step :build: unknown option :input/)
     assert_run_error(%(  step :v, by: :t, exits: [:done, :maybe]\n),
                      /\Aworkflow\.rb:4: step :v: a script exits only done, escalate or failed/, top: %(script :t, run: "true"\n))
   end
