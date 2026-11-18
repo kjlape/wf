@@ -22,13 +22,26 @@ rebase = "If the last delivery said behind, rebase the branch onto master first 
 # The one loop both workflows run; gated adds the owner's approval before
 # delivering. At most 3 rounds: the check sees 0, 1, 2 earlier builds, then
 # halts the 4th. A behind delivery goes round again; any other refusal or
-# failure ends the run blocked.
+# failure ends the run blocked. A blocked build or review goes to the owner
+# (unblock): retry goes round again, as a round, and the owner's text reaches
+# dev's next build under "Earlier steps"; stop ends the run.
 build_until_delivered = proc do |gated|
+  unblocked = lambda do |said|
+    ok = step :unblock, by: :owner, exits: [:retry, :stop],
+                        prompt: "#{said.step} is blocked:\n#{said.text.strip}\nretry: you fixed it, and your text " \
+                                "goes to dev's next build. stop: end the run."
+    halt "the owner stopped the run at #{said.step}" if ok.exit == :stop
+  end
+
   loop do
     halt "#{entries(:build)} rounds without delivery; over to the owner" if entries(:build) >= 3
-    step :build, by: :dev, prompt: "Implement the request. Commit your work on the run's branch. #{rebase}"
+    build = step :build, by: :dev, exits: [:done, :blocked],
+                         prompt: "Implement the request. Commit your work on the run's branch. #{rebase}"
+    next unblocked.(build) if build.exit == :blocked
+
     review = step :review, by: :reviewer, prompt: "Review the change for correctness.",
-                           exits: [:approve, :changes]
+                           exits: [:approve, :changes, :blocked]
+    next unblocked.(review) if review.exit == :blocked
     next if review.exit == :changes
     tests = step :verify, by: :tests, exits: [:done, :failed]
     next if tests.exit == :failed

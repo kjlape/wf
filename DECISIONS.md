@@ -296,3 +296,7 @@ These are the choices I made where the brief was silent, one line each.
 - `test/tui_end_to_end_test.rb` also drives AT-8 with no scripted owner and replies from the real loop; the events must be exactly AT-8's.
 - A full `rake test` failed once without showing which test, then passed four times in a row. It was not reproduced.
 - With an owner bound, the turn prompt tells the agent to `wf ask` and stop when something only the owner can fix stops it (a locked signing key, a login, a permission prompt, a missing secret), and keeps `wf blocked` for a step that cannot be done at all, even with the owner's help. In r-152d dev ran `wf blocked` on a GPG signing timeout the owner could have fixed in a minute. Without an owner the blocked line is unchanged; `Render.answer` uses the owner's lines, since an answer only comes in a run with an owner.
+
+## fix and gated: a blocked build or review asks the owner
+
+- In `fix` and `gated`, `build` exits `[:done, :blocked]` and `review` `[:approve, :changes, :blocked]`. Either one blocked runs `unblock` (owner, `[:retry, :stop]`) instead of ending the run: `retry` goes round again with `next`, so the rebuild counts toward the 3-round cap and dev's next build sees the owner's text under "Earlier steps"; `stop` halts with `the owner stopped the run at <step>`. A blocked review goes back to build, not to review, so the owner's fix is rebuilt and reviewed from the top. `cycle` is unchanged (`question_N`, `undelivered_N`). bin/deliver refuses this change since it touches `workflow.rb`; the owner merges it by hand.

@@ -152,6 +152,57 @@ class CycleWorkflowTest < Minitest::Test
     end
   end
 
+  # A blocked build goes to the owner; retry builds again, and dev's next
+  # build sees the owner's text under Earlier steps.
+  def test_fix_a_blocked_build_asks_the_owner_and_retry_builds_again
+    script = { "roles" => { "dev" => { "on_prompt" => [post("blocked", "the signing key is locked"), post("done", "v1")] },
+                            "reviewer" => { "on_prompt" => [post("approve", "ok")] } },
+               "owner" => { "on_turn" => [owner("retry", "unlocked it")] } }
+    play_fix(script, deliver_says: []) do |at, events|
+      assert_equal %w[build unblock build review verify deliver done], entered(events)
+      assert_equal({ "cause" => "done", "rc" => 0 }, events.last["payload"])
+      ask = at.normalized_events.find { |e| e["type"] == "turn.started" && e["payload"]["role"] == "owner" }
+      assert_includes ask["payload"]["prompt"], "build is blocked:\nthe signing key is locked"
+      assert_includes ask["payload"]["prompt"], "retry: you fixed it, and your text goes to dev's next build"
+      assert_includes ask["payload"]["prompt"], "stop: end the run."
+      builds = at.adapter.prompts.select { |p| p[:role] == "dev" }.map { |p| p[:text] }
+      assert_includes builds.last, "Earlier steps"
+      assert_includes builds.last, "unlocked it"
+    end
+  end
+
+  def test_fix_a_blocked_build_and_owner_stop_halts_naming_build
+    script = { "roles" => { "dev" => { "on_prompt" => [post("blocked", "no way")] } },
+               "owner" => { "on_turn" => [owner("stop", "leave it")] } }
+    play_fix(script, deliver_says: []) do |_at, events|
+      assert_equal %w[build unblock], entered(events)
+      assert_equal({ "cause" => "blocked", "reason" => "halted", "rc" => 1,
+                     "message" => "the owner stopped the run at build" }, events.last["payload"])
+    end
+  end
+
+  def test_fix_a_blocked_review_asks_the_owner_and_retry_goes_back_to_build
+    script = { "roles" => { "dev" => { "on_prompt" => [post("done", "v1"), post("done", "v2")] },
+                            "reviewer" => { "on_prompt" => [post("blocked", "cannot read the diff"), post("approve", "ok")] } },
+               "owner" => { "on_turn" => [owner("retry", "fixed perms")] } }
+    play_fix(script, deliver_says: []) do |_at, events|
+      assert_equal %w[build review unblock build review verify deliver done], entered(events)
+      assert_equal({ "cause" => "done", "rc" => 0 }, events.last["payload"])
+    end
+  end
+
+  def test_gated_a_blocked_build_retry_still_asks_approve_before_deliver
+    script = { "roles" => { "dev" => { "on_prompt" => [post("blocked", "need a login"), post("done", "v1")] },
+                            "reviewer" => { "on_prompt" => [post("approve", "ok")] } },
+               "owner" => { "on_turn" => [owner("retry", "logged in"), owner("approve", "ship it")] } }
+    f = files
+    play({ "run" => { "workflow" => "gated", "request" => "do it" } }.merge(script),
+         workflow: f.delete("workflow.rb"), files: f) do |_at, events|
+      assert_equal %w[build unblock build review verify approve deliver done], entered(events)
+      assert_equal({ "cause" => "done", "rc" => 0 }, events.last["payload"])
+    end
+  end
+
   def test_cycle_behind_goes_back_to_build_not_to_the_owner
     script = { "roles" => { "dev" => { "on_prompt" => [post("done", "v1"), post("done", "rebased")] },
                             "reviewer" => { "on_prompt" => [post("approve", "ok")] * 2 } } }
