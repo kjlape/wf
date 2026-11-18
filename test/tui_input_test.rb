@@ -20,11 +20,19 @@ class TuiInputTest < Minitest::Test
   end
 
   def test_keys_map_to_events
-    assert_equal %i[up down enter quit quit], events("\e[A\e[B\rq\u0003")
+    assert_equal [:up, :down, :enter, "q", :quit], events("\e[A\e[B\rq\u0003")
   end
 
-  def test_other_keys_are_ignored
-    assert_equal [:down], events("x\e[B")
+  def test_form_keys_map_to_events
+    assert_equal %i[left right tab backspace backspace submit escape], events("\e[D\e[C\t\x7F\b\x13\e")
+  end
+
+  def test_printable_characters_come_out_as_themselves
+    assert_equal ["x", " ", "Q", "é"], events("x Q\u00e9")
+  end
+
+  def test_other_control_keys_are_ignored
+    assert_equal [:down], events("\x01\e[B")
   end
 
   def test_no_input_within_the_timeout_is_nil

@@ -94,4 +94,68 @@ class TuiCLITest < Minitest::Test
     master&.close
     slave&.close
   end
+
+  def owner_turn(store, key)
+    a = ->(type, payload) { store.append("r-1", type: type, author: "runner", payload: payload) }
+    a.call("workflow.bound", { "workflow" => "gated", "digest" => "d" })
+    a.call("run.started", { "cause" => "start" })
+    a.call("principal.bound", { "role" => "owner", "key_id" => key.key_id, "public_key" => key.public_key })
+    a.call("step.entered", { "from" => nil, "to" => "approve", "trigger" => "start", "turn" => 0,
+                             "exits" => %w[approve changes] })
+    a.call("turn.started", { "role" => "owner", "turn" => 1, "prompt_ref" => store.put_blob("Deliver it?") })
+  end
+
+  # Enter opens the form, tab picks "changes", the text is typed, ctrl-s
+  # submits, q quits: the same event `wf answer changes Rename copyBtn.` appends.
+  def test_answering_from_the_tui_appends_the_event_wf_answer_would
+    key = Wf::OwnerKey.init!(Wf::OwnerKey.dir(@env))
+    owner_turn(@store, key)
+    cli_env = @env.merge("WF_STATE_DIR" => File.join(@tmp, "cli", ".wf"))
+    cli_store = Wf::Store.new(cli_env["WF_STATE_DIR"], clock: Wf::FakeClock.new)
+    owner_turn(cli_store, key)
+
+    r, w = IO.pipe
+    w.write("\r\tRename copyBtn.\x13q")
+    painter = Recorder.new
+    code = @store.with_run_lock do
+      Wf::Tui.run(store: @store, owner_key_id: key.key_id, key: key, input: Wf::Tui::Input.new(r), painter: painter,
+                  clock: @clock, interval: 1)
+    end
+    assert_equal 0, code
+    cli_code = cli_store.with_run_lock do
+      Wf::Answer.new(env: cli_env, cwd: @tmp, clock: Wf::FakeClock.new)
+                .call(%w[changes Rename copyBtn.], out: StringIO.new, err: StringIO.new)
+    end
+    assert_equal 0, cli_code
+
+    lines = [@store, cli_store].map { |s| File.readlines(s.events_path("r-1")).last }
+    assert_equal lines.last, lines.first
+    assert_equal "step.reported", JSON.parse(lines.first)["type"]
+    assert(painter.frames.any? { |f| f.map(&:rstrip).include?("answer  r-1  approve") }, "the form was shown")
+    refute(painter.frames.last.any? { |l| l.include?("waiting  r-1") }, "the entry is gone after the answer")
+  ensure
+    r&.close
+    w&.close
+  end
+
+  def test_a_rejected_answer_stays_on_screen_and_records_nothing
+    key = Wf::OwnerKey.init!(Wf::OwnerKey.dir(@env))
+    owner_turn(@store, key)
+    other = Wf::OwnerKey.init!(File.join(@tmp, "other"))
+    before = File.readlines(@store.events_path("r-1")).size
+    r, w = IO.pipe
+    w.write("\r\x13")
+    w.close
+    painter = Recorder.new
+    @store.with_run_lock do
+      Wf::Tui.run(store: @store, owner_key_id: key.key_id, key: other, input: Wf::Tui::Input.new(r), painter: painter,
+                  clock: @clock, interval: 1)
+    end
+    assert_equal before, File.readlines(@store.events_path("r-1")).size
+    shown = painter.frames.map { |f| f.map(&:rstrip) }.select { |f| f.include?("answer  r-1  approve") }.last
+    assert(shown.any? { |l| l.include?("is not the key bound to run r-1") })
+    assert_includes shown, "wf: nothing was recorded."
+  ensure
+    r&.close
+  end
 end
