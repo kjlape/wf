@@ -28,7 +28,8 @@ module Wf
   module Projection
     State = Struct.new(:run, :workflow, :state, :step, :turns, :result, :blocked_reason, :sessions, :anomalies,
                        :turn, :turn_open, :report, :worktree, :group, :completed, :turn_role, :exits,
-                     :principals, :script_step, :halt_message, :entered, :dismissed, keyword_init: true) do
+                     :principals, :script_step, :halt_message, :entered, :dismissed, :question, :closed_question,
+                     keyword_init: true) do
       # worktree appears only for runs that have one, so the iteration-1 shape
       # is unchanged for runs without it.
       def to_h
@@ -116,10 +117,74 @@ module Wf
         end
       elsif e["type"] == "run.dismissed" && author == OWNER
         dismiss!(s, e, verified)
+      elsif e["type"] == "question.asked" && AGENT_AUTHOR.match?(author.to_s)
+        ask!(s, e)
+      elsif e["type"] == "question.answered" && author == OWNER
+        answer!(s, e, verified)
       else
         s.anomalies << anomaly(e, "#{author} may not write #{e["type"]}; ignored")
       end
       s
+    end
+
+    # An agent asks the owner mid-turn (cycle ask-the-owner 01). The question
+    # belongs to the step it was asked in: step.entered and run.ended close
+    # it, a turn ending does not.
+    def ask!(s, e)
+      return s.anomalies << anomaly(e, question_rejection(s, e)) if question_rejection(s, e)
+
+      p = e["payload"]
+      s.question = { seq: e["seq"], id: e["id"], role: AGENT_AUTHOR.match(e["author"])[:role], step: p["step"],
+                     turn: p["turn"], text_ref: p["text_ref"], answer_ref: nil, answer_seq: nil, delivered: false }
+    end
+
+    # Why an agent-authored question.asked would not be accepted in state s,
+    # or nil when it would be: the rule for an agent's step.reported, plus a
+    # bound owner and no open question. The write path dry-runs with this.
+    def question_rejection(s, event)
+      m = AGENT_AUTHOR.match(event["author"].to_s)
+      return "the event is not authored by an agent" unless m
+      return "the event names run #{m[:run]}, not #{s.run}" unless m[:run] == s.run
+      return "no owner is bound to this run" unless s.principals.key?(OWNER)
+
+      step_name = (event["payload"] || {})["step"]
+      unless step_name == s.step
+        return "step \"#{step_name}\" is not accepting a question right now (the run is in step \"#{s.step}\")"
+      end
+      return "the run is not live (it is #{s.state || "not started"})" unless s.running?
+      return "step \"#{step_name}\" is not accepting a question right now (no turn is open)" unless s.turn_open
+      if s.principals.key?(s.turn_role)
+        return "step \"#{step_name}\" is waiting for the #{s.turn_role}; only they can answer it"
+      end
+      return "role #{m[:role]} does not perform step \"#{step_name}\" (#{s.turn_role} does)" unless m[:role] == s.turn_role
+      return "a result was already accepted for this turn" if s.report
+      return "this run already has an open question (asked at ##{s.question[:seq]})" if s.question
+
+      nil
+    end
+
+    def answer!(s, e, verified)
+      why = answer_rejection(s, e, verified)
+      return s.anomalies << anomaly(e, why) if why
+
+      s.question = s.question.merge(answer_ref: e.dig("payload", "text_ref"), answer_seq: e["seq"])
+    end
+
+    def answer_rejection(s, e, verified)
+      return "the event is not signed by the run's owner key; ignored" unless verified.include?(e["seq"])
+
+      id = e.dig("payload", "question")
+      return "question #{id} is not the run's open question; ignored" unless s.question && s.question[:id] == id
+      return "question #{id} was already answered at ##{s.question[:answer_seq]}; ignored" if s.question[:answer_seq]
+
+      nil
+    end
+
+    def close_question!(s)
+      return unless s.question
+
+      s.closed_question = s.question
+      s.question = nil
     end
 
     # The owner has dealt with a blocked run: the inbox drops it, and the
@@ -157,6 +222,7 @@ module Wf
           s.completed << { "step" => s.report["step"], "exit" => s.report["exit"], "text_ref" => s.report["text_ref"],
                            "id" => s.report["id"] }
         end
+        close_question!(s)
         s.step = p["to"]
         # Bookkeeping for `entries`: how often this run entered each step.
         s.entered[p["to"]] += 1
@@ -183,6 +249,7 @@ module Wf
       when "run.ended"
         s.state = p["cause"].to_s.to_sym
         s.turn_open = false
+        close_question!(s)
         s.blocked_reason = p["reason"] if p["cause"] == "blocked"
         s.halt_message = p["message"] if p["cause"] == "blocked" && MESSAGE_REASONS.include?(p["reason"])
       when "worktree.created"
@@ -215,6 +282,13 @@ module Wf
       when "script.started"
         # The legacy path for unmarked steps (see the module comment).
         s.script_step = true if s.script_step.nil? && p["step"] == s.step && s.turn_role.nil?
+      when "question.delivered"
+        id = p["question"]
+        if s.question && s.question[:id] == id
+          s.question = s.question.merge(delivered: true)
+        else
+          s.anomalies << anomaly(e, "question #{id} is not the run's open question; ignored")
+        end
       when "script.pinned", "script.ended", "script.refused", "request.rejected"
         nil
       else

@@ -1,0 +1,124 @@
+# frozen_string_literal: true
+
+require "test_helper"
+
+# The fold over question.asked, question.answered and question.delivered
+# (cycle ask-the-owner 01).
+class QuestionProjectionTest < Minitest::Test
+  include WfTestHelpers
+
+  def setup
+    @seq = 0
+  end
+
+  def ev(type, payload = {}, author: "runner", **rest)
+    payload = payload.merge(rest.transform_keys(&:to_s))
+    @seq += 1
+    { "seq" => @seq, "id" => "r-1:#{@seq}", "run" => "r-1", "type" => type, "author" => author, "payload" => payload }
+  end
+
+  def started(owner: true)
+    [ev("workflow.bound", "workflow" => "fix", "digest" => "d"), ev("run.started", "cause" => "start"),
+     (ev("principal.bound", "role" => "owner", "key_id" => "k", "public_key" => "p") if owner),
+     ev("step.entered", "from" => nil, "to" => "build", "trigger" => "start", "turn" => 0),
+     ev("turn.started", "role" => "dev", "turn" => 1)].compact
+  end
+
+  def ask(author: "agent:r-1/dev", step: "build", turn: 1)
+    ev("question.asked", { "step" => step, "turn" => turn, "text_ref" => "q" }, author: author)
+  end
+
+  def answer(question, author: "owner") = ev("question.answered", { "question" => question, "text_ref" => "a" }, author: author)
+
+  def fold(events, verified: []) = Wf::Projection.fold(events, verified: verified)
+
+  def reasons(s) = s.anomalies.map { |a| a[:reason] }
+
+  def test_an_accepted_ask_opens_the_question
+    events = started + [q = ask]
+    s = fold(events)
+    assert_equal({ seq: q["seq"], id: q["id"], role: "dev", step: "build", turn: 1, text_ref: "q", answer_ref: nil,
+                   answer_seq: nil, delivered: false }, s.question)
+    assert_empty s.anomalies
+    refute s.to_h.key?(:question), "to_h is unchanged"
+  end
+
+  def test_a_verified_answer_then_a_delivery
+    events = started + [q = ask, a = answer(q["id"])]
+    s = fold(events, verified: [a["seq"]])
+    assert_equal "a", s.question[:answer_ref]
+    assert_equal a["seq"], s.question[:answer_seq]
+    refute s.question[:delivered]
+
+    s = fold(events + [ev("question.delivered", "question" => q["id"])], verified: [a["seq"]])
+    assert s.question[:delivered]
+    assert_empty s.anomalies
+  end
+
+  def test_step_entered_closes_the_question
+    events = started + [q = ask, ev("step.entered", "from" => "build", "to" => "review", "trigger" => "done")]
+    s = fold(events)
+    assert_nil s.question
+    assert_equal q["seq"], s.closed_question[:seq]
+    assert_equal "build", s.closed_question[:step]
+  end
+
+  def test_run_ended_closes_the_question
+    s = fold(started + [ask, ev("run.ended", "cause" => "blocked", "reason" => "no_result", "rc" => 1)])
+    assert_nil s.question
+    assert_equal "build", s.closed_question[:step]
+  end
+
+  def test_a_turn_ending_keeps_the_question
+    s = fold(started + [ask, ev("turn.ended", "role" => "dev", "turn" => 1, "outcome" => "no_result"),
+                        ev("turn.started", "role" => "dev", "turn" => 2)])
+    refute_nil s.question
+  end
+
+  def test_a_second_ask_is_an_anomaly
+    events = started + [q = ask, ask]
+    s = fold(events)
+    assert_equal q["seq"], s.question[:seq]
+    assert_equal ["this run already has an open question (asked at ##{q["seq"]})"], reasons(s)
+  end
+
+  def test_an_ask_from_the_wrong_role_outside_a_turn_or_without_an_owner_is_an_anomaly
+    assert_equal ["role reviewer does not perform step \"build\" (dev does)"],
+                 reasons(fold(started + [ask(author: "agent:r-1/reviewer")]))
+    closed = started + [ev("turn.ended", "role" => "dev", "turn" => 1, "outcome" => "no_result")]
+    assert_equal ["step \"build\" is not accepting a question right now (no turn is open)"], reasons(fold(closed + [ask]))
+    assert_equal ["no owner is bound to this run"], reasons(fold(started(owner: false) + [ask]))
+    assert_equal ["owner may not write question.asked; ignored"], reasons(fold(started + [ask(author: "owner")]))
+    assert_nil fold(started + [ask(author: "runner")]).question
+  end
+
+  def test_an_ask_after_the_turns_result_is_an_anomaly
+    events = started + [ev("step.reported", { "step" => "build", "exit" => "done", "text_ref" => "r" },
+                           author: "agent:r-1/dev"), ask]
+    assert_equal ["a result was already accepted for this turn"], reasons(fold(events))
+  end
+
+  def test_unsigned_wrong_or_closed_answers_are_anomalies
+    events = started + [q = ask, a = answer(q["id"])]
+    s = fold(events)
+    assert_nil s.question[:answer_ref]
+    assert_equal ["the event is not signed by the run's owner key; ignored"], reasons(s)
+
+    wrong = started + [ask, w = answer("r-1:99")]
+    assert_equal ["question r-1:99 is not the run's open question; ignored"], reasons(fold(wrong, verified: [w["seq"]]))
+
+    twice = events + [b = answer(q["id"])]
+    assert_equal ["question #{q["id"]} was already answered at ##{a["seq"]}; ignored"],
+                 reasons(fold(twice, verified: [a["seq"], b["seq"]]))
+
+    closed = started + [q2 = ask, ev("step.entered", "from" => "build", "to" => "review", "trigger" => "done"),
+                        c = answer(q2["id"])]
+    assert_equal ["question #{q2["id"]} is not the run's open question; ignored"],
+                 reasons(fold(closed, verified: [c["seq"]]))
+  end
+
+  def test_a_delivery_that_names_no_open_question_is_an_anomaly
+    s = fold(started + [ev("question.delivered", "question" => "r-1:9")])
+    assert_equal ["question r-1:9 is not the run's open question; ignored"], reasons(s)
+  end
+end
