@@ -149,4 +149,20 @@ class HerdrAdapterTest < Minitest::Test
     fg = nil
     refute a.alive?(h)
   end
+
+  # tui-v2 06
+  def test_notify_and_focus_run_the_herdr_commands
+    shell = ScriptedShell.new { ["", "", 0] }
+    a = adapter(shell)
+    assert_includes a.capabilities, :notify
+    a.notify(title: "wf: r-1 asked", body: "build: Tabs or spaces?")
+    a.focus("w1:t3")
+    assert_equal [["notification", "show", "wf: r-1 asked", "--body", "build: Tabs or spaces?", "--sound", "request"],
+                  ["tab", "focus", "w1:t3"]], shell.calls
+  end
+
+  def test_a_failed_notify_raises_an_adapter_error
+    a = adapter(ScriptedShell.new { err("server_unavailable") })
+    assert_raises(Wf::Adapter::Error) { a.notify(title: "t", body: "b") }
+  end
 end

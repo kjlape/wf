@@ -30,6 +30,12 @@ module Wf
     # True while a tab with this id exists (wf clean asks before closing).
     def tab_exists?(_tab_id) = raise(NotImplementedError)
 
+    # Optional (:notify): a desktop notification the owner sees from any tab.
+    def notify(title:, body:) = raise(NotImplementedError)
+
+    # Brings a tab to the front (the TUI's g).
+    def focus(_tab_id) = raise(NotImplementedError)
+
     # :busy | :idle | :unknown. Only meaningful with the :status capability.
     def status(_handle) = :unknown
 

@@ -46,12 +46,12 @@ module Wf
     App = Data.define(:owner_key_id, :state_dir, :entries, :selected_run, :now, :mode, :text, :quit, :error,
                       :form, :submit, :notice, :viewing, :view, :row, :run_from, :runs, :runs_selected, :load,
                       :pager, :height, :width, :live, :outdated, :restart, :clean, :untrusted,
-                      :review, :trust, :workflows) do
+                      :review, :trust, :workflows, :focus) do
       def initialize(owner_key_id:, state_dir:, entries: [], selected_run: nil, now: nil, mode: :inbox, text: "",
                      quit: false, error: nil, form: nil, submit: nil, notice: nil, viewing: nil, view: nil, row: 0,
                      run_from: :inbox, runs: nil, runs_selected: nil, load: nil, pager: nil, height: 24, width: 80,
                      live: 0, outdated: false, restart: false, clean: nil, untrusted: nil, review: nil,
-                     trust: nil, workflows: false)
+                     trust: nil, workflows: false, focus: nil)
         super
       end
 
@@ -70,6 +70,7 @@ module Wf
         when App::Cleaned then with(clean: nil, notice: event.text)
         when App::Reviewed then reviewed(event)
         when App::Workflows then start_form(event)
+        when App::Focused then with(focus: nil, notice: event.text)
         when App::Trusted
           said = event.refused || "trusted workflow.rb (#{event.digest[0, 12]})"
           with(trust: nil, untrusted: event.refused ? untrusted : nil, mode: :inbox, pager: nil, notice: said)
@@ -132,6 +133,7 @@ module Wf
         when "a" then answer_from_run
         when "d" then dismiss_form(entries.find { |x| x.run == viewing }, from: :run)
         when "c" then with(clean: App::Clean.new(run: viewing))
+        when "g" then focus_tab
         when :escape then with(mode: run_from, viewing: nil, view: nil, row: 0, runs: run_from == :runs ? runs : nil)
         else self
         end
@@ -192,6 +194,19 @@ module Wf
         what = form.kind == :dismiss ? "blocked: #{form.reason}" : "question"
         with(mode: :pager, pager: App::Pager.new(title: "#{form.run}  #{form.step}  #{what}", text: form.question,
                                                  back: :form))
+      end
+
+      # g: the selected step's agent's tab, from the run's sessions. A human
+      # or script step, or a role with no session, has none.
+      def focus_tab
+        step = view&.steps&.[](row)
+        return self unless step
+
+        role = step.by
+        session = view.sessions.find { |x| x.role == role } if role && !step.human && !role.start_with?("script")
+        return with(notice: "no tab for #{step.step}") unless session&.tab
+
+        with(focus: App::Focus.new(tab: session.tab, role: role))
       end
 
       def answer_from_run
@@ -379,6 +394,10 @@ module Wf
     App::Workflows = Data.define(:names, :error, :untrusted) do
       def initialize(names:, error:, untrusted: false) = super
     end
+    # g asks to Focus an agent's tab; the loop answers Focused, with why not
+    # (its tab is closed, or herdr's error) or nil.
+    App::Focus = Data.define(:tab, :role)
+    App::Focused = Data.define(:text)
     App::Review = Data.define(:digest)
     App::Reviewed = Data.define(:digest, :text, :note, :notice) do
       def initialize(digest:, text:, note:, notice: nil) = super

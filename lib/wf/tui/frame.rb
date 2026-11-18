@@ -19,7 +19,7 @@ module Wf
       START_HELP = "tab workflow  enter newline  ctrl-s start  esc cancel"
       FORM_HELPS = { answer: FORM_HELP, reply: REPLY_HELP, dismiss: DISMISS_HELP, start: START_HELP }.freeze
       RUNS_HELP = "up/down select  enter view  c clean  n new run  esc back  q quit"
-      RUN_HELP = "up/down step  enter result  a answer  c clean  esc back  q quit"
+      RUN_HELP = "up/down step  enter result  a answer  g tab  c clean  esc back  q quit"
       PAGER_HELP = "up/down scroll  space/pgdn page  home/end  esc back  q quit"
       OUTDATED = "wf changed on disk; R restarts"
       UNTRUSTED = "workflow.rb not trusted; t reviews"

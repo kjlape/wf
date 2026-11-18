@@ -38,7 +38,7 @@ module Wf
         @group_roots = {}
       end
 
-      def capabilities = %i[status group]
+      def capabilities = %i[status group notify]
 
       # Refuses an incompatible server and finds the workspace to open tabs in.
       def bind!
@@ -155,6 +155,14 @@ module Wf
         herdr("tab", "close", handle.tab_id)
       rescue CommandError => e
         raise unless %w[tab_not_found pane_not_found].include?(e.code)
+      end
+
+      def notify(title:, body:)
+        herdr("notification", "show", title, "--body", body, "--sound", "request")
+      end
+
+      def focus(tab_id)
+        herdr("tab", "focus", tab_id)
       end
 
       def tab_exists?(tab_id)

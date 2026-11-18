@@ -30,7 +30,7 @@ module Wf
       # One launched tab: its own state and the actions its prompts queued.
       Tab = Struct.new(:handle, :role, :env, :cwd, :status, :alive, :queue, keyword_init: true)
 
-      attr_reader :post_results, :ask_results, :prompts, :launches
+      attr_reader :post_results, :ask_results, :prompts, :launches, :notifications, :focused
 
       # post: ->(env, exit, text) { exit_code } — the real write path, in-process.
       # ask: ->(env, text) { exit_code } — wf ask's write path, in-process.
@@ -48,6 +48,8 @@ module Wf
           Tab.new(handle: Handle.new(id, id.sub(/\At/, "p")), status: :idle, alive: true, queue: [])
         end
         @prompts = []
+        @notifications = []
+        @focused = []
         @launches = []
         @post_results = []
         clock.on_tick { tick }
@@ -86,6 +88,9 @@ module Wf
         tab = @tabs.find { |t| t.handle.tab_id == handle.tab_id }
         tab.alive = false if tab
       end
+
+      def notify(title:, body:) = @notifications << { title: title, body: body }
+      def focus(tab_id) = @focused << tab_id
 
       def tab_exists?(tab_id)
         unreachable!

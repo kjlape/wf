@@ -185,6 +185,8 @@ module Wf
       1
     end
 
+    def tui_adapter = @tui_adapter ||= @adapter || Adapters::Herdr.new(env: @env, invocation_dir: @cwd)
+
     def clean_repo(st) = Git.main_worktree(@cwd) || Git.main_worktree(st.root)
     def clean_adapter = @adapter || Adapters::Herdr.new(env: @env, invocation_dir: @cwd)
 
@@ -229,9 +231,8 @@ module Wf
                 workflow: File.join(@cwd, "workflow.rb"),
                 workflows: -> { Tui::StartRun.workflows(File.join(@cwd, "workflow.rb"), trust_store) },
                 start: lambda { |workflow, request|
-                  Tui::StartRun.call(workflow: workflow, request: request, cwd: @cwd, env: @env,
-                                     adapter: @adapter || Adapters::Herdr.new(env: @env, invocation_dir: @cwd))
-                })
+                  Tui::StartRun.call(workflow: workflow, request: request, cwd: @cwd, env: @env, adapter: tui_adapter)
+                }, adapter: tui_adapter)
     rescue OwnerKey::Error => e
       @err.puts e.message
       1

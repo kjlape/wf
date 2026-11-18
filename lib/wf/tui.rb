@@ -2,6 +2,7 @@
 
 require "io/console"
 require "rbconfig"
+require "set"
 require_relative "actions/answer"
 require_relative "actions/reply"
 require_relative "actions/dismiss"
@@ -30,7 +31,7 @@ module Wf
     # clean: run -> the one line a one-run clean printed (Clean.line).
     def start(store:, owner_key_id:, stdin:, out:, clock:, key: nil, stamp: -> { CodeStamp.of },
               exec: Kernel.method(:exec), argv: own_argv, env: ENV.to_h, clean: nil, trust: nil, workflow: nil,
-              workflows: nil, start: nil)
+              workflows: nil, start: nil, adapter: nil)
       painter = Painter.new(out)
       restart = lambda do
         stdin.cooked! if stdin.tty?
@@ -39,7 +40,7 @@ module Wf
       go = lambda do
         run(store: store, owner_key_id: owner_key_id, key: key, input: Input.new(stdin), painter: painter, clock: clock,
             stamp: stamp, restart: restart, clean: clean, trust: trust, workflow: workflow, workflows: workflows,
-            start: start)
+            start: start, adapter: adapter)
       end
       stdin.tty? ? stdin.raw { go.call } : go.call
     rescue Interrupt
@@ -61,18 +62,22 @@ module Wf
     # through WorkflowTrust.
     # workflows: -> App::Workflows, for n; start: (workflow, request) ->
     # StartRun::Ok or Rejected, for its ctrl-s (StartRun.call, in a herdr tab).
+    # adapter: the mux, for notifications of new inbox entries (with :notify)
+    # and g's focus.
     def run(store:, owner_key_id:, input:, painter:, clock:, interval: 1, key: nil, stamp: nil, restart: nil,
-            clean: nil, trust: nil, workflow: nil, workflows: nil, start: nil)
+            clean: nil, trust: nil, workflow: nil, workflows: nil, start: nil, adapter: nil)
       app = App.new(owner_key_id: owner_key_id, state_dir: store.root)
       painter.open
       closed = false
       started = stamp&.call
+      notifier = Notifier.new(adapter)
       polled = nil
       until app.quit?
         if polled.nil? || app.wants_poll? || clock.now - polled >= interval
           outdated = app.outdated || newer?(stamp, started)
           untrusted = WorkflowTrust.untrusted(workflow, trust) if trust && workflow
           app = app.update(poll(store, owner_key_id, clock.now, app, outdated: outdated, untrusted: untrusted))
+          notifier.poll(app.entries) unless app.error
           polled = clock.now
         end
         height, width = painter.size
@@ -90,6 +95,7 @@ module Wf
         if app.workflows
           app = app.update(workflows ? workflows.call : App::Workflows.new(names: [], error: "wf: cannot start runs here"))
         end
+        app = app.update(App::Focused.new(text: focus(adapter, app.focus))) if app.focus
         app = app.update(reviewed(workflow, app.review.digest)) if app.review
         app = app.update(trust_it(workflow, trust, app.trust)) if app.trust
         if app.clean
@@ -104,6 +110,48 @@ module Wf
       0
     ensure
       painter.close unless closed
+    end
+
+    # nil once focused, else why not.
+    def focus(adapter, f)
+      return "no herdr here" unless adapter
+      return "#{f.role}'s tab is closed" unless adapter.tab_exists?(f.tab)
+
+      adapter.focus(f.tab)
+      nil
+    rescue Adapter::Error => e
+      e.message
+    end
+
+    # One herdr notification per new waiting, asked or blocked entry (a run,
+    # a kind and a step), never twice, and none for the first poll's.
+    class Notifier
+      KINDS = %i[waiting asked blocked].freeze
+
+      def initialize(adapter)
+        @adapter = adapter if adapter&.capabilities&.include?(:notify)
+        @seen = nil
+      end
+
+      def poll(entries)
+        return unless @adapter
+
+        now = entries.select { |e| KINDS.include?(e.kind) }
+        fresh = @seen ? now.reject { |e| @seen.include?(id(e)) } : []
+        @seen = (@seen || Set.new) | now.map { |e| id(e) }
+        fresh.each { |e| notify(e) }
+      end
+
+      private
+
+      def id(e) = [e.run, e.kind, e.step]
+
+      def notify(e)
+        body = Views::Inbox.first_line(e.kind == :blocked ? e.text : e.question)
+        @adapter.notify(title: "wf: #{e.run} #{e.kind}", body: "#{e.step}: #{body}")
+      rescue Adapter::Error
+        nil
+      end
     end
 
     def reviewed(workflow, digest, notice: nil)
