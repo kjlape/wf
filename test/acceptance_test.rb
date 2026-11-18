@@ -29,6 +29,12 @@ class AcceptanceTest < Minitest::Test
         if (expected = at.script["expect_answer_results"])
           assert_equal expected, at.owner.results, "#{name}: wf answer exit codes seen by the fake owner"
         end
+        if (expected = at.script["expect_ask_results"])
+          assert_equal expected, at.adapter.ask_results, "#{name}: wf ask exit codes seen by the fake agent"
+        end
+        if (expected = at.script["expect_reply_results"])
+          assert_equal expected, at.owner.reply_results, "#{name}: wf reply exit codes seen by the fake owner"
+        end
         assert_equal at.events.each_index.map { |i| i + 1 }, at.events.map { |e| e["seq"] }, "#{name}: seq"
         owner = at.events.select { |e| e["author"] == "owner" }.map { |e| e["seq"] }
         assert_equal owner, owner & Wf::Signatures.verified(at.events).to_a, "#{name}: every owner event is signed"

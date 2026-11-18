@@ -1,0 +1,9 @@
+run: { workflow: fix, request: "indent the config file" }
+on_prompt:
+  - [ {status: busy}, {ask: {text: "Use tabs or spaces?"}}, {status: idle} ]
+  - [ {status: busy}, {post: {exit: done, text: "Used spaces."}}, {status: idle} ]
+owner:            # played through Actions::Reply when dev's question.asked lands
+  on_question:
+    - [ {wait: 2}, {reply: {text: "Spaces."}} ]
+expect_ask_results: [0]
+expect_reply_results: [0]
