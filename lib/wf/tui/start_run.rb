@@ -1,0 +1,52 @@
+# frozen_string_literal: true
+
+require_relative "../trust"
+require_relative "../adapter"
+
+module Wf
+  module Tui
+    # The TUI's n (decision B1): the workflows `wf run` would offer here, and
+    # a run started in its own tab of the repo's herdr workspace, running
+    # `<bin>/wf run <workflow> <request>`. The TUI does not wait for it; the
+    # run outlives the TUI, and its tab stays open after the command exits.
+    module StartRun
+      Ok = Data.define(:workflow, :tab)
+      Rejected = Data.define(:message)
+      # What the launched run needs to find the same state, trust and owner
+      # key as the TUI. The agent-only WF_* variables are never passed.
+      ENV_KEYS = %w[PATH WF_STATE_DIR XDG_STATE_HOME HERDR_BIN_PATH].freeze
+
+      module_function
+
+      # App::Workflows from loading workflow.rb as `wf run` does: its
+      # workflows in file order, untrusted, or the load error verbatim.
+      def workflows(path, trust)
+        names = Loader.load_file(path, trust: trust).workflows.keys.map(&:to_s)
+        App::Workflows.new(names: names, error: nil)
+      rescue Loader::Untrusted
+        App::Workflows.new(names: nil, error: nil, untrusted: true)
+      rescue DSL::Error => e
+        App::Workflows.new(names: [], error: e.message)
+      end
+
+      def command(bin, workflow, request)
+        "#{quote(File.join(bin, "wf"))} run #{quote(workflow)} #{quote(request)}"
+      end
+
+      def call(workflow:, request:, cwd:, env:, adapter:, bin: CLI::BIN_DIR)
+        cmd = command(bin, workflow, request)
+        begin
+          adapter.bind!
+        rescue Adapter::Error => e
+          return Rejected.new(message: "herdr is not running; start it in a shell:\ncd #{quote(cwd)} && #{cmd}\n(#{e.message})")
+        end
+        handle = adapter.launch(command: cmd, env: env.slice(*ENV_KEYS), cwd: cwd, label: "wf run #{workflow}")
+        Ok.new(workflow: workflow, tab: handle.tab_id)
+      rescue Adapter::Error => e
+        Rejected.new(message: "wf: #{e.message}\nwf: no run was started.")
+      end
+
+      def quote(s) = "'#{s.to_s.gsub("'", %q('"'"'))}'"
+    end
+  end
+end

@@ -4,6 +4,7 @@ require_relative "../actions/answer"
 require_relative "../actions/reply"
 require_relative "../actions/dismiss"
 require_relative "text"
+require_relative "start_run"
 
 module Wf
   module Tui
@@ -29,7 +30,8 @@ module Wf
     #   :form   the answer form (enter on a waiting inbox entry you own, or a
     #           on the run view of one), or the reply form, with no exits,
     #           for an asked entry, or the dismiss form (d on a blocked entry
-    #           or its run view: the blocked text, no exits, a note). It copies what it needs, so a poll that
+    #           or its run view: the blocked text, no exits, a note), or the
+    #           start form (n: the workflows to pick, the request). It copies what it needs, so a poll that
     #           drops the entry leaves it open.
     # Esc goes back one level; q quits everywhere but the form.
     #
@@ -44,12 +46,12 @@ module Wf
     App = Data.define(:owner_key_id, :state_dir, :entries, :selected_run, :now, :mode, :text, :quit, :error,
                       :form, :submit, :notice, :viewing, :view, :row, :run_from, :runs, :runs_selected, :load,
                       :pager, :height, :width, :live, :outdated, :restart, :clean, :untrusted,
-                      :review, :trust) do
+                      :review, :trust, :workflows) do
       def initialize(owner_key_id:, state_dir:, entries: [], selected_run: nil, now: nil, mode: :inbox, text: "",
                      quit: false, error: nil, form: nil, submit: nil, notice: nil, viewing: nil, view: nil, row: 0,
                      run_from: :inbox, runs: nil, runs_selected: nil, load: nil, pager: nil, height: 24, width: 80,
                      live: 0, outdated: false, restart: false, clean: nil, untrusted: nil, review: nil,
-                     trust: nil)
+                     trust: nil, workflows: false)
         super
       end
 
@@ -67,6 +69,7 @@ module Wf
         when App::Loaded then loaded(event)
         when App::Cleaned then with(clean: nil, notice: event.text)
         when App::Reviewed then reviewed(event)
+        when App::Workflows then start_form(event)
         when App::Trusted
           said = event.refused || "trusted workflow.rb (#{event.digest[0, 12]})"
           with(trust: nil, untrusted: event.refused ? untrusted : nil, mode: :inbox, pager: nil, notice: said)
@@ -94,6 +97,7 @@ module Wf
         when "d" then selected_entry ? dismiss_form(selected_entry, from: :inbox) : self
         when "r" then with(mode: :runs, runs: nil)
         when "t" then untrusted ? with(review: App::Review.new(digest: untrusted)) : self
+        when "n" then with(workflows: true)
         else self
         end
       end
@@ -106,6 +110,7 @@ module Wf
           with(runs_selected: runs[(runs_index + (event == :up ? -1 : 1)).clamp(0, runs.size - 1)].run)
         when :enter, "v" then runs_selected ? view_run(runs_selected, from: :runs) : self
         when "c" then runs_selected ? with(clean: App::Clean.new(run: runs_selected)) : self
+        when "n" then with(workflows: true)
         when :escape then with(mode: :inbox, runs: nil)
         else self
         end
@@ -196,6 +201,16 @@ module Wf
         answer_form(e, from: :run)
       end
 
+      # The start form (n): the workflows as its exits, the request as its
+      # text. Untrusted refuses it; a load error is its message.
+      def start_form(event)
+        return with(workflows: false, notice: "workflow.rb not trusted; t reviews") if event.untrusted
+
+        with(workflows: false, mode: :form, text: "",
+             form: App::Form.new(run: nil, step: nil, question: "", exits: Array(event.names), from: mode,
+                                 kind: :start, message: event.error))
+      end
+
       # The dismiss form: the blocked text as its question, no exits, and a
       # note that may be empty.
       def dismiss_form(e, from:)
@@ -225,17 +240,28 @@ module Wf
         when :enter then with(text: "#{text}\n")
         when :backspace then with(text: text[0...-1])
         when :open then form_pager
-        when :submit then with(submit: App::Submit.new(run: form.run, exit: form.exit, text: text, kind: form.kind))
+        when :submit
+          return start_submit if form.kind == :start
+
+          with(submit: App::Submit.new(run: form.run, exit: form.exit, text: text, kind: form.kind))
         when String then with(text: text + event)
         else self
         end
       end
 
+      def start_submit
+        return with(form: form.with(message: form.message || "workflow.rb declares no workflow")) if form.exits.empty?
+        return with(form: form.with(message: "the request is empty")) if text.strip.empty?
+
+        with(submit: App::Submit.new(run: nil, exit: form.exit, text: text, kind: :start))
+      end
+
       def answered(result)
-        if [Actions::Answer::Ok, Actions::Reply::Ok, Actions::Dismiss::Ok].any? { |ok| result.is_a?(ok) }
+        if [Actions::Answer::Ok, Actions::Reply::Ok, Actions::Dismiss::Ok, StartRun::Ok].any? { |ok| result.is_a?(ok) }
           notice = case submit&.kind
                    when :reply then "replied #{submit.run}"
                    when :dismiss then "dismissed #{submit.run}"
+                   when :start then "started wf run #{result.workflow} in tab #{result.tab}"
                    else "answered #{submit&.run}: #{submit&.exit}"
                    end
           with(mode: form&.from || :inbox, notice: notice, form: nil, submit: nil, text: "")
@@ -347,6 +373,12 @@ module Wf
     # loop reads it as Reviewed (the pager's text, and the trust record's
     # note). t in that pager asks to TrustIt; the loop answers Trusted, or
     # Reviewed again with a notice when workflow.rb changed meanwhile.
+    # n asks for the workflows (App#workflows); the loop loads workflow.rb
+    # as `wf run` does and answers Workflows: the names in file order,
+    # untrusted, or a load error.
+    App::Workflows = Data.define(:names, :error, :untrusted) do
+      def initialize(names:, error:, untrusted: false) = super
+    end
     App::Review = Data.define(:digest)
     App::Reviewed = Data.define(:digest, :text, :note, :notice) do
       def initialize(digest:, text:, note:, notice: nil) = super

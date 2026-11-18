@@ -1,0 +1,197 @@
+# frozen_string_literal: true
+
+require "test_helper"
+require "open3"
+require "wf/tui"
+
+# tui-v2 05: n starts a run from the TUI, in its own herdr tab.
+class TuiStartRunTest < Minitest::Test
+  include WfTestHelpers
+
+  NOW = Time.utc(2026, 11, 18, 12, 0, 0)
+
+  def app
+    Wf::Tui::App.new(owner_key_id: "k", state_dir: "/s").update(Wf::Tui::App::Poll.new(entries: [], now: NOW))
+  end
+
+  def start_form(names = %w[fix gated cycle], error: nil)
+    app.update("n").update(Wf::Tui::App::Workflows.new(names: names, error: error))
+  end
+
+  def frame(a, width: 80, height: 12) = Wf::Tui::Frame.build(a, width: width, height: height).map(&:rstrip)
+  def type(a, s) = s.chars.reduce(a) { |x, c| x.update(c) }
+
+  # App
+
+  def test_n_asks_for_the_workflows_and_opens_the_start_form
+    a = app.update("n")
+    assert a.workflows
+    f = start_form
+    refute f.workflows
+    assert_equal :form, f.mode
+    assert_equal :start, f.form.kind
+    assert_equal %w[fix gated cycle], f.form.exits
+    lines = frame(f)
+    assert_includes lines, "new run"
+    assert_includes lines, "workflow:  [fix]  gated   cycle"
+    assert_equal Wf::Tui::Frame::START_HELP, lines.last
+  end
+
+  def test_n_on_the_runs_list_too_and_esc_goes_back_there
+    a = app.update("r").update("n").update(Wf::Tui::App::Workflows.new(names: %w[fix], error: nil))
+    assert_equal :form, a.mode
+    assert_equal :runs, a.update(:escape).mode
+  end
+
+  def test_ctrl_s_asks_for_a_start_with_the_chosen_workflow_and_the_request
+    a = type(start_form.update(:tab), "Fix the bug").update(:submit)
+    assert_equal Wf::Tui::App::Submit.new(run: nil, exit: "gated", text: "Fix the bug", kind: :start), a.submit
+  end
+
+  def test_an_empty_request_stays_on_the_form_with_the_message
+    a = type(start_form, "  ").update(:submit)
+    assert_nil a.submit
+    assert_equal :form, a.mode
+    assert_equal "the request is empty", a.form.message
+  end
+
+  def test_esc_cancels
+    a = type(start_form, "x").update(:escape)
+    assert_equal :inbox, a.mode
+    assert_nil a.form
+  end
+
+  def test_an_untrusted_workflow_refuses_the_form
+    a = app.update("n").update(Wf::Tui::App::Workflows.new(names: nil, error: nil, untrusted: true))
+    assert_equal :inbox, a.mode
+    assert_equal "workflow.rb not trusted; t reviews", a.notice
+  end
+
+  def test_a_load_error_is_the_forms_message_verbatim_and_nothing_can_start
+    a = start_form([], error: "wf: workflow.rb:3: undefined method 'stp'")
+    assert_equal :form, a.mode
+    assert_includes frame(a), "wf: workflow.rb:3: undefined method 'stp'"
+    a = type(a, "x").update(:submit)
+    assert_nil a.submit
+    assert_equal "wf: workflow.rb:3: undefined method 'stp'", a.form.message
+  end
+
+  def test_an_ok_names_the_tab
+    a = type(start_form, "x").update(:submit)
+    ok = a.update(Wf::Tui::App::Answered.new(Wf::Tui::StartRun::Ok.new(workflow: "fix", tab: "w1:t3")))
+    assert_equal :inbox, ok.mode
+    assert_equal "started wf run fix in tab w1:t3", ok.notice
+    no = a.update(Wf::Tui::App::Answered.new(Wf::Tui::StartRun::Rejected.new(message: "herdr is not running")))
+    assert_equal :form, no.mode
+    assert_equal "herdr is not running", no.form.message
+  end
+
+  def test_help_lines_say_n_new_run
+    assert_includes Wf::Tui::Frame::HELP, "n new run"
+    assert_includes Wf::Tui::Frame::BLOCKED_HELP, "n new run"
+    assert_includes Wf::Tui::Frame::RUNS_HELP, "n new run"
+    [Wf::Tui::Frame::HELP, Wf::Tui::Frame::BLOCKED_HELP, Wf::Tui::Frame::RUNS_HELP].each do |h|
+      assert_operator h.length, :<=, 80, h
+    end
+  end
+
+  # Loading
+
+  def test_workflows_load_as_wf_run_loads_them_in_file_order
+    with_tmp do |dir|
+      source = "agent :dev, launch: 'claude'\nworkflow(:zeta) { step :b, by: :dev, prompt: 'x' }\n" \
+               "workflow(:alpha) { step :b, by: :dev, prompt: 'x' }\n"
+      path = File.join(dir, "workflow.rb")
+      File.write(path, source)
+      trust = Wf::Trust.new(File.join(dir, "trust"))
+      assert_equal Wf::Tui::App::Workflows.new(names: nil, error: nil, untrusted: true), Wf::Tui::StartRun.workflows(path, trust)
+      trust.trust!(Wf::Trust.digest(source))
+      assert_equal %w[zeta alpha], Wf::Tui::StartRun.workflows(path, trust).names
+      File.write(path, "workflow(:x\n")
+      trust.trust!(Wf::Trust.digest(File.read(path)))
+      w = Wf::Tui::StartRun.workflows(path, trust)
+      assert_equal [], w.names
+      refute_nil w.error
+      File.delete(path)
+      assert_match(/workflow.rb not found/, Wf::Tui::StartRun.workflows(path, trust).error)
+    end
+  end
+
+  # Starting it, with the fake adapter
+
+  def fake = Wf::Adapters::Fake.new({}, clock: Wf::FakeClock.new, post: ->(*) { 0 })
+
+  def test_a_start_launches_once_with_the_label_cwd_and_quoted_command
+    adapter = fake
+    r = Wf::Tui::StartRun.call(workflow: "fix", request: "it's \"broken\"\nsee $HOME", cwd: "/repo",
+                               env: { "PATH" => "/bin", "WF_STATE_DIR" => "/s", "WF_ROLE" => "dev", "OTHER" => "x" },
+                               adapter: adapter, bin: "/opt/wf/exe")
+    assert_equal Wf::Tui::StartRun::Ok.new(workflow: "fix", tab: "fake-tab-1"), r
+    assert_equal 1, adapter.launches.size
+    l = adapter.launches.first
+    assert_equal "wf run fix", l[:label]
+    assert_equal "/repo", l[:cwd]
+    assert_equal({ "PATH" => "/bin", "WF_STATE_DIR" => "/s" }, l[:env])
+    assert l[:command].start_with?("'/opt/wf/exe/wf' run 'fix' "), l[:command]
+  end
+
+  def test_the_quoted_request_survives_the_shell
+    with_tmp do |dir|
+      stub = File.join(dir, "wf")
+      File.write(stub, "#!/bin/sh\nfor a in \"$@\"; do printf '<%s>\\n' \"$a\"; done\n")
+      File.chmod(0o755, stub)
+      adapter = fake
+      request = "it's \"broken\"\nsee $HOME `id` \\ done"
+      Wf::Tui::StartRun.call(workflow: "fix", request: request, cwd: dir, env: {}, adapter: adapter, bin: dir)
+      out, st = Open3.capture2("/bin/sh", "-c", adapter.launches.first[:command])
+      assert st.success?
+      assert_equal "<run>\n<fix>\n<#{request}>\n", out
+    end
+  end
+
+  def test_an_adapter_that_cannot_bind_gives_the_shell_command_and_launches_nothing
+    adapter = fake
+    adapter.define_singleton_method(:bind!) { raise Wf::Adapter::Error, "herdr: no server is running (start herdr first)" }
+    r = Wf::Tui::StartRun.call(workflow: "fix", request: "do it", cwd: "/my repo", env: {}, adapter: adapter,
+                               bin: "/opt/wf/exe")
+    assert_kind_of Wf::Tui::StartRun::Rejected, r
+    assert_equal "herdr is not running; start it in a shell:\n" \
+                 "cd '/my repo' && '/opt/wf/exe/wf' run 'fix' 'do it'\n" \
+                 "(herdr: no server is running (start herdr first))", r.message
+    assert_empty adapter.launches
+  end
+
+  # The loop
+
+  class Recorder
+    attr_reader :frames
+
+    def initialize = @frames = []
+    def size = [12, 100]
+    def open = nil
+    def close = nil
+    def paint(lines) = @frames << lines.map(&:rstrip)
+  end
+
+  def test_the_loop_loads_the_workflows_and_starts_through_the_injected_start
+    with_tmp do |dir|
+      clock = Wf::FakeClock.new
+      store = Wf::Store.new(File.join(dir, ".wf"), clock: clock)
+      r, w = IO.pipe
+      w.write("n\tFix it\x13")
+      w.close
+      started = []
+      painter = Recorder.new
+      Wf::Tui.run(store: store, owner_key_id: "k", input: Wf::Tui::Input.new(r), painter: painter, clock: clock,
+                  workflows: -> { Wf::Tui::App::Workflows.new(names: %w[fix gated], error: nil) },
+                  start: lambda { |wf, req|
+                    started << [wf, req]
+                    Wf::Tui::StartRun::Ok.new(workflow: wf, tab: "t9")
+                  })
+      assert_equal [%w[gated Fix\ it]], started
+      assert(painter.frames.any? { |f| f.last == "started wf run gated in tab t9" })
+    ensure
+      r&.close
+    end
+  end
+end

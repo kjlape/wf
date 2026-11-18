@@ -11,13 +11,14 @@ module Wf
     # the Painter writes and what tests read instead of a terminal. Pure and
     # gem-free. One character is one column (no wide-character handling).
     module Frame
-      HELP = "up/down select  enter answer  v run  r runs  q quit"
+      HELP = "up/down select  enter answer  v run  r runs  n new run  q quit"
       FORM_HELP = "tab exit  enter newline  ctrl-o read all  ctrl-s submit  esc cancel"
       REPLY_HELP = "enter newline  ctrl-o read all  ctrl-s submit  esc cancel"
-      BLOCKED_HELP = "up/down select  enter read  d dismiss  v run  r runs  q quit"
+      BLOCKED_HELP = "up/down select  enter read  d dismiss  v run  r runs  n new run  q quit"
       DISMISS_HELP = "enter newline  ctrl-o read all  ctrl-s dismiss  esc cancel"
-      FORM_HELPS = { answer: FORM_HELP, reply: REPLY_HELP, dismiss: DISMISS_HELP }.freeze
-      RUNS_HELP = "up/down select  enter view  c clean  esc back  q quit"
+      START_HELP = "tab workflow  enter newline  ctrl-s start  esc cancel"
+      FORM_HELPS = { answer: FORM_HELP, reply: REPLY_HELP, dismiss: DISMISS_HELP, start: START_HELP }.freeze
+      RUNS_HELP = "up/down select  enter view  c clean  n new run  esc back  q quit"
       RUN_HELP = "up/down step  enter result  a answer  c clean  esc back  q quit"
       PAGER_HELP = "up/down scroll  space/pgdn page  home/end  esc back  q quit"
       OUTDATED = "wf changed on disk; R restarts"
@@ -117,7 +118,11 @@ module Wf
         f = app.form
         exits = f.exits.each_with_index.map { |x, i| i == f.choice ? "[#{x}]" : " #{x} " }.join(" ")
         # A reply has no exits to pick.
-        picker = f.kind == :answer ? ["", "exit:  #{exits}"] : []
+        picker = case f.kind
+                 when :answer then ["", "exit:  #{exits}"]
+                 when :start then f.exits.empty? ? [] : ["", "workflow:  #{exits}"]
+                 else []
+                 end
         rest = [*picker, "", *wrap("#{app.text}_", width),
                 *(["", *wrap(f.message, width)] if f.message), *(["", "submitting…"] if app.submit)]
         question = cut(wrap(f.question, width), [room - 1 - rest.size, 0].max,
@@ -125,6 +130,7 @@ module Wf
         title = case f.kind
                 when :reply then "reply  #{f.run}  #{f.step}  #{f.role}"
                 when :dismiss then "dismiss #{f.run}  #{f.step}  #{f.reason}"
+                when :start then "new run"
                 else "answer  #{f.run}  #{f.step}"
                 end
         [title, *question, *rest].first(room)

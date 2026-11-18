@@ -12,6 +12,7 @@ require_relative "tui/painter"
 require_relative "tui/input"
 require_relative "tui/code_stamp"
 require_relative "tui/workflow_trust"
+require_relative "tui/start_run"
 
 module Wf
   # `wf tui`. The loop: input or tick -> App#update -> Frame.build -> Painter.
@@ -28,7 +29,8 @@ module Wf
     # and the same command line is exec'd with the same environment.
     # clean: run -> the one line a one-run clean printed (Clean.line).
     def start(store:, owner_key_id:, stdin:, out:, clock:, key: nil, stamp: -> { CodeStamp.of },
-              exec: Kernel.method(:exec), argv: own_argv, env: ENV.to_h, clean: nil, trust: nil, workflow: nil)
+              exec: Kernel.method(:exec), argv: own_argv, env: ENV.to_h, clean: nil, trust: nil, workflow: nil,
+              workflows: nil, start: nil)
       painter = Painter.new(out)
       restart = lambda do
         stdin.cooked! if stdin.tty?
@@ -36,7 +38,8 @@ module Wf
       end
       go = lambda do
         run(store: store, owner_key_id: owner_key_id, key: key, input: Input.new(stdin), painter: painter, clock: clock,
-            stamp: stamp, restart: restart, clean: clean, trust: trust, workflow: workflow)
+            stamp: stamp, restart: restart, clean: clean, trust: trust, workflow: workflow, workflows: workflows,
+            start: start)
       end
       stdin.tty? ? stdin.raw { go.call } : go.call
     rescue Interrupt
@@ -56,8 +59,10 @@ module Wf
     # workflow: the workflow.rb `wf run` would read here, checked against the
     # trust store on every poll; a review and a trust the App asks for go
     # through WorkflowTrust.
+    # workflows: -> App::Workflows, for n; start: (workflow, request) ->
+    # StartRun::Ok or Rejected, for its ctrl-s (StartRun.call, in a herdr tab).
     def run(store:, owner_key_id:, input:, painter:, clock:, interval: 1, key: nil, stamp: nil, restart: nil,
-            clean: nil, trust: nil, workflow: nil)
+            clean: nil, trust: nil, workflow: nil, workflows: nil, start: nil)
       app = App.new(owner_key_id: owner_key_id, state_dir: store.root)
       painter.open
       closed = false
@@ -82,6 +87,9 @@ module Wf
           break
         end
         app = app.update(load(store, app.load)) if app.load
+        if app.workflows
+          app = app.update(workflows ? workflows.call : App::Workflows.new(names: [], error: "wf: cannot start runs here"))
+        end
         app = app.update(reviewed(workflow, app.review.digest)) if app.review
         app = app.update(trust_it(workflow, trust, app.trust)) if app.trust
         if app.clean
@@ -90,7 +98,7 @@ module Wf
         end
         next unless app.submit
 
-        app = app.update(App::Answered.new(submit(store, app.submit, key)))
+        app = app.update(App::Answered.new(submit(store, app.submit, key, start: start)))
         polled = nil unless app.mode == :form
       end
       0
@@ -123,8 +131,11 @@ module Wf
     # An answer goes through Actions::Answer, a reply through Actions::Reply
     # and a dismissal through Actions::Dismiss, exactly as `wf answer`,
     # `wf reply` and `wf dismiss` do.
-    def submit(store, s, key, answer: Actions::Answer, reply: Actions::Reply, dismiss: Actions::Dismiss)
+    # A start goes to start (StartRun.call, as the CLI builds it).
+    def submit(store, s, key, answer: Actions::Answer, reply: Actions::Reply, dismiss: Actions::Dismiss, start: nil)
       case s.kind
+      when :start
+        start ? start.call(s.exit, s.text) : StartRun::Rejected.new(message: "wf: cannot start runs here")
       when :reply
         reply.call(store: store, run: s.run, text: s.text, key: key)
       when :dismiss

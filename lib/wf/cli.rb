@@ -226,7 +226,12 @@ module Wf
       st = store
       Tui.start(store: st, owner_key_id: key.key_id, key: key, stdin: @stdin, out: @out, clock: @clock,
                 env: @env, clean: ->(run) { tui_clean(st, run) }, trust: trust_store,
-                workflow: File.join(@cwd, "workflow.rb"))
+                workflow: File.join(@cwd, "workflow.rb"),
+                workflows: -> { Tui::StartRun.workflows(File.join(@cwd, "workflow.rb"), trust_store) },
+                start: lambda { |workflow, request|
+                  Tui::StartRun.call(workflow: workflow, request: request, cwd: @cwd, env: @env,
+                                     adapter: @adapter || Adapters::Herdr.new(env: @env, invocation_dir: @cwd))
+                })
     rescue OwnerKey::Error => e
       @err.puts e.message
       1
