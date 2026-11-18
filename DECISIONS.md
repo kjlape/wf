@@ -127,3 +127,7 @@ These are the choices I made where the brief was silent, one line each.
 - No `clock:` argument, unlike the iteration file: the store already carries the clock that stamps `ts`, so a second one could only disagree with it. Callers build the store with the clock they want.
 - The action also refuses an empty exit (64, the CLI's usage line) and a nil key (64, `wf: there is no owner key. Run: wf owner init`), so the TUI gets the same codes. The CLI catches both first, with its own text naming the key directory.
 - `wf answer` now reads stdin before the store checks rather than after them, so a rejected answer still consumes piped input. Nothing is recorded either way.
+
+## Cycle tui-mvp 05 (`wf tui`)
+
+- The TUI runs on the tty-\* trio (`tty-reader`, `tty-cursor`, `tty-screen`), the owner's pick over the spike's `ratatui_ruby`: pure Ruby and MIT, no Rust toolchain, no LGPL (SPIKES "TUI gem spike").

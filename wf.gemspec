@@ -12,4 +12,7 @@ Gem::Specification.new do |s|
   s.files = Dir["lib/**/*.rb", "exe/*"]
   s.bindir = "exe"
   s.executables = ["wf"]
+  s.add_dependency "tty-cursor", "~> 0.7"
+  s.add_dependency "tty-reader", "~> 0.9"
+  s.add_dependency "tty-screen", "~> 0.8"
 end
