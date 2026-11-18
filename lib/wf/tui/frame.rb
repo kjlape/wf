@@ -1,7 +1,9 @@
 # frozen_string_literal: true
 
 require_relative "../views/inbox"
+require_relative "../views/run"
 require_relative "../views/support"
+require_relative "text"
 
 module Wf
   module Tui
@@ -9,8 +11,12 @@ module Wf
     # the Painter writes and what tests read instead of a terminal. Pure and
     # gem-free. One character is one column (no wide-character handling).
     module Frame
-      HELP = "up/down select  enter answer  q quit"
+      HELP = "up/down select  enter answer  v run  r runs  q quit"
       FORM_HELP = "tab exit  enter newline  ctrl-s submit  esc cancel"
+      RUNS_HELP = "up/down select  enter view  esc back  q quit"
+      RUN_HELP = "up/down step  enter result  a answer  esc back  q quit"
+      PAGER_HELP = "up/down scroll  space/pgdn page  home/end  esc back  q quit"
+      HELPS = { inbox: HELP, form: FORM_HELP, runs: RUNS_HELP, run: RUN_HELP, pager: PAGER_HELP }.freeze
 
       module_function
 
@@ -18,23 +24,62 @@ module Wf
         header = "wf  owner #{app.owner_key_id}  #{app.state_dir}"
         footer = if app.error then "error: #{app.error}"
                  elsif app.mode == :form then FORM_HELP
-                 else app.notice || HELP
+                 else app.notice || HELPS.fetch(app.mode)
                  end
         room = [height - 3, 0].max
-        body = app.mode == :form ? form(app, room, width) : rows(app, room)
+        body = case app.mode
+               when :form then form(app, room, width)
+               when :runs then runs(app, room)
+               when :run then run(app, room)
+               when :pager then pager(app, room, width)
+               else rows(app, room)
+               end
         lines = [header, "", *body, *Array.new(room - body.size, ""), footer]
         lines = lines.first(height) if lines.size > height
-        lines.map { |l| fit(l, width) }
+        lines.map { |l| Text.fit(l, width) }
       end
 
       # The rows that fit, scrolled so the selection is visible.
       def rows(app, room)
         return ["  nothing needs you"].first(room) if app.entries.empty?
 
-        first = [(app.selected || 0) - room + 1, 0].max
-        app.entries.each_with_index.drop(first).first(room).map do |e, i|
-          (i == app.selected ? "> " : "  ") + row(e, app.now)
-        end
+        window(app.entries.each_with_index.map { |e, i| (i == app.selected ? "> " : "  ") + row(e, app.now) },
+               app.selected || 0, room)
+      end
+
+      # Every run, newest first, under a title.
+      def runs(app, room)
+        list = app.runs || []
+        return ["runs", "  loading…"].first(room) if app.runs.nil?
+        return ["runs", "  no runs yet"].first(room) if list.empty?
+
+        lines = Views::Run.table(list.map { |r| [r.run, r.workflow, r.state, r.step, "#{Views.age(r.age)} ago"] })
+        lines = mark(lines, app.runs_index)
+        ["runs", *window(lines, app.runs_index || 0, room - 1)].first(room)
+      end
+
+      # The run view: the header block stays put; the steps, sessions,
+      # anomalies and event tail below it scroll to keep the selected step
+      # row visible.
+      def run(app, room)
+        v = app.view
+        return ["loading #{app.viewing}…"].first(room) unless v
+
+        fixed = [*Views::Run.header_lines(v.header), ""]
+        rest = v.steps.empty? ? ["steps", "  none yet"] : ["steps", *mark(Views::Run.step_rows(v.steps), app.row)]
+        Views::Run.sections_after_steps(v).each { |s| rest.push("", *s) }
+        avail = room - fixed.size
+        return [*fixed, *rest].first(room) if avail <= 0
+
+        [*fixed, *window(rest, v.steps.empty? ? 0 : app.row + 1, avail)]
+      end
+
+      # The blob under a title saying which lines show.
+      def pager(app, room, width)
+        p = app.pager
+        lines = p.lines(width)
+        shown = lines.drop(p.top).first([room - 1, 0].max)
+        ["#{p.title}  lines #{shown.empty? ? 0 : p.top + 1}-#{p.top + shown.size} of #{lines.size}", *shown].first(room)
       end
 
       # The form: its title, the question in full (wrapped), the exits, the
@@ -49,10 +94,18 @@ module Wf
         ["answer  #{f.run}  #{f.step}", *question, *rest].first(room)
       end
 
-      def wrap(text, width)
-        text.to_s.chomp.split("\n", -1).flat_map do |line|
-          width.positive? && line.length > width ? line.scan(/.{1,#{width}}/) : [line]
-        end
+      def wrap(text, width) = Text.wrap(text, width)
+
+      # The selected line's two-space indent becomes "> ".
+      def mark(lines, index)
+        lines.each_with_index.map { |l, i| i == index ? "> #{l[2..]}" : l }
+      end
+
+      # The lines that fit in room, scrolled so line index is visible.
+      def window(lines, index, room)
+        return [] unless room.positive?
+
+        lines.drop([index - room + 1, 0].max).first(room)
       end
 
       def row(e, now)
@@ -68,7 +121,7 @@ module Wf
         end
       end
 
-      def fit(line, width) = line.gsub(/[[:cntrl:]]/, " ")[0, width].ljust(width)
+      def fit(line, width) = Text.fit(line, width)
     end
   end
 end

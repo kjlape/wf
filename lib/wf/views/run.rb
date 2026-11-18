@@ -167,7 +167,14 @@ module Wf
       end
 
       def render(view)
-        h = view.header
+        sections = [header_lines(view.header)]
+        sections << ["steps", *step_rows(view.steps)] unless view.steps.empty?
+        sections.concat(sections_after_steps(view))
+        sections.map { |s| s.map { |l| "#{l.rstrip}\n" }.join }.join("\n")
+      end
+
+      # The header block, as `wf show` prints it and the TUI shows it.
+      def header_lines(h)
         lines = ["run:      #{h.run} (workflow #{h.workflow})",
                  "state:    #{h.state}#{" (no runner holds the lock)" if h.state == :stale}",
                  "step:     #{h.step}",
@@ -176,12 +183,21 @@ module Wf
           lines << "worktree: #{w[:path]} (#{w[:branch]} from #{w[:base]} at #{w[:head].to_s[0, SHORT]})"
         end
         lines << "blocked:  #{h.blocked_reason}" if h.blocked_reason
-        sections = [lines]
-        unless view.steps.empty?
-          sections << ["steps", *table(view.steps.map do |r|
-            [r.step, r.by || "-", r.trigger || "-", r.outcome || "-", Views.age(r.duration), r.ref ? r.ref[0, SHORT] : "-"]
-          end)]
-        end
+        lines
+      end
+
+      # One line per step row, in order, indented two spaces (the TUI marks
+      # the selected one in the indent).
+      def step_rows(steps)
+        table(steps.map do |r|
+          [r.step, r.by || "-", r.trigger || "-", r.outcome || "-", Views.age(r.duration), r.ref ? r.ref[0, SHORT] : "-"]
+        end)
+      end
+
+      # Sessions, anomalies and the event tail: each a titled section, only
+      # when it has rows.
+      def sections_after_steps(view)
+        sections = []
         unless view.sessions.empty?
           sections << ["sessions", *table(view.sessions.map do |x|
             [x.role, "tab #{x.tab || "-"}", "pane #{x.pane || "-"}", x.status || "-"]
@@ -195,7 +211,7 @@ module Wf
             ["##{e.seq}", Views.age(e.age), e.type, e.author, e.summary]
           end)]
         end
-        sections.map { |s| s.map { |l| "#{l.rstrip}\n" }.join }.join("\n")
+        sections
       end
 
       # Rows as indented, left-aligned columns two spaces apart.

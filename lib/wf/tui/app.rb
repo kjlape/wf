@@ -1,80 +1,116 @@
 # frozen_string_literal: true
 
 require_relative "../actions/answer"
+require_relative "text"
 
 module Wf
   module Tui
     # The TUI's state, and update(event) -> a new state. Gem-free and pure:
     # events are what Input yields (key symbols such as :up, :enter, :tab,
     # :submit, :escape, :quit, or a printable character as a String), a Poll
-    # with what the store returned, or Answered with what Actions::Answer
-    # returned.
+    # with what the store returned, Answered with what Actions::Answer
+    # returned, Loaded with a blob the loop read, or Resize with the screen
+    # size.
     #
-    # The selection is held by run id, so it stays on the same run when a poll
-    # reorders the list; when that run vanishes it moves to the entry that
-    # followed it.
+    # Modes:
+    #   :inbox  what needs the owner. The selection is held by run id, so it
+    #           stays on the same run when a poll reorders the list; when that
+    #           run vanishes it moves to the entry that followed it.
+    #   :runs   every run, newest first (r from the inbox).
+    #   :run    one run's Views::Run (v on an inbox entry, enter or v on the
+    #           runs list), polled live; up/down pick a step row.
+    #   :pager  a step's result blob (enter on a step row), scrollable.
+    #   :form   the answer form (enter on a waiting inbox entry you own, or a
+    #           on the run view of one). It copies what it needs, so a poll
+    #           that drops the entry leaves it open.
+    # Esc goes back one level; q quits everywhere but the form.
     #
-    # Enter on a waiting entry the owner can answer opens the answer form
-    # (mode :form). The form copies what it needs from the entry, so a poll
-    # that drops the entry leaves it open. Submitting does no I/O: it sets
-    # `submit`, the loop runs the action, and feeds back Answered.
+    # The App does no I/O. It asks: wants_poll? when it lacks the run view or
+    # runs list its mode shows, `load` for a blob, `submit` for an answer.
     App = Data.define(:owner_key_id, :state_dir, :entries, :selected_run, :now, :mode, :text, :quit, :error,
-                      :form, :submit, :notice) do
+                      :form, :submit, :notice, :viewing, :view, :row, :run_from, :runs, :runs_selected, :load,
+                      :pager, :height, :width) do
       def initialize(owner_key_id:, state_dir:, entries: [], selected_run: nil, now: nil, mode: :inbox, text: "",
-                     quit: false, error: nil, form: nil, submit: nil, notice: nil)
+                     quit: false, error: nil, form: nil, submit: nil, notice: nil, viewing: nil, view: nil, row: 0,
+                     run_from: :inbox, runs: nil, runs_selected: nil, load: nil, pager: nil, height: 24, width: 80)
         super
       end
 
       def quit? = quit
       def selected = entries.index { |e| e.run == selected_run }
       def selected_entry = selected && entries[selected]
+      def runs_index = runs&.index { |r| r.run == runs_selected }
+      def wants_poll? = (mode == :run && view.nil?) || (mode == :runs && runs.nil?)
 
       def update(event)
         case event
         when App::Poll then poll(event)
         when App::Answered then answered(event.result)
+        when App::Loaded then loaded(event)
+        when App::Resize then with(height: event.height, width: event.width, pager: pager&.clamp(event.height, event.width))
         when :quit then with(quit: true)
-        else mode == :form ? form_key(event) : inbox_key(event)
-        end
-      end
-
-      private
-
-      def inbox_key(event)
-        app = notice ? with(notice: nil) : self
-        case event
-        when :up then app.move(-1)
-        when :down then app.move(1)
-        when :enter then app.open
-        when "q" then app.with(quit: true)
-        else app
-        end
-      end
-
-      def form_key(event)
-        return self if submit
-
-        case event
-        when :escape then with(mode: :inbox, form: nil, text: "")
-        when :tab, :right then with(form: form.pick(1))
-        when :left then with(form: form.pick(-1))
-        when :enter then with(text: "#{text}\n")
-        when :backspace then with(text: text[0...-1])
-        when :submit then with(submit: App::Submit.new(run: form.run, exit: form.exit, text: text))
-        when String then with(text: text + event)
-        else self
-        end
-      end
-
-      def answered(result)
-        if result.is_a?(Actions::Answer::Ok)
-          with(mode: :inbox, notice: "answered #{submit&.run}: #{submit&.exit}", form: nil, submit: nil, text: "")
         else
-          with(submit: nil, form: form&.with(message: result.message))
+          return form_key(event) if mode == :form
+
+          app = notice ? with(notice: nil) : self
+          return app.with(quit: true) if event == "q"
+
+          app.send(:"#{mode}_key", event)
         end
       end
 
       protected
+
+      def inbox_key(event)
+        case event
+        when :up then move(-1)
+        when :down then move(1)
+        when :enter then open
+        when "v" then selected_entry ? view_run(selected_run, from: :inbox) : self
+        when "r" then with(mode: :runs, runs: nil)
+        else self
+        end
+      end
+
+      def runs_key(event)
+        case event
+        when :up, :down
+          return self if runs.nil? || runs.empty?
+
+          with(runs_selected: runs[(runs_index + (event == :up ? -1 : 1)).clamp(0, runs.size - 1)].run)
+        when :enter, "v" then runs_selected ? view_run(runs_selected, from: :runs) : self
+        when :escape then with(mode: :inbox, runs: nil)
+        else self
+        end
+      end
+
+      def run_key(event)
+        steps = view ? view.steps : []
+        case event
+        when :up then with(row: [row - 1, 0].max)
+        when :down then with(row: [[row + 1, steps.size - 1].min, 0].max)
+        when :enter
+          step = steps[row]
+          return self unless step
+          return with(notice: "#{step.step} has no result yet") unless step.ref
+
+          with(load: App::Load.new(run: viewing, step: step.step, ref: step.ref))
+        when "a" then answer_from_run
+        when :escape then with(mode: run_from, viewing: nil, view: nil, row: 0, runs: run_from == :runs ? runs : nil)
+        else self
+        end
+      end
+
+      def pager_key(event)
+        page = [App::Pager.room(height), 1].max
+        by = { up: -1, down: 1, page_up: -page, page_down: page, " " => page }
+        case event
+        when :escape then with(mode: :run, pager: nil)
+        when :home, "g" then with(pager: pager.scroll(-pager.top, height, width))
+        when :end, "G" then with(pager: pager.scroll(Float::INFINITY, height, width))
+        else by.key?(event) ? with(pager: pager.scroll(by[event], height, width)) : self
+        end
+      end
 
       def move(by)
         return self if entries.empty?
@@ -87,13 +123,7 @@ module Wf
         return self unless e
 
         case e.kind
-        when :waiting
-          if e.read_only
-            return with(notice: "#{e.run} is read-only here: it is bound to key #{e.bound_key_id}, not yours")
-          end
-
-          with(mode: :form, text: "", form: App::Form.new(run: e.run, step: e.step, question: e.question.to_s,
-                                                          exits: e.exits))
+        when :waiting then answer_form(e, from: :inbox)
         when :blocked then with(notice: "#{e.run} is blocked (#{e.reason}); see wf show #{e.run}")
         when :stale then with(notice: "#{e.run} is stale (no runner); see wf show #{e.run}")
         else self
@@ -102,10 +132,71 @@ module Wf
 
       private
 
-      def poll(event)
-        return with(now: event.now, error: event.error) unless event.entries
+      def view_run(run, from:)
+        with(mode: :run, viewing: run, view: nil, row: 0, run_from: from)
+      end
 
-        with(entries: event.entries, now: event.now, error: event.error, selected_run: follow(event.entries))
+      def answer_from_run
+        e = entries.find { |x| x.run == viewing && x.kind == :waiting }
+        return with(notice: "#{viewing} is not waiting for an answer") unless e
+
+        answer_form(e, from: :run)
+      end
+
+      def answer_form(e, from:)
+        if e.read_only
+          return with(notice: "#{e.run} is read-only here: it is bound to key #{e.bound_key_id}, not yours")
+        end
+
+        with(mode: :form, text: "", form: App::Form.new(run: e.run, step: e.step, question: e.question.to_s,
+                                                        exits: e.exits, from: from))
+      end
+
+      def form_key(event)
+        return self if submit
+
+        case event
+        when :escape then with(mode: form.from, form: nil, text: "")
+        when :tab, :right then with(form: form.pick(1))
+        when :left then with(form: form.pick(-1))
+        when :enter then with(text: "#{text}\n")
+        when :backspace then with(text: text[0...-1])
+        when :submit then with(submit: App::Submit.new(run: form.run, exit: form.exit, text: text))
+        when String then with(text: text + event)
+        else self
+        end
+      end
+
+      def answered(result)
+        if result.is_a?(Actions::Answer::Ok)
+          with(mode: form&.from || :inbox, notice: "answered #{submit&.run}: #{submit&.exit}", form: nil, submit: nil,
+               text: "")
+        else
+          with(submit: nil, form: form&.with(message: result.message))
+        end
+      end
+
+      def loaded(event)
+        return self unless load && load.ref == event.ref
+        return with(load: nil, notice: event.error) if event.error
+
+        with(load: nil, mode: :pager, pager: App::Pager.new(title: "#{load.run}  #{load.step}", text: event.text.to_s))
+      end
+
+      def poll(event)
+        app = self
+        if event.view && event.view.header.run == viewing
+          app = app.with(view: event.view, row: row.clamp(0, [event.view.steps.size - 1, 0].max))
+        end
+        app = app.with(runs: event.runs, runs_selected: follow_runs(event.runs)) if event.runs && mode == :runs
+        return app.with(now: event.now, error: event.error) unless event.entries
+
+        app.with(entries: event.entries, now: event.now, error: event.error, selected_run: follow(event.entries))
+      end
+
+      def follow_runs(fresh)
+        ids = fresh.map(&:run)
+        ids.include?(runs_selected) ? runs_selected : ids.first
       end
 
       def follow(fresh)
@@ -118,21 +209,50 @@ module Wf
       end
     end
 
-    App::Poll = Data.define(:entries, :now, :error) do
-      def initialize(entries:, now:, error: nil) = super
+    # What the store returned. entries nil: the poll failed (error says why).
+    # view and runs are polled only when the App shows them; nil keeps what
+    # it has.
+    App::Poll = Data.define(:entries, :now, :error, :view, :runs) do
+      def initialize(entries:, now:, error: nil, view: nil, runs: nil) = super
     end
 
-    # The answer form's fixed part; the text being typed is App#text.
-    App::Form = Data.define(:run, :step, :question, :exits, :choice, :message) do
-      def initialize(run:, step:, question:, exits:, choice: 0, message: nil) = super
+    # The answer form's fixed part; the text being typed is App#text. from:
+    # the mode Esc and an Ok go back to.
+    App::Form = Data.define(:run, :step, :question, :exits, :choice, :message, :from) do
+      def initialize(run:, step:, question:, exits:, choice: 0, message: nil, from: :inbox) = super
 
       def exit = exits[choice]
       def pick(by) = exits.empty? ? self : with(choice: (choice + by) % exits.size)
     end
 
+    # A blob in the pager. top: the first visible line of the text wrapped at
+    # the screen width. CHROME: the rows that are not the blob (the header,
+    # a gap, the title and the footer).
+    App::Pager = Data.define(:title, :text, :top) do
+      def initialize(title:, text:, top: 0) = super
+
+      def self.room(height) = [height - App::Pager::CHROME, 0].max
+
+      def lines(width) = Text.wrap(Text.expand_tabs(text), width)
+      def last_top(height, width) = [lines(width).size - App::Pager.room(height), 0].max
+
+      def scroll(by, height, width)
+        with(top: (top + by).clamp(0, last_top(height, width)).to_i)
+      end
+
+      def clamp(height, width) = scroll(0, height, width)
+    end
+    App::Pager::CHROME = 4
+
     # What the owner asked to answer; the loop hands it to Actions::Answer.
     App::Submit = Data.define(:run, :exit, :text)
     # What Actions::Answer returned: Ok or Rejected.
     App::Answered = Data.define(:result)
+    # A blob the App wants the loop to read, and what the loop read.
+    App::Load = Data.define(:run, :step, :ref)
+    App::Loaded = Data.define(:ref, :text, :error) do
+      def initialize(ref:, text: nil, error: nil) = super
+    end
+    App::Resize = Data.define(:height, :width)
   end
 end
