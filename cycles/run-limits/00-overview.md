@@ -70,6 +70,6 @@ Owner:
 
 ### C. `step.entered.round` (non-blocking)
 
-Every `step.entered` records `round: 0`. It would be natural to record `entries - 1` there, but that changes AT-6 and AT-7's expected events, and brief rule 4 needs the owner's agreement for that. Recommendation: leave `round` alone in this cycle, because `entries` reads the count from the log anyway. Revisit it with promotion tests (roadmap 8).
+Every `step.entered` records `round: 0`. It would be natural to record `entries - 1` there, but that changes AT-6 and AT-7's expected events, and brief rule 4 needs the owner's agreement for that. Recommendation: leave `round` alone in this cycle, because `entries` reads the count from the log anyway. Revisit it with promotion tests (roadmap 9).
 
 Owner:

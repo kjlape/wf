@@ -4,7 +4,7 @@ Status: done.
 
 ## Goal
 
-A workflow's Ruby can count how many times this run has entered a step, read from the log and never from Ruby variables. So a loop can cap its own rounds, and a resumed run (roadmap 6) would get the same count.
+A workflow's Ruby can count how many times this run has entered a step, read from the log and never from Ruby variables. So a loop can cap its own rounds, and a resumed run (roadmap 7) would get the same count.
 
 ## Behavior
 
