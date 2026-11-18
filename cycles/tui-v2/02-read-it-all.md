@@ -1,6 +1,6 @@
 # 02: read it all
 
-Status: not started.
+Status: done.
 
 ## Goal
 

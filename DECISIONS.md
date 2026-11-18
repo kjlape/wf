@@ -326,3 +326,10 @@ These are the choices I made where the brief was silent, one line each.
 - When the top line is too narrow for the message, the start (owner and state directory) is cut so the line still ends with `wf changed on disk; R restarts`; `live <n>` is dropped first.
 - `R` restarts from the inbox, the runs list, the run view and the pager; in the form it is text. Before `outdated` it does nothing, silently.
 - The command line exec'd is `RbConfig.ruby`, the absolute `$PROGRAM_NAME` and `ARGV`, through `Kernel.exec(env, *argv)` (no shell), with the CLI's env. Running the script through ruby, rather than exec'ing `$0` directly, works whether or not it is executable. The loop closes the painter (alternate screen off, cursor shown), then `Tui.start`'s restart leaves raw mode (`cooked!`) and execs. Checked in a real pty: the notice appears after touching a file under `lib/`, `R` re-enters the alternate screen in the same process, and the new TUI's top line is plain again.
+
+## Cycle tui-v2 02 (read it all)
+
+- `App::Pager` gained `back:` (default `:run`), the mode Esc returns to: `:form` for ctrl-o, `:inbox` for a blocked entry, `:run` for a step result or a question row. The form stays in the App while the pager shows, so its text, exit choice and rejection message come back untouched. Ctrl-O works on the reply form too.
+- The `<n>` in `[ctrl-o reads all <n> lines]` is the pager's line count (tabs expanded, wrapped at the screen width), so it matches the pager's `of <n>`. The marker takes the question's last visible line; with no room for the question at all, neither shows.
+- The help line always lists `ctrl-o read all`, since ctrl-o works whether or not the question is cut. At 66 columns FORM_HELP no longer fits a 60-column screen and loses `cancel` there; the form frame test checks the help line at 80 columns.
+- A blocked entry whose text is nil or empty keeps the old notice.
