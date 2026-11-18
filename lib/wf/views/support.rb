@@ -35,6 +35,25 @@ module Wf
       end
     end
 
+    # A run with a question for the owner: live, with an open question that
+    # has no answer yet. A question answered but not yet delivered needs
+    # nothing more from the owner.
+    Asked = Struct.new(:run, :step, :role, :question, :bound_key_id, :asked_at, :seq, keyword_init: true)
+
+    # Every live run with an open, unanswered question, newest run first. The
+    # inbox's asked entries and `wf reply` without --run both come from here.
+    def asked_of_owner(store, runs = load_runs(store))
+      live = live_runs(store, runs.map { |run, _, s, ts| [run, s, ts] })
+      runs.sort_by { |run, _, _, ts| [ts, run] }.reverse.filter_map do |run, events, s, _|
+        q = s.question
+        next unless live.include?(run) && q && !q[:answer_ref] && !q[:delivered]
+
+        Asked.new(run: run, step: q[:step], role: q[:role], question: blob_text(store, q[:text_ref]),
+                  bound_key_id: s.principals[Projection::OWNER], seq: q[:seq],
+                  asked_at: events.find { |e| e["seq"] == q[:seq] }&.fetch("ts"))
+      end
+    end
+
     def waiting?(s)
       s.running? && s.turn_open && s.turn_role == Projection::OWNER && s.principals.key?(Projection::OWNER) && !s.report
     end
@@ -54,8 +73,6 @@ module Wf
       "(blob #{ref} missing)"
     end
 
-    # A blocked reason as the header and `wf status` print it: a halt adds the
-    # workflow's message.
     # The run's open question, as `wf show` and `wf status` print it, or nil.
     def asked(store, question)
       return unless question
@@ -67,6 +84,8 @@ module Wf
       "asked:    #{question[:role]}: #{text} (##{question[:seq]})#{state}"
     end
 
+    # A blocked reason as the header and `wf status` print it: a halt adds the
+    # workflow's message.
     def blocked(reason, halt_message) = halt_message ? "#{reason}: #{halt_message}" : reason.to_s
 
     # Seconds as the largest whole unit: 45s, 4m, 2h, 3d.

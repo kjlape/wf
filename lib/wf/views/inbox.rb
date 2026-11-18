@@ -12,11 +12,12 @@ module Wf
     # passed in), and no dependencies, so a native app can embed it.
     #
     #   waiting  the run is waiting on the owner (Views.waiting_on_owner)
+    #   asked    an agent in the run asked the owner a question (Views.asked_of_owner)
     #   blocked  the run ended blocked, and the owner has not dismissed it
     #   stale    the projection says running, but no runner holds this run's lock
     module Inbox
       Entry = Struct.new(:kind, :run, :workflow, :step, :started_at, :question, :exits, :waiting, :bound_key_id,
-                         :read_only, :reason, :text, :last_event_at, keyword_init: true)
+                         :read_only, :reason, :text, :last_event_at, :role, keyword_init: true)
 
       module_function
 
@@ -26,12 +27,13 @@ module Wf
         newest_first = runs.sort_by { |run, _, _, ts| [ts, run] }.reverse
         live = Views.live_runs(store, runs.map { |run, _, s, ts| [run, s, ts] })
         waiting = Views.waiting_on_owner(store, runs).to_h { |w| [w.run, w] }
+        asked = Views.asked_of_owner(store, runs).to_h { |a| [a.run, a] }
         newest_first.filter_map do |run, events, s, ts|
-          entry(store, run, events, s, ts, live.include?(run), waiting[run], owner_key_id, now)
+          entry(store, run, events, s, ts, live.include?(run), waiting[run], owner_key_id, now, asked[run])
         end
       end
 
-      def entry(store, run, events, s, started_at, live, waiting, owner_key_id, now)
+      def entry(store, run, events, s, started_at, live, waiting, owner_key_id, now, asked = nil)
         base = { run: run, workflow: s.workflow, step: s.step, started_at: started_at }
         if s.running? && !live
           Entry.new(kind: :stale, **base, last_event_at: events.last["ts"])
@@ -40,6 +42,10 @@ module Wf
           Entry.new(kind: :waiting, **base, question: waiting.question, exits: waiting.exits,
                     waiting: [(now - Time.iso8601(waiting.opened_at)).to_i, 0].max,
                     bound_key_id: bound, read_only: owner_key_id.nil? || bound != owner_key_id)
+        elsif asked
+          Entry.new(kind: :asked, **base, step: asked.step, role: asked.role, question: asked.question,
+                    waiting: [(now - Time.iso8601(asked.asked_at)).to_i, 0].max, bound_key_id: asked.bound_key_id,
+                    read_only: owner_key_id.nil? || asked.bound_key_id != owner_key_id)
         elsif s.state == :blocked && !s.dismissed
           Entry.new(kind: :blocked, **base, reason: s.blocked_reason, text: blocked_text(store, s))
         end
@@ -65,6 +71,9 @@ module Wf
               when :waiting
                 ["waiting  #{e.run}  #{e.step}  (#{age(e.waiting)})  #{first_line(e.question)}",
                  INDENT + answer_line(e, owner_key_id)]
+              when :asked
+                ["asked    #{e.run}  #{e.step}  #{e.role} (#{age(e.waiting)})  #{first_line(e.question)}",
+                 INDENT + reply_line(e, owner_key_id)]
               when :blocked
                 ["blocked  #{e.run}  #{e.step}  #{e.reason}", *(INDENT + first_line(e.text) if e.text)]
               when :stale
@@ -76,6 +85,17 @@ module Wf
 
       def answer_line(e, owner_key_id)
         return "answer: wf answer --run #{e.run} #{e.exits.join("|")} \"<text>\"" unless e.read_only
+
+        read_only_line(e, owner_key_id)
+      end
+
+      def reply_line(e, owner_key_id)
+        return "reply: wf reply --run #{e.run} \"<text>\"" unless e.read_only
+
+        read_only_line(e, owner_key_id)
+      end
+
+      def read_only_line(e, owner_key_id)
         return "read-only: bound to owner key #{e.bound_key_id}; you have no owner key (wf owner init)" unless owner_key_id
 
         "read-only: bound to owner key #{e.bound_key_id}, not yours (#{owner_key_id})"
