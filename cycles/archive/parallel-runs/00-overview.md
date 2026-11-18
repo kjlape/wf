@@ -21,7 +21,7 @@ The cycle is complete when:
 
 ## How the cycle runs
 
-The same rules as `cycles/tui-mvp/00-overview.md`, "How the cycle runs":
+The same rules as `cycles/archive/tui-mvp/00-overview.md`, "How the cycle runs":
 - one `wf run fix` per iteration, in order;
 - touch only `lib/`, `test/`, `exe/` and the docs, never `workflow.rb` or `bin/`, except in 03, which changes the gate and which the owner merges by hand;
 - test-first, with a commit per step;

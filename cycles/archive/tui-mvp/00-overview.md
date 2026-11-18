@@ -22,7 +22,7 @@ Not in the MVP: starting runs from the TUI, controlling herdr tabs, notification
 Each iteration below is one dogfood run of the `fix` workflow, auto-delivered to `master` when the review approves and the tests pass. Iterations run in order: each one builds on what the previous one delivered.
 
 ```sh
-exe/wf run fix "Build cycles/tui-mvp/<NN-name>.md. Read cycles/tui-mvp/00-overview.md first."
+exe/wf run fix "Build cycles/archive/tui-mvp/<NN-name>.md. Read cycles/archive/tui-mvp/00-overview.md first."
 ```
 
 Every iteration follows these rules. Each iteration file repeats only what is specific to it.

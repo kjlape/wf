@@ -66,7 +66,7 @@ The owner ran iteration 4's two-role workflow (`dev` builds, `reviewer` reviews)
 
 ## TUI gem spike (r-fc44, 2026-11-17)
 
-For `cycles/tui-mvp/04-gem-spike.md`. Every version and date below was read from the RubyGems API and the GitHub API on 2026-11-17, and every gem in the first table was installed and loaded on Ruby 4.0.6 (x86_64-linux). The prototypes lived in the git-ignored `tmp/spike-tui/` and are not committed.
+For `cycles/archive/tui-mvp/04-gem-spike.md`. Every version and date below was read from the RubyGems API and the GitHub API on 2026-11-17, and every gem in the first table was installed and loaded on Ruby 4.0.6 (x86_64-linux). The prototypes lived in the git-ignored `tmp/spike-tui/` and are not committed.
 
 ### Candidates
 

@@ -19,7 +19,7 @@ The cycle is complete when:
 
 ## How the cycle runs
 
-The same rules as `cycles/tui-mvp/00-overview.md`, "How the cycle runs":
+The same rules as `cycles/archive/tui-mvp/00-overview.md`, "How the cycle runs":
 - one `wf run fix` per iteration, in order;
 - touch only `lib/`, `test/`, `exe/` and the docs, never `workflow.rb` or `bin/`;
 - test-first, with a commit per step;
@@ -27,7 +27,7 @@ The same rules as `cycles/tui-mvp/00-overview.md`, "How the cycle runs":
 - record small choices in DECISIONS.
 
 ```sh
-exe/wf run fix "Build cycles/run-limits/<NN-name>.md. Read cycles/run-limits/00-overview.md first."
+exe/wf run fix "Build cycles/archive/run-limits/<NN-name>.md. Read cycles/archive/run-limits/00-overview.md first."
 ```
 
 **AT rule:** AT-1 to AT-7 must pass unchanged. None of them enters a step more than twice, so a default cap of 5 cannot trigger in them. If an iteration finds it needs an AT change, it stops and runs `wf blocked` (brief rule 4).

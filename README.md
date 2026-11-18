@@ -150,12 +150,12 @@ The layers are `Wf::Tui::App` (pure state and `update`), `Wf::Tui::Frame` (the s
 
 ## Working on wf: cycles (repo helper)
 
-`bin/cycle` is a DX helper for this repo, not part of wf. It runs a cycle's iterations (`cycles/<cycle>/NN-*.md`) through the dogfood workflow:
+`bin/cycle` is a DX helper for this repo, not part of wf. It runs a cycle's iterations (`cycles/<cycle>/NN-*.md`; shipped cycles move to `cycles/archive/`, which `bin/cycle` does not list) through the dogfood workflow:
 
 ```sh
 bin/cycle use run-limits     # set the current cycle (saved in tmp/cycle)
 bin/cycle                    # its iterations and their Status:, with > on the next one
-bin/cycle run next           # wf run fix "Build cycles/run-limits/01-halt.md. Read …/00-overview.md first."
+bin/cycle run next           # wf run fix "Build cycles/archive/run-limits/01-halt.md. Read …/00-overview.md first."
 bin/cycle run 2 --gated      # wf run gated, so you approve before delivery
 bin/cycle run 1 -n           # print the command instead of running it
 bin/cycle run all            # wf run cycle run-limits: every iteration, unattended

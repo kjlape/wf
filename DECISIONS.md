@@ -160,7 +160,7 @@ These are the choices I made where the brief was silent, one line each.
 
 ## Cycle tui-mvp 08 (end to end; the cycle)
 
-- The cycle's slices are `cycles/tui-mvp/01-inbox.md` to `08-end-to-end.md`, under `cycles/tui-mvp/00-overview.md`; each has its own section above (Iteration 6 slice 1 covers 01). The MVP is complete: identity, the live inbox, answering, the run view and blobs, and one end-to-end test.
+- The cycle's slices are `cycles/archive/tui-mvp/01-inbox.md` to `08-end-to-end.md`, under `cycles/archive/tui-mvp/00-overview.md`; each has its own section above (Iteration 6 slice 1 covers 01). The MVP is complete: identity, the live inbox, answering, the run view and blobs, and one end-to-end test.
 - `test/tui_end_to_end_test.rb` runs AT-7 with `AcceptanceRun.new(dir, tmp, scripted_owner: false)` and answers from the TUI. The runner and the TUI share one process and one fake clock: the TUI's real loop (`Tui.run`, the real `Input` over a pipe, `App`, `Frame`, the real `Painter` on a `StringIO`) runs in a Fiber that is resumed once per runner tick. The only test double is a wrapper around `Input` that yields to the runner where the loop would wait for a key, so the interleaving is deterministic without threads or real time. Keys go into the pipe when the last painted frame shows what the next stage expects.
 - AT-7 is unchanged, and its `expected_events.yml` matches with the owner events coming from the TUI. No production code changed in 08.
 - `check_events` and its helpers moved from `AcceptanceTest` to a `CheckEvents` module in `test/support/acceptance.rb`, shared by both tests. `AcceptanceRun#call` takes a block that runs just before the runner starts, so a test can hook clock ticks and read `owner_key`.
