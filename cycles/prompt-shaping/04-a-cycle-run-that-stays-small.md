@@ -1,6 +1,6 @@
 # 04: a cycle run that stays small
 
-Status: done (r-cc68).
+Status: done (r-cc68, a one-slice `wf run gated`, not the two-slice cycle run of check 2: prompt bytes dev 873 then 95 (a reminder), reviewer 2,442, owner 41 then 8,234 (the gate prompt); r-2d68's last agent prompt was 25,161).
 
 ## Goal
 
