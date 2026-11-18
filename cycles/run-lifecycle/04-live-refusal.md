@@ -1,6 +1,6 @@
 # 04: a live refusal at the gate
 
-Status: not started. Run by the owner. The run is expected to end blocked, so set this Status line by hand afterwards: its branch never reaches master.
+Status: done (r-11f7). Surprise: the first try (r-fae3) changed bin/test, and the verify step refused the changed pinned script before deliver ever ran, so a change to any pinned script (bin/test, bin/deliver, bin/cycle) stops at its step; only workflow.rb reaches the deliver gate.
 
 ## Goal
 
