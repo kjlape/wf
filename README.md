@@ -111,6 +111,17 @@ Once you have dealt with a blocked run (delivered it by hand, say), `wf dismiss 
 
 On a bounce, the next prompt lists the owner's text under `## Earlier steps`.
 
+In a workflow with `human :owner`, an agent can also ask you something without ending its step. The turn prompt offers it:
+
+```sh
+wf ask "Use tabs or spaces?"          # (agent) records the question and returns at once
+wf reply --run <id> "Spaces."         # (owner) signed, like wf answer
+```
+
+`wf ask` appends one `question.asked` and prints its event id. The agent may stop and wait, or keep working: while the question is open, its going idle is not a missing result, so the runner waits (no reminder, and no `turn_timeout` until the answer is delivered). Once you reply and the agent is idle, the runner types your answer into its tab (`## The owner's answer`, the question, your text, and the finish commands again), records `question.delivered`, and the turn goes on. `wf show` and `wf status` print the open question (`asked:    dev: Use tabs or spaces? (#9)`, then `answered, not yet delivered` or `delivered`).
+
+A question belongs to the step it was asked in. If the agent reports first, or the run ends, the question closes, and a late `wf reply` is refused (`wf: run <run> has no open question (it was asked in step build, which has ended).`). A run has at most one open question; a second `wf ask` before the answer is delivered is refused (`wf: this run already has an open question (asked at #<seq>); wait for the answer`). `wf ask` is refused, recording nothing, outside a turn, from a role other than the turn's, in a run that is not live, from a script step (a script exits 2 to escalate instead), and in a run with no owner (`wf: this run has no owner to ask; if you cannot go on, run wf blocked "<why>"`). `wf reply` needs `--run` for now; it is a thin wrapper over `Wf::Actions::Reply`.
+
 ## wf tui
 
 `wf tui` is where you work with wf: what needs you, live, and the answers to it. Run it in any terminal (a herdr tab of its own works well), in the directory you start runs from or with `WF_STATE_DIR` set:

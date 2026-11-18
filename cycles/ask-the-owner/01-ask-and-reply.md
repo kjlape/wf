@@ -1,6 +1,6 @@
 # 01: ask and reply
 
-Status: not started.
+Status: done (2026-11-18).
 
 ## Goal
 

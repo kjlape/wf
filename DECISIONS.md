@@ -269,3 +269,16 @@ These are the choices I made where the brief was silent, one line each.
   - A `wf tui` started before 01 keeps the `lib/` it loaded. It still judged liveness by `<state>/lock`, so a live run showed as `stale` and could not be answered until the TUI was restarted. Candidate for TUI v2 (roadmap 5): notice that `lib/` changed and say to restart.
   - The checkpoint's `again` says "set its Status:" but not where. `bin/cycle pick` reads the run's worktree, so a Status set on master loops (r-40a8 asked `checkpoint_1` to `checkpoint_3` for 04) until the worktree is fast-forwarded or the cycle is stopped.
   - The old `<state>/lock` still names r-2455. Nothing holds it, so it makes no run live; it is safe to delete.
+
+## Cycle ask-the-owner 01 (ask and reply)
+
+- `question.delivered` also records `prompt_ref`, the text typed into the tab (as `turn.started` does), so the log shows what the agent was told and AT-8 checks it with `prompt_includes`. The slice named only `{question}`.
+- "Open" means asked and not yet delivered. Decision E refuses a second ask while one is open; once the answer is delivered the agent may ask again in the same step, and the new question replaces the delivered one in `State#question`.
+- `run.ended` closes the question too, not only `step.entered`: a run that ends blocked with a question open must not leave it in the inbox. `wf reply` then says it was asked in a step that has ended.
+- The fold keeps the last closed question (`closed_question`), so `wf reply` can name the step; it is bookkeeping, not in `to_h`.
+- The ask line in the turn prompt goes after "Run exactly one of these, then stop.", so "these" still means the finishing commands. `Render.answer` repeats the finish lines and the ask line.
+- `wf ask` from a script step (the contract without `WF_ROLE`) is refused with 64 and points at exit 2 (escalate), per decision D. With other parts of the contract missing it is the usual 64.
+- `wf reply` checks in this order: usage, key, run exists, open question (or closed), bound key, empty or too long text, already answered, liveness. "Already answered" is `wf: the question in run <run> was already answered at #<seq>.` (67).
+- The question's answer is delivered when the agent's status is `idle` or `unknown`, without needing a fresh idle edge; a waiting agent is already idle.
+- `Actions::Reply` refuses an already answered question even before delivery; there is no way to change an answer.
+- The fake adapter's `ask` action results go to `ask_results`, the fake owner's `reply` results to `reply_results` (0 or the rejection's code); `expect_ask_results` and `expect_reply_results` in a script check them.
