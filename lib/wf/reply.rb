@@ -7,10 +7,10 @@ require_relative "actions/reply"
 require_relative "clock"
 
 module Wf
-  # `wf reply --run <id> <text>`: the owner answers an agent's open question.
-  # Parsing, the WF_ROLE refusal, key loading and output live here;
-  # Actions::Reply does the rest. The no---run form comes in cycle
-  # ask-the-owner 02.
+  # `wf reply [--run <id>] <text>`: the owner answers an agent's open
+  # question. Parsing, the WF_ROLE refusal, key loading and output live here;
+  # Actions::Reply does the rest. Without --run it answers the one open
+  # question bound to this owner's key.
   class Reply
     def initialize(env:, cwd:, clock: Clock.new)
       @env = env
@@ -30,11 +30,12 @@ module Wf
 
     def reply(argv, stdin)
       reject WritePath::ENV_MISSING, "wf: wf reply is for the owner, not an agent (WF_ROLE is set)." if @env["WF_ROLE"].to_s != ""
-      reject WritePath::ENV_MISSING, Actions::Reply::USAGE unless argv.first == "--run"
-
-      argv.shift
-      run = argv.shift
-      reject WritePath::ENV_MISSING, Actions::Reply::USAGE if run.to_s.empty?
+      run = nil
+      if argv.first == "--run"
+        argv.shift
+        run = argv.shift
+        reject WritePath::ENV_MISSING, Actions::Reply::USAGE if run.to_s.empty?
+      end
 
       key = begin
         OwnerKey.load(OwnerKey.dir(@env))

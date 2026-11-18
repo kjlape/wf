@@ -14,7 +14,7 @@ module Wf
         wf post step.reported exit=<exit> [text]    (agent) the generic write path
         wf ask [text]                               (agent) ask the owner without ending the step
         wf answer [--run <id>] <exit> [text]        (owner) answer the run's open owner step
-        wf reply --run <id> <text>                  (owner) answer the run's open question
+        wf reply [--run <id>] <text>                (owner) answer an agent's open question
         wf dismiss <run> [text]                     (owner) take a blocked run out of the inbox
         wf owner init                               create the owner's signing key
         wf inbox                                    list what needs the owner (exit 1 if anything)

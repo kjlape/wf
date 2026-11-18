@@ -71,11 +71,11 @@ class ReplyTest < Minitest::Test
     assert_equal "Spaces, please.", @store.blob(state.question[:answer_ref])
   end
 
-  def test_cli_without_run_is_usage
+  def test_cli_with_run_but_no_id_is_usage
     asked
-    code, _, err = cli("Spaces.")
+    code, _, err = cli("--run")
     assert_equal 64, code
-    assert_match(%r{usage: wf reply --run <id> <text>}, err)
+    assert_match(%r{usage: wf reply \[--run <id>\] <text>}, err)
   end
 
   def test_cli_refuses_an_agent

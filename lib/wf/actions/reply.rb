@@ -3,6 +3,8 @@
 require_relative "../store"
 require_relative "../signatures"
 require_relative "../write_path"
+require_relative "../views/support"
+require_relative "../views/inbox"
 
 module Wf
   module Actions
@@ -15,7 +17,7 @@ module Wf
     module Reply
       Ok = Data.define(:event)
       Rejected = Data.define(:code, :message)
-      USAGE = "usage: wf reply --run <id> <text>"
+      USAGE = "usage: wf reply [--run <id>] <text>"
 
       module_function
 
@@ -26,8 +28,9 @@ module Wf
       end
 
       def reply(store, run, text, key)
-        reject WritePath::ENV_MISSING, USAGE if run.to_s.empty?
         reject WritePath::ENV_MISSING, "wf: there is no owner key. Run: wf owner init" unless key
+
+        run ||= asked_run(store, key)
 
         events = begin
           store.events(run)
@@ -64,6 +67,22 @@ module Wf
         rescue Store::Error => e
           reject WritePath::STORE_FAILED, "wf: could not record the answer: #{e.message}", "wf: run the same command again."
         end
+      end
+
+      # With no run: the one live run whose open question is bound to this
+      # owner's key (the inbox's asked entries, from the same function).
+      def asked_run(store, key)
+        asked = Views.asked_of_owner(store).select { |a| a.bound_key_id == key.key_id }
+        reject WritePath::BAD_STATE, "wf: no run has a question for the owner in #{store.root}." if asked.empty?
+        return asked.first.run if asked.one?
+
+        commands = asked.map { |a| "wf reply --run #{a.run} \"<text>\"" }
+        width = commands.map(&:size).max
+        lines = asked.zip(commands).map do |a, cmd|
+          "  #{cmd.ljust(width)}  # #{a.step}, #{a.role}: #{Views::Inbox.first_line(a.question)}"
+        end
+        reject WritePath::BAD_STATE, "wf: #{asked.size} runs have a question for the owner; name one:", *lines,
+               "wf: nothing was recorded."
       end
 
       def reject(code, *lines)
