@@ -94,13 +94,68 @@ class CycleBinTest < Minitest::Test
     end
   end
 
+  # Exit 2: line 1 is the request (it goes to dev); then what the owner is
+  # asked, reason first, then the slice's goal.
   def test_pick_escalates_an_iteration_that_waits_on_the_owner
     fixture do
-      write("cycles/alpha/02-second.md", "Status: not started. Needs the owner's decision A first.\n")
+      write("cycles/alpha/02-second.md", <<~MD)
+        # 02: the second slice
+
+        Status: not started. Needs the owner's decision A first.
+
+        ## Goal
+
+        Do the second thing,
+        and do it well.
+
+        ## Done when
+
+        It is done.
+      MD
       rc, out, = pick("alpha")
       assert_equal 2, rc
       assert_equal ["Build cycles/alpha/02-second.md. Read cycles/alpha/00-overview.md first.",
-                    "cycles/alpha/02-second.md waits on the owner: not started. Needs the owner's decision A first"],
+                    "Slice 02 the second slice waits on you: not started. Needs the owner's decision A first",
+                    "",
+                    "Do the second thing,",
+                    "and do it well."],
+                   out.lines.map(&:chomp)
+    end
+  end
+
+  # A slice with '## The run' adds its first fenced block, for the owner.
+  def test_pick_escalates_a_slice_with_a_run_and_shows_its_command
+    fixture do
+      write("cycles/alpha/02-second.md", <<~MD)
+        # 02: a live run
+
+        Status: not started. Run by hand by the owner.
+
+        ## Goal
+
+        See it work for real.
+
+        ## The run
+
+        Start it from the main checkout:
+
+        ```sh
+        exe/wf run fix "do the thing"
+        ```
+
+        ```sh
+        exe/wf clean
+        ```
+      MD
+      rc, out, = pick("alpha")
+      assert_equal 2, rc
+      assert_equal ["Build cycles/alpha/02-second.md. Read cycles/alpha/00-overview.md first.",
+                    "Slice 02 a live run waits on you: not started. Run by hand by the owner",
+                    "",
+                    "See it work for real.",
+                    "",
+                    "To run it yourself:",
+                    'exe/wf run fix "do the thing"'],
                    out.lines.map(&:chomp)
     end
   end

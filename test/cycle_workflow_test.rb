@@ -28,7 +28,7 @@ class CycleWorkflowTest < Minitest::Test
 
   BEHIND = "behind: master moved to 1234567 since the branch left it; rebase onto master and test again"
 
-  def files(second_status: "not started.", deliver_says: [])
+  def files(second_status: "not started.", second_tail: "", deliver_says: [])
     {
       "workflow.rb" => File.read(File.join(ROOT, "workflow.rb")),
       "bin/cycle" => File.read(File.join(ROOT, "bin/cycle")),
@@ -37,7 +37,7 @@ class CycleWorkflowTest < Minitest::Test
       "deliver-says" => deliver_says.map { |l| "#{l}\n" }.join,
       "cycles/alpha/00-overview.md" => "# alpha\n",
       "cycles/alpha/01-one.md" => "# 01\n\nStatus: not started.\n",
-      "cycles/alpha/02-two.md" => "# 02\n\nStatus: #{second_status}\n"
+      "cycles/alpha/02-two.md" => "# 02: two\n\nStatus: #{second_status}\n\n## Goal\n\nMake the second thing.\n#{second_tail}"
     }
   end
 
@@ -82,19 +82,54 @@ class CycleWorkflowTest < Minitest::Test
   end
 
   # An iteration whose Status: says it waits on the owner is a checkpoint;
-  # stop ends the run halted, and no agent starts on it.
+  # stop ends the run halted, and no agent starts on it. The prompt's first
+  # line says what it asks (the inbox shows only that line).
   def test_an_owner_iteration_is_a_checkpoint_and_stop_halts_the_cycle
     script = {
       "roles" => { "dev" => { "on_prompt" => [post("done", "v1")] },
                    "reviewer" => { "on_prompt" => [post("approve", "ok")] } },
       "owner" => { "on_turn" => [owner("stop", "not yet")] }
     }
-    play_cycle(script, second_status: "not started. Run by the owner.") do |at, events|
+    play_cycle(script, second_status: "not started. Needs the owner's decision.") do |at, events|
       assert_equal %w[pick_1 build_1 review_1 verify_1 deliver_1 pick_2 checkpoint_2], entered(events)
       assert_equal 1, at.adapter.prompts.count { |p| p[:role] == "dev" }
       assert_equal({ "cause" => "blocked", "reason" => "halted",
                      "message" => "the owner stopped the cycle at checkpoint_2", "rc" => 1 }, events.last["payload"])
+      checkpoint = events.find { |e| e["type"] == "step.entered" && e["payload"]["to"] == "checkpoint_2" }
+      assert_equal %w[build again stop blocked], checkpoint["payload"]["exits"]
+      prompt = owner_prompt(at)
+      assert_equal "Slice 02 two waits on you: not started. Needs the owner's decision", prompt.lines.first.chomp
+      assert_includes prompt, "Make the second thing."
+      refute_includes prompt, "To run it yourself:"
+      assert_equal ["build: dev builds this slice now (your text goes to dev)",
+                    "again: you have done it and set its Status: to done; pick the next slice",
+                    "stop: end the cycle"], prompt.lines.last(3).map(&:chomp)
+      refute_includes prompt, "Build cycles/alpha/02-two.md"
     end
+  end
+
+  # A slice the owner runs by hand: dev cannot run it, so build is not offered.
+  def test_a_by_hand_checkpoint_offers_only_again_and_stop
+    script = {
+      "roles" => { "dev" => { "on_prompt" => [post("done", "v1")] },
+                   "reviewer" => { "on_prompt" => [post("approve", "ok")] } },
+      "owner" => { "on_turn" => [owner("stop", "later")] }
+    }
+    run = "\n## The run\n\n```sh\nexe/wf run fix \"try it\"\n```\n"
+    play_cycle(script, second_status: "not started. Run by hand by the owner.", second_tail: run) do |at, events|
+      checkpoint = events.find { |e| e["type"] == "step.entered" && e["payload"]["to"] == "checkpoint_2" }
+      assert_equal %w[again stop blocked], checkpoint["payload"]["exits"]
+      prompt = owner_prompt(at)
+      assert_equal "Slice 02 two waits on you: not started. Run by hand by the owner", prompt.lines.first.chomp
+      assert_includes prompt, "To run it yourself:\nexe/wf run fix \"try it\"\n"
+      refute_includes prompt, "build:"
+      assert_equal ["again: you have done it and set its Status: to done; pick the next slice",
+                    "stop: end the cycle"], prompt.lines.last(2).map(&:chomp)
+    end
+  end
+
+  def owner_prompt(at)
+    at.normalized_events.find { |e| e["type"] == "turn.started" && e["payload"]["role"] == "owner" }["payload"]["prompt"]
   end
 
   # Three rounds without delivery ask the owner before a fourth.

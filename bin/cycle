@@ -22,9 +22,10 @@
 # pick follows wf's script contract: JSON on stdin, whose "request" is the
 # cycle; it reads the iterations' Status: lines where it runs (the run's
 # worktree), never tmp/cycle. Exit 0 prints the next iteration's request, or
-# "complete: ..." when every one is done; exit 2 prints the request and why the
-# next iteration waits on the owner (its Status: mentions the owner); exit 1 is
-# an error.
+# "complete: ..." when every one is done; exit 2 prints the request, then what
+# the owner is asked (its Status: mentions the owner): "Slice NN <title> waits
+# on you: <Status:>", a blank line, the Goal, and the first command under
+# "## The run" when there is one; exit 1 is an error.
 #
 # CYCLE_ROOT overrides the repo root (for tests); it defaults to the git top level.
 
@@ -134,8 +135,28 @@ module CycleHelper
     out.puts request(name, it)
     return 0 unless waits_on_owner?(it)
 
-    out.puts "cycles/#{name}/#{it.file} waits on the owner: #{it.status}"
+    out.puts checkpoint(name, it)
     2
+  end
+
+  # What the owner is asked at a checkpoint, reason first: the "waits on you"
+  # line, a blank line, the slice's Goal paragraph, and, when it has a
+  # "## The run" section, that section's first fenced block.
+  def checkpoint(cycle, iteration)
+    text = File.read(File.join(cycles_dir, cycle, iteration.file))
+    title = text[/^# \d+: *(.+)$/, 1]&.strip || iteration.file.delete_suffix(".md")[3..]
+    lines = [format("Slice %02d %s waits on you: %s", iteration.index, title, iteration.status), ""]
+    goal = section(text, "Goal")&.split(/\n\s*\n/)&.first
+    lines << goal if goal
+    command = section(text, "The run")&.[](/^```[^\n]*\n(.*?)^```/m, 1)
+    lines.push("", "To run it yourself:", command.chomp) if command
+    lines.join("\n")
+  end
+
+  # The text under "## <heading>", up to the next "## ", stripped.
+  def section(text, heading)
+    body = text[/^## #{Regexp.escape(heading)}[ \t]*\n(.*?)(?=^## |\z)/m, 1]&.strip
+    body unless body.to_s.empty?
   end
 
   def show(out)

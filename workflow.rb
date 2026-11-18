@@ -65,7 +65,9 @@ workflow(:gated) { instance_exec(true, &build_until_delivered) }
 # delivered, repeat until bin/cycle pick says the cycle is complete. Step names
 # carry the iteration's number, so entries and the step cap count per
 # iteration. The owner is asked, never bypassed, when:
-#   - the next iteration's Status: says it waits on the owner (checkpoint_N);
+#   - the next iteration's Status: says it waits on the owner (checkpoint_N):
+#     the prompt says which slice and why first, then its goal and command;
+#     a slice run by hand (Status: says "by hand") is not offered build;
 #   - dev runs `wf blocked` with a question (question_N);
 #   - 3 rounds have not delivered (rounds_N);
 #   - bin/deliver refuses or fails (undelivered_N).
@@ -83,9 +85,16 @@ workflow(:cycle) do
 
     request = pick.text.lines.first.strip
     if pick.exit == :escalate
-      ok = step :"checkpoint_#{n}", by: :owner, exits: [:build, :again, :stop],
-                                    prompt: "#{pick.text.strip}\nbuild: dev builds it now (your text goes to dev). " \
-                                            "again: you handled it (set its Status:), pick again. stop: end the cycle."
+      asked = pick.text.lines.drop(1).join.strip
+      by_hand = asked.lines.first.to_s.split("waits on you:", 2).last.match?(/by hand/i)
+      offered = {
+        build: "build: dev builds this slice now (your text goes to dev)",
+        again: "again: you have done it and set its Status: to done; pick the next slice",
+        stop: "stop: end the cycle"
+      }
+      offered.delete(:build) if by_hand
+      ok = step :"checkpoint_#{n}", by: :owner, exits: offered.keys,
+                                    prompt: "#{asked}\n\n#{offered.values.join("\n")}"
       halt "the owner stopped the cycle at checkpoint_#{n}" if ok.exit == :stop
       next if ok.exit == :again
     end
