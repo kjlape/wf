@@ -300,3 +300,4 @@ These are the choices I made where the brief was silent, one line each.
 ## fix and gated: a blocked build or review asks the owner
 
 - In `fix` and `gated`, `build` exits `[:done, :blocked]` and `review` `[:approve, :changes, :blocked]`. Either one blocked runs `unblock` (owner, `[:retry, :stop]`) instead of ending the run: `retry` goes round again with `next`, so the rebuild counts toward the 3-round cap and dev's next build sees the owner's text under "Earlier steps"; `stop` halts with `the owner stopped the run at <step>`. A blocked review goes back to build, not to review, so the owner's fix is rebuilt and reviewed from the top. `cycle` is unchanged (`question_N`, `undelivered_N`). bin/deliver refuses this change since it touches `workflow.rb`; the owner merges it by hand.
+- The owner prefers the word 'ask' (not 'question') for a question an agent asks mid-turn.
