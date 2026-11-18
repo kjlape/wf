@@ -1,6 +1,6 @@
 # 03: open script and owner steps
 
-Status: not started.
+Status: done. An open script step runs again, an open owner step goes on waiting, an open question is delivered; 01's refusal for a started step is gone. Choices as built, including what a second `bin/deliver` does, are in DECISIONS (cycle resume 03).
 
 ## Goal
 

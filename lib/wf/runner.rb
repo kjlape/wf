@@ -183,12 +183,21 @@ module Wf
       outcome = if report && report["step"] == step.name
                   Reported.new(exit: report["exit"], cause_ref: report["id"], turn: report["turn"],
                                text_ref: report["text_ref"])
-                elsif turn && step.kind == :agent
+                elsif turn && %i[agent human].include?(step.kind)
                   executor_for(step).call(step, resume: turn)
                 else
+                  say_script_again(step, entry) if step.kind == :script
                   executor_for(step).call(step)
                 end
       finish_step(step, outcome)
+    end
+
+    # An open script step runs again from the start, with the recorded pins:
+    # it wrote no result (decision E).
+    def say_script_again(step, entry)
+      started = store.events(run).select { |e| e["seq"] > entry["seq"] && e["type"] == "script.started" }.last or return
+
+      say "step #{step.name}: the runner died while #{started.dig("payload", "command")} ran; running it again"
     end
 
     def perform_live(step)

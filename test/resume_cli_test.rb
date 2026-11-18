@@ -124,8 +124,8 @@ class ResumeCLITest < Minitest::Test
     end
   end
 
-  # 02 adopts an agent's started turn; a script (03) is still refused.
-  def test_a_started_script_step_is_refused_with_no_event
+  # No refusal names an open step: a started script runs again.
+  def test_a_started_script_step_is_resumed_not_refused
     wf = <<~RUBY
       agent :dev, launch: "claude"
       script :tests, run: "bin/test"
@@ -135,8 +135,25 @@ class ResumeCLITest < Minitest::Test
         step :verify, by: :tests
       end
     RUBY
-    err = setup_stopped(wf, { "type" => "script.started" }, files: { "bin/test" => "#!/bin/sh\nexit 0\n" })
-    assert_match(/run r-0001 was in step verify when its runner died; resuming a started step comes in a later wf/, err)
+    with_tmp do |tmp|
+      dir = File.join(tmp, "at")
+      FileUtils.mkdir_p(File.join(dir, "bin"))
+      File.write(File.join(dir, "workflow.rb"), wf)
+      File.write(File.join(dir, "bin", "test"), "#!/bin/sh\necho ok\n")
+      File.chmod(0o755, File.join(dir, "bin", "test"))
+      File.write(File.join(dir, "script.yml"),
+                 { "run" => { "workflow" => "fix", "request" => "do it" }, "stop_after" => { "type" => "script.started" },
+                   "roles" => ROLES }.to_yaml)
+      work = File.join(tmp, "work")
+      FileUtils.mkdir_p(work)
+      at = AcceptanceRun.new(dir, work).call { |a| a.resume_after_stop = false }
+      env = { "WF_STATE_DIR" => at.store.root, "XDG_STATE_HOME" => File.join(work, "state"), "PATH" => ENV.fetch("PATH") }
+      Wf::Trust.from_env(env).trust!(Wf::Loader.digest(wf))
+      code, _out, err = resume(at, env, work, AcceptanceRun::RUN)
+      assert_equal 0, code, err
+      assert_match(/step verify: the runner died while bin\/test ran; running it again/, err)
+      assert_equal 2, at.events.count { |e| e["type"] == "script.started" }
+    end
   end
 
   def test_a_missing_worktree_is_refused

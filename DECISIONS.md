@@ -432,3 +432,11 @@ These are the choices I made where the brief was silent, one line each.
 - 01's refusal now applies only to a started script or owner step (`Resume.agent_turn?`), until 03.
 - Harness: `stale_ticks: N` plays N adapter polls between the death and the resume (the agent works while no runner listens; its post is refused as the run is not live), and `before_resume` lets a test close a tab. AT-11 uses `stale_ticks`. AT-1 to AT-10 pass unchanged.
 
+## Cycle resume 03 (open script and owner steps)
+
+- Decision E as built: an open script step (`script.started` with or without `script.ended`, and no accepted report) runs again from the start through the ordinary script executor, with the pins from `script.pinned`. A changed pinned file is refused (`script.refused`, escalate) as at run start. The runner says `step <name>: the runner died while <command> ran; running it again`.
+- What a second `bin/deliver` does on a branch it already merged: HEAD equals master after the fast-forward, so it prints `not delivered: nothing to deliver: the branch is master` and exits 2 (escalate), changing nothing (`test_refuses_when_there_is_nothing_to_deliver`). It is not a clean 0 or `behind:`. A run that died after the merge but before the script's `step.reported` therefore resumes into an escalation the owner reads, and the message says why. The cycle's plan said to stop and ask the owner; `wf ask` was sent, and this was built as written (E, run again) in the meantime, with `bin/` untouched. Ending such a run `blocked` (`script_interrupted`) instead would be a one-branch change in `Runner#perform_open`.
+- An open owner step: `Executors::Human#call(step, resume:)` writes no second `turn.started` when `Replay#open_turn` says the owner's turn is open, and waits as before. An answer accepted before the death is taken by `perform_open` with no executor, as in 01. A refused stale answer is simply asked again.
+- An open question needs no code: the adopted agent's `watch_turn` reads it from the projection.
+- `Resume.prepare` no longer refuses for the open step's kind or whether it had started (`Replay#started?`, `agent_turn?` removed).
+

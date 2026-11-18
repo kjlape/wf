@@ -12,10 +12,15 @@ module Wf
         @r = runner
       end
 
-      def call(step)
+      # resume: the owner's turn a dead runner left open (Replay#open_turn).
+      # It goes on waiting for it: no second turn.started, so the inbox entry
+      # and its prompt stay as they were.
+      def call(step, resume: nil)
         role = step.by
-        prompt = step.shows ? Render.owner(step: step, earlier: @r.shown_steps(step.shows), base: @r.workspace.base) : step.prompt
-        @r.append("turn.started", role: role, turn: TURN, round: 0, prompt_ref: @r.blob(prompt))
+        unless resume && resume[:open]
+          prompt = step.shows ? Render.owner(step: step, earlier: @r.shown_steps(step.shows), base: @r.workspace.base) : step.prompt
+          @r.append("turn.started", role: role, turn: TURN, round: 0, prompt_ref: @r.blob(prompt))
+        end
         @r.say "#{role}, step #{step.name} asks: #{step.prompt}"
         @r.say "waiting for #{role}: wf answer #{step.exits.join("|")} \"<text>\""
         loop do

@@ -266,4 +266,112 @@ class ResumeTest < Minitest::Test
       assert_equal 1, events.count { |e| e["type"] == "session.opened" && e["payload"]["role"] == "reviewer" }
     end
   end
+
+  # Cycle resume 03: open script and owner steps, and an open question.
+  def custom(workflow, script, files: {})
+    with_tmp do |tmp|
+      dir = File.join(tmp, "at")
+      FileUtils.mkdir_p(dir)
+      File.write(File.join(dir, "workflow.rb"), workflow)
+      files.each do |path, text|
+        FileUtils.mkdir_p(File.dirname(File.join(dir, path)))
+        File.write(File.join(dir, path), text)
+        File.chmod(0o755, File.join(dir, path)) if path.start_with?("bin/")
+      end
+      File.write(File.join(dir, "script.yml"), { "run" => { "workflow" => "fix", "request" => "do it" } }.merge(script).to_yaml)
+      work = File.join(tmp, "work")
+      FileUtils.mkdir_p(work)
+      at = AcceptanceRun.new(dir, work).call { |a| yield(a) if block_given? }
+      [at, at.events]
+    end
+  end
+
+  SCRIPT_WF = <<~RUBY
+    agent :dev, launch: "claude"
+    script :tests, run: "bin/test"
+
+    workflow :fix do
+      step :build, by: :dev, prompt: "Implement the request."
+      step :verify, by: :tests
+    end
+  RUBY
+  OK_TEST = "#!/bin/sh\necho ok\n"
+
+  def test_a_script_that_was_running_runs_again_once_more
+    at, events = custom(SCRIPT_WF, { "stop_after" => { "type" => "script.started" }, "roles" => roles(dev: [turn("done", "built")]) },
+                        files: { "bin/test" => OK_TEST })
+    assert_equal 0, at.rc
+    assert_equal 2, events.count { |e| e["type"] == "script.started" }
+    assert_equal 1, events.count { |e| e["type"] == "script.ended" }
+    assert_equal 1, events.count { |e| e["type"] == "step.reported" && e["payload"]["step"] == "verify" }
+    assert_equal 1, events.count { |e| e["type"] == "script.pinned" }
+    assert_equal 1, events.count { |e| e["type"] == "turn.started" }
+  end
+
+  def test_a_script_that_ended_without_its_report_runs_again
+    at, events = custom(SCRIPT_WF, { "stop_after" => { "type" => "script.ended" }, "roles" => roles(dev: [turn("done", "built")]) },
+                        files: { "bin/test" => OK_TEST })
+    assert_equal 0, at.rc
+    assert_equal 2, events.count { |e| e["type"] == "script.started" }
+    assert_equal 1, events.count { |e| e["type"] == "step.reported" && e["payload"]["step"] == "verify" }
+  end
+
+  def test_the_recorded_pins_apply_to_the_script_that_runs_again
+    edit = ->(a) { File.write(File.join(a.tmp, "bin", "test"), "#!/bin/sh\necho edited\n") }
+    at, events = custom(SCRIPT_WF, { "stop_after" => { "type" => "script.started" }, "roles" => roles(dev: [turn("done", "built")]) },
+                        files: { "bin/test" => OK_TEST }) { |a| a.before_resume = edit }
+    assert_equal 1, at.rc
+    assert_equal 1, events.count { |e| e["type"] == "script.started" }
+    refused = events.find { |e| e["type"] == "script.refused" }
+    assert_equal "bin/test", refused["payload"]["changed"].first["path"]
+    assert_equal "escalate", events.select { |e| e["type"] == "step.reported" }.last["payload"]["exit"]
+  end
+
+  OWNER_WF = <<~RUBY
+    agent :dev, launch: "claude"
+    human :owner
+
+    workflow :fix do
+      step :build, by: :dev, prompt: "Implement the request."
+      step :approve, by: :owner, prompt: "Ship it?", exits: [:approve, :changes]
+    end
+  RUBY
+
+  def test_an_owner_step_that_was_waiting_goes_on_waiting_without_a_second_prompt
+    owner = { "on_turn" => [[{ "wait" => 1 }, { "post" => { "as" => "owner", "exit" => "approve", "text" => "Ship it." } }]] }
+    at, events = custom(OWNER_WF, { "stop_after" => { "type" => "turn.started", "role" => "owner" },
+                                    "roles" => roles(dev: [turn("done", "built")]), "owner" => owner,
+                                    "expect_answer_results" => [0] })
+    assert_equal 0, at.rc
+    assert_equal 1, events.count { |e| e["type"] == "turn.started" && e["payload"]["role"] == "owner" }
+    assert_equal "approve", events.select { |e| e["type"] == "step.reported" }.last["payload"]["exit"]
+    assert_equal "done", events.last["payload"]["cause"]
+    assert_equal [0], at.owner.results
+  end
+
+  def test_an_answer_given_while_stale_is_refused_and_the_owner_answers_again_after_the_resume
+    # The first answer plays while no runner holds the run (stale_ticks) and is
+    # refused; the second entry answers once the resumed run waits again.
+    owner = { "on_turn" => [[{ "post" => { "as" => "owner", "exit" => "approve", "text" => "Too late." } },
+                             { "wait" => 1 }, { "post" => { "as" => "owner", "exit" => "approve", "text" => "Ship it." } }]] }
+    at, events = custom(OWNER_WF, { "stop_after" => { "type" => "turn.started", "role" => "owner" }, "stale_ticks" => 2,
+                                    "roles" => roles(dev: [turn("done", "built")]), "owner" => owner })
+    assert_equal 0, at.rc
+    assert_equal 2, at.owner.results.size
+    refute_equal 0, at.owner.results.first
+    assert_equal 0, at.owner.results.last
+    assert_equal "approve", events.select { |e| e["type"] == "step.reported" }.last["payload"]["exit"]
+  end
+
+  def test_an_open_question_is_delivered_once_after_the_resume
+    wf = "human :owner\n#{WORKFLOW}".sub("agent :reviewer, launch: \"claude\"\n", "").sub(/  step :review.*\n/, "")
+    ask = [{ "status" => "busy" }, { "ask" => { "text" => "Tabs or spaces?" } }, { "status" => "idle" }]
+    owner = { "on_question" => [[{ "wait" => 2 }, { "reply" => { "text" => "Spaces." } }]] }
+    at, events = custom(wf, { "stop_after" => { "type" => "question.asked" }, "owner" => owner,
+                              "roles" => roles(dev: [ask, turn("done", "Used spaces.")]) })
+    assert_equal 0, at.rc
+    assert_equal 1, events.count { |e| e["type"] == "question.delivered" }
+    assert_equal 1, events.count { |e| e["type"] == "turn.started" && e["payload"]["role"] == "dev" && e["payload"]["turn"] == 1 }
+    assert_equal "done", events.last["payload"]["cause"]
+  end
 end

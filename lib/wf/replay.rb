@@ -70,19 +70,5 @@ module Wf
       lost = after.select { |e| e["type"] == "turn.ended" && e.dig("payload", "message") == LOST }.last
       { turn: n, role: turn.dig("payload", "role"), open: !ended, first: lost ? lost.dig("payload", "turn") + 1 : 1 }
     end
-
-    # True when a turn started in the open step and no script did.
-    def started_by_turn?
-      after = @events.select { |e| e["seq"] > @open["seq"] }
-      after.any? { |e| e["type"] == "turn.started" } && after.none? { |e| e["type"] == "script.started" }
-    end
-
-    # Whether anything past the open step's entry happened: a turn or a
-    # script started (and no result was accepted).
-    def started?
-      return false unless @open
-
-      @events.select { |e| e["seq"] > @open["seq"] }.any? { |e| %w[turn.started script.started].include?(e["type"]) }
-    end
   end
 end
