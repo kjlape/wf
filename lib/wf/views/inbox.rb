@@ -12,7 +12,7 @@ module Wf
     # passed in), and no dependencies, so a native app can embed it.
     #
     #   waiting  the run is live and a bound human's turn is open
-    #   blocked  the run ended blocked
+    #   blocked  the run ended blocked, and the owner has not dismissed it
     #   stale    the projection says running, but the lock does not name this run
     module Inbox
       Entry = Struct.new(:kind, :run, :workflow, :step, :started_at, :question, :exits, :waiting, :bound_key_id,
@@ -43,7 +43,7 @@ module Wf
           Entry.new(kind: :waiting, **base, question: blob_text(store, opened&.dig("payload", "prompt_ref")),
                     exits: s.exits, waiting: [(now - Time.iso8601(opened["ts"])).to_i, 0].max,
                     bound_key_id: bound, read_only: owner_key_id.nil? || bound != owner_key_id)
-        elsif s.state == :blocked
+        elsif s.state == :blocked && !s.dismissed
           Entry.new(kind: :blocked, **base, reason: s.blocked_reason, text: blocked_text(store, s))
         end
       end

@@ -28,7 +28,7 @@ module Wf
   module Projection
     State = Struct.new(:run, :workflow, :state, :step, :turns, :result, :blocked_reason, :sessions, :anomalies,
                        :turn, :turn_open, :report, :worktree, :group, :completed, :turn_role, :exits,
-                     :principals, :script_step, :halt_message, :entered, keyword_init: true) do
+                     :principals, :script_step, :halt_message, :entered, :dismissed, keyword_init: true) do
       # worktree appears only for runs that have one, so the iteration-1 shape
       # is unchanged for runs without it.
       def to_h
@@ -114,10 +114,32 @@ module Wf
                        "text_ref" => p["text_ref"], "turn" => s.turn }
           s.result = p["text_ref"]
         end
+      elsif e["type"] == "run.dismissed" && author == OWNER
+        dismiss!(s, e, verified)
       else
         s.anomalies << anomaly(e, "#{author} may not write #{e["type"]}; ignored")
       end
       s
+    end
+
+    # The owner has dealt with a blocked run: the inbox drops it, and the
+    # state, reason and message stay as the run ended. Only the first
+    # verified one after a blocked run.ended counts.
+    def dismiss!(s, e, verified)
+      why = dismissal_rejection(s, e, verified)
+      return s.anomalies << anomaly(e, why) if why
+
+      s.dismissed = { seq: e["seq"], note_ref: e.dig("payload", "note_ref") }
+    end
+
+    # Why a run.dismissed would not count, or nil when it would; the
+    # `wf dismiss` refusals say the same things.
+    def dismissal_rejection(s, e, verified)
+      return "the event is not signed by the run's owner key; ignored" unless verified.include?(e["seq"])
+      return "run.dismissed before the run ended blocked; ignored" unless s.state == :blocked
+      return "run #{s.run} was already dismissed at ##{s.dismissed[:seq]}; ignored" if s.dismissed
+
+      nil
     end
 
     def apply_runner!(s, e)

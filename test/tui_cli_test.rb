@@ -63,6 +63,26 @@ class TuiCLITest < Minitest::Test
     assert_includes last, "> blocked  r-1  build  no_ready"
   end
 
+  def test_a_dismissed_run_is_not_on_the_inbox_screen
+    key = Wf::OwnerKey.init!(Wf::OwnerKey.dir(@env))
+    @store.append("r-1", type: "workflow.bound", author: "runner", payload: { "workflow" => "fix", "digest" => "d" })
+    @store.append("r-1", type: "principal.bound", author: "runner",
+                         payload: { "role" => "owner", "key_id" => key.key_id, "public_key" => key.public_key })
+    @store.append("r-1", type: "run.ended", author: "runner", payload: { "cause" => "blocked", "reason" => "no_ready" })
+    blocked("r-2")
+    Wf::CLI.start(["dismiss", "r-1"], env: @env, cwd: @tmp, out: StringIO.new, err: StringIO.new, clock: @clock)
+    r, w = IO.pipe
+    w.write("q")
+    painter = Recorder.new
+    Wf::Tui.run(store: @store, owner_key_id: key.key_id, input: Wf::Tui::Input.new(r), painter: painter, clock: @clock, interval: 1)
+    last = painter.frames.last.map(&:rstrip)
+    assert_includes last, "> blocked  r-2  build  no_ready"
+    refute(last.any? { |l| l.include?("r-1") })
+  ensure
+    r&.close
+    w&.close
+  end
+
   def test_a_run_that_appears_shows_up_on_the_next_poll
     r, w = IO.pipe
     painter = Recorder.new

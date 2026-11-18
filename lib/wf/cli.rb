@@ -13,6 +13,7 @@ module Wf
         wf blocked [text]                           (agent) report the step cannot proceed
         wf post step.reported exit=<exit> [text]    (agent) the generic write path
         wf answer [--run <id>] <exit> [text]        (owner) answer the run's open owner step
+        wf dismiss <run> [text]                     (owner) take a blocked run out of the inbox
         wf owner init                               create the owner's signing key
         wf inbox                                    list what needs the owner (exit 1 if anything)
         wf tui                                      the owner's terminal UI (q quits)
@@ -47,6 +48,7 @@ module Wf
       when "done", "blocked" then write_path(["step.reported", "exit=#{cmd}", *args])
       when "post" then write_path(args)
       when "answer" then Answer.new(env: @env, cwd: @cwd, clock: @clock).call(args, stdin: @stdin, out: @out, err: @err)
+      when "dismiss" then dismiss(args)
       when "owner" then owner(args)
       when "inbox" then inbox
       when "tui" then tui
@@ -99,6 +101,28 @@ module Wf
       when :herdr then Adapters::Herdr.new(env: @env, invocation_dir: @cwd)
       else raise NotImplementedError, "wf: #{mux.location}: mux #{mux.kind.inspect} is not implemented yet (only :herdr)"
       end
+    end
+
+    # `wf dismiss <run> [text]`: parsing, the WF_ROLE refusal and key loading;
+    # Actions::Dismiss does the checks and the append.
+    def dismiss(args)
+      run, *words = args
+      result = if @env["WF_ROLE"].to_s != ""
+                 Actions::Dismiss::Rejected.new(WritePath::ENV_MISSING,
+                                                "wf: wf dismiss is for the owner, not an agent (WF_ROLE is set).\n" \
+                                                "wf: nothing was recorded.")
+               else
+                 key = begin
+                   OwnerKey.load(OwnerKey.dir(@env))
+                 rescue OwnerKey::Error => e
+                   return @err.puts(e.message) || WritePath::ENV_MISSING
+                 end
+                 Actions::Dismiss.call(store: store, run: run, text: words.join(" "), key: key)
+               end
+      return @err.puts(result.message) || result.code if result.is_a?(Actions::Dismiss::Rejected)
+
+      @out.puts result.event["id"]
+      WritePath::OK
     end
 
     def owner(args)

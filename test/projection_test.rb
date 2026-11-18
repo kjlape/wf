@@ -226,6 +226,42 @@ class ProjectionTest < Minitest::Test
     assert_empty s.anomalies
   end
 
+  def blocked_run
+    [ev("workflow.bound", "workflow" => "fix", "digest" => "d"), ev("run.started", "cause" => "start"),
+     ev("step.entered", "from" => nil, "to" => "deliver", "trigger" => "start", "turn" => 0, "script" => true),
+     ev("run.ended", "cause" => "blocked", "reason" => "script_failed", "rc" => 1)]
+  end
+
+  def dismissal(author: "owner") = ev("run.dismissed", { "note_ref" => "" }, author: author)
+
+  # verified: the seqs a signature check passed (Signatures.verified).
+  def test_a_verified_owner_dismissal_after_a_blocked_end_marks_the_run_dismissed
+    events = blocked_run + [first = dismissal, second = dismissal]
+    s = Wf::Projection.fold(events, verified: [first["seq"], second["seq"]])
+    assert_equal({ seq: first["seq"], note_ref: "" }, s.dismissed)
+    assert_equal [:blocked, "script_failed"], [s.state, s.blocked_reason]
+    assert_equal ["run r-1 was already dismissed at ##{first["seq"]}; ignored"], s.anomalies.map { |a| a[:reason] }
+  end
+
+  def test_a_dismissal_that_does_not_count_is_an_anomaly
+    unsigned = blocked_run + [d = dismissal]
+    assert_nil fold(unsigned).dismissed
+    assert_equal ["the event is not signed by the run's owner key; ignored"], fold(unsigned).anomalies.map { |a| a[:reason] }
+
+    agent = blocked_run + [d = dismissal(author: "agent:r-1/dev")]
+    s = Wf::Projection.fold(agent, verified: [d["seq"]])
+    assert_nil s.dismissed
+    assert_equal ["agent:r-1/dev may not write run.dismissed; ignored"], s.anomalies.map { |a| a[:reason] }
+
+    early = blocked_run.first(3) + [d = dismissal]
+    s = Wf::Projection.fold(early, verified: [d["seq"]])
+    assert_nil s.dismissed
+    assert_equal ["run.dismissed before the run ended blocked; ignored"], s.anomalies.map { |a| a[:reason] }
+
+    done = blocked_run.first(3) + [ev("run.ended", "cause" => "done", "rc" => 0), d = dismissal]
+    assert_nil Wf::Projection.fold(done, verified: [d["seq"]]).dismissed
+  end
+
   def test_only_the_first_principal_bound_per_role_counts
     events = [ev("workflow.bound", "workflow" => "fix", "digest" => "d"), ev("run.started", "cause" => "start"),
               ev("principal.bound", "role" => "owner", "key_id" => "k1", "public_key" => "pk1"),

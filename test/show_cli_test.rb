@@ -67,6 +67,19 @@ class ShowCLITest < Minitest::Test
     TEXT
   end
 
+  def test_a_dismissed_run_says_when_and_why
+    append("r-1", "workflow.bound", { "workflow" => "fix", "digest" => "d" })
+    append("r-1", "run.started", { "cause" => "start" })
+    key = Wf::OwnerKey.init!(Wf::OwnerKey.dir(@env))
+    append("r-1", "principal.bound", { "role" => "owner", "key_id" => key.key_id, "public_key" => key.public_key })
+    append("r-1", "run.ended", { "cause" => "blocked", "reason" => "script_failed", "rc" => 1 })
+    assert_equal 0, Wf::CLI.start(["dismiss", "r-1", "delivered by hand at 6f05b99\nmore"], env: @env, cwd: @tmp,
+                                                                                            out: StringIO.new, err: StringIO.new, clock: @clock)
+    @clock.sleep(180)
+    out = show("r-1")[1]
+    assert_includes out, "blocked:  script_failed\ndismissed: #5 3m ago  delivered by hand at 6f05b99\n"
+  end
+
   def test_the_latest_run_when_none_is_given
     a_run("r-1")
     a_run("r-2")
