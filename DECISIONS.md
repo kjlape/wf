@@ -217,3 +217,13 @@ These are the choices I made where the brief was silent, one line each.
 - The live run (`Store#live_run`) is left alone before the ended check, because the runner appends `run.ended` before it releases the lock (review of r-d3a9).
 - When herdr cannot be reached, a run with no worktree and no branch left is skipped quietly (exit 0), so a second `wf clean` stays quiet; its tabs are still in the log for a later clean once herdr is back. A run with git work left still says `tabs left open (...)` and exits 1.
 - Line shapes: `cleaned: ...`, `would clean: ...` (`--dry-run`), `left alone: ...`, with `; tabs left open (...)` and `; threw away <branch> at <sha> (... recover with: git branch <branch> <sha>)` appended when they apply.
+
+## Cycle run-lifecycle 05 (`wf dismiss`)
+
+- Decision D was left open; `wf dismiss` follows D1 and refuses a run with no owner key bound.
+- `Wf::Actions::Dismiss` holds the checks and the append, as `Actions::Answer` does for `wf answer`, so the TUI can call it later. `CLI#dismiss` parses arguments, loads the key and prints the event id.
+- Like `wf answer`, it refuses when `WF_ROLE` is set (an agent must not dismiss for the owner), with `ENV_MISSING`.
+- The checks run in the slice's order: usage, no key, no such run, not blocked, no bound owner, wrong key, already dismissed. A note over `Store::BLOB_CAP` is `BAD_SHAPE`, as for an answer.
+- "Not blocked" names the state the views would show: `running` for the live run, `stale` for a running log the lock does not name, else the ended cause (`done`).
+- The fold's anomalies: an owner `run.dismissed` that is unsigned or wrongly signed gets the usual "not signed" text; one while the state is not `blocked` (before `run.ended`, or after a `done`) is "run.dismissed before the run ended blocked"; a second one is "already dismissed at #<seq>". Any other author keeps "may not write run.dismissed".
+- `wf show` prints `dismissed: #<seq> <age> ago  <first line of the note>`, with no trailing note when there is none.

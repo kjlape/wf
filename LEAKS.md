@@ -137,3 +137,9 @@ This iteration replaced parts of the brief, on the owner's direction (see `ITERA
 - **What I needed:** `principal.bound{role: owner, key_id, public_key}` right after `run.started`, only in workflows that declare a human, so AT-1 to AT-6 are unchanged. A human step reuses `turn.started` and `turn.ended` with `role: owner` and no session.
 - **Why the brief did not cover it:** owner answers were a later iteration in §13.
 - **Cost later:** a second human (`human:<name>`) needs its own author string and a key per role. `principals` is already keyed by role.
+
+## 19. New event type `run.dismissed`, by the owner, after a run ended
+
+- **What I needed:** `run.dismissed{note_ref}`, owner-signed, appended to a blocked run's own log after its `run.ended` (cycle run-lifecycle 05). The fold sets `dismissed` and leaves `state`, `blocked_reason` and `halt_message` alone; only the inbox reads it. It is the first event written after `run.ended`, and it is written without the run lock, since no runner writes an ended log.
+- **Why the brief did not cover it:** the brief has no event after `run.ended`, and no way to say a blocked run has been dealt with.
+- **Cost later:** low. A resumed run (roadmap item 7) would append after `run.ended` too; the fold accepts a dismissal only while the run's state is `blocked`, so a later resume and a later block would need a fresh dismissal. Runs whose workflow binds no owner key cannot be dismissed (decision D1).

@@ -1,6 +1,6 @@
 # 05: `wf dismiss`
 
-Status: not started.
+Status: done (r-d3a9).
 
 ## Goal
 

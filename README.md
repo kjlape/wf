@@ -103,6 +103,8 @@ wf inbox                                            # what needs you, across run
 
 `wf inbox` lists, newest run first: owner steps waiting for an answer (with the exact `wf answer` command, or `read-only` when the run is bound to another key), runs that ended `blocked` (reason and the first line of the last result text, such as `bin/deliver`'s refusal), and `stale` runs that the projection calls running but no runner holds, with the time of their last event. Questions and result text are cut to their first line, with `…` when more follows. It prints `nothing needs you` and exits 0 when empty.
 
+Once you have dealt with a blocked run (delivered it by hand, say), `wf dismiss <run> [text]` takes it out of `wf inbox` and the TUI. It appends one owner-signed `run.dismissed` to that run's log, with the text as a note ("delivered by hand at 6f05b99"). The log still says why the run blocked: `wf status` still says `blocked` with its reason, and `wf show` adds a `dismissed:` line with the note. It refuses, recording nothing, a run that is not `blocked` (running, stale or `done`), a run already dismissed, and a run with no owner key bound (its workflow has no `human :owner`), since a dismissal could not be verified.
+
 On a bounce, the next prompt lists the owner's text under `## Earlier steps`.
 
 ## wf tui
