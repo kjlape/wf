@@ -368,3 +368,4 @@ These are the choices I made where the brief was silent, one line each.
 - The CLI hands the TUI one herdr adapter (`tui_adapter`), shared by notifications, `g` and `n`'s start.
 - `g` uses the selected step row's performer (`Step#by`): a role with a session in the run view gets focused, after the loop checks `tab_exists?`; a human or script step, a step nothing performed, or a role with no session says `no tab for <step>`. `g` on the question row does nothing. A herdr error is the bottom line.
 - Checked against the real herdr (0.9.1 server): `notification show` with these flags prints JSON the adapter parses. `tab focus` was not run by hand, since it would move the owner's view.
+- Cycle tui-v2 07: the TUI key the owner used most was `r` (the runs list), to keep tabs on runs; the owner says they needed almost no others, as the cycle went smoothly.
