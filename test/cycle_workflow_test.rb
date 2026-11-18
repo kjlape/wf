@@ -30,6 +30,14 @@ class CycleWorkflowTest < Minitest::Test
     echo "delivered wf/x to master at $(basename "${f:-00}" | cut -c1-2)abcdef$suffix"
   SH
 
+  # The main checkout's bin/gate-diff (callable run:, not pinned): logs its
+  # calls in <git common dir>/gate-diff-calls and prints a fixed diff.
+  GATE_DIFF = <<~SH
+    #!/bin/sh
+    echo "$PWD" >> "$(git rev-parse --path-format=absolute --git-common-dir)/gate-diff-calls"
+    echo "+the gate diff"
+  SH
+
   GATE = "not delivered: the change touches the delivery gate, which only the owner merges: bin/test"
   DIRTY = "not delivered: the worktree has uncommitted changes, so the tested files are not the committed ones"
   BEHIND = "behind: master moved to 1234567 since the branch left it; rebase onto master and test again"
@@ -40,6 +48,7 @@ class CycleWorkflowTest < Minitest::Test
       "bin/cycle" => File.read(File.join(ROOT, "bin/cycle")),
       "bin/test" => "#!/bin/sh\necho pass\n",
       "bin/deliver" => DELIVER,
+      "bin/gate-diff" => GATE_DIFF,
       "deliver-says" => deliver_says.map { |l| "#{l}\n" }.join,
       "cycles/alpha/00-overview.md" => "# alpha\n",
       "cycles/alpha/01-one.md" => "# 01\n\nStatus: not started.\n",
@@ -272,6 +281,12 @@ class CycleWorkflowTest < Minitest::Test
 
   def gate_calls(at) = File.read(File.join(at.tmp, ".git", "gate-calls")).lines.map(&:chomp)
   def gate_called?(at) = File.exist?(File.join(at.tmp, ".git", "gate-calls"))
+  def gate_diff_called?(at) = File.exist?(File.join(at.tmp, ".git", "gate-diff-calls"))
+
+  def edits_deliver = { "dev" => { "on_prompt" => [turn_with({ "write" => { "path" => "bin/deliver",
+                                                                             "text" => "#!/bin/sh\nexit 0\n" } },
+                                                             { "post" => { "exit" => "done", "text" => "v1" } })] },
+                        "reviewer" => { "on_prompt" => [post("approve", "ok")] } }
 
   # A gate refusal asks the owner, with deliver's text; merge runs the main
   # checkout's bin/deliver --gate (master's, not the branch's), and its
@@ -309,17 +324,46 @@ class CycleWorkflowTest < Minitest::Test
   # A change to bin/deliver itself: the runner refuses the pinned script,
   # and that refusal reaches the owner's gate step too.
   def test_fix_a_pinned_deliver_refusal_reaches_the_gate
-    script = { "roles" => { "dev" => { "on_prompt" => [turn_with({ "write" => { "path" => "bin/deliver",
-                                                                                 "text" => "#!/bin/sh\nexit 0\n" } },
-                                                                 { "post" => { "exit" => "done", "text" => "v1" } })] },
-                            "reviewer" => { "on_prompt" => [post("approve", "ok")] } },
-               "owner" => { "on_turn" => [owner("merge", "fine")] } }
+    script = { "roles" => edits_deliver, "owner" => { "on_turn" => [owner("merge", "fine")] } }
     play_fix(script, deliver_says: []) do |at, events|
-      assert_equal %w[build review verify deliver gate deliver_gate done], entered(events)
+      assert_equal %w[build review verify deliver gate_diff gate deliver_gate done], entered(events)
       assert events.any? { |e| e["type"] == "script.refused" }
       prompt = owner_prompt(at)
       assert_match(/^wf: not run: bin\/deliver .*changed since the run started/, prompt)
+      assert_includes prompt, "+the gate diff"
       assert_equal 1, gate_calls(at).size
+      started = events.select { |e| e["type"] == "script.started" }.map { |e| e["payload"]["command"] }
+      assert_includes started, "TESTDIR/bin/gate-diff"
+      refute events.any? { |e| e["type"] == "script.pinned" && e["payload"]["script"] == "gate_diff" },
+             "a callable run: is not pinned"
+    end
+  end
+
+  # A refusal by bin/deliver already carries the gate diff: no gate_diff step.
+  def test_fix_a_gate_touching_refusal_does_not_run_gate_diff
+    script = approve_and_ship.merge("owner" => { "on_turn" => [owner("stop", "no")] })
+    play_fix(script, deliver_says: [GATE]) do |at, events|
+      assert_equal %w[build review verify deliver gate], entered(events)
+      refute gate_diff_called?(at)
+    end
+  end
+
+  def test_cycle_a_pinned_deliver_refusal_runs_gate_diff_n_before_gate_n
+    script = { "roles" => edits_deliver, "owner" => { "on_turn" => [owner("merge", "fine")] } }
+    play_cycle(script, second_status: "done.") do |at, events|
+      assert_equal %w[pick_1 build_1 review_1 verify_1 deliver_1 gate_diff_1 gate_1 deliver_gate_1 pick_2 done],
+                   entered(events)
+      prompt = owner_prompt(at)
+      assert_match(/^wf: not run: bin\/deliver .*changed since the run started/, prompt)
+      assert_includes prompt, "+the gate diff"
+    end
+  end
+
+  def test_cycle_a_gate_touching_refusal_does_not_run_gate_diff_n
+    script = approve_and_ship.merge("owner" => { "on_turn" => [owner("stop", "no")] })
+    play_cycle(script, second_status: "done.", deliver_says: [GATE]) do |at, events|
+      assert_equal %w[pick_1 build_1 review_1 verify_1 deliver_1 gate_1], entered(events)
+      refute gate_diff_called?(at)
     end
   end
 

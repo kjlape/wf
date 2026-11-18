@@ -1,0 +1,17 @@
+#!/bin/sh
+# Prints the gate diff of the run's worktree it runs in: workflow.rb and bin/,
+# from the merge base with master, cut at 200 lines; "no gate change" when
+# there is none. Always exit 0. The workflow runs the main checkout's
+# (master's) copy before the owner's gate step when the runner refused a
+# changed, pinned bin/deliver, so the owner has the change to read.
+# stdin is the step's JSON; unused.
+set -u
+full="git diff master...HEAD -- :/workflow.rb :/bin/"
+diff=$(git diff --no-color master...HEAD -- :/workflow.rb :/bin/)
+if [ -z "$diff" ]; then
+  echo "no gate change"
+  exit 0
+fi
+printf '%s\n' "$diff" | head -n 200
+[ "$(printf '%s\n' "$diff" | wc -l)" -le 200 ] || echo "[diff cut at 200 lines; the full diff: $full]"
+exit 0

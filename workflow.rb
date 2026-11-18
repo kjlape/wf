@@ -22,7 +22,10 @@ agent :reviewer, launch: "claude"
 script :tests,   run: "bin/test"
 script :deliver, run: "bin/deliver"
 script :pick,    run: "bin/cycle pick"
-script :deliver_gate, run: ->(ctx) { "#{ctx.invocation_dir}/bin/deliver --gate" }
+# The main checkout's (master's) scripts: callable, so not pinned to the branch.
+main_checkout = ->(ctx, script) { Shellwords.escape(File.join(ctx.repo_root, script)) }
+script :deliver_gate, run: ->(ctx) { "#{main_checkout.(ctx, "bin/deliver")} --gate" }
+script :gate_diff,    run: ->(ctx) { main_checkout.(ctx, "bin/gate-diff") }
 human :owner
 
 rebase = "If the last delivery said behind, rebase the branch onto master first and resolve any conflicts."
@@ -34,11 +37,18 @@ gate_refused = lambda do |shipped|
 end
 
 # The owner reads the gate change; merge delivers it with deliver_gate, whose
-# result comes back for the caller to treat as a delivery's.
-at_the_gate = proc do |shipped, gate, deliver|
+# result comes back for the caller to treat as a delivery's. bin/deliver's
+# refusal carries the gate diff; the runner's pin refusal does not, so
+# gate_diff prints it first.
+at_the_gate = proc do |shipped, gate, gate_diff, deliver|
+  said = shipped.text.strip
+  if said.start_with?("wf: not run:")
+    diff = step gate_diff, by: :gate_diff, exits: [:done, :escalate, :failed]
+    said = "#{said}\n#{diff.text.strip}"
+  end
   ok = step gate, by: :owner, exits: [:merge, :stop],
                   prompt: "This change touches the delivery gate; read it before you merge:\n" \
-                          "#{shipped.text.strip}\nmerge: deliver it to master now. stop: end the run; nothing is merged."
+                          "#{said}\nmerge: deliver it to master now. stop: end the run; nothing is merged."
   halt "the owner stopped the run at the gate" if ok.exit == :stop
   step deliver, by: :deliver_gate, exits: [:done, :escalate, :failed]
 end
@@ -75,7 +85,7 @@ build_until_delivered = proc do |gated|
       next if ok.exit == :changes
     end
     shipped = step :deliver, by: :deliver, exits: [:done, :escalate, :failed]
-    shipped = instance_exec(shipped, :gate, :deliver_gate, &at_the_gate) if gate_refused.(shipped)
+    shipped = instance_exec(shipped, :gate, :gate_diff, :deliver_gate, &at_the_gate) if gate_refused.(shipped)
     break if shipped.exit == :done
     next if shipped.exit == :escalate && shipped.text.start_with?("behind: ")
 
@@ -156,7 +166,9 @@ workflow(:cycle) do
       loop do
         shipped = step :"deliver_#{n}", by: :deliver, exits: [:done, :escalate, :failed]
         gated = gate_refused.(shipped)
-        shipped = instance_exec(shipped, :"gate_#{n}", :"deliver_gate_#{n}", &at_the_gate) if gated
+        if gated
+          shipped = instance_exec(shipped, :"gate_#{n}", :"gate_diff_#{n}", :"deliver_gate_#{n}", &at_the_gate)
+        end
         break if shipped.exit == :done
         break if (behind = shipped.exit == :escalate && shipped.text.start_with?("behind: "))
         halt "#{shipped.step} #{shipped.exit}: #{shipped.text.strip}" if gated

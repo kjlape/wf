@@ -116,6 +116,38 @@ class GitWorktreeTest < Minitest::Test
     end
   end
 
+  # A callable run: sees the repository's top level as repo_root, wherever
+  # in the repo wf run started; the dogfood workflow's deliver_gate and
+  # gate_diff resolve the main checkout's scripts from it.
+  def test_the_launch_context_repo_root_is_the_top_level_from_a_subdirectory
+    with_tmp do |dir|
+      repo(dir)
+      source = "worktree\nscript :probe, run: ->(c) { \"echo \#{c.repo_root}\" }\n" \
+               "workflow(:fix) { step :check, by: :probe, exits: [:done] }\n"
+      r, store, = runner(dir, source, invocation_dir: File.join(dir, "app", "ui"))
+      assert_equal 0, (store.claim_run(Wf::SequenceIds.new(["r-0001"])) { |id| r.start("x", run: id) })
+      started = store.events("r-0001").find { |e| e["type"] == "script.started" }
+      assert_equal "echo #{dir}", started["payload"]["command"]
+
+      dogfood, = trusted_definition(dir, File.read(File.expand_path("../workflow.rb", __dir__)))
+      ctx = r.launch_context(role: nil, step: Struct.new(:name).new("deliver_gate"))
+      assert_equal "#{dir}/bin/deliver --gate", r.resolve_value(dogfood.script(:deliver_gate).run, ctx)
+      assert_equal "#{dir}/bin/gate-diff", r.resolve_value(dogfood.script(:gate_diff).run, ctx)
+    end
+  end
+
+  def test_without_a_worktree_repo_root_is_nil
+    with_tmp do |dir|
+      repo(dir)
+      source = "script :probe, run: ->(c) { \"echo [\#{c.repo_root.inspect}]\" }\n" \
+               "workflow(:fix) { step :check, by: :probe, exits: [:done] }\n"
+      r, store, = runner(dir, source)
+      store.claim_run(Wf::SequenceIds.new(["r-0001"])) { |id| r.start("x", run: id) }
+      started = store.events("r-0001").find { |e| e["type"] == "script.started" }
+      assert_equal "echo [nil]", started["payload"]["command"]
+    end
+  end
+
   def test_a_missing_cwd_ends_the_run_without_launching
     with_tmp do |dir|
       repo(dir)

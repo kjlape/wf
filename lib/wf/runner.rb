@@ -73,7 +73,7 @@ module Wf
     # caller has claimed and holds the lock for (Store#claim_run).
     def start(request, run:)
       @request = request
-      repo = bind
+      repo = @repo_root = bind
       @run = run # set after bind: a refusal there ends nothing, as no event is written
       # The bound source is the blob the digest names; readers load it from there.
       stored = store.put_blob(definition.source)
@@ -206,7 +206,7 @@ module Wf
 
     def launch_context(role:, step:)
       LaunchContext.new(run: run, role: role, step: step.name, invocation_dir: @invocation_dir,
-                        worktree: @workspace.root)
+                        worktree: @workspace.root, repo_root: @repo_root)
     end
 
     # Callables (launch:, cwd:, run:) are evaluated by the runner, once, and
@@ -240,7 +240,9 @@ module Wf
 
     private
 
-    LaunchContext = Struct.new(:run, :role, :step, :invocation_dir, :worktree, keyword_init: true)
+    # repo_root: the repository's top level that bind found (wherever in it
+    # wf run started); nil for a workflow without a worktree.
+    LaunchContext = Struct.new(:run, :role, :step, :invocation_dir, :worktree, :repo_root, keyword_init: true)
 
     # Returns the repo top level when the workflow opts into worktrees.
     def bind
