@@ -141,12 +141,14 @@ To finish with a run without a shell: `d` on a `blocked` entry (or on its run vi
 
 To start a run, press `n` on the inbox or the runs list. The `new run` form lists the workflows `workflow.rb` defines, in file order (Tab or left/right picks one), and its text box is the request; Ctrl-S starts it and Esc cancels. The workflows are loaded as `wf run` loads them: an untrusted `workflow.rb` refuses the form (`workflow.rb not trusted; t reviews`), a load error shows on the form verbatim, and an empty request is refused (`the request is empty`). The run starts in its own tab of the repo's herdr workspace, labelled `wf run <workflow>`, in the TUI's directory, running `<wf's exe dir>/wf run <workflow> '<request>'`. The TUI does not wait: the bottom line says `started wf run <workflow> in tab <tab id>`, and the run shows in the inbox and the runs list once its runner writes its first events. Its output is in that tab, which stays open after the command exits, so a run refused before it started still says why. It keeps running after the TUI quits. Without herdr, the form says `herdr is not running; start it in a shell:` and gives the `cd <dir> && wf run ...` command to paste; nothing starts.
 
+While a TUI runs under herdr, each new `waiting`, `asked` or `blocked` entry pops a herdr notification (`wf: <run> <kind>`, with `<step>: <first line>` and the request sound), so you need not watch the TUI. An entry is its run, kind and step: a run that asks again in a later step notifies again, and none notifies twice. The entries already there when the TUI starts do not notify. Without herdr there are none, and a notification that fails is ignored. On the run view, `g` focuses the herdr tab of the selected step's agent (from the run's sessions). A human or script step says `no tab for <step>`, and a session whose tab has closed says `<role>'s tab is closed`.
+
 | Where | Keys |
 |---|---|
 | inbox | `n` new run, `t` review an untrusted workflow.rb, up/down select, Enter answer, or read a blocked run's text (or say why not), `d` dismiss a blocked run, `v` run view, `r` runs list |
 | answer form | Tab or right/left pick the exit, Enter newline, Backspace, Ctrl-O read the question in full, Ctrl-S submit, Esc cancel |
 | runs list | up/down select, Enter or `v` run view, `c` clean the run, `n` new run |
-| run view | up/down pick a step, Enter its result, `a` answer, `d` dismiss (a blocked run), `c` clean |
+| run view | up/down pick a step, Enter its result, `g` the agent's tab, `a` answer, `d` dismiss (a blocked run), `c` clean |
 | pager | up/down, space or PgDn/PgUp, Home/End or `g`/`G`; `t` trusts, in the workflow.rb pager |
 | everywhere | Esc back one level; `q` quits (except in the form, where it is text); Ctrl-C quits |
 

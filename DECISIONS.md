@@ -360,3 +360,11 @@ These are the choices I made where the brief was silent, one line each.
 - The launched tab gets only `PATH`, `WF_STATE_DIR`, `XDG_STATE_HOME` and `HERDR_BIN_PATH` from the TUI's env (the adapter carries `PATH` on the command line). That is what the runner needs to find the same state directory, trust records and owner key; agent variables such as `WF_ROLE` are never passed.
 - Without herdr (`bind!` fails), the message is the slice's two lines, then herdr's own reason in parentheses, since `bind!` also fails when herdr runs but no workspace has this repo, where "not running" alone would mislead. The command to paste starts with `cd '<dir>' &&`. A `launch` failure after binding is the form's message, ending `wf: no run was started.`
 - The help lines gain `n new run` on the inbox (both variants) and the runs list; the longest, the blocked-entry one, is 71 columns.
+
+## Cycle tui-v2 06 (herdr)
+
+- `Adapter#notify(title:, body:)` (behind `:notify`, which herdr now lists) and `Adapter#focus(tab_id)` are new; herdr runs `herdr notification show <title> --body <body> --sound request` and `herdr tab focus <tab_id>`, neither needing `bind!`. The fake adapter records both (`notifications`, `focused`).
+- `Tui::Notifier` lives in the loop, since it does I/O. It remembers every (run, kind, step) it has seen, from the first successful poll on, and notifies only the new ones. Seen ids are never forgotten, so an entry that leaves the inbox and comes back does not notify twice. A failed poll is skipped (the App keeps the old entries). A notify that raises `Adapter::Error` is ignored. The body's first line is the question for waiting and asked, and the blocked text for blocked.
+- The CLI hands the TUI one herdr adapter (`tui_adapter`), shared by notifications, `g` and `n`'s start.
+- `g` uses the selected step row's performer (`Step#by`): a role with a session in the run view gets focused, after the loop checks `tab_exists?`; a human or script step, a step nothing performed, or a role with no session says `no tab for <step>`. `g` on the question row does nothing. A herdr error is the bottom line.
+- Checked against the real herdr (0.9.1 server): `notification show` with these flags prints JSON the adapter parses. `tab focus` was not run by hand, since it would move the owner's view.

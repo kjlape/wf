@@ -1,6 +1,6 @@
 # 06: herdr
 
-Status: not started.
+Status: done.
 
 ## Goal
 
