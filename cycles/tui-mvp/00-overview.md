@@ -1,6 +1,6 @@
 # Cycle: the MVP TUI
 
-Status: in progress. Written 2026-11-17 as ITERATION-6.md, then turned into a cycle the same day. It depends on iteration 5 (human steps, owner signing, `wf answer`) and on auto-delivery (`AUTO-DELIVER.md`).
+Status: complete (08, r-3439). Written 2026-11-17 as ITERATION-6.md, then turned into a cycle the same day. It depends on iteration 5 (human steps, owner signing, `wf answer`) and on auto-delivery (`AUTO-DELIVER.md`).
 
 ## Goal
 
@@ -79,3 +79,15 @@ Owner:
 Recommendation: the MVP reads the directory it was started in, or `WF_STATE_DIR`. A user-level list of known state directories comes after the MVP, as soon as dogfooding shows it's needed.
 
 Owner:
+
+## What the MVP lacks (candidates for the next cycle)
+
+Found while building and testing the cycle, before much real dogfooding; dogfooding should reorder this list.
+
+- **Answers wait for a poll.** The TUI re-reads the store once a second, and only reads whole logs. A watch on the state directory (or reading only new lines) would make it feel live and keep it cheap with many runs.
+- **The text box has no cursor movement** and no paste handling beyond typed characters; long answers are easier with `wf answer` and stdin.
+- **`q` is text in the form**, so quitting from the form is Esc then `q`, or Ctrl-C.
+- **One state directory.** The TUI reads the directory it started in or `WF_STATE_DIR` (overview decision); a user-level list of directories is the next step when there is more than one repo.
+- **Staleness is per directory**, from the run lock (DECISIONS, Iteration 6 slice 1). `wf answer --run <old>` can still append to a crashed older run while a newer one holds the lock; recording the run id in the lock would fix both.
+- **No wide characters**: one character is one column in the Frame, so CJK or emoji in a question misalign.
+- **Out of the MVP by design:** starting runs from the TUI, herdr tab control (jump to an agent's tab from the run view), notifications when something starts waiting, more than one human, editing workflows, remote state directories.

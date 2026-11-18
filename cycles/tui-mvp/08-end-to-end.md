@@ -1,6 +1,6 @@
 # 08: end to end, and the MVP is complete
 
-Status: not started.
+Status: done (r-3439).
 
 ## Goal
 

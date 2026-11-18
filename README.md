@@ -80,11 +80,33 @@ wf inbox                                            # what needs you, across run
 
 `wf inbox` lists, newest run first: owner steps waiting for an answer (with the exact `wf answer` command, or `read-only` when the run is bound to another key), runs that ended `blocked` (reason and the first line of the last result text, such as `bin/deliver`'s refusal), and `stale` runs that the projection calls running but no runner holds, with the time of their last event. Questions and result text are cut to their first line, with `…` when more follows. It prints `nothing needs you` and exits 0 when empty.
 
-`wf tui` is the same inbox, live: it shows `owner <key_id>` and the state directory, re-reads the store every second, and keeps the selection on the same run across redraws (up/down move it; `q` or Ctrl-C quits and restores the terminal). It refuses with exit 64 when there is no owner key. The layers are `Wf::Tui::App` (state and `update`), `Wf::Tui::Frame` (the screen as exact-size lines, which the tests read), `Wf::Tui::Input` (keys over `tty-reader`) and `Wf::Tui::Painter` (the only escape-code writer; it overwrites, never clears). Enter on a `waiting` entry you own opens the answer form: the question in full, the step's exits (Tab or left/right picks one), and a multi-line text box (Enter is a newline; empty text is allowed). Ctrl-S submits through `Wf::Actions::Answer`, the same path as `wf answer`, so it appends the same signed event; Esc cancels and writes nothing. A rejection stays on the form, verbatim. Enter on a read-only, `blocked` or `stale` entry only says why, on the bottom line.
-
-`v` on any inbox entry opens its run view, and `r` lists every run (newest first, with workflow, state, step and age; Enter or `v` opens one). The run view is `wf show`'s screen, polled live: the header, the step rows (up/down pick one), the sessions, the anomalies and the event tail. Enter on a step row opens its result blob in a pager that wraps long lines and scrolls (up/down, space or PgDn/PgUp, Home/End or `g`/`G`), so a long verify output or review reads in full. On the run view of a `waiting` run you own, `a` opens the answer form; Esc and an answer return to the run view. Esc goes back one level everywhere; `q` quits everywhere but the form.
-
 On a bounce, the next prompt lists the owner's text under `## Earlier steps`.
+
+## wf tui
+
+`wf tui` is where you work with wf: what needs you, live, and the answers to it. Run it in any terminal (a herdr tab of its own works well), in the directory you start runs from or with `WF_STATE_DIR` set:
+
+```sh
+wf owner init      # once; wf tui refuses with exit 64 without a key
+wf tui
+```
+
+Without the TUI, `wf inbox` prints the same list once (for a status line or a script), and `wf show [<run>]` prints the run view.
+
+The top line shows `owner <key_id>` and the state directory. The inbox below it is `wf inbox`, re-read every second, with the selection held on the same run across redraws. To answer, select a `waiting` entry you own and press Enter: the form shows the question in full, the step's exits and a multi-line text box. Tab picks the exit, Ctrl-S submits through `Wf::Actions::Answer` (the same checks, codes, signature and event as `wf answer`), and Esc cancels without writing anything. A rejection stays on the form, verbatim; after an answer, `answered <run>: <exit>` shows on the bottom line and the entry goes away. Enter on a read-only, `blocked` or `stale` entry only says why.
+
+`v` opens a run view: `wf show`'s screen, polled live (header, step rows, sessions, anomalies, event tail). Enter on a step row opens its result blob in a pager, so a long verify output or review reads in full. `a` there answers a waiting run you own, and returns to the run view. `r` lists every run, newest first.
+
+| Where | Keys |
+|---|---|
+| inbox | up/down select, Enter answer (or say why not), `v` run view, `r` runs list |
+| answer form | Tab or right/left pick the exit, Enter newline, Backspace, Ctrl-S submit, Esc cancel |
+| runs list | up/down select, Enter or `v` run view |
+| run view | up/down pick a step, Enter its result, `a` answer |
+| pager | up/down, space or PgDn/PgUp, Home/End or `g`/`G` |
+| everywhere | Esc back one level; `q` quits (except in the form, where it is text); Ctrl-C quits |
+
+The layers are `Wf::Tui::App` (pure state and `update`), `Wf::Tui::Frame` (the screen as exact-size lines, which the tests read instead of a terminal), `Wf::Tui::Input` (keys over `tty-reader`) and `Wf::Tui::Painter` (the only escape-code writer; it overwrites, never clears). The view models under `lib/wf/views/` are gem-free and shared with `wf inbox` and `wf show`. The TUI reads the store and writes only through the owner write path; it never talks to the runner. `test/tui_end_to_end_test.rb` drives the real loop with scripted keys through AT-7's bounce and approval.
 
 ## Tests
 
