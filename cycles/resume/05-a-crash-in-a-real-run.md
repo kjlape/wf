@@ -1,6 +1,6 @@
 # 05: a crash in a real run
 
-Status: not started. Waits on the owner: a dogfood check the owner runs by hand.
+Status: done (wf master ❯ exe/wf run fix "Add a one-line note to README's wf resume section saying when a run is stale." wf: warning: herdr server 0.9.1 is older than the installed client 0.9.5; it is compatible, but restart herdr when convenient wf: worktree /home/kjlape/dev/kjlape/wf/.wf/worktrees/r-09cf (branch wf/r-09cf from HEAD) wf: run r-09cf started: workflow fix wf: step build wf: dev launched in tab r-09cf/dev (w68:t2) wf: step review wf: reviewer launched in tab r-09cf/reviewer (w68:t3) ^Cwf: run r-09cf ended error (interrupted) wf master ❯ exe/wf resume r-09cf run r-09cf ended error; only a stale run can be resumed).
 
 ## Goal
 
