@@ -135,6 +135,24 @@ class CleanTest < Minitest::Test
     assert_equal %w[t1 t2 t3 t4], open_tabs
   end
 
+  # Parallel runs: another run being live does not keep an ended run.
+  def test_with_one_live_and_one_ended_run_only_the_ended_one_is_cleaned
+    ended = a_run("r-1")
+    deliver("r-1")
+    live = a_run("r-2", ended: nil, commit: false)
+    @store.hold_run("r-2") do
+      code, out, = clean
+      assert_equal 0, code
+      assert_equal "r-1: cleaned: removed worktree #{ended}, deleted branch wf/r-1, closed 2 tabs\n" \
+                   "r-2: left alone: running\n", out
+    end
+    refute Dir.exist?(ended)
+    refute branch?("r-1")
+    assert Dir.exist?(live)
+    assert branch?("r-2")
+    assert_equal %w[t3 t4], open_tabs
+  end
+
   # The runner appends run.ended before it releases the lock, so an ended log
   # can still be the live run's.
   def test_an_ended_run_the_lock_still_names_is_left_alone
