@@ -160,6 +160,42 @@ class ProjectionTest < Minitest::Test
     assert_nil between.report
   end
 
+  # Logs recorded before step.entered marked script steps (r-777d, r-81ff):
+  # the verify step is unmarked, and its script.started is what shows the
+  # runner ran a script there.
+  def unmarked_verify
+    events = started + [report, ev("turn.ended", "role" => "dev", "turn" => 1, "outcome" => "reported"),
+                        ev("step.entered", "from" => "build", "to" => "verify", "trigger" => "done", "turn" => 1)]
+    [events, ev("script.started", "step" => "verify", "command" => "bin/test"),
+     ev("script.ended", "step" => "verify", "rc" => 0), report(step: "verify", author: "runner")]
+  end
+
+  def test_runner_report_in_an_unmarked_step_after_its_script_started_is_its_result
+    head, started_script, ended, runner_report = unmarked_verify
+    s = fold(head + [started_script, ended, runner_report,
+                     ev("step.entered", "from" => "verify", "to" => "review", "trigger" => "done", "turn" => 0)])
+    assert_empty s.anomalies
+    assert_equal %w[build verify], s.completed.map { |c| c["step"] }
+  end
+
+  def test_runner_report_in_an_unmarked_step_without_a_script_started_is_rejected
+    head, _started_script, ended, runner_report = unmarked_verify
+    s = fold(head + [ended, runner_report])
+    assert_nil s.report
+    assert_equal ["step.reported"], s.anomalies.map { |a| a[:type] }
+  end
+
+  # A script.started for another step, or one after a turn opened in this
+  # step, does not make it a script step.
+  def test_script_started_makes_an_unmarked_step_a_script_step_only_before_any_turn
+    other = fold(started.first(3) + [ev("script.started", "step" => "verify"), report(author: "runner")])
+    assert_nil other.report
+
+    after_turn = fold(started + [ev("turn.ended", "role" => "dev", "turn" => 1, "outcome" => "no_result"),
+                                 ev("script.started", "step" => "build"), report(author: "runner")])
+    assert_nil after_turn.report
+  end
+
   def test_only_the_first_principal_bound_per_role_counts
     events = [ev("workflow.bound", "workflow" => "fix", "digest" => "d"), ev("run.started", "cause" => "start"),
               ev("principal.bound", "role" => "owner", "key_id" => "k1", "public_key" => "pk1"),

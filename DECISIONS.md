@@ -164,3 +164,7 @@ These are the choices I made where the brief was silent, one line each.
 - `test/tui_end_to_end_test.rb` runs AT-7 with `AcceptanceRun.new(dir, tmp, scripted_owner: false)` and answers from the TUI. The runner and the TUI share one process and one fake clock: the TUI's real loop (`Tui.run`, the real `Input` over a pipe, `App`, `Frame`, the real `Painter` on a `StringIO`) runs in a Fiber that is resumed once per runner tick. The only test double is a wrapper around `Input` that yields to the runner where the loop would wait for a key, so the interleaving is deterministic without threads or real time. Keys go into the pipe when the last painted frame shows what the next stage expects.
 - AT-7 is unchanged, and its `expected_events.yml` matches with the owner events coming from the TUI. No production code changed in 08.
 - `check_events` and its helpers moved from `AcceptanceTest` to a `CheckEvents` module in `test/support/acceptance.rb`, shared by both tests. `AcceptanceRun#call` takes a block that runs just before the runner starts, so a test can hook clock ticks and read `owner_key`.
+
+## Old logs without the script-step marker
+
+- Logs recorded before `step.entered` carried `script: true` (r-777d, r-81ff) projected their runner `step.reported` as an anomaly. The fold now treats a step without the marker as a script step once a runner `script.started` names it before any turn opened in it, so those logs project as they did when recorded. A marked step keeps the marker rule; the gap this leaves is in LEAKS.md §17.

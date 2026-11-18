@@ -20,7 +20,10 @@ module Wf
   # Runner events are unsigned. A runner step.reported (a script step's
   # result) is accepted only in a step that step.entered marked script: true
   # and only while no turn is open, and only the first
-  # principal.bound per role binds; later ones are anomalies.
+  # principal.bound per role binds; later ones are anomalies. Logs recorded
+  # before that mark have none; in a step without it, a
+  # runner script.started for the step, before any turn opened in it, makes it
+  # a script step, so old logs project as they did when recorded.
   module Projection
     State = Struct.new(:run, :workflow, :state, :step, :turns, :result, :blocked_reason, :sessions, :anomalies,
                        :turn, :turn_open, :report, :worktree, :group, :completed, :turn_role, :exits,
@@ -178,7 +181,10 @@ module Wf
         else
           s.anomalies << anomaly(e, "runner step.reported for step #{p["step"]} does not match the run")
         end
-      when "script.pinned", "script.started", "script.ended", "script.refused", "request.rejected"
+      when "script.started"
+        # The legacy path for unmarked steps (see the module comment).
+        s.script_step = true if p["step"] == s.step && s.turn_role.nil?
+      when "script.pinned", "script.ended", "script.refused", "request.rejected"
         nil
       else
         s.anomalies << anomaly(e, "unknown event type #{e["type"]}")
