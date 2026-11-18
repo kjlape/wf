@@ -260,3 +260,7 @@ These are the choices I made where the brief was silent, one line each.
 - The build prompt's sentence lives in one local (`rebase`) in `workflow.rb`, not a constant, so loading the file twice does not redefine anything.
 - `since` and the `$WF_BASE` review diff are gone from `cycle`: every `review_N` uses `git diff master...HEAD`.
 - The cycle test's stub deliver reads line N of a committed `deliver-says` file on its Nth call (a counter in the git common dir) and prints it with exit 2 when it is not empty.
+
+## Cycle parallel-runs 04 (two runs, both delivered)
+
+- Cycle parallel-runs 04 was the first time two runs were delivered side by side.
