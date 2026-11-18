@@ -258,7 +258,8 @@ module Wf
       when "session.opened"
         s.sessions[p["role"]] = { tab_id: p["tab_id"], pane_id: p["pane_id"], status: nil }
         # A new tab has been shown nothing; turns in the old one do not count.
-        s.last_turn.delete(p["role"])
+        # An adopted one is the same tab, taken over by a resumed runner.
+        s.last_turn.delete(p["role"]) unless p["adopted"] == true
       when "agent.signaled"
         (s.sessions[p["role"]] ||= { tab_id: nil, pane_id: nil, status: nil })[:status] = p["signal"]
       when "turn.started"

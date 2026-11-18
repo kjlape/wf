@@ -23,7 +23,7 @@ module Wf
     Reported = Struct.new(:exit, :cause_ref, :turn, :text_ref, keyword_init: true)
     # message: the workflow author's words, only for a halt.
     Ended = Struct.new(:cause, :reason, :rc, :message, keyword_init: true)
-    Session = Struct.new(:role, :handle, :signal, keyword_init: true)
+    Session = Struct.new(:role, :handle, :signal, :adopted, keyword_init: true)
 
     AUTHOR = "runner"
 
@@ -129,6 +129,7 @@ module Wf
 
         rebuild(events, run)
         @run = run
+        @resumed = true
         append("run.started", host: Socket.gethostname, pid: Process.pid, cause: "resume", runner_version: VERSION,
                               request_ref: store.put_blob(@request))
         say "run #{run} resumed: workflow #{workflow.name}, #{@replay.left} steps from the log" \
@@ -176,11 +177,14 @@ module Wf
     # it had started (Resume.prepare checked), so it is performed as usual.
     def perform_open(step, entry)
       cap!(step.name)
+      turn = @replay.open_turn
       @replay = @cutoff = nil
       report = projection.report
       outcome = if report && report["step"] == step.name
                   Reported.new(exit: report["exit"], cause_ref: report["id"], turn: report["turn"],
                                text_ref: report["text_ref"])
+                elsif turn && step.kind == :agent
+                  executor_for(step).call(step, resume: turn)
                 else
                   executor_for(step).call(step)
                 end
@@ -271,26 +275,10 @@ module Wf
 
     # One tab per role per run; a later step of the same role reuses it.
     def session_for(agent, step)
-      @sessions[agent.name] ||= begin
-        ctx = launch_context(role: agent.name, step: step)
-        command = resolve(agent.launch, ctx)
-        raise Error, "agent :#{agent.name}: launch: resolved to an empty command" if command.to_s.strip.empty?
-
-        cwd = File.expand_path(resolve(agent.cwd, ctx) || @workspace.default_cwd, @workspace.default_cwd)
-        # Never launch anywhere but the recorded cwd: a terminal given a missing
-        # directory may silently start somewhere else (herdr falls back to $HOME).
-        raise Error, "agent :#{agent.name}: cwd #{cwd} does not exist" unless Dir.exist?(cwd)
-        label = "#{run}/#{agent.name}"
-        handle = adapter.launch(command: command, env: agent_env(agent, step, cwd), cwd: cwd, label: label,
-                                group: @workspace.group)
-        append("session.opened", role: agent.name, command: command, cwd: cwd, tab_id: handle.tab_id,
-                                 pane_id: handle.pane_id, label: label, adopted: false)
-        say "#{agent.name} launched in tab #{label} (#{handle.tab_id})"
-        Session.new(role: agent.name, handle: handle, signal: nil)
-      end
+      @sessions[agent.name] ||= adopt_session(agent) || launch_session(agent, step)
     end
 
-    # Reads adapter status and records an agent.signaled event on each edge.
+    # Reads adapter status    # Reads adapter status and records an agent.signaled event on each edge.
     # Returns [status, edge] where edge is the new signal or nil.
     def observe(session)
       status = status_capable? ? adapter.status(session.handle) : :unknown
@@ -369,6 +357,47 @@ module Wf
       raise unless @run
 
       finish(Ended.new(cause: "error", reason: error_reason(e)[0, 300], rc: 2))
+    end
+
+    def launch_session(agent, step)
+      ctx = launch_context(role: agent.name, step: step)
+      command = resolve(agent.launch, ctx)
+      raise Error, "agent :#{agent.name}: launch: resolved to an empty command" if command.to_s.strip.empty?
+
+      cwd = File.expand_path(resolve(agent.cwd, ctx) || @workspace.default_cwd, @workspace.default_cwd)
+      # Never launch anywhere but the recorded cwd: a terminal given a missing
+      # directory may silently start somewhere else (herdr falls back to $HOME).
+      raise Error, "agent :#{agent.name}: cwd #{cwd} does not exist" unless Dir.exist?(cwd)
+      label = "#{run}/#{agent.name}"
+      handle = adapter.launch(command: command, env: agent_env(agent, step, cwd), cwd: cwd, label: label,
+                              group: @workspace.group)
+      append("session.opened", role: agent.name, command: command, cwd: cwd, tab_id: handle.tab_id,
+                               pane_id: handle.pane_id, label: label, adopted: false)
+      say "#{agent.name} launched in tab #{label} (#{handle.tab_id})"
+      Session.new(role: agent.name, handle: handle, signal: nil)
+    end
+
+    # A resumed runner takes over the tab the log last opened for the role,
+    # when it is still there and its agent runs. The recorded fields are
+    # repeated with adopted: true, so the projection keeps what the tab was
+    # shown. A tab that is gone is not adopted: the caller launches a new one.
+    def adopt_session(agent)
+      return unless @resumed
+
+      opened = store.events(run).select { |e| e["type"] == "session.opened" && e.dig("payload", "role") == agent.name }.last
+      return unless opened
+
+      p = opened["payload"]
+      handle = Adapter::Handle.new(p["tab_id"], p["pane_id"])
+      return unless adapter.tab_exists?(p["tab_id"])
+
+      adapter.adopt(handle)
+      return unless adapter.alive?(handle)
+
+      append("session.opened", role: agent.name, command: p["command"], cwd: p["cwd"], tab_id: p["tab_id"],
+                               pane_id: p["pane_id"], label: p["label"], adopted: true)
+      say "#{agent.name} adopted tab #{p["label"]} (#{p["tab_id"]})"
+      Session.new(role: agent.name, handle: handle, signal: nil, adopted: true)
     end
 
     def diverged!(message)

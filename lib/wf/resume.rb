@@ -30,11 +30,19 @@ module Wf
       check_setup!(definition, events, cwd, run)
       key = check_owner!(definition, events, load_key)
       replay = Replay.new(events)
-      if replay.started? && !state.report
+      if replay.started? && !state.report && !agent_turn?(replay, state)
         raise Refused, "run #{run} was in step #{replay.name(replay.open)} when its runner died; " \
                        "resuming a started step comes in a later wf"
       end
       Plan.new(definition: definition, workflow: workflow, events: events, owner_key: key)
+    end
+
+    # The open step's started work is an agent's turn (which 02 adopts), not a
+    # script or an owner's.
+    def agent_turn?(replay, state)
+      turn = replay.open_turn
+      replay.open.dig("payload", "script") != true && turn && !state.principals.key?(turn[:role]) &&
+        replay.started_by_turn?
     end
 
     # The bound source, loaded under the trust check. Errors still name

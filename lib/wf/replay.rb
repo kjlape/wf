@@ -52,6 +52,31 @@ module Wf
       { exit: p["trigger"], cause_ref: p["cause_ref"], turn: p["turn"], text_ref: report&.dig("payload", "text_ref") }
     end
 
+    # The tab-lost marker a resume writes on the turn it abandons.
+    LOST = "tab lost while no runner ran"
+
+    # The agent turn that was in progress in the open step, as the log has it:
+    # its number, role, whether it is still open (no turn.ended), and the
+    # number of the first turn of the tab it ran in (a lost tab starts the
+    # series again, so only turns since then count toward no_result_retries).
+    # nil when no turn started in the open step.
+    def open_turn
+      return unless @open
+
+      after = @events.select { |e| e["seq"] > @open["seq"] }
+      turn = after.select { |e| e["type"] == "turn.started" }.last or return
+      n = turn.dig("payload", "turn")
+      ended = after.any? { |e| e["type"] == "turn.ended" && e["seq"] > turn["seq"] && e.dig("payload", "turn") == n }
+      lost = after.select { |e| e["type"] == "turn.ended" && e.dig("payload", "message") == LOST }.last
+      { turn: n, role: turn.dig("payload", "role"), open: !ended, first: lost ? lost.dig("payload", "turn") + 1 : 1 }
+    end
+
+    # True when a turn started in the open step and no script did.
+    def started_by_turn?
+      after = @events.select { |e| e["seq"] > @open["seq"] }
+      after.any? { |e| e["type"] == "turn.started" } && after.none? { |e| e["type"] == "script.started" }
+    end
+
     # Whether anything past the open step's entry happened: a turn or a
     # script started (and no result was accepted).
     def started?

@@ -16,6 +16,9 @@ class AcceptanceRun
   # false leaves the run stopped (stale) instead of resuming it, for a test
   # that resumes it some other way (wf resume).
   attr_accessor :resume_after_stop
+  # Called after the runner dies and before the resume, with the acceptance
+  # run: what happens to the agents while no runner listened.
+  attr_accessor :before_resume
 
   # Raised after the event script.yml's stop_after: names is in the log. It is
   # not a StandardError, so the runner cannot rescue it: the run is left with
@@ -140,6 +143,10 @@ class AcceptanceRun
   def resume(trust, run, owner_key)
     definition = resume_source ? Wf::Loader.load_source(resume_source.b, trust: trust.tap { |t| t.trust!(Wf::Loader.digest(resume_source)) }) : @definition
     plain = Wf::Store.new(store.root, clock: clock)
+    # The agents go on working while no runner listens: stale_ticks: N plays N
+    # polls of the fake adapter (a post then is refused, the run is not live).
+    script.fetch("stale_ticks", 0).times { clock.sleep(1) }
+    before_resume&.call(self)
     runner = Wf::Runner.new(store: plain, definition: definition, workflow: definition.workflow(run.fetch("workflow")),
                             adapter: adapter, clock: clock, invocation_dir: tmp,
                             wf_bin_dir: Wf::CLI::BIN_DIR, env: { "PATH" => ENV.fetch("PATH") }, log: StringIO.new,

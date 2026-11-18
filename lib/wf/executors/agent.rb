@@ -14,25 +14,47 @@ module Wf
         @r = runner
       end
 
-      def call(step)
+      # resume: the agent turn that was in progress when a runner died
+      # (Replay#open_turn), or nil. An adopted tab is watched at that turn
+      # without the prompt typed in again; a new tab gets a full prompt, in
+      # the turn after the one it replaces, which does not count toward
+      # no_result_retries.
+      def call(step, resume: nil)
         agent = @r.definition.agent(step.by)
         session = @r.session_for(agent, step)
         @r.warn_without_status(step)
 
-        case wait_ready(session)
-        when :no_ready then return ended("no_ready")
-        when :exited then return ended("harness_exited")
+        turn = first = 1
+        watching = false
+        if resume && session.adopted
+          turn = resume[:turn]
+          first = resume[:first]
+          watching = resume[:open]
+          if !watching
+            return ended("no_result") if turn - first + 1 > @r.limits[:no_result_retries]
+
+            turn += 1
+          end
+        elsif resume
+          if resume[:open]
+            @r.append("turn.ended", role: session.role, turn: resume[:turn], outcome: "error", message: Replay::LOST)
+          end
+          turn = first = resume[:turn] + 1
         end
 
-        turn = 1
+        unless session.adopted
+          case wait_ready(session)
+          when :no_ready then return ended("no_ready")
+          when :exited then return ended("harness_exited")
+          end
+        end
+
         loop do
-          prompt = if turn == 1
-                     render_turn(step, session)
-                   else
-                     Render.reminder(step)
-                   end
-          @r.append("turn.started", role: session.role, turn: turn, round: 0, prompt_ref: @r.blob(prompt))
-          @r.adapter.send_text(session.handle, prompt)
+          unless watching
+            prompt = turn == first ? render_turn(step, session) : Render.reminder(step)
+            @r.append("turn.started", role: session.role, turn: turn, round: 0, prompt_ref: @r.blob(prompt))
+            @r.adapter.send_text(session.handle, prompt)
+          end
 
           outcome, report = watch_turn(session, step, turn)
           case outcome
@@ -45,11 +67,16 @@ module Wf
             return ended("harness_exited")
           when :no_result
             @r.append("turn.ended", role: session.role, turn: turn, outcome: "no_result")
-            return ended("no_result") if turn > @r.limits[:no_result_retries]
+            return ended("no_result") if turn - first + 1 > @r.limits[:no_result_retries]
 
-            @r.say "#{session.role} posted no result for step #{step.name}; reminding (turn #{turn + 1})"
+            if watching
+              @r.say "#{session.role} finished while no runner listened; reminding (turn #{turn + 1})"
+            else
+              @r.say "#{session.role} posted no result for step #{step.name}; reminding (turn #{turn + 1})"
+            end
             turn += 1
           end
+          watching = false
         end
       end
 

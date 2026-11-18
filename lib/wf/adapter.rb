@@ -24,6 +24,10 @@ module Wf
     # True while the launched command's process runs, not merely while the pane exists.
     def alive?(handle) = raise(NotImplementedError)
 
+    # A resumed runner takes over a tab an earlier runner launched. Adapters
+    # that guess liveness for a new tab must not guess for this one.
+    def adopt(_handle) = nil
+
     # Closes the handle's tab; a tab that is already gone is not an error.
     def close(handle) = raise(NotImplementedError)
 

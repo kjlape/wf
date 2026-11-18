@@ -168,4 +168,102 @@ class ResumeTest < Minitest::Test
       assert_equal "diverged", blocked_reason(events)["reason"]
     end
   end
+
+  # Cycle resume 02: an agent's open turn is adopted, not sent again.
+
+  def turn(exit_name, text)
+    [{ "status" => "busy" }, { "post" => { "exit" => exit_name, "text" => text } }, { "status" => "idle" }]
+  end
+
+  def roles(dev:, reviewer: [turn("done", "fine")])
+    { "dev" => { "status_after_launch" => "idle", "on_prompt" => dev },
+      "reviewer" => { "status_after_launch" => "idle", "on_prompt" => reviewer } }
+  end
+
+  def resumed_with(stop_after, roles:, stale_ticks: 0, before: nil)
+    with_tmp do |tmp|
+      dir = File.join(tmp, "at")
+      FileUtils.mkdir_p(dir)
+      File.write(File.join(dir, "workflow.rb"), WORKFLOW)
+      File.write(File.join(dir, "script.yml"),
+                 { "run" => { "workflow" => "fix", "request" => "do it" }, "stop_after" => stop_after,
+                   "stale_ticks" => stale_ticks, "roles" => roles }.to_yaml)
+      work = File.join(tmp, "work")
+      FileUtils.mkdir_p(work)
+      at = AcceptanceRun.new(dir, work).call { |a| a.before_resume = before }
+      yield at, at.events
+    end
+  end
+
+  BUSY_DEV = { "type" => "agent.signaled", "role" => "dev", "signal" => "busy" }.freeze
+
+  def test_an_idle_agent_with_nothing_accepted_gets_the_ordinary_reminder
+    resumed_with(BUSY_DEV, stale_ticks: 2, roles: roles(dev: [turn("done", "too late"), turn("done", "built")])) do |at, events|
+      assert_equal 0, at.rc
+      refute_equal [0], at.adapter.post_results.first(1), "the post while stale is refused"
+      sessions = events.select { |e| e["type"] == "session.opened" }
+      assert_equal [["dev", "fake-tab-1", false], ["dev", "fake-tab-1", true], ["reviewer", "fake-tab-2", false]],
+                   sessions.map { |e| e["payload"].values_at("role", "tab_id", "adopted") }
+      turns = events.select { |e| e["type"] == "turn.started" && e["payload"]["role"] == "dev" }
+      assert_equal [1, 2], turns.map { |e| e["payload"]["turn"] }
+      ended = events.select { |e| e["type"] == "turn.ended" && e["payload"]["role"] == "dev" }
+      assert_equal %w[no_result reported], ended.map { |e| e["payload"]["outcome"] }
+      assert_equal 2, at.adapter.prompts.count { |p| p[:role] == "dev" }
+      assert_match(/wf done/, at.adapter.prompts.find { |p| p[:role] == "dev" }[:text])
+    end
+  end
+
+  def test_a_report_accepted_before_the_stop_is_taken_without_a_new_turn
+    resumed({ "type" => "step.reported", "step" => "build" }) do |at, events|
+      assert_equal 0, at.rc
+      assert_equal 1, events.count { |e| e["type"] == "turn.started" && e["payload"]["role"] == "dev" }
+    end
+  end
+
+  def test_a_gone_tab_is_opened_again_with_the_whole_history
+    kill = ->(a) { a.adapter.close(Wf::Adapter::Handle.new("fake-tab-1", "fake-pane-1")) }
+    roles = roles(dev: [turn("done", "never"), turn("done", "built")])
+    resumed_with(BUSY_DEV, roles: roles, before: kill) do |at, events|
+      assert_equal 0, at.rc
+      sessions = events.select { |e| e["type"] == "session.opened" && e["payload"]["role"] == "dev" }
+      assert_equal [["fake-tab-1", false], ["fake-tab-2", false]], sessions.map { |e| e["payload"].values_at("tab_id", "adopted") }
+      lost = events.find { |e| e["type"] == "turn.ended" && e["payload"]["outcome"] == "error" }
+      assert_equal [1, "tab lost while no runner ran"], lost["payload"].values_at("turn", "message")
+      turns = events.select { |e| e["type"] == "turn.started" && e["payload"]["role"] == "dev" }
+      assert_equal [1, 2], turns.map { |e| e["payload"]["turn"] }
+      assert_match(/Implement the request/, at.adapter.prompts.select { |p| p[:role] == "dev" }.last[:text])
+      assert_equal "done", events.last["payload"]["cause"]
+    end
+  end
+
+  def test_a_gone_tab_does_not_count_against_no_result_retries
+    kill = ->(a) { a.adapter.close(Wf::Adapter::Handle.new("fake-tab-1", "fake-pane-1")) }
+    wf = WORKFLOW.sub("workflow :fix do\n", "workflow :fix do\n  limits no_result_retries: 0\n")
+    with_tmp do |tmp|
+      dir = File.join(tmp, "at")
+      FileUtils.mkdir_p(dir)
+      File.write(File.join(dir, "workflow.rb"), wf)
+      File.write(File.join(dir, "script.yml"),
+                 { "run" => { "workflow" => "fix", "request" => "do it" }, "stop_after" => BUSY_DEV,
+                   "roles" => roles(dev: [turn("done", "never"), [{ "status" => "busy" }, { "status" => "idle" }]]) }.to_yaml)
+      work = File.join(tmp, "w")
+      FileUtils.mkdir_p(work)
+      at = AcceptanceRun.new(dir, work).call { |a| a.before_resume = kill }
+      # The new tab's first turn is turn 2, and with no retries allowed it
+      # ends no_result after that one turn, not before it.
+      assert_equal 1, at.rc
+      assert_equal 2, at.events.count { |e| e["type"] == "turn.started" }
+      assert_equal "no_result", at.events.last["payload"]["reason"]
+    end
+  end
+
+  def test_the_reviewers_later_turn_shows_only_what_is_new_to_it
+    resumed_with(BUSY_DEV, stale_ticks: 2, roles: roles(dev: [turn("done", "late"), turn("done", "built")])) do |at, events|
+      assert_equal 0, at.rc
+      review = at.adapter.prompts.find { |p| p[:role] == "reviewer" }[:text]
+      assert_includes review, "### build (done)"
+      assert_includes review, "built"
+      assert_equal 1, events.count { |e| e["type"] == "session.opened" && e["payload"]["role"] == "reviewer" }
+    end
+  end
 end

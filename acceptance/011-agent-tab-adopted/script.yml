@@ -1,0 +1,24 @@
+run: { workflow: fix, request: "add a copy-to-clipboard button" }
+# The runner dies while the reviewer works on its first turn. The reviewer
+# posts "changes" while no runner holds the run: refused. A new runner
+# resumes the run, adopts the reviewer's tab and reminds it.
+stop_after: { type: agent.signaled, role: reviewer, signal: busy }
+stale_ticks: 2
+roles:
+  dev:
+    status_after_launch: idle
+    on_prompt:
+      - [ {status: busy}, {post: {exit: done, text: "Added the button."}}, {status: idle} ]
+      - [ {status: busy}, {post: {exit: done, text: "Renamed copyBtn."}}, {status: idle} ]
+  reviewer:
+    status_after_launch: idle
+    on_prompt:
+      - [ {status: busy}, {post: {exit: done, text: "Name it better."}}, {status: idle} ]
+      - [ {status: busy}, {post: {exit: done, text: "Looks fine."}}, {status: idle} ]
+      - [ {status: busy}, {post: {exit: done, text: "Looks fine."}}, {status: idle} ]
+owner:
+  on_turn:
+    - [ {wait: 2}, {post: {as: owner, exit: changes, text: "Rename copyBtn to copyButton."}} ]
+    - [ {post: {as: owner, exit: approve, text: "Ship it."}} ]
+expect_answer_results: [0, 0]
+expect_post_results: [0, 67, 0, 0, 0]

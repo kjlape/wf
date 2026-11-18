@@ -1,6 +1,6 @@
 # 02: adopt the open turn
 
-Status: not started.
+Status: done. An agent's open turn is adopted or, with its tab gone, replaced; `Adapter#adopt`; AT-11; tests in `test/resume_test.rb` and `test/herdr_adapter_test.rb`. Choices as built are in DECISIONS (cycle resume 02).
 
 ## Goal
 

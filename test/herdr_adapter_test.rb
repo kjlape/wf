@@ -150,6 +150,20 @@ class HerdrAdapterTest < Minitest::Test
     refute a.alive?(h)
   end
 
+  # resume 02: a pane an earlier runner launched has no start-up grace.
+  def test_an_adopted_pane_at_the_shell_is_not_alive_but_a_new_one_still_is
+    fg = 10
+    shell = ScriptedShell.new { { "result" => { "process_info" => { "foreground_process_group_id" => fg, "shell_pid" => 10 } } } }
+    a = adapter(shell)
+    adopted = Wf::Adapter::Handle.new("t", "adopted")
+    fresh = Wf::Adapter::Handle.new("t", "fresh")
+    a.adopt(adopted)
+    refute a.alive?(adopted), "an adopted pane showing the shell has no agent"
+    assert a.alive?(fresh), "a new pane keeps the grace"
+    fg = 20
+    assert a.alive?(adopted)
+  end
+
   # tui-v2 06
   def test_notify_and_focus_run_the_herdr_commands
     shell = ScriptedShell.new { ["", "", 0] }

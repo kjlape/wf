@@ -34,6 +34,7 @@ module Wf
         @invocation_dir = invocation_dir
         @shell = shell
         @seen_running = {}
+        @adopted = {}
         @prompted = {}
         @group_roots = {}
       end
@@ -137,6 +138,11 @@ module Wf
         st
       end
 
+      # A tab an earlier runner launched has had its start-up grace long ago:
+      # its pane counts as alive only while something other than the shell
+      # holds the foreground.
+      def adopt(handle) = @adopted[handle.pane_id] = true
+
       # The launched command runs while something other than the pane's shell
       # holds the foreground. Before the command is first seen running (the
       # shell may still be starting) the pane counts as alive.
@@ -144,7 +150,7 @@ module Wf
         info = herdr("pane", "process-info", "--pane", handle.pane_id).dig("result", "process_info") || {}
         running = info["foreground_process_group_id"] && info["foreground_process_group_id"] != info["shell_pid"]
         @seen_running[handle.pane_id] = true if running
-        running || !@seen_running[handle.pane_id]
+        running || (!@seen_running[handle.pane_id] && !@adopted[handle.pane_id])
       rescue CommandError => e
         raise unless e.code == "pane_not_found"
 

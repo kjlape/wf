@@ -86,7 +86,10 @@ module Wf
       def close(handle)
         unreachable!
         tab = @tabs.find { |t| t.handle.tab_id == handle.tab_id }
-        tab.alive = false if tab
+        return unless tab
+
+        tab.alive = false
+        tab.queue.clear # a closed tab's agent does nothing more
       end
 
       def notify(title:, body:) = @notifications << { title: title, body: body }

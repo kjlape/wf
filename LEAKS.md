@@ -48,6 +48,7 @@ These are changes to the core (store, projection, runner loop, event types) that
 - **Cost later:** recovery or adoption (`adopted: true`) work will want either an event before the command starts, or the adapter closing its own tab on a partial failure.
 
 # Iteration 2
+- **Addendum (cycle resume 02):** a resumed run adopts the tab the log's latest `session.opened` names for a role. A tab launched whose `session.opened` was never written (the gap this item describes) is still not adopted: the resumed run opens another, and `wf clean` still reports the stray one.
 
 ## 7. The projection's public shape gains `worktree`, only when a run has one
 

@@ -124,14 +124,19 @@ class ResumeCLITest < Minitest::Test
     end
   end
 
-  def test_a_started_open_step_is_refused_with_no_event
-    stale(stop_after: { "type" => "turn.started", "role" => "dev" }) do |at, env, work|
-      before = at.events.size
-      code, _out, err = resume(at, env, work, AcceptanceRun::RUN)
-      assert_equal 1, code
-      assert_match(/run r-0001 was in step build when its runner died; resuming a started step comes in a later wf/, err)
-      assert_equal before, at.events.size
-    end
+  # 02 adopts an agent's started turn; a script (03) is still refused.
+  def test_a_started_script_step_is_refused_with_no_event
+    wf = <<~RUBY
+      agent :dev, launch: "claude"
+      script :tests, run: "bin/test"
+
+      workflow :fix do
+        step :build, by: :dev, prompt: "Implement the request."
+        step :verify, by: :tests
+      end
+    RUBY
+    err = setup_stopped(wf, { "type" => "script.started" }, files: { "bin/test" => "#!/bin/sh\nexit 0\n" })
+    assert_match(/run r-0001 was in step verify when its runner died; resuming a started step comes in a later wf/, err)
   end
 
   def test_a_missing_worktree_is_refused
