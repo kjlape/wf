@@ -178,12 +178,21 @@ module Wf
       end
 
       st = store
-      repo = Git.main_worktree(@cwd) || Git.main_worktree(st.root)
-      adapter = @adapter || Adapters::Herdr.new(env: @env, invocation_dir: @cwd)
-      Clean.new(store: st, repo: repo, adapter: adapter, out: @out, err: @err).call(force: force, dry_run: !!dry_run)
+      Clean.new(store: st, repo: clean_repo(st), adapter: clean_adapter, out: @out, err: @err)
+           .call(force: force, dry_run: !!dry_run)
     rescue Git::Error, Store::Error => e
       @err.puts e.message
       1
+    end
+
+    def clean_repo(st) = Git.main_worktree(@cwd) || Git.main_worktree(st.root)
+    def clean_adapter = @adapter || Adapters::Herdr.new(env: @env, invocation_dir: @cwd)
+
+    # The TUI's c: one run, as wf clean cleans it, never --force.
+    def tui_clean(st, run)
+      Clean.line(store: st, repo: clean_repo(st), adapter: clean_adapter, run: run)
+    rescue Git::Error => e
+      "#{run}: failed: #{e.message}"
     end
 
     def events(args)
@@ -214,8 +223,9 @@ module Wf
       end
 
       require_relative "tui"
-      Tui.start(store: store, owner_key_id: key.key_id, key: key, stdin: @stdin, out: @out, clock: @clock,
-                 env: @env)
+      st = store
+      Tui.start(store: st, owner_key_id: key.key_id, key: key, stdin: @stdin, out: @out, clock: @clock,
+                env: @env, clean: ->(run) { tui_clean(st, run) })
     rescue OwnerKey::Error => e
       @err.puts e.message
       1

@@ -14,8 +14,11 @@ module Wf
       HELP = "up/down select  enter answer  v run  r runs  q quit"
       FORM_HELP = "tab exit  enter newline  ctrl-o read all  ctrl-s submit  esc cancel"
       REPLY_HELP = "enter newline  ctrl-o read all  ctrl-s submit  esc cancel"
-      RUNS_HELP = "up/down select  enter view  esc back  q quit"
-      RUN_HELP = "up/down step  enter result  a answer  esc back  q quit"
+      BLOCKED_HELP = "up/down select  enter read  d dismiss  v run  r runs  q quit"
+      DISMISS_HELP = "enter newline  ctrl-o read all  ctrl-s dismiss  esc cancel"
+      FORM_HELPS = { answer: FORM_HELP, reply: REPLY_HELP, dismiss: DISMISS_HELP }.freeze
+      RUNS_HELP = "up/down select  enter view  c clean  esc back  q quit"
+      RUN_HELP = "up/down step  enter result  a answer  c clean  esc back  q quit"
       PAGER_HELP = "up/down scroll  space/pgdn page  home/end  esc back  q quit"
       OUTDATED = "wf changed on disk; R restarts"
       HELPS = { inbox: HELP, form: FORM_HELP, runs: RUNS_HELP, run: RUN_HELP, pager: PAGER_HELP }.freeze
@@ -25,8 +28,10 @@ module Wf
       def build(app, width:, height:)
         header = header(app, width)
         footer = if app.error then "error: #{app.error}"
-                 elsif app.mode == :form then app.form.kind == :reply ? REPLY_HELP : FORM_HELP
-                 else app.notice || HELPS.fetch(app.mode)
+                 elsif app.mode == :form then FORM_HELPS.fetch(app.form.kind)
+                 elsif app.notice then app.notice
+                 elsif app.mode == :inbox && app.selected_entry&.kind == :blocked then BLOCKED_HELP
+                 else HELPS.fetch(app.mode)
                  end
         room = [height - 3, 0].max
         body = case app.mode
@@ -108,12 +113,16 @@ module Wf
         f = app.form
         exits = f.exits.each_with_index.map { |x, i| i == f.choice ? "[#{x}]" : " #{x} " }.join(" ")
         # A reply has no exits to pick.
-        picker = f.kind == :reply ? [] : ["", "exit:  #{exits}"]
+        picker = f.kind == :answer ? ["", "exit:  #{exits}"] : []
         rest = [*picker, "", *wrap("#{app.text}_", width),
                 *(["", *wrap(f.message, width)] if f.message), *(["", "submitting…"] if app.submit)]
         question = cut(wrap(f.question, width), [room - 1 - rest.size, 0].max,
                        Text.wrap(Text.expand_tabs(f.question), width).size)
-        title = f.kind == :reply ? "reply  #{f.run}  #{f.step}  #{f.role}" : "answer  #{f.run}  #{f.step}"
+        title = case f.kind
+                when :reply then "reply  #{f.run}  #{f.step}  #{f.role}"
+                when :dismiss then "dismiss #{f.run}  #{f.step}  #{f.reason}"
+                else "answer  #{f.run}  #{f.step}"
+                end
         [title, *question, *rest].first(room)
       end
 

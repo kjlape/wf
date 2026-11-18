@@ -211,6 +211,42 @@ class CleanTest < Minitest::Test
     assert_empty open_tabs
   end
 
+  # tui-v2 03: one named run, never --force, for the TUI's c. Same lines as wf clean.
+  def one(run) = Wf::Clean.line(store: @store, repo: @repo, adapter: adapter, run: run)
+
+  def test_one_run_cleans_an_ended_merged_run_and_only_that_one
+    path = a_run("r-1")
+    deliver("r-1")
+    other = a_run("r-2")
+    deliver("r-2")
+    assert_equal "r-1: cleaned: removed worktree #{path}, deleted branch wf/r-1, closed 2 tabs", one("r-1")
+    refute Dir.exist?(path)
+    assert Dir.exist?(other), "only the named run is cleaned"
+    assert_equal "r-1: nothing to clean", one("r-1")
+  end
+
+  def test_one_run_leaves_alone_a_running_one_and_one_with_uncommitted_changes
+    a_run("r-1", ended: nil, commit: false)
+    dirty = a_run("r-2")
+    deliver("r-2")
+    File.write(File.join(dirty, "scratch"), "unsaved\n")
+    unmerged = a_run("r-3", ended: "blocked")
+    @store.hold_run("r-1") do
+      assert_equal "r-1: left alone: running", one("r-1")
+    end
+    assert_equal "r-2: left alone: uncommitted changes in #{dirty} (wf clean --force r-2 drops them)", one("r-2")
+    assert_equal "r-3: left alone: wf/r-3 has 1 commit not on main (wf clean --force r-3 drops it)", one("r-3")
+    assert Dir.exist?(dirty)
+    assert Dir.exist?(unmerged)
+    assert_equal "wf: no run r-9 in #{@store.root}", one("r-9")
+  end
+
+  def test_one_run_prints_what_wf_clean_prints_for_it
+    a_run("r-1", ended: "blocked")
+    _, out, = clean
+    assert_equal out.chomp, one("r-1")
+  end
+
   def test_usage_errors
     assert_equal 64, clean("--bogus").first
     assert_equal 64, clean("--force").first

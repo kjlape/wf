@@ -4,6 +4,7 @@ require "io/console"
 require "rbconfig"
 require_relative "actions/answer"
 require_relative "actions/reply"
+require_relative "actions/dismiss"
 require_relative "views/runs"
 require_relative "tui/app"
 require_relative "tui/frame"
@@ -24,8 +25,9 @@ module Wf
     # restored however the loop ends. On R (once the code stamp says the
     # code on disk is newer) the loop closes the painter, raw mode is left,
     # and the same command line is exec'd with the same environment.
+    # clean: run -> the one line a one-run clean printed (Clean.line).
     def start(store:, owner_key_id:, stdin:, out:, clock:, key: nil, stamp: -> { CodeStamp.of },
-              exec: Kernel.method(:exec), argv: own_argv, env: ENV.to_h)
+              exec: Kernel.method(:exec), argv: own_argv, env: ENV.to_h, clean: nil)
       painter = Painter.new(out)
       restart = lambda do
         stdin.cooked! if stdin.tty?
@@ -33,7 +35,7 @@ module Wf
       end
       go = lambda do
         run(store: store, owner_key_id: owner_key_id, key: key, input: Input.new(stdin), painter: painter, clock: clock,
-            stamp: stamp, restart: restart)
+            stamp: stamp, restart: restart, clean: clean)
       end
       stdin.tty? ? stdin.raw { go.call } : go.call
     rescue Interrupt
@@ -48,7 +50,10 @@ module Wf
     # stamp: the code stamp, read at start and on every poll; once a fresh
     # one is newer, polls say outdated. When the App asks for a restart, the
     # painter is closed before restart is called.
-    def run(store:, owner_key_id:, input:, painter:, clock:, interval: 1, key: nil, stamp: nil, restart: nil)
+    # A clean the App asks for goes to clean (run -> its line), and the line
+    # comes back as App::Cleaned.
+    def run(store:, owner_key_id:, input:, painter:, clock:, interval: 1, key: nil, stamp: nil, restart: nil,
+            clean: nil)
       app = App.new(owner_key_id: owner_key_id, state_dir: store.root)
       painter.open
       closed = false
@@ -72,6 +77,10 @@ module Wf
           break
         end
         app = app.update(load(store, app.load)) if app.load
+        if app.clean
+          run = app.clean.run
+          app = app.update(App::Cleaned.new(text: clean ? clean.call(run) : "#{run}: wf clean is not available here"))
+        end
         next unless app.submit
 
         app = app.update(App::Answered.new(submit(store, app.submit, key)))
@@ -89,11 +98,15 @@ module Wf
       !now.nil? && now > started
     end
 
-    # An answer goes through Actions::Answer and a reply through
-    # Actions::Reply, exactly as `wf answer` and `wf reply` do.
-    def submit(store, s, key, answer: Actions::Answer, reply: Actions::Reply)
-      if s.kind == :reply
+    # An answer goes through Actions::Answer, a reply through Actions::Reply
+    # and a dismissal through Actions::Dismiss, exactly as `wf answer`,
+    # `wf reply` and `wf dismiss` do.
+    def submit(store, s, key, answer: Actions::Answer, reply: Actions::Reply, dismiss: Actions::Dismiss)
+      case s.kind
+      when :reply
         reply.call(store: store, run: s.run, text: s.text, key: key)
+      when :dismiss
+        dismiss.call(store: store, run: s.run, text: s.text, key: key)
       else
         answer.call(store: store, run: s.run, exit: s.exit, text: s.text, key: key)
       end

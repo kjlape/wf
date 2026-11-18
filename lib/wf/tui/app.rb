@@ -2,6 +2,7 @@
 
 require_relative "../actions/answer"
 require_relative "../actions/reply"
+require_relative "../actions/dismiss"
 require_relative "text"
 
 module Wf
@@ -27,7 +28,8 @@ module Wf
     #           message meanwhile.
     #   :form   the answer form (enter on a waiting inbox entry you own, or a
     #           on the run view of one), or the reply form, with no exits,
-    #           for an asked entry. It copies what it needs, so a poll that
+    #           for an asked entry, or the dismiss form (d on a blocked entry
+    #           or its run view: the blocked text, no exits, a note). It copies what it needs, so a poll that
     #           drops the entry leaves it open.
     # Esc goes back one level; q quits everywhere but the form.
     #
@@ -36,14 +38,16 @@ module Wf
     # form and only while outdated, asks the loop to restart (restart?).
     #
     # The App does no I/O. It asks: wants_poll? when it lacks the run view or
-    # runs list its mode shows, `load` for a blob, `submit` for an answer.
+    # runs list its mode shows, `load` for a blob, `submit` for an answer, a
+    # reply or a dismissal, `clean` for a one-run clean (c on the runs list or
+    # the run view).
     App = Data.define(:owner_key_id, :state_dir, :entries, :selected_run, :now, :mode, :text, :quit, :error,
                       :form, :submit, :notice, :viewing, :view, :row, :run_from, :runs, :runs_selected, :load,
-                      :pager, :height, :width, :live, :outdated, :restart) do
+                      :pager, :height, :width, :live, :outdated, :restart, :clean) do
       def initialize(owner_key_id:, state_dir:, entries: [], selected_run: nil, now: nil, mode: :inbox, text: "",
                      quit: false, error: nil, form: nil, submit: nil, notice: nil, viewing: nil, view: nil, row: 0,
                      run_from: :inbox, runs: nil, runs_selected: nil, load: nil, pager: nil, height: 24, width: 80,
-                     live: 0, outdated: false, restart: false)
+                     live: 0, outdated: false, restart: false, clean: nil)
         super
       end
 
@@ -59,6 +63,7 @@ module Wf
         when App::Poll then poll(event)
         when App::Answered then answered(event.result)
         when App::Loaded then loaded(event)
+        when App::Cleaned then with(clean: nil, notice: event.text)
         when App::Resize then with(height: event.height, width: event.width, pager: pager&.clamp(event.height, event.width))
         when :quit then with(quit: true)
         else
@@ -80,6 +85,7 @@ module Wf
         when :down then move(1)
         when :enter then open
         when "v" then selected_entry ? view_run(selected_run, from: :inbox) : self
+        when "d" then selected_entry ? dismiss_form(selected_entry, from: :inbox) : self
         when "r" then with(mode: :runs, runs: nil)
         else self
         end
@@ -92,6 +98,7 @@ module Wf
 
           with(runs_selected: runs[(runs_index + (event == :up ? -1 : 1)).clamp(0, runs.size - 1)].run)
         when :enter, "v" then runs_selected ? view_run(runs_selected, from: :runs) : self
+        when "c" then runs_selected ? with(clean: App::Clean.new(run: runs_selected)) : self
         when :escape then with(mode: :inbox, runs: nil)
         else self
         end
@@ -111,6 +118,8 @@ module Wf
 
           with(load: App::Load.new(run: viewing, step: step.step, ref: step.ref))
         when "a" then answer_from_run
+        when "d" then dismiss_form(entries.find { |x| x.run == viewing }, from: :run)
+        when "c" then with(clean: App::Clean.new(run: viewing))
         when :escape then with(mode: run_from, viewing: nil, view: nil, row: 0, runs: run_from == :runs ? runs : nil)
         else self
         end
@@ -167,7 +176,8 @@ module Wf
       end
 
       def form_pager
-        with(mode: :pager, pager: App::Pager.new(title: "#{form.run}  #{form.step}  question", text: form.question,
+        what = form.kind == :dismiss ? "blocked: #{form.reason}" : "question"
+        with(mode: :pager, pager: App::Pager.new(title: "#{form.run}  #{form.step}  #{what}", text: form.question,
                                                  back: :form))
       end
 
@@ -176,6 +186,15 @@ module Wf
         return with(notice: "#{viewing} is not waiting for an answer") unless e
 
         answer_form(e, from: :run)
+      end
+
+      # The dismiss form: the blocked text as its question, no exits, and a
+      # note that may be empty.
+      def dismiss_form(e, from:)
+        return with(notice: "only a blocked run can be dismissed") unless e&.kind == :blocked
+
+        with(mode: :form, text: "", form: App::Form.new(run: e.run, step: e.step, question: e.text.to_s, exits: [],
+                                                        from: from, kind: :dismiss, reason: e.reason))
       end
 
       def answer_form(e, from:)
@@ -205,8 +224,12 @@ module Wf
       end
 
       def answered(result)
-        if result.is_a?(Actions::Answer::Ok) || result.is_a?(Actions::Reply::Ok)
-          notice = submit&.kind == :reply ? "replied #{submit.run}" : "answered #{submit&.run}: #{submit&.exit}"
+        if [Actions::Answer::Ok, Actions::Reply::Ok, Actions::Dismiss::Ok].any? { |ok| result.is_a?(ok) }
+          notice = case submit&.kind
+                   when :reply then "replied #{submit.run}"
+                   when :dismiss then "dismissed #{submit.run}"
+                   else "answered #{submit&.run}: #{submit&.exit}"
+                   end
           with(mode: form&.from || :inbox, notice: notice, form: nil, submit: nil, text: "")
         else
           with(submit: nil, form: form&.with(message: result.message))
@@ -259,8 +282,9 @@ module Wf
     # The answer form's fixed part; the text being typed is App#text. from:
     # the mode Esc and an Ok go back to.
     # kind: :answer (an owner step, with exits) or :reply (a question, none).
-    App::Form = Data.define(:run, :step, :question, :exits, :choice, :message, :from, :kind, :role) do
-      def initialize(run:, step:, question:, exits:, choice: 0, message: nil, from: :inbox, kind: :answer, role: nil) = super
+    App::Form = Data.define(:run, :step, :question, :exits, :choice, :message, :from, :kind, :role, :reason) do
+      def initialize(run:, step:, question:, exits:, choice: 0, message: nil, from: :inbox, kind: :answer, role: nil,
+                     reason: nil) = super
 
       def exit = exits[choice]
       def pick(by) = exits.empty? ? self : with(choice: (choice + by) % exits.size)
@@ -298,5 +322,8 @@ module Wf
       def initialize(ref:, text: nil, error: nil) = super
     end
     App::Resize = Data.define(:height, :width)
+    # A run the owner asked to clean (c), and the one line the clean printed.
+    App::Clean = Data.define(:run)
+    App::Cleaned = Data.define(:text)
   end
 end

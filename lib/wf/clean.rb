@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require "stringio"
+
 module Wf
   # `wf clean`: removes what ended runs leave behind (the worktree, the
   # wf/<run> branch and the tabs) when nothing would be lost (decision C):
@@ -18,16 +20,30 @@ module Wf
       @err = err
     end
 
+    # One named run without --force, as `wf clean` cleans it (the TUI's c):
+    # its one line, the line `wf clean` prints for it, or
+    # `<run>: nothing to clean` where `wf clean` prints nothing.
+    def self.line(store:, repo:, adapter:, run:)
+      out = StringIO.new
+      err = StringIO.new
+      new(store: store, repo: repo, adapter: adapter, out: out, err: err).call(run: run)
+      (out.string + err.string).lines.last&.chomp || "#{run}: nothing to clean"
+    rescue Git::Error, Store::Error => e
+      "#{run}: failed: #{e.message}"
+    end
+
     # Exit code: 0 when everything tried succeeded, 1 when anything failed
-    # (or --force named a run it cannot clean).
-    def call(force: nil, dry_run: false)
-      if force && !@store.runs.include?(force)
-        @err.puts "wf: no run #{force} in #{@store.root}"
+    # (or --force named a run it cannot clean). run: only that run, never
+    # forced.
+    def call(force: nil, dry_run: false, run: nil)
+      named = force || run
+      if named && !@store.runs.include?(named)
+        @err.puts "wf: no run #{named} in #{@store.root}"
         return 1
       end
 
-      runs = force ? [force] : @store.runs
-      runs.map { |run| clean_run(run, force: !force.nil?, dry_run: dry_run) }.all? ? 0 : 1
+      runs = named ? [named] : @store.runs
+      runs.map { |r| clean_run(r, force: !force.nil?, dry_run: dry_run) }.all? ? 0 : 1
     end
 
     private

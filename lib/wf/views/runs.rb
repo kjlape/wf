@@ -9,7 +9,7 @@ module Wf
     # Every run in one state directory, newest first: the TUI's runs list as a
     # pure function of what the store returns. state is the projection's,
     # except a running run no runner holds, which is stale (as in the inbox
-    # and the run view). age: seconds since the run's first event.
+    # and the run view), and a dismissed run, which is dismissed. age: seconds since the run's first event.
     module Runs
       Row = Struct.new(:run, :workflow, :state, :step, :age, keyword_init: true)
 
@@ -22,7 +22,10 @@ module Wf
         end
         live = Views.live_runs(store, runs)
         runs.sort_by { |run, _, ts| [ts, run] }.reverse.map do |run, s, ts|
-          state = s.running? && !live.include?(run) ? :stale : s.state
+          state = if s.running? && !live.include?(run) then :stale
+                  elsif s.dismissed then :dismissed
+                  else s.state
+                  end
           age = ts.empty? ? 0 : [(now - Time.iso8601(ts)).to_i, 0].max
           Row.new(run: run, workflow: s.workflow, state: state, step: s.step, age: age)
         end
