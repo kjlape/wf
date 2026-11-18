@@ -1,6 +1,6 @@
 # 01: out of date
 
-Status: not started.
+Status: done.
 
 ## Goal
 
