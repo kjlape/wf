@@ -1,6 +1,6 @@
 # 04: two runs, both delivered
 
-Status: not started. Waits on the owner: a dogfood check the owner runs, with two runs started by hand.
+Status: done (r-5308, r-2130). r-5308 delivered at 75b8b17; r-2130 was told `behind: master moved to 75b8b17`, rebased cleanly and delivered at 08b699a. Surprise: the first README request named a `wf runs` paragraph and command that do not exist, so dev blocked it (r-6c98, dismissed) and it was rerun against the TUI runs-list sentence. The `live 2` top line was not watched: an unrelated cycle run (r-40a8) was live at the same time.
 
 ## Goal
 
