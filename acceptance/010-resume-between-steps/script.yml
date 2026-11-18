@@ -1,0 +1,17 @@
+run: { workflow: fix, request: "add a copy-to-clipboard button" }
+# The runner dies right after verify's result is recorded; a new runner
+# resumes the run over the same store and adapter.
+stop_after: { type: step.reported, step: verify }
+roles:
+  dev:
+    status_after_launch: idle
+    on_prompt:
+      - - { status: busy }
+        - { post: { exit: done, text: "Added the button." } }
+        - { status: idle }
+  reviewer:
+    status_after_launch: idle
+    on_prompt:
+      - - { status: busy }
+        - { post: { exit: done, text: "Looks correct." } }
+        - { status: idle }

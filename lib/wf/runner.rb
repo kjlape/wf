@@ -72,52 +72,121 @@ module Wf
     # Runs to the end and returns the process exit code. run is an id the
     # caller has claimed and holds the lock for (Store#claim_run).
     def start(request, run:)
-      @request = request
-      repo = @repo_root = bind
-      @run = run # set after bind: a refusal there ends nothing, as no event is written
-      # The bound source is the blob the digest names; readers load it from there.
-      stored = store.put_blob(definition.source)
-      raise Error, "workflow source digest mismatch" unless stored == definition.digest
+      conclude do
+        @request = request
+        repo = @repo_root = bind
+        @run = run # set after bind: a refusal there ends nothing, as no event is written
+        # The bound source is the blob that the digest names; readers load it from there.
+        stored = store.put_blob(definition.source)
+        raise Error, "workflow source digest mismatch" unless stored == definition.digest
 
-      bound = append("workflow.bound", workflow: workflow.name, digest: definition.digest)
-      append("run.started", host: Socket.gethostname, pid: Process.pid, cause: "start", runner_version: VERSION,
-                            request_ref: store.put_blob(request))
-      # Recorded resolution: replays verify the owner against this key, not
-      # against whatever key is on disk later.
-      if definition.human?
-        append("principal.bound", role: Projection::OWNER, key_id: @owner_key.key_id, public_key: @owner_key.public_key)
+        bound = append("workflow.bound", workflow: workflow.name, digest: definition.digest)
+        append("run.started", host: Socket.gethostname, pid: Process.pid, cause: "start", runner_version: VERSION,
+                              request_ref: store.put_blob(request))
+        # Recorded resolution: replays verify the owner against this key, not
+        # against whatever key is on disk later.
+        if definition.human?
+          append("principal.bound", role: Projection::OWNER, key_id: @owner_key.key_id, public_key: @owner_key.public_key)
+        end
+        @workspace = repo ? open_worktree(repo) : Workspace.new(root: @invocation_dir, subdir: "", group: nil)
+        pin_scripts
+        # The step being left: where the next step.entered comes from.
+        @last = { step: nil, exit: "start", cause_ref: bound["id"], turn: 0 }
+        say "run #{run} started: workflow #{workflow.name}"
+        RunContext.new(self, definition).instance_exec(&workflow.block)
+        enter(DONE)
+        finish(Ended.new(cause: "done", reason: nil, rc: 0))
       end
-      @workspace = repo ? open_worktree(repo) : Workspace.new(root: @invocation_dir, subdir: "", group: nil)
-      pin_scripts
-      # The step being left: where the next step.entered comes from.
-      @last = { step: nil, exit: "start", cause_ref: bound["id"], turn: 0 }
-      say "run #{run} started: workflow #{workflow.name}"
-      RunContext.new(self, definition).instance_exec(&workflow.block)
-      enter(DONE)
-      finish(Ended.new(cause: "done", reason: nil, rc: 0))
-    rescue Halt => h
-      finish(h.ended)
-    rescue Interrupt
-      finish(Ended.new(cause: "error", reason: "interrupted", rc: 130))
-    rescue StandardError, ScriptError => e
-      raise unless @run
+    end
 
-      finish(Ended.new(cause: "error", reason: error_reason(e)[0, 300], rc: 2))
+    # Carries on a run whose runner died, from its log alone (cycle resume 01).
+    # The caller (wf resume, after Resume.prepare) holds the run's lock. The
+    # workflow's Ruby runs again; each step the log recorded is answered from
+    # the log, and the run goes on live from the step that was open. A step
+    # the Ruby asks for that the log did not record that way ends the run
+    # blocked, `diverged`: there is never a second history.
+    def resume(run:)
+      conclude do
+        events = store.events(run)
+        raise Error, "run #{run} is not stale: it ended" unless Signatures.project(events).running?
+
+        rebuild(events, run)
+        @run = run
+        append("run.started", host: Socket.gethostname, pid: Process.pid, cause: "resume", runner_version: VERSION,
+                              request_ref: store.put_blob(@request))
+        say "run #{run} resumed: workflow #{workflow.name}, #{@replay.left} steps from the log"
+        RunContext.new(self, definition).instance_exec(&workflow.block)
+        replayed_to_the_end!
+        enter(DONE) unless @replay&.done
+        finish(Ended.new(cause: "done", reason: nil, rc: 0))
+      end
     end
 
     # One `step` call from the workflow block: record the transition into it,
     # run its executor, and hand the result back to Ruby. An exit the call
     # did not list ends the run blocked; Ruby never sees it.
     def perform(step)
+      return perform_live(step) unless @replay
+
+      index = @calls
+      entry = @replay.entry(index)
+      return perform_live(step) unless entry
+
+      if (why = @replay.mismatch(entry, step))
+        diverged!("step :#{step.name} at #{step.location}, but the log entered :#{@replay.name(entry)} at ##{entry["seq"]}" \
+                  "#{" (#{why})" unless why == "the name differs"}")
+      end
+      return replay_left(step, index) if index < @replay.left
+
+      perform_open(step, entry)
+    end
+
+    # Answered from the log: no event, no executor.
+    def replay_left(step, index)
+      outcome = @replay.outcome(index)
+      @calls += 1
+      @cutoff = @replay.entry(@calls)&.fetch("seq")
+      unless step.handled.include?(outcome[:exit])
+        raise Halt, Ended.new(cause: "blocked", reason: "exit_#{outcome[:exit]}", rc: 1)
+      end
+
+      result_from(step, outcome)
+    end
+
+    # The step the runner died in: its step.entered is already recorded. With
+    # an accepted report it is answered like a left step; otherwise nothing in
+    # it had started (Resume.prepare checked), so it is performed as usual.
+    def perform_open(step, entry)
+      cap!(step.name)
+      @replay = @cutoff = nil
+      report = projection.report
+      outcome = if report && report["step"] == step.name
+                  Reported.new(exit: report["exit"], cause_ref: report["id"], turn: report["turn"],
+                               text_ref: report["text_ref"])
+                else
+                  executor_for(step).call(step)
+                end
+      finish_step(step, outcome)
+    end
+
+    def perform_live(step)
       cap!(step.name)
       enter(step.name, exits: (step.exits unless step.kind == :script), script: step.kind == :script)
       say "step #{step.name}"
-      outcome = executor_for(step).call(step)
+      finish_step(step, executor_for(step).call(step))
+    end
+
+    def finish_step(step, outcome)
       raise Halt, outcome if outcome.is_a?(Ended)
       unless step.handled.include?(outcome.exit)
         raise Halt, Ended.new(cause: "blocked", reason: "exit_#{outcome.exit}", rc: 1)
       end
 
+      result_from(step, outcome)
+    end
+
+    def result_from(step, outcome)
+      outcome = Reported.new(**outcome) if outcome.is_a?(Hash)
       @last = { step: step.name, exit: outcome.exit, cause_ref: outcome.cause_ref, turn: outcome.turn }
       Result.new(step: step.name.to_sym, exit: outcome.exit.to_sym, text: store.blob(outcome.text_ref),
                  ref: outcome.cause_ref).freeze
@@ -126,6 +195,9 @@ module Wf
     # `halt` from the workflow block: end the run blocked, through the same
     # unwind as a step that ends it.
     def halt!(message)
+      if @replay && (entry = @replay.entry(@calls))
+        diverged!("the workflow halted (#{message[0, 100]}), but the log entered :#{@replay.name(entry)} at ##{entry["seq"]}")
+      end
       raise Halt, Ended.new(cause: "blocked", reason: "halted", message: message[0, 300], rc: 1)
     end
 
@@ -169,7 +241,13 @@ module Wf
 
     def say(message) = @log.puts("wf: #{message}")
 
-    def projection = Signatures.project(store.events(run))
+    # While a resume replays, the log only up to the step being answered: what
+    # `entries`, the step cap and `shows:` saw the first time.
+    def projection
+      events = store.events(run)
+      events = events.select { |e| e["seq"] < @cutoff } if @cutoff
+      Signatures.project(events)
+    end
 
     def status_capable? = adapter.capabilities.include?(:status)
 
@@ -260,6 +338,60 @@ module Wf
     end
 
     private
+
+    # Runs the block that is a whole run and ends the run the way each way out
+    # of it says. Returns the process exit code.
+    def conclude
+      yield
+    rescue Halt => h
+      finish(h.ended)
+    rescue Interrupt
+      finish(Ended.new(cause: "error", reason: "interrupted", rc: 130))
+    rescue StandardError, ScriptError => e
+      raise unless @run
+
+      finish(Ended.new(cause: "error", reason: error_reason(e)[0, 300], rc: 2))
+    end
+
+    def diverged!(message)
+      raise Halt, Ended.new(cause: "blocked", reason: "diverged", message: message[0, 300], rc: 1)
+    end
+
+    # The block ended while the log still had steps it had not reached.
+    def replayed_to_the_end!
+      return unless @replay && (entry = @replay.entry(@calls)) && entry != @replay.done
+
+      diverged!("the workflow ended after #{@calls} #{@calls == 1 ? "step" : "steps"}, " \
+                "but the log entered :#{@replay.name(entry)} at ##{entry["seq"]}")
+    end
+
+    # Rebuilds what start holds in memory, from the log only: the request, the
+    # workspace, the script pins and the step being left.
+    def rebuild(events, run)
+      first = events.find { |e| e["type"] == "run.started" } or raise Error, "run #{run} has no run.started"
+      @request = store.blob(first.dig("payload", "request_ref"))
+      @replay = Replay.new(events)
+      @calls = 0
+      @cutoff = @replay.entry(0)&.fetch("seq")
+      @workspace = rebuild_workspace(events)
+      events.select { |e| e["type"] == "script.pinned" }.each do |e|
+        @pins[e.dig("payload", "script")] = e.dig("payload", "files").map { |f| { path: f["path"], sha256: f["sha256"] } }
+      end
+      adapter.bind!.each { |w| say "warning: #{w}" }
+      bound = events.find { |e| e["type"] == "workflow.bound" }
+      @last = { step: nil, exit: "start", cause_ref: bound["id"], turn: 0 }
+    end
+
+    def rebuild_workspace(events)
+      created = events.find { |e| e["type"] == "worktree.created" }
+      return Workspace.new(root: @invocation_dir, subdir: "", group: nil) unless created
+
+      p = created["payload"]
+      @repo_root = Git.toplevel(@invocation_dir)
+      subdir = File.realpath(@invocation_dir).delete_prefix(@repo_root.to_s).delete_prefix("/")
+      group = events.find { |e| e["type"] == "group.opened" }&.dig("payload", "group_id")
+      Workspace.new(root: p["path"], subdir: subdir, group: group, base: p["head"])
+    end
 
     # repo_root: the repository's top level that bind found (wherever in it
     # wf run started); nil for a workflow without a worktree.

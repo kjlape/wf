@@ -61,8 +61,9 @@ module Wf
     AGENT_AUTHOR = %r{\Aagent:(?<run>[^/]+)/(?<role>.+)\z}
     RUNNER = "runner"
     # Blocked reasons whose run.ended carries a message the views show: a
-    # halt from the workflow, and the default step cap.
-    MESSAGE_REASONS = %w[halted step_limit].freeze
+    # halt from the workflow, the default step cap, and a resume whose Ruby
+    # no longer matches the log.
+    MESSAGE_REASONS = %w[halted step_limit diverged].freeze
     OWNER = "owner"
     NO_SIGNATURES = [].freeze
 

@@ -1,0 +1,174 @@
+---
+- type: workflow.bound
+  payload:
+    workflow: fix
+    digest: ANY
+- type: run.started
+  payload:
+    cause: start
+    request: add a copy-to-clipboard button
+- type: script.pinned
+  payload:
+    script: tests
+    files:
+    - path: bin/test
+      sha256: ANY
+- type: step.entered
+  payload:
+    from:
+    to: build
+    trigger: start
+    cause_ref: "#1"
+    guards: []
+    round: 0
+    turn: 0
+    script: false
+- type: session.opened
+  payload:
+    role: dev
+    command: claude
+    cwd: TESTDIR
+    tab_id: fake-tab-1
+    pane_id: fake-pane-1
+    label: RUN/dev
+    adopted: false
+- type: agent.signaled
+  payload:
+    role: dev
+    signal: idle
+- type: turn.started
+  payload:
+    role: dev
+    turn: 1
+    round: 0
+    prompt_includes:
+    - add a copy-to-clipboard button
+    - Implement the request.
+    - wf done
+- type: agent.signaled
+  payload:
+    role: dev
+    signal: busy
+- type: step.reported
+  author: agent:RUN/dev
+  payload:
+    step: build
+    exit: done
+    text: Added the button.
+- type: agent.signaled
+  payload:
+    role: dev
+    signal: idle
+- type: turn.ended
+  payload:
+    role: dev
+    turn: 1
+    outcome: reported
+- type: step.entered
+  payload:
+    from: build
+    to: verify
+    trigger: done
+    cause_ref: "#9"
+    guards: []
+    round: 0
+    turn: 1
+    script: true
+- type: script.started
+  payload:
+    step: verify
+    command: bin/test
+    cwd: TESTDIR
+    input: '{"run":"RUN","workflow":"fix","step":"verify","request":"add a copy-to-clipboard button","worktree":"TESTDIR","cwd":"TESTDIR"}'
+    pins:
+    - path: bin/test
+      sha256: ANY
+- type: script.ended
+  payload:
+    step: verify
+    rc: 0
+    signal:
+    timed_out: false
+    truncated: false
+    stdout: '3 tests, 0 failures
+
+      '
+    stderr: ''
+- type: step.reported
+  payload:
+    step: verify
+    exit: done
+    text: '3 tests, 0 failures
+
+      '
+- type: run.started
+  payload:
+    cause: resume
+    request: add a copy-to-clipboard button
+- type: step.entered
+  payload:
+    from: verify
+    to: review
+    trigger: done
+    cause_ref: "#15"
+    guards: []
+    round: 0
+    turn: 0
+    script: false
+- type: session.opened
+  payload:
+    role: reviewer
+    command: claude
+    cwd: TESTDIR
+    tab_id: fake-tab-2
+    pane_id: fake-pane-2
+    label: RUN/reviewer
+    adopted: false
+- type: agent.signaled
+  payload:
+    role: reviewer
+    signal: idle
+- type: turn.started
+  payload:
+    role: reviewer
+    turn: 1
+    round: 0
+    prompt_includes:
+    - add a copy-to-clipboard button
+    - "## Earlier steps"
+    - "### build (done)"
+    - "### verify (done)"
+    - Review the change for correctness.
+    - wf done
+- type: agent.signaled
+  payload:
+    role: reviewer
+    signal: busy
+- type: step.reported
+  author: agent:RUN/reviewer
+  payload:
+    step: review
+    exit: done
+    text: Looks correct.
+- type: agent.signaled
+  payload:
+    role: reviewer
+    signal: idle
+- type: turn.ended
+  payload:
+    role: reviewer
+    turn: 1
+    outcome: reported
+- type: step.entered
+  payload:
+    from: review
+    to: done
+    trigger: done
+    cause_ref: "#22"
+    guards: []
+    round: 0
+    turn: 1
+- type: run.ended
+  payload:
+    cause: done
+    rc: 0

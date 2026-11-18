@@ -10,6 +10,45 @@ class AcceptanceRun
   DROPPED = %w[ts id host pid runner_version].freeze
 
   attr_reader :dir, :tmp, :rc, :store, :adapter, :definition, :script, :owner, :clock, :owner_key
+  # Set in the block given to #call: the source the resumed runner's workflow
+  # is loaded from instead of the bound one (to make it diverge).
+  attr_accessor :resume_source
+
+  # Raised after the event script.yml's stop_after: names is in the log. It is
+  # not a StandardError, so the runner cannot rescue it: the run is left with
+  # no run.ended, as if its process had died. Runner events are caught as the
+  # store appends them; an agent's report goes through its own store, so it is
+  # caught on the next clock tick, before the adapter plays another action.
+  class Stopped < Exception; end # rubocop:disable Lint/InheritException
+
+  class Stopper
+    def initialize(stop) = @stop = stop
+
+    def check(events)
+      return unless @stop && events.any? { |e| matches?(e) }
+
+      @stop = nil
+      raise Stopped
+    end
+
+    private
+
+    def matches?(event)
+      p = event["payload"]
+      event["type"] == @stop["type"] && @stop.except("type").all? { |k, v| p[k].to_s == v.to_s }
+    end
+  end
+
+  class StoppingStore < Wf::Store
+    def initialize(root, clock:, stopper:)
+      super(root, clock: clock)
+      @stopper = stopper
+    end
+
+    def append(run, type:, author:, payload:, signer: nil)
+      super.tap { @stopper.check(events(run)) }
+    end
+  end
 
   # scripted_owner: false drops the script's owner: entries, so the run waits
   # at each owner step for someone else (the TUI) to answer.
@@ -52,7 +91,12 @@ class AcceptanceRun
     trust = Wf::Trust.new(File.join(tmp, "trust"))
     trust.trust!(Wf::Loader.digest(File.binread(File.join(tmp, "workflow.rb"))))
     clock = @clock = Wf::FakeClock.new
-    @store = Wf::Store.new(File.join(tmp, ".wf"), clock: clock)
+    stopper = Stopper.new(script["stop_after"])
+    @store = if script["stop_after"]
+               StoppingStore.new(File.join(tmp, ".wf"), clock: clock, stopper: stopper)
+             else
+               Wf::Store.new(File.join(tmp, ".wf"), clock: clock)
+             end
     @definition = Wf::Loader.load_file(File.join(tmp, "workflow.rb"), trust: trust)
     post = lambda do |env, exit_name, text|
       Wf::WritePath.new(env: env, clock: clock)
@@ -60,6 +104,7 @@ class AcceptanceRun
     end
     ask = ->(env, text) { Wf::WritePath.new(env: env, clock: clock).ask([text], out: StringIO.new, err: StringIO.new) }
     @adapter = Wf::Adapters::Fake.new(script, clock: clock, post: post, ask: ask)
+    clock.on_tick { stopper.check(store.events(RUN)) } if script["stop_after"]
     # The owner's key lives in the test's own user-level state directory.
     owner_env = { "WF_STATE_DIR" => store.root, "XDG_STATE_HOME" => File.join(tmp, "state") }
     owner_key = @owner_key = Wf::OwnerKey.init!(Wf::OwnerKey.dir(owner_env))
@@ -77,11 +122,28 @@ class AcceptanceRun
                             wf_bin_dir: Wf::CLI::BIN_DIR, env: { "PATH" => ENV.fetch("PATH") }, log: StringIO.new,
                             owner_key: owner_key)
     yield self if block_given?
-    @rc = store.claim_run(Wf::SequenceIds.new([RUN])) { |id| runner.start(run.fetch("request"), run: id) }
+    begin
+      @rc = store.claim_run(Wf::SequenceIds.new([RUN])) { |id| runner.start(run.fetch("request"), run: id) }
+    rescue Stopped
+      @rc = resume(trust, run, owner_key)
+    end
     self
   end
 
   def events = store.events(RUN)
+
+  # A new runner over the same store, clock and adapter takes the dead
+  # runner's run: what `wf resume` does after its checks.
+  def resume(trust, run, owner_key)
+    definition = resume_source ? Wf::Loader.load_source(resume_source.b, trust: trust.tap { |t| t.trust!(Wf::Loader.digest(resume_source)) }) : @definition
+    plain = Wf::Store.new(store.root, clock: clock)
+    runner = Wf::Runner.new(store: plain, definition: definition, workflow: definition.workflow(run.fetch("workflow")),
+                            adapter: adapter, clock: clock, invocation_dir: tmp,
+                            wf_bin_dir: Wf::CLI::BIN_DIR, env: { "PATH" => ENV.fetch("PATH") }, log: StringIO.new,
+                            owner_key: owner_key)
+    @resumed = runner
+    plain.hold_run(RUN) { runner.resume(run: RUN) }
+  end
 
   def normalized_events
     events.map do |e|

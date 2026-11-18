@@ -1,0 +1,8 @@
+#!/bin/sh
+# Stand-in for a project's test command: reads the wf script input from
+# stdin, prints a summary on stdout, and exits 0 (done).
+input=$(cat)
+case "$input" in
+  *'"step":"verify"'*) echo "3 tests, 0 failures" ;;
+  *) echo "unexpected input: $input" >&2; exit 1 ;;
+esac
