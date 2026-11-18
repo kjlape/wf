@@ -8,10 +8,14 @@
 # bin/deliver refuses (and the run ends blocked, for the owner) when it cannot,
 # except for a change to the delivery gate (workflow.rb or bin/): that refusal,
 # with the gate diff, or the runner's refusal of a changed, pinned bin/deliver
-# ("wf: not run:"), goes to the owner's gate step (gate_N in cycle). merge runs
-# deliver_gate: the main checkout's (master's, trusted) bin/deliver --gate,
-# which skips only the gate check; its run: is callable, so it is not pinned to
-# the branch's copy. stop ends the run with nothing merged. Only this trusted
+# ("wf: not run:"), goes to the owner's gate step (gate_N in cycle). After a
+# pin refusal, which carries no diff, gate_diff (gate_diff_N) first runs the
+# main checkout's bin/gate-diff, so the owner always reads the gate diff. merge
+# runs deliver_gate: the main checkout's (master's, trusted) bin/deliver --gate,
+# which skips only the gate check. Both run: values are callable, so they are
+# not pinned to the branch's copy, and both find the main checkout from the
+# launch context's repo_root (the repo's top level, wherever wf run started).
+# stop ends the run with nothing merged. Only this trusted
 # workflow calls --gate, and only after the owner's signed merge.
 # When master has moved since the branch left it, bin/deliver says "behind: "
 # (exit 2, decision B1) and the run goes back to build: dev rebases onto

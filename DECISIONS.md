@@ -313,3 +313,8 @@ These are the choices I made where the brief was silent, one line each.
 ## cycle: pick reads a slice's Status: on master too
 
 - The owner sets a by-hand slice's Status: on master, but `bin/cycle pick` read only the run's worktree, so it picked the same slice again (r-40a8 asked `checkpoint_1` to `checkpoint_3`). Now pick counts a slice done when its Status: says done in the worktree or on master (`git show master:<path>`); when that fails (no repository, no master) the worktree alone decides. `show` and `run` still read the checkout they run in. bin/deliver refuses this change since it touches `bin/`; the owner approves it at the gate step (or merges it by hand).
+
+## The gate step always shows the gate diff, and finds the main checkout from a subdirectory
+
+- After the runner's `wf: not run:` refusal of a changed, pinned bin/deliver, the owner's gate prompt said "read it" with nothing to read. Now the workflow runs `gate_diff` (`gate_diff_N` in cycle) first: the main checkout's new `bin/gate-diff` (callable `run:`, so master's and not pinned), which prints `git diff master...HEAD -- :/workflow.rb :/bin/` from the run's worktree, cut at 200 lines like bin/deliver, or `no gate change`, exit 0. Its output follows the refusal line in the prompt. bin/deliver's own gate refusal already carries the diff and runs no extra step; bin/deliver is unchanged (a later change can make it call bin/gate-diff).
+- `deliver_gate` and `gate_diff` resolved the main checkout as `ctx.invocation_dir`, wrong when `wf run` started in a subdirectory. The runner's LaunchContext now has `repo_root:` (the top level bind finds; nil without a worktree), and the workflow uses it, quoted for /bin/sh. This change touches the gate; the owner approves it at the gate step.

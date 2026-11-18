@@ -133,7 +133,7 @@ A refusal shows up as `run.ended{cause: blocked, reason: exit_escalate}`, and `d
   ```
   That is a second pinned script mode and more Ruby. It is worth it only if escalations turn out to be common.
 
-Owner: (a) first; since 2026-11-18, (b) for gate refusals only: the `gate` step (`exits: [:merge, :stop]`) runs `deliver_gate`, the main checkout's `bin/deliver --gate`. It is not pinned, since it is master's copy rather than the branch's. Other refusals still end the run (`fix`, `gated`) or ask `undelivered_N` (`cycle`).
+Owner: (a) first; since 2026-11-18, (b) for gate refusals only: the `gate` step (`exits: [:merge, :stop]`) runs `deliver_gate`, the main checkout's `bin/deliver --gate`. It is not pinned, since it is master's copy rather than the branch's. When the runner refused a changed, pinned `bin/deliver` (`wf: not run:`), the `gate_diff` step first runs the main checkout's `bin/gate-diff`, so the owner's prompt carries the gate diff either way. Both resolve the main checkout from the launch context's `repo_root`, not from `wf run`'s directory. Other refusals still end the run (`fix`, `gated`) or ask `undelivered_N` (`cycle`).
 
 ### B. Which branch receives deliveries (non-blocking)
 
