@@ -9,7 +9,8 @@ require_relative "signatures"
 module Wf
   # The append-only event log and the content-addressed blob store.
   #
-  #   <root>/lock                     flock held by the live runner
+  #   <root>/runs/<run>/lock          flock held by the run's live runner
+  #   <root>/lock                     the old directory lock (read only)
   #   <root>/blobs/<sha256>           immutable
   #   <root>/runs/<run>/events.jsonl  append-only, one JSON object per line
   class Store
@@ -31,75 +32,59 @@ module Wf
       @clock = clock
     end
 
-    # Holds the state-directory lock for the duration of the block. A second
-    # live run in the same directory is refused.
-    def with_run_lock
-      FileUtils.mkdir_p(@root)
-      ignore = File.join(@root, ".gitignore")
-      File.write(ignore, "*\n") unless File.exist?(ignore)
-      File.open(lock_path, File::RDWR | File::CREAT, 0o644) do |f|
-        raise Locked, "wf: a run is already live in this directory" unless f.flock(File::LOCK_EX | File::LOCK_NB)
+    # Claims a new run and holds its lock for the block, yielding the run id.
+    # An id is claimed by creating runs/<id>/ (mkdir is atomic: EEXIST means
+    # another runner has it), then the run's lock, runs/<id>/lock, is held
+    # until the block returns. Refused while a runner from before per-run
+    # locks holds <state>/lock, so old and new runners never mix.
+    def claim_run(ids)
+      prepare_root
+      raise Locked, "wf: a run is already live in this directory" if held?(lock_path)
+      10.times do
+        id = ids.next
+        next if Dir.exist?(run_dir(id))
 
-        f.truncate(0)
-        f.write("#{Process.pid}\n")
-        f.flush
-        @lock = f
         begin
-          yield
-        ensure
-          @lock = nil
+          Dir.mkdir(run_dir(id))
+        rescue Errno::EEXIST
+          next
         end
+        # The directory is ours, so only a reader's brief shared lock can be
+        # in the way: wait for it rather than fail.
+        return hold(id, wait: true) { yield id }
       end
+      raise Error, "wf: could not generate an unused run id"
     end
 
-    # Names the run this process's lock is held for: the lock file then reads
-    # "<pid> <run>". Valid only inside with_run_lock, before the run's first
-    # event, so readers can tell the live run from an older one that crashed.
-    def claim(run)
-      raise Error, "wf: claim needs the run lock" unless @lock
-
-      @lock.truncate(0)
-      @lock.rewind
-      @lock.write("#{Process.pid} #{run}\n")
-      @lock.flush
+    # Holds an existing run's lock for the block, as its runner would.
+    # Raises Locked when some process already holds it.
+    def hold_run(run, &)
+      FileUtils.mkdir_p(run_dir(run))
+      hold(run, wait: false, &)
     end
 
-    # The run the live runner holds the lock for, or nil when no process
-    # holds it or the holder has not claimed a run (callers treat that as
-    # "not this run").
-    def live_run
-      return nil unless File.exist?(lock_path)
+    # True while some process holds the run's lock (or, for a runner from
+    # before per-run locks, holds <state>/lock and names this run). flock
+    # locks belong to the open file description, so this works from inside
+    # the runner process too.
+    def live?(run)
+      return false if run.nil? || run.empty?
 
-      File.open(lock_path, File::RDONLY) do |f|
-        got = f.flock(File::LOCK_SH | File::LOCK_NB)
-        if got
-          f.flock(File::LOCK_UN)
-          return nil
-        end
-        f.read.split[1]
-      end
+      held?(run_lock_path(run)) || old_lock_run == run
     end
 
-    # True while some process holds the run lock. flock locks belong to the
-    # open file description, so this works from inside the runner process too.
-    def live?
-      return false unless File.exist?(lock_path)
-
-      File.open(lock_path, File::RDONLY) do |f|
-        got = f.flock(File::LOCK_SH | File::LOCK_NB)
-        f.flock(File::LOCK_UN) if got
-        !got
-      end
+    # Every run whose lock is held, sorted.
+    def live_runs
+      dir = File.join(@root, "runs")
+      held = Dir.exist?(dir) ? Dir.children(dir).select { |r| held?(run_lock_path(r)) } : []
+      [*held, *old_lock_run].uniq.sort
     end
 
-    # Why run is not the live one, or nil when it is.
+    # Why run is not live, or nil when it is.
     def not_live_reason(run)
-      live = live_run
-      return nil if run && live == run
-      return "run #{run} is not live (the runner holds #{live})" if live
-      return "run #{run} is not live (the runner holding #{lock_path} has not named its run)" if live?
+      return nil if live?(run)
 
-      "the run is not live (no runner holds #{lock_path})"
+      "#{run ? "run #{run}" : "the run"} is not live (no runner holds its lock)"
     end
 
     # Appends one event and returns it (string keys). seq is assigned under an
@@ -187,9 +172,54 @@ module Wf
 
     def blob_path(sha) = File.join(@root, "blobs", sha)
     def events_path(run) = File.join(@root, "runs", run, "events.jsonl")
+    def run_lock_path(run) = File.join(run_dir(run), "lock")
+    # The directory lock runners took before per-run locks; read, never taken.
     def lock_path = File.join(@root, "lock")
 
     private
+
+    def run_dir(run) = File.join(@root, "runs", run)
+
+    def prepare_root
+      FileUtils.mkdir_p(File.join(@root, "runs"))
+      ignore = File.join(@root, ".gitignore")
+      File.write(ignore, "*\n") unless File.exist?(ignore)
+    end
+
+    def hold(run, wait:)
+      File.open(run_lock_path(run), File::RDWR | File::CREAT, 0o644) do |f|
+        got = f.flock(wait ? File::LOCK_EX : File::LOCK_EX | File::LOCK_NB)
+        raise Locked, "wf: run #{run} is already live" unless got
+
+        f.truncate(0)
+        f.write("#{Process.pid} #{run}\n")
+        f.flush
+        yield
+      end
+    end
+
+    # True while some process holds an exclusive lock on path.
+    def held?(path)
+      return false unless File.exist?(path)
+
+      File.open(path, File::RDONLY) do |f|
+        got = f.flock(File::LOCK_SH | File::LOCK_NB)
+        f.flock(File::LOCK_UN) if got
+        !got
+      end
+    rescue Errno::ENOENT
+      false
+    end
+
+    # The run a pre-per-run-lock runner names in <state>/lock while it holds
+    # it, or nil.
+    def old_lock_run
+      return nil unless held?(lock_path)
+
+      File.read(lock_path).split[1]
+    rescue Errno::ENOENT
+      nil
+    end
 
     # Event payloads stay small; anything big belongs in a blob (<name>_ref).
     def check_inline!(value, key = "payload")

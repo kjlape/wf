@@ -1,15 +1,17 @@
 # frozen_string_literal: true
 
+require "set"
+
 module Wf
   module Views
     module_function
 
-    # Which run, if any, the live runner holds: the run the lock names, if it
-    # is running in its log. runs: [[run, projection, started_at]]. Any other
-    # running run lost its runner without a run.ended, and is stale.
-    def live_run(store, runs)
-      live = store.live_run
-      live if live && runs.any? { |run, s, _| run == live && s.running? }
+    # The runs some runner holds the lock for and that are running in their
+    # log. runs: [[run, projection, started_at]]. Any other running run lost
+    # its runner without a run.ended, and is stale.
+    def live_runs(store, runs)
+      live = store.live_runs
+      runs.filter_map { |run, s, _| run if s.running? && live.include?(run) }.to_set
     end
 
     # A blocked reason as the header and `wf status` print it: a halt adds the

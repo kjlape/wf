@@ -141,14 +141,12 @@ class TuiCLITest < Minitest::Test
     r, w = IO.pipe
     w.write("\r\tRename copyBtn.\x13q")
     painter = Recorder.new
-    code = @store.with_run_lock do
-      @store.claim("r-1")
+    code = @store.hold_run("r-1") do
       Wf::Tui.run(store: @store, owner_key_id: key.key_id, key: key, input: Wf::Tui::Input.new(r), painter: painter,
                   clock: @clock, interval: 1)
     end
     assert_equal 0, code
-    cli_code = cli_store.with_run_lock do
-      cli_store.claim("r-1")
+    cli_code = cli_store.hold_run("r-1") do
       Wf::Answer.new(env: cli_env, cwd: @tmp, clock: Wf::FakeClock.new)
                 .call(%w[changes Rename copyBtn.], out: StringIO.new, err: StringIO.new)
     end
@@ -173,8 +171,7 @@ class TuiCLITest < Minitest::Test
     w.write("\r\x13")
     w.close
     painter = Recorder.new([20, 200])
-    @store.with_run_lock do
-      @store.claim("r-1")
+    @store.hold_run("r-1") do
       Wf::Tui.run(store: @store, owner_key_id: key.key_id, key: other, input: Wf::Tui::Input.new(r), painter: painter,
                   clock: @clock, interval: 1)
     end

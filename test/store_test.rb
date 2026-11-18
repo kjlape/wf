@@ -79,49 +79,140 @@ class StoreTest < Minitest::Test
     end
   end
 
-  def test_run_lock_refuses_a_second_live_run
+  # Ids from a stub that can create a run's directory just before handing
+  # out its id: the race between the existence check and the mkdir.
+  class RacingIds
+    def initialize(ids, &before)
+      @ids = ids.dup
+      @before = before
+    end
+
+    def next
+      id = @ids.shift || raise("RacingIds exhausted")
+      @before&.call(id)
+      id
+    end
+  end
+
+  def test_a_claimed_run_is_live_while_the_block_runs
     with_tmp do |dir|
       s = store(dir)
-      refute s.live?
-      s.with_run_lock do
-        assert s.live?
-        err = assert_raises(Wf::Store::Locked) { store(dir).with_run_lock { flunk } }
+      refute s.live?("r-1")
+      s.claim_run(Wf::SequenceIds.new(["r-1"])) do |id|
+        assert_equal "r-1", id
+        assert s.live?("r-1")
+        assert store(dir).live?("r-1"), "a second Store on the same root sees it too"
+        assert_equal "#{Process.pid} r-1\n", File.read(s.run_lock_path("r-1"))
+        assert_equal ["r-1"], s.live_runs
+      end
+      refute s.live?("r-1")
+      refute store(dir).live?("r-1")
+      assert_equal [], s.live_runs
+      assert File.exist?(s.run_lock_path("r-1")), "the lock file is left behind"
+      assert_equal "*\n", File.read(File.join(s.root, ".gitignore"))
+    end
+  end
+
+  def test_two_claims_on_one_root_both_hold_their_own_run
+    with_tmp do |dir|
+      a = store(dir)
+      b = store(dir)
+      a.claim_run(Wf::SequenceIds.new(["r-1"])) do |one|
+        b.claim_run(Wf::SequenceIds.new(%w[r-1 r-2])) do |two|
+          assert_equal %w[r-1 r-2], [one, two]
+          assert_equal %w[r-1 r-2], a.live_runs
+          assert_equal %w[r-1 r-2], b.live_runs
+        end
+        assert_equal ["r-1"], a.live_runs
+      end
+    end
+  end
+
+  def test_a_claim_skips_a_taken_id
+    with_tmp do |dir|
+      s = store(dir)
+      FileUtils.mkdir_p(File.join(s.root, "runs", "r-1"))
+      got = s.claim_run(Wf::SequenceIds.new(%w[r-1 r-1 r-2])) { |id| id }
+      assert_equal "r-2", got
+    end
+  end
+
+  def test_a_directory_created_just_before_the_mkdir_is_taken
+    with_tmp do |dir|
+      s = store(dir)
+      ids = RacingIds.new(%w[r-1 r-2]) { |id| FileUtils.mkdir_p(File.join(s.root, "runs", id)) if id == "r-1" }
+      assert_equal "r-2", s.claim_run(ids) { |id| id }
+    end
+  end
+
+  def test_ten_taken_ids_raise
+    with_tmp do |dir|
+      s = store(dir)
+      FileUtils.mkdir_p(File.join(s.root, "runs", "r-1"))
+      err = assert_raises(Wf::Store::Error) { s.claim_run(Wf::SequenceIds.new(["r-1"] * 10)) { flunk } }
+      assert_match(/could not generate an unused run id/, err.message)
+    end
+  end
+
+  def test_holding_an_existing_runs_lock
+    with_tmp do |dir|
+      s = store(dir)
+      s.append("r-1", type: "x", author: "runner", payload: {})
+      s.hold_run("r-1") do
+        assert s.live?("r-1")
+        err = assert_raises(Wf::Store::Locked) { store(dir).hold_run("r-1") { flunk } }
+        assert_match(/r-1/, err.message)
+      end
+      refute s.live?("r-1")
+    end
+  end
+
+  # A runner from before per-run locks holds <state>/lock and names its run.
+  def hold_old_lock(s, contents)
+    FileUtils.mkdir_p(s.root)
+    File.open(File.join(s.root, "lock"), File::RDWR | File::CREAT, 0o644) do |f|
+      f.flock(File::LOCK_EX)
+      f.write(contents)
+      f.flush
+      yield
+    end
+  end
+
+  def test_an_old_runner_holding_the_directory_lock
+    with_tmp do |dir|
+      s = store(dir)
+      hold_old_lock(s, "123 r-old\n") do
+        assert s.live?("r-old")
+        refute s.live?("r-new")
+        assert_equal ["r-old"], s.live_runs
+        assert_nil s.not_live_reason("r-old")
+        err = assert_raises(Wf::Store::Locked) { s.claim_run(Wf::SequenceIds.new(["r-new"])) { flunk } }
         assert_equal "wf: a run is already live in this directory", err.message
+        refute Dir.exist?(File.join(s.root, "runs", "r-new"))
       end
-      refute s.live?
     end
   end
 
-  def test_the_lock_names_its_run_once_claimed
+  def test_an_old_lock_no_one_holds_is_ignored_and_left
     with_tmp do |dir|
       s = store(dir)
-      assert_nil s.live_run
-      s.with_run_lock do
-        assert_nil s.live_run, "held but not yet claimed"
-        s.claim("r-1")
-        assert_equal "r-1", s.live_run
-        assert_equal "r-1", store(dir).live_run, "a second Store on the same root reads it too"
-        assert_equal "#{Process.pid} r-1\n", File.read(s.lock_path)
+      FileUtils.mkdir_p(s.root)
+      File.write(File.join(s.root, "lock"), "123 r-old\n")
+      refute s.live?("r-old")
+      assert_equal "r-1", s.claim_run(Wf::SequenceIds.new(["r-1"])) { |id| id }
+      assert_equal "123 r-old\n", File.read(File.join(s.root, "lock"))
+    end
+  end
+
+  def test_not_live_reason_is_per_run
+    with_tmp do |dir|
+      s = store(dir)
+      s.append("r-1", type: "x", author: "runner", payload: {})
+      assert_equal "run r-1 is not live (no runner holds its lock)", s.not_live_reason("r-1")
+      s.claim_run(Wf::SequenceIds.new(["r-2"])) do
+        assert_equal "run r-1 is not live (no runner holds its lock)", s.not_live_reason("r-1")
+        assert_nil s.not_live_reason("r-2")
       end
-      assert_nil s.live_run
-      assert_nil store(dir).live_run
-    end
-  end
-
-  def test_a_lock_file_left_behind_names_no_live_run
-    with_tmp do |dir|
-      s = store(dir)
-      s.with_run_lock { s.claim("r-1") }
-      assert_nil s.live_run
-    end
-  end
-
-  def test_claim_needs_the_lock
-    with_tmp do |dir|
-      s = store(dir)
-      assert_raises(Wf::Store::Error) { s.claim("r-1") }
-      s.with_run_lock { nil }
-      assert_raises(Wf::Store::Error) { s.claim("r-1") }
     end
   end
 end

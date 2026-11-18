@@ -68,11 +68,11 @@ class AcceptanceRun
     @owner = @scripted_owner && FakeOwner.new(script["owner"], clock: clock, events: -> { store.events(RUN) }, answer: answer)
     run = script.fetch("run")
     runner = Wf::Runner.new(store: store, definition: definition, workflow: definition.workflow(run.fetch("workflow")),
-                            adapter: adapter, clock: clock, ids: Wf::SequenceIds.new([RUN]), invocation_dir: tmp,
+                            adapter: adapter, clock: clock, invocation_dir: tmp,
                             wf_bin_dir: Wf::CLI::BIN_DIR, env: { "PATH" => ENV.fetch("PATH") }, log: StringIO.new,
                             owner_key: owner_key)
     yield self if block_given?
-    @rc = store.with_run_lock { runner.start(run.fetch("request")) }
+    @rc = store.claim_run(Wf::SequenceIds.new([RUN])) { |id| runner.start(run.fetch("request"), run: id) }
     self
   end
 

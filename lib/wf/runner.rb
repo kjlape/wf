@@ -49,7 +49,7 @@ module Wf
     attr_reader :store, :definition, :workflow, :adapter, :clock, :run, :request, :limits, :poll_interval,
                 :workspace, :pins, :scripts
 
-    def initialize(store:, definition:, workflow:, adapter:, clock:, ids:, invocation_dir:, wf_bin_dir:,
+    def initialize(store:, definition:, workflow:, adapter:, clock:, invocation_dir:, wf_bin_dir:,
                    env: ENV.to_h, log: $stderr, poll_interval: 1, scripts: ScriptRunner.new, owner_key: nil)
       @store = store
       @definition = definition
@@ -58,7 +58,6 @@ module Wf
       @explicit_turn_timeout = false
       @adapter = adapter
       @clock = clock
-      @ids = ids
       @invocation_dir = invocation_dir
       @wf_bin_dir = wf_bin_dir
       @env = env
@@ -70,12 +69,12 @@ module Wf
       @pins = {}
     end
 
-    # Runs to the end and returns the process exit code.
-    def start(request)
+    # Runs to the end and returns the process exit code. run is an id the
+    # caller has claimed and holds the lock for (Store#claim_run).
+    def start(request, run:)
       @request = request
       repo = bind
-      @run = new_run_id
-      store.claim(@run) # before the first event: the lock names its run
+      @run = run # set after bind: a refusal there ends nothing, as no event is written
       # The bound source is the blob the digest names; readers load it from there.
       stored = store.put_blob(definition.source)
       raise Error, "workflow source digest mismatch" unless stored == definition.digest
@@ -366,14 +365,6 @@ module Wf
       # The recorded worktree.created head; absent for runs without a worktree.
       env["WF_BASE"] = @workspace.base if @workspace.base
       env
-    end
-
-    def new_run_id
-      10.times do
-        id = @ids.next
-        return id unless File.exist?(store.events_path(id))
-      end
-      raise Error, "could not generate an unused run id"
     end
   end
 end

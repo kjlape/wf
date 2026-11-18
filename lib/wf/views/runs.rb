@@ -20,9 +20,9 @@ module Wf
           events = store.events(run)
           [run, Signatures.project(events), events.first&.fetch("ts", nil).to_s]
         end
-        live = Views.live_run(store, runs)
+        live = Views.live_runs(store, runs)
         runs.sort_by { |run, _, ts| [ts, run] }.reverse.map do |run, s, ts|
-          state = s.running? && run != live ? :stale : s.state
+          state = s.running? && !live.include?(run) ? :stale : s.state
           age = ts.empty? ? 0 : [(now - Time.iso8601(ts)).to_i, 0].max
           Row.new(run: run, workflow: s.workflow, state: state, step: s.step, age: age)
         end

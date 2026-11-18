@@ -32,8 +32,7 @@ class RunsViewTest < Minitest::Test
 
   def test_the_live_run_is_running
     started("r-1")
-    @store.with_run_lock do
-      @store.claim("r-1")
+    @store.hold_run("r-1") do
       assert_equal [:running], Wf::Views::Runs.build(@store, now: @clock.now).map(&:state)
     end
   end
@@ -44,7 +43,7 @@ class RunsViewTest < Minitest::Test
     started("r-1")
     @clock.sleep(60)
     started("r-2")
-    states = ->(live) { @store.with_run_lock { @store.claim(live); Wf::Views::Runs.build(@store, now: @clock.now).map { |r| [r.run, r.state] } } }
+    states = ->(live) { @store.hold_run(live) { Wf::Views::Runs.build(@store, now: @clock.now).map { |r| [r.run, r.state] } } }
     assert_equal [["r-2", :running], ["r-1", :stale]], states.call("r-2")
     assert_equal [["r-2", :stale], ["r-1", :running]], states.call("r-1")
   end

@@ -37,7 +37,7 @@ module Wf
 
         s = Signatures.project(events)
         unless s.state == :blocked
-          state = s.running? && store.live_run != run ? :stale : s.state
+          state = s.running? && !store.live?(run) ? :stale : s.state
           reject WritePath::BAD_STATE, "wf: run #{run} is #{state}, not blocked; only a blocked run can be dismissed."
         end
         bound = s.principals[Projection::OWNER]

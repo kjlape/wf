@@ -98,7 +98,7 @@ class RunViewTest < Minitest::Test
   def test_a_running_run_under_the_lock_is_running
     with_store do |store, clock|
       running(store, "r-1")
-      view = store.with_run_lock { store.claim("r-1"); Wf::Views::Run.build(store, run: "r-1", now: clock.now) }
+      view = store.hold_run("r-1") { Wf::Views::Run.build(store, run: "r-1", now: clock.now) }
       assert_equal :running, view.header.state
     end
   end
@@ -106,7 +106,7 @@ class RunViewTest < Minitest::Test
   def test_a_running_run_the_lock_does_not_name_is_stale
     with_store do |store, clock|
       running(store, "r-1")
-      view = store.with_run_lock { store.claim("r-2"); Wf::Views::Run.build(store, run: "r-1", now: clock.now) }
+      view = store.hold_run("r-2") { Wf::Views::Run.build(store, run: "r-1", now: clock.now) }
       assert_equal :stale, view.header.state
     end
   end

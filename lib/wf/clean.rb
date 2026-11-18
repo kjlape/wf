@@ -38,7 +38,7 @@ module Wf
       s = Projection.fold(events)
       # The live run first: the runner appends run.ended before it releases
       # the lock, so an ended log can still be the live run's.
-      live = @store.live_run == run
+      live = @store.live?(run)
       if live || !ENDED.include?(s.state)
         why = live ? "running" : "stale (no run.ended and no runner holds it)"
         say run, "left alone: #{why}#{"; --force cleans only an ended run" if force}"

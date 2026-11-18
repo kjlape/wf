@@ -21,7 +21,7 @@ class InboxCLITest < Minitest::Test
     out = StringIO.new
     err = StringIO.new
     go = -> { Wf::CLI.start(["inbox"], env: env, cwd: @tmp, out: out, err: err, clock: @clock) }
-    code = live ? @store.with_run_lock { @store.claim(live == true ? "r-1" : live); go.call } : go.call
+    code = live ? @store.hold_run(live == true ? "r-1" : live) { go.call } : go.call
     [code, out.string, err.string]
   end
 

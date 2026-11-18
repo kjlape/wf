@@ -120,8 +120,7 @@ class CleanTest < Minitest::Test
   def test_the_live_run_and_a_stale_run_are_never_touched
     stale = a_run("r-1", ended: nil, commit: false)
     live = a_run("r-2", ended: nil, commit: false)
-    @store.with_run_lock do
-      @store.claim("r-2")
+    @store.hold_run("r-2") do
       code, out, = clean
       assert_equal 0, code
       assert_equal "r-1: left alone: stale (no run.ended and no runner holds it)\nr-2: left alone: running\n", out
@@ -141,8 +140,7 @@ class CleanTest < Minitest::Test
   def test_an_ended_run_the_lock_still_names_is_left_alone
     path = a_run("r-1")
     deliver("r-1")
-    @store.with_run_lock do
-      @store.claim("r-1")
+    @store.hold_run("r-1") do
       assert_equal [0, "r-1: left alone: running\n"], clean.first(2)
       assert_equal [1, "r-1: left alone: running; --force cleans only an ended run\n"], clean("--force", "r-1").first(2)
     end

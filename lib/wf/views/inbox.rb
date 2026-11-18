@@ -13,7 +13,7 @@ module Wf
     #
     #   waiting  the run is live and a bound human's turn is open
     #   blocked  the run ended blocked, and the owner has not dismissed it
-    #   stale    the projection says running, but the lock does not name this run
+    #   stale    the projection says running, but no runner holds this run's lock
     module Inbox
       Entry = Struct.new(:kind, :run, :workflow, :step, :started_at, :question, :exits, :waiting, :bound_key_id,
                          :read_only, :reason, :text, :last_event_at, keyword_init: true)
@@ -27,9 +27,9 @@ module Wf
           [run, events, Signatures.project(events), events.first&.fetch("ts", nil).to_s]
         end
         newest_first = runs.sort_by { |run, _, _, ts| [ts, run] }.reverse
-        live_run = Views.live_run(store, runs.map { |run, _, s, ts| [run, s, ts] })
+        live = Views.live_runs(store, runs.map { |run, _, s, ts| [run, s, ts] })
         newest_first.filter_map do |run, events, s, ts|
-          entry(store, run, events, s, ts, run == live_run, owner_key_id, now)
+          entry(store, run, events, s, ts, live.include?(run), owner_key_id, now)
         end
       end
 

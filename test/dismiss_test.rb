@@ -75,8 +75,7 @@ class DismissTest < Minitest::Test
   def test_it_works_while_another_run_holds_the_lock
     a_run
     a_run("r-2", ended: nil)
-    @store.with_run_lock do
-      @store.claim("r-2")
+    @store.hold_run("r-2") do
       assert_equal 0, wf("dismiss", "r-1", "ok").first
     end
     assert_equal "run.dismissed", @store.events("r-1").last["type"]
@@ -87,8 +86,7 @@ class DismissTest < Minitest::Test
     assert_refused 67, "wf: no run r-9 in #{@store.root}.", "r-9", run: "r-9"
 
     a_run("r-live", ended: nil)
-    @store.with_run_lock do
-      @store.claim("r-live")
+    @store.hold_run("r-live") do
       assert_refused 67, "wf: run r-live is running, not blocked; only a blocked run can be dismissed.", "r-live", run: "r-live"
     end
     assert_refused 67, "wf: run r-live is stale, not blocked; only a blocked run can be dismissed.", "r-live", run: "r-live"

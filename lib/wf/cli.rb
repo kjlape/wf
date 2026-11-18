@@ -77,20 +77,20 @@ module Wf
         return 64
       end
 
-      st = store
-      st.with_run_lock do
-        definition = Loader.load_file(File.join(@cwd, "workflow.rb"), trust: trust_store)
-        workflow = definition.workflow(name)
-        unless workflow
-          @err.puts "wf: no workflow :#{name} in workflow.rb (declared: #{definition.workflows.keys.join(", ")})"
-          return 1
-        end
-
-        Runner.new(store: st, definition: definition, workflow: workflow, adapter: adapter_for(definition.mux),
-                   clock: @clock, ids: RunIds.new, invocation_dir: @cwd, wf_bin_dir: BIN_DIR, env: @env,
-                   log: @err, owner_key: definition.human? ? OwnerKey.load(OwnerKey.dir(@env)) : nil).start(request)
+      definition = Loader.load_file(File.join(@cwd, "workflow.rb"), trust: trust_store)
+      workflow = definition.workflow(name)
+      unless workflow
+        @err.puts "wf: no workflow :#{name} in workflow.rb (declared: #{definition.workflows.keys.join(", ")})"
+        return 1
       end
-    rescue Store::Locked, Loader::Untrusted, DSL::Error, Adapter::Error, Runner::Error, Git::Error, OwnerKey::Error,
+
+      st = store
+      runner = Runner.new(store: st, definition: definition, workflow: workflow, adapter: adapter_for(definition.mux),
+                          clock: @clock, invocation_dir: @cwd, wf_bin_dir: BIN_DIR, env: @env, log: @err,
+                          owner_key: definition.human? ? OwnerKey.load(OwnerKey.dir(@env)) : nil)
+      # Claimed before the run's first event; the run holds its lock until it ends.
+      st.claim_run(RunIds.new) { |id| runner.start(request, run: id) }
+    rescue Store::Error, Loader::Untrusted, DSL::Error, Adapter::Error, Runner::Error, Git::Error, OwnerKey::Error,
            NotImplementedError => e
       @err.puts e.message
       1
@@ -246,7 +246,7 @@ module Wf
 
       events = st.events(run)
       s = Signatures.project(events)
-      live = s.running? && st.live_run == run
+      live = s.running? && st.live?(run)
       @out.puts "run:      #{run} (workflow #{s.workflow})"
       @out.puts "state:    #{s.state}#{" (no live runner)" if s.running? && !live}"
       @out.puts "step:     #{s.step}"

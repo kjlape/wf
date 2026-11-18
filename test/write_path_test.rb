@@ -29,7 +29,7 @@ class WritePathTest < Minitest::Test
     err = StringIO.new
     code = nil
     run = -> { code = Wf::WritePath.new(env: env).call(argv, stdin: stdin, out: out, err: err) }
-    live ? @store.with_run_lock { @store.claim(live == true ? "r-1" : live); run.call } : run.call
+    live ? @store.hold_run(live == true ? "r-1" : live) { run.call } : run.call
     [code, out.string, err.string]
   end
 
@@ -148,17 +148,18 @@ class WritePathTest < Minitest::Test
   def test_67_no_live_runner_message
     open_turn
     _, _, err = post("step.reported", "exit=done", "x", live: false)
-    assert_match(/\Awf: the run is not live \(no runner holds #{Regexp.escape(@store.lock_path)}\)\./, err)
+    assert_match(/\Awf: run r-1 is not live \(no runner holds its lock\)\./, err)
   end
 
-  # r-1 crashed without run.ended; r-2's runner holds the lock.
+  # r-1 crashed without run.ended; r-2's runner holding its own lock says
+  # nothing about r-1.
   def test_67_a_crashed_run_is_refused_while_another_run_is_live
     open_turn
     before = File.read(@store.events_path("r-1"))
     code, out, err = post("step.reported", "exit=done", "x", live: "r-2")
     assert_equal 67, code
     assert_equal "", out
-    assert_match(/\Awf: run r-1 is not live \(the runner holds r-2\)\./, err)
+    assert_match(/\Awf: run r-1 is not live \(no runner holds its lock\)\./, err)
     assert_equal before, File.read(@store.events_path("r-1"))
   end
 
@@ -168,6 +169,7 @@ class WritePathTest < Minitest::Test
 
   def test_68_store_failure
     open_turn
+    FileUtils.touch(@store.run_lock_path("r-1"))
     FileUtils.chmod(0o500, File.join(@store.root, "runs", "r-1"))
     FileUtils.chmod(0o400, @store.events_path("r-1"))
     FileUtils.rm_rf(File.join(@store.root, "blobs", Digest::SHA256.hexdigest("x")))

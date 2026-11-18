@@ -109,9 +109,9 @@ class RunContextTest < Minitest::Test
       store = Wf::Store.new(File.join(tmp, ".wf"), clock: Wf::FakeClock.new)
       runner = Wf::Runner.new(store: store, definition: definition, workflow: definition.workflow(:fix),
                               adapter: Wf::Adapters::Fake.new({}, clock: Wf::FakeClock.new, post: nil),
-                              clock: Wf::FakeClock.new, ids: Wf::SequenceIds.new(["r-0001"]), invocation_dir: tmp,
+                              clock: Wf::FakeClock.new, invocation_dir: tmp,
                               wf_bin_dir: Wf::CLI::BIN_DIR, log: StringIO.new)
-      err = assert_raises(Wf::Runner::Error) { runner.start("go") }
+      err = assert_raises(Wf::Runner::Error) { runner.start("go", run: "r-0001") }
       assert_match(/workflow\.rb:1: human :owner needs the owner's key, and there is none\. Run: wf owner init/, err.message)
       assert_empty store.runs, "refused before any event"
     end

@@ -60,8 +60,8 @@ module Wf
         )
       end
 
-      # The lock names the live run; any other running run is stale.
-      def live?(store, run, s) = Views.live_run(store, [[run, s, nil]]) == run
+      # A running run whose lock no runner holds is stale.
+      def live?(store, run, s) = Views.live_runs(store, [[run, s, nil]]).include?(run)
 
       def steps(events, s, now)
         runner = events.select { |e| e["author"] == Projection::RUNNER }

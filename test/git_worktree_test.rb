@@ -37,7 +37,7 @@ class GitWorktreeTest < Minitest::Test
     adapter = Wf::Adapters::Fake.new(script || { "on_prompt" => [[{ "post" => { "exit" => "done", "text" => "ok" } }]] },
                                      clock: clock, post: post)
     r = Wf::Runner.new(store: store, definition: definition, workflow: definition.workflow(:fix), adapter: adapter,
-                       clock: clock, ids: Wf::SequenceIds.new(["r-0001"]), invocation_dir: invocation_dir,
+                       clock: clock, invocation_dir: invocation_dir,
                        wf_bin_dir: "/wf", env: {}, log: StringIO.new)
     [r, store, adapter]
   end
@@ -67,7 +67,7 @@ class GitWorktreeTest < Minitest::Test
   def test_outside_a_repository_refuses_before_any_event
     with_tmp do |dir|
       r, store, = runner(dir, WORKTREE_HELLO)
-      err = assert_raises(Wf::Runner::Error) { r.start("x") }
+      err = assert_raises(Wf::Runner::Error) { r.start("x", run: "r-0001") }
       assert_match(/worktree needs a git repository/, err.message)
       assert_empty store.runs
     end
@@ -77,7 +77,7 @@ class GitWorktreeTest < Minitest::Test
     with_tmp do |dir|
       repo(dir)
       r, store, = runner(dir, %(worktree base: "nope"\n#{HELLO}))
-      assert_raises(Wf::Git::Error) { r.start("x") }
+      assert_raises(Wf::Git::Error) { r.start("x", run: "r-0001") }
       assert_empty store.runs
     end
   end
@@ -86,7 +86,7 @@ class GitWorktreeTest < Minitest::Test
     with_tmp do |dir|
       repo(dir)
       r, store, adapter = runner(dir, WORKTREE_HELLO, invocation_dir: File.join(dir, "app", "ui"))
-      assert_equal 0, (store.with_run_lock { r.start("x") })
+      assert_equal 0, (store.claim_run(Wf::SequenceIds.new(["r-0001"])) { |id| r.start("x", run: id) })
       wt = File.join(dir, ".wf", "worktrees", "r-0001")
       assert_equal File.join(wt, "app", "ui"), adapter.launches.first[:cwd]
       assert_equal wt, adapter.launches.first[:env]["WF_WORKTREE"]
@@ -108,7 +108,7 @@ class GitWorktreeTest < Minitest::Test
       demo = File.join(dir, "tmp", "demo")
       FileUtils.mkdir_p(demo)
       r, store, adapter = runner(demo, WORKTREE_HELLO)
-      err = assert_raises(Wf::Runner::Error) { r.start("x") }
+      err = assert_raises(Wf::Runner::Error) { r.start("x", run: "r-0001") }
       assert_match(%r{tmp/demo/ is not in .* at HEAD .*git init}, err.message)
       assert_empty store.runs
       assert_empty adapter.launches
@@ -120,7 +120,7 @@ class GitWorktreeTest < Minitest::Test
     with_tmp do |dir|
       repo(dir)
       r, store, adapter = runner(dir, WORKTREE_HELLO.sub(%(launch: "claude"), %(launch: "claude", cwd: "nope")))
-      assert_equal 2, (store.with_run_lock { r.start("x") })
+      assert_equal 2, (store.claim_run(Wf::SequenceIds.new(["r-0001"])) { |id| r.start("x", run: id) })
       assert_empty adapter.launches
       assert_match(/cwd .*nope does not exist/, store.events("r-0001").last["payload"]["reason"])
     end
@@ -131,7 +131,7 @@ class GitWorktreeTest < Minitest::Test
       repo(dir)
       source = WORKTREE_HELLO.sub(%(launch: "claude"), %(launch: ->(c) { "claude \#{c.worktree}" }, cwd: "app"))
       r, store, adapter = runner(dir, source)
-      store.with_run_lock { r.start("x") }
+      store.claim_run(Wf::SequenceIds.new(["r-0001"])) { |id| r.start("x", run: id) }
       wt = File.join(dir, ".wf", "worktrees", "r-0001")
       assert_equal File.join(wt, "app"), adapter.launches.first[:cwd]
       assert_equal "claude #{wt}", adapter.launches.first[:command]
@@ -145,7 +145,7 @@ class GitWorktreeTest < Minitest::Test
                                  script: { "capabilities" => %w[status group],
                                            "on_prompt" => [[{ "post" => { "exit" => "done", "text" => "ok" } }]] })
       def adapter.group(path:, repo:, label:) = (@groups ||= []) << [path, repo, label] && "g-1"
-      store.with_run_lock { r.start("x") }
+      store.claim_run(Wf::SequenceIds.new(["r-0001"])) { |id| r.start("x", run: id) }
       opened = store.events("r-0001").find { |e| e["type"] == "group.opened" }
       assert_equal({ "group_id" => "g-1", "path" => File.join(dir, ".wf", "worktrees", "r-0001"), "label" => "r-0001" },
                    opened["payload"])

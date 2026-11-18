@@ -56,7 +56,7 @@ class InboxTest < Minitest::Test
   # live: true holds the lock for r-1; a run id holds it for that run.
   def build(live: true, key_id: @key.key_id)
     go = -> { Wf::Views::Inbox.build(@store, owner_key_id: key_id, now: @clock.now) }
-    live ? @store.with_run_lock { @store.claim(live == true ? "r-1" : live); go.call } : go.call
+    live ? @store.hold_run(live == true ? "r-1" : live) { go.call } : go.call
   end
 
   def test_an_open_owner_turn_is_waiting
@@ -144,9 +144,14 @@ class InboxTest < Minitest::Test
     assert_equal [[:stale, "r-b"], [:waiting, "r-a"]], build(live: "r-a").map { |e| [e.kind, e.run] }
   end
 
-  def test_a_held_lock_that_names_no_run_leaves_every_run_stale
+  # A runner from before per-run locks holds <state>/lock; one that has not
+  # named its run there makes no run live.
+  def test_an_old_directory_lock_that_names_no_run_leaves_every_run_stale
     owner_turn("r-1")
-    entries = @store.with_run_lock { Wf::Views::Inbox.build(@store, owner_key_id: @key.key_id, now: @clock.now) }
+    entries = File.open(@store.lock_path, File::RDWR | File::CREAT) do |f|
+      f.flock(File::LOCK_EX)
+      Wf::Views::Inbox.build(@store, owner_key_id: @key.key_id, now: @clock.now)
+    end
     assert_equal [:stale], entries.map(&:kind)
   end
 
@@ -177,7 +182,7 @@ class InboxTest < Minitest::Test
   def test_an_answered_owner_turn_is_not_waiting
     owner_turn("r-1")
     Wf::Answer.new(env: @env, cwd: @tmp, clock: @clock)
-              .then { |a| @store.with_run_lock { @store.claim("r-1"); a.call(%w[approve ok], out: StringIO.new, err: StringIO.new) } }
+              .then { |a| @store.hold_run("r-1") { a.call(%w[approve ok], out: StringIO.new, err: StringIO.new) } }
     assert_equal [], build
   end
 
