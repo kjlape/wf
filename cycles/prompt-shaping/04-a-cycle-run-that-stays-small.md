@@ -1,6 +1,6 @@
 # 04: a cycle run that stays small
 
-Status: built (workflow.rb uses shows:, tested); waits on the owner: merge the gate change by hand, then a real two-slice cycle run measured against r-2d68.
+Status: done (r-cc68).
 
 ## Goal
 
