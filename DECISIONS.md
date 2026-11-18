@@ -309,3 +309,7 @@ These are the choices I made where the brief was silent, one line each.
 ## The owner delivers a gate change from the TUI
 
 - A change to the delivery gate (`workflow.rb`, `bin/`) no longer ends the run blocked for a hand merge. bin/deliver's gate refusal, which now includes the gate diff cut at 200 lines, or the runner's `wf: not run:` refusal of a changed, pinned bin/deliver, asks the owner `gate` (`gate_N` in cycle) with `merge` or `stop`. `merge` runs `deliver_gate`, the main checkout's `bin/deliver --gate` (master's, trusted, and unpinned because its `run:` is a lambda). `--gate` skips only the gate check, and prints `trust it: wf trust <digest>` when workflow.rb changed. Only the trusted workflow calls `--gate`, after a signed owner merge. bin/deliver refuses this change since it touches the gate; the owner merges it by hand.
+
+## cycle: pick reads a slice's Status: on master too
+
+- The owner sets a by-hand slice's Status: on master, but `bin/cycle pick` read only the run's worktree, so it picked the same slice again (r-40a8 asked `checkpoint_1` to `checkpoint_3`). Now pick counts a slice done when its Status: says done in the worktree or on master (`git show master:<path>`); when that fails (no repository, no master) the worktree alone decides. `show` and `run` still read the checkout they run in. bin/deliver refuses this change since it touches `bin/`; the owner approves it at the gate step (or merges it by hand).

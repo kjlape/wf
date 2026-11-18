@@ -160,6 +160,49 @@ class CycleBinTest < Minitest::Test
     end
   end
 
+  # A git repo at the fixture root: commit the fixture on <branch>.
+  def commit_fixture(branch)
+    env = { "GIT_AUTHOR_NAME" => "t", "GIT_AUTHOR_EMAIL" => "t@t", "GIT_COMMITTER_NAME" => "t",
+            "GIT_COMMITTER_EMAIL" => "t@t", "GIT_CONFIG_GLOBAL" => File::NULL, "GIT_CONFIG_NOSYSTEM" => "1" }
+    [%W[init -q -b #{branch}], %w[add -A], %w[commit -q -m fixture]].each do |args|
+      _, err, st = Open3.capture3(env, "git", "-C", @root, *args)
+      raise "git #{args.join(" ")}: #{err}" unless st.success?
+    end
+  end
+
+  # The owner sets a by-hand slice's Status: on master; the run's worktree
+  # still says not started. pick reads both and skips it.
+  def test_pick_skips_a_slice_done_on_master_but_not_in_the_worktree
+    fixture do
+      write("cycles/alpha/02-second.md", "# 02\n\nStatus: done (by the owner).\n")
+      commit_fixture("master")
+      write("cycles/alpha/02-second.md", "# 02\n\nStatus: not started. Run by hand by the owner.\n")
+      assert_equal [0, "Build cycles/alpha/03-third.md. Read cycles/alpha/00-overview.md first.\n", ""],
+                   pick("alpha")
+    end
+  end
+
+  def test_pick_skips_a_slice_done_in_the_worktree_only
+    fixture do
+      commit_fixture("master")
+      write("cycles/alpha/02-second.md", "# 02\n\nStatus: done (r-2).\n")
+      assert_equal [0, "Build cycles/alpha/03-third.md. Read cycles/alpha/00-overview.md first.\n", ""],
+                   pick("alpha")
+    end
+  end
+
+  # No master branch (or no repository at all, as in the other pick tests):
+  # the worktree alone decides.
+  def test_pick_uses_the_worktree_alone_without_a_master
+    fixture do
+      write("cycles/alpha/02-second.md", "# 02\n\nStatus: done (r-2).\n")
+      commit_fixture("main")
+      write("cycles/alpha/02-second.md", "# 02\n\nStatus: not started.\n")
+      assert_equal [0, "Build cycles/alpha/02-second.md. Read cycles/alpha/00-overview.md first.\n", ""],
+                   pick("alpha")
+    end
+  end
+
   def test_pick_fails_on_an_unknown_cycle_or_bad_input
     fixture do
       rc, _, err = pick("gamma")
