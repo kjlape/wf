@@ -20,7 +20,11 @@ module Wf
     #   :runs   every run, newest first (r from the inbox).
     #   :run    one run's Views::Run (v on an inbox entry, enter or v on the
     #           runs list), polled live; up/down pick a step row.
-    #   :pager  a step's result blob (enter on a step row), scrollable.
+    #   :pager  a step's result blob (enter on a step row), the form's
+    #           question (ctrl-o in the form), or a blocked run's text (enter
+    #           on a blocked inbox entry), scrollable. Esc goes back to where
+    #           it was opened (Pager#back); the form keeps its text, exit and
+    #           message meanwhile.
     #   :form   the answer form (enter on a waiting inbox entry you own, or a
     #           on the run view of one), or the reply form, with no exits,
     #           for an asked entry. It copies what it needs, so a poll that
@@ -116,7 +120,7 @@ module Wf
         page = [App::Pager.room(height), 1].max
         by = { up: -1, down: 1, page_up: -page, page_down: page, " " => page }
         case event
-        when :escape then with(mode: :run, pager: nil)
+        when :escape then with(mode: pager.back, pager: nil)
         when :home, "g" then with(pager: pager.scroll(-pager.top, height, width))
         when :end, "G" then with(pager: pager.scroll(Float::INFINITY, height, width))
         else by.key?(event) ? with(pager: pager.scroll(by[event], height, width)) : self
@@ -135,7 +139,7 @@ module Wf
 
         case e.kind
         when :waiting, :asked then answer_form(e, from: :inbox)
-        when :blocked then with(notice: "#{e.run} is blocked (#{e.reason}); see wf show #{e.run}")
+        when :blocked then blocked_pager(e)
         when :stale then with(notice: "#{e.run} is stale (no runner); see wf show #{e.run}")
         else self
         end
@@ -153,6 +157,18 @@ module Wf
       def question_pager
         q = view.question
         with(mode: :pager, pager: App::Pager.new(title: "#{viewing}  #{q.step}  question", text: Views::Run.question_text(q)))
+      end
+
+      def blocked_pager(e)
+        return with(notice: "#{e.run} is blocked (#{e.reason}); see wf show #{e.run}") if e.text.to_s.empty?
+
+        with(mode: :pager, pager: App::Pager.new(title: "#{e.run}  #{e.step}  blocked: #{e.reason}", text: e.text,
+                                                 back: :inbox))
+      end
+
+      def form_pager
+        with(mode: :pager, pager: App::Pager.new(title: "#{form.run}  #{form.step}  question", text: form.question,
+                                                 back: :form))
       end
 
       def answer_from_run
@@ -181,6 +197,7 @@ module Wf
         when :left then with(form: form.pick(-1))
         when :enter then with(text: "#{text}\n")
         when :backspace then with(text: text[0...-1])
+        when :open then form_pager
         when :submit then with(submit: App::Submit.new(run: form.run, exit: form.exit, text: text, kind: form.kind))
         when String then with(text: text + event)
         else self
@@ -251,9 +268,9 @@ module Wf
 
     # A blob in the pager. top: the first visible line of the text wrapped at
     # the screen width. CHROME: the rows that are not the blob (the header,
-    # a gap, the title and the footer).
-    App::Pager = Data.define(:title, :text, :top) do
-      def initialize(title:, text:, top: 0) = super
+    # a gap, the title and the footer). back: the mode Esc returns to.
+    App::Pager = Data.define(:title, :text, :top, :back) do
+      def initialize(title:, text:, top: 0, back: :run) = super
 
       def self.room(height) = [height - App::Pager::CHROME, 0].max
 

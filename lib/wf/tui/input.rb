@@ -12,7 +12,7 @@ module Wf
     # means no key (or one the App has no use for).
     class Input
       KEYS = { up: :up, down: :down, left: :left, right: :right, return: :enter, enter: :enter, tab: :tab,
-               backspace: :backspace, ctrl_h: :backspace, escape: :escape, ctrl_s: :submit, ctrl_c: :quit,
+               backspace: :backspace, ctrl_h: :backspace, escape: :escape, ctrl_s: :submit, ctrl_o: :open, ctrl_c: :quit,
                page_up: :page_up, page_down: :page_down, home: :home, end: :end }.freeze
       CHARS = { "\u0003" => :quit, "\r" => :enter, "\n" => :enter, "\b" => :backspace, "\u007F" => :backspace }.freeze
 

@@ -27,7 +27,7 @@ class TuiFormFrameTest < Minitest::Test
     assert_includes lines, "exit:   approve  [changes]"
     assert_includes lines, "ab"
     assert_includes lines, "cd_"
-    assert_equal Wf::Tui::Frame::FORM_HELP, lines.last
+    assert_equal Wf::Tui::Frame::FORM_HELP, frame(a, width: 80).last.rstrip
   end
 
   def test_a_long_question_line_wraps

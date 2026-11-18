@@ -12,8 +12,8 @@ module Wf
     # gem-free. One character is one column (no wide-character handling).
     module Frame
       HELP = "up/down select  enter answer  v run  r runs  q quit"
-      FORM_HELP = "tab exit  enter newline  ctrl-s submit  esc cancel"
-      REPLY_HELP = "enter newline  ctrl-s submit  esc cancel"
+      FORM_HELP = "tab exit  enter newline  ctrl-o read all  ctrl-s submit  esc cancel"
+      REPLY_HELP = "enter newline  ctrl-o read all  ctrl-s submit  esc cancel"
       RUNS_HELP = "up/down select  enter view  esc back  q quit"
       RUN_HELP = "up/down step  enter result  a answer  esc back  q quit"
       PAGER_HELP = "up/down scroll  space/pgdn page  home/end  esc back  q quit"
@@ -102,7 +102,8 @@ module Wf
 
       # The form: its title, the question in full (wrapped), the exits, the
       # text with a cursor, and a rejection verbatim. When it does not fit, the
-      # question is cut so the rest stays on screen.
+      # question is cut so the rest stays on screen, and its last visible line
+      # says how to read all of it (as many lines as the pager will show).
       def form(app, room, width)
         f = app.form
         exits = f.exits.each_with_index.map { |x, i| i == f.choice ? "[#{x}]" : " #{x} " }.join(" ")
@@ -110,12 +111,20 @@ module Wf
         picker = f.kind == :reply ? [] : ["", "exit:  #{exits}"]
         rest = [*picker, "", *wrap("#{app.text}_", width),
                 *(["", *wrap(f.message, width)] if f.message), *(["", "submitting…"] if app.submit)]
-        question = wrap(f.question, width).first([room - 1 - rest.size, 0].max)
+        question = cut(wrap(f.question, width), [room - 1 - rest.size, 0].max,
+                       Text.wrap(Text.expand_tabs(f.question), width).size)
         title = f.kind == :reply ? "reply  #{f.run}  #{f.step}  #{f.role}" : "answer  #{f.run}  #{f.step}"
         [title, *question, *rest].first(room)
       end
 
       def wrap(text, width) = Text.wrap(text, width)
+
+      def cut(lines, room, total)
+        return lines if lines.size <= room
+        return [] unless room.positive?
+
+        [*lines.first(room - 1), "[ctrl-o reads all #{total} lines]"]
+      end
 
       # The selected line's two-space indent becomes "> ".
       def mark(lines, index)

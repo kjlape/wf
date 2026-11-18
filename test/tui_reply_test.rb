@@ -37,7 +37,7 @@ class TuiReplyTest < Minitest::Test
     assert_includes lines, "Or both?"
     assert_includes lines, "Sp_"
     refute(lines.any? { |l| l.start_with?("exit:") })
-    assert_equal "enter newline  ctrl-s submit  esc cancel", lines.last
+    assert_equal "enter newline  ctrl-o read all  ctrl-s submit  esc cancel", lines.last
     assert_equal a.form, a.update(:tab).form
   end
 
