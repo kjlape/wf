@@ -1,6 +1,6 @@
 # 04: the TUI gem spike (owner checkpoint)
 
-Status: not started.
+Status: done (r-fc44)
 
 ## Goal
 
@@ -31,6 +31,6 @@ A `## TUI gem spike` section in `SPIKES.md` with the candidates, the facts you c
 
 `SPIKES.md` has the spike, `Recommendation:` is filled in, and `rake test` passes (unchanged). The run's `wf done` summary names the recommendation, and says the owner must pick before iteration 05.
 
-Recommendation:
+Recommendation: `ratatui_ruby` 1.5.2 — the only candidate with a headless test terminal (inject keys, read the rendered screen back) for iteration 08, plus built-in flicker-free diffing; runner-up is the pure-Ruby tty-reader/tty-cursor/tty-screen trio if dependency weight matters more (see SPIKES.md, "TUI gem spike").
 
 Owner:

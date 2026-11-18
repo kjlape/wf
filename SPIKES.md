@@ -63,3 +63,51 @@ The owner ran iteration 4's two-role workflow (`dev` builds, `reviewer` reviews)
 - **Timings:** each launch took about 4 s to the first idle. dev went prompt → report in 10 s and reached idle 9 s later. The reviewer went prompt → report in 13 s and reached idle 4 s later.
 - **Decision A(a) worked as intended.** The reviewer's result says it "reviewed the change to hello.txt against base 2aa3497" (the `WF_BASE` commit), and repeats build's note that the change was left uncommitted, "as the build step said". It had both the base and build's summary without being told to look for them.
 - **Worth watching:** the dev left its change uncommitted, and the reviewer still saw it, because both roles share the worktree. Delivery (iteration 8) will need to decide whether a step's work is committed before the next role starts.
+
+## TUI gem spike (r-fc44, 2026-11-17)
+
+For `cycles/tui-mvp/04-gem-spike.md`. Every version and date below was read from the RubyGems API and the GitHub API on 2026-11-17, and every gem in the first table was installed and loaded on Ruby 4.0.6 (x86_64-linux). The prototypes lived in the git-ignored `tmp/spike-tui/` and are not committed.
+
+### Candidates
+
+| Gem | Latest release | Last commit | Ruby 4.0 | Native build | Runtime deps | License |
+|---|---|---|---|---|---|---|
+| `tty-reader` | 0.9.0, 2020-12-08 | 2021-07-29 | installs and runs | no | tty-cursor, tty-screen, wisper | MIT |
+| `tty-cursor` | 0.7.1, 2020-01-25 | 2025-04-25 (CI only) | yes | no | none | MIT |
+| `tty-screen` | 0.8.2, 2023-12-17 | 2025-04-05 (CI only) | yes | no | none | MIT |
+| `tty-box` | 0.7.0, 2020-12-20 | 2021-06-06 | not tried | no | pastel, strings, tty-cursor | MIT |
+| `pastel` | 0.8.0, 2020-07-04 | 2024-04-09 (README) | not tried | no | tty-color | MIT |
+| `tty-prompt` | 0.23.1, 2021-04-17 | 2024-03-02 | not tried | no | pastel, tty-reader | MIT |
+| `curses` | 1.7.0, 2026-08-24 | 2026-11-02 | builds | yes, C against system ncurses | none | Ruby / BSD-2 |
+| `ratatui_ruby` | 1.5.2, 2026-10-12 | 2026-10-12 (pushed 10-28) | precompiled `lib/ratatui_ruby/4.0` | Rust; precompiled for x86_64-linux, arm64-darwin and Windows, for Ruby `>= 3.2, < 4.1.dev` | rb_sys (→ rake-compiler-dock), rexml | LGPL-3.0-or-later |
+| `rooibos` (Elm-style, on ratatui_ruby) | 0.8.0, 2026-04-19 | 2026-04-19 | not tried | via ratatui_ruby | concurrent-ruby, concurrent-ruby-edge, ostruct, ratatui_ruby | LGPL-3.0-or-later |
+| `bubbletea` (Elm-style, Charm port) | 0.1.4, 2026-03-25 | 2026-03-25 | precompiled `< 4.1.dev` | Go; precompiled | lipgloss | MIT |
+| `tuile` (component framework on tty-*) | 0.17.0, 2026-09-23 | 2026-10-27 | installs | no | concurrent-ruby, logger, tty-cursor, tty-screen, unicode-display_width, zeitwerk | MIT |
+
+Ruled out without a prototype:
+- **The tty-\* widgets (`tty-prompt`, `tty-box`, `pastel`):** `tty-prompt` owns a blocking read loop, which does not fit a 1 s poll, and the tty-\* repos have had no releases since 2020–2023. For a full-screen app, only `tty-reader`, `tty-cursor` and `tty-screen` are useful.
+- **`curses`:** it is maintained by ruby/, but it is a C extension that needs ncurses headers, and there is no headless screen. A test needs a real pty, and reading the screen back means writing a VT parser.
+- **`bubbletea` / `charm`:** 0.1.x, with no release for 8 months, and the native Go binaries are 22 MB + 26 MB (lipgloss).
+- **`rooibos`:** 13 stars, and no release since April. It adds concurrent-ruby-edge on top of ratatui_ruby. If wanted, it could be layered on later.
+- **`tuile`:** active, and it ships `FakeScreen` and `testing`, but it has 3 stars, one maintainer and about 6.6k downloads. It is also the heaviest pure-Ruby option (zeitwerk, concurrent-ruby).
+
+### Prototypes
+
+There are two prototypes: **`ratatui_ruby`**, and **the raw tty-\* trio** (`tty-reader` + `tty-cursor` + `tty-screen`). Both drive the same gem-free `SpikeApp` (63 lines: entries, selection, mode, text, and `update(key)`, with a poll that keeps the selection on the same run). That class is what iteration 05's `Wf::Tui::App` becomes. Each prototype renders `Views::Inbox` rows as an arrow-key list, re-polls every second, and opens a multi-line text box on Enter (Enter adds a newline, Ctrl-D submits, Esc cancels). Each was smoke-run in a real pty, against the empty main-checkout inbox and a fake three-entry source, and driven by a minitest file with scripted keys.
+
+| Need | `ratatui_ruby` | tty-\* trio |
+|---|---|---|
+| Lines of gem-facing code | **41** | 57 (which includes its own frame builder and change detection) |
+| Multi-line text input | No textarea widget. A `Paragraph` + `frame.set_cursor_position`, with the buffer kept in the gem-free app. Bracketed paste is on by default. | No usable widget: `read_multiline` blocks and owns the loop. The same buffer is kept in the app, and the text is drawn as lines. |
+| Flicker-free redraw on a 1 s poll | **Built in**: a double-buffered cell diff, never clears. About 6 s of the smoke run wrote 5.6 KB. | Only by hand: home the cursor, overwrite every cell, never clear. Unchanged frames are skipped. 33 KB for the same session (250 KB before skipping unchanged frames). It repaints whole lines, not cells. |
+| **Testability** (iteration 08) | **Yes, headless.** `RatatuiRuby::TestHelper`: `with_test_terminal(w, h)`, `inject_keys(:down, :enter, "h", :ctrl_c)`, then `buffer_content` returns the rendered screen as lines. No tty is needed. It also has snapshot asserts. **Caveat:** the helper does `require "minitest/mock"`, and the repo is on minitest 6.1, which dropped it, so the tests need `minitest-mock` (5.27.0, 2025-12-18) as a dev dependency. | **Partly.** `TTY::Reader.new(input:, output:)` takes any IO, so a pipe of escape bytes drives it. There is no screen to read back, though: output is raw ANSI. Tests read the app's own pure `frame(app, w, h)` lines and trust the paint step. That works because the paint is one line of code, but it is our code under test, not the terminal. |
+| Dependency weight | **Heavy**: 3 transitive gems (rb_sys, rake-compiler-dock, rexml), and a 94 MB installed precompiled gem. Any platform or Ruby without a precompiled build (including Ruby 4.1, due next month, until a release adds it) needs a Rust toolchain. The license is LGPL-3.0, which is fine as a gem dependency. | **Light**: 4 pure-Ruby gems (plus wisper), MIT, no native code. They are lightly maintained but small and stable, and ran unmodified on Ruby 4.0.6. |
+| Staying in `lib/wf/tui/` | Clean: one `require "ratatui_ruby"`, with key mapping and drawing in about 40 lines. The test helper stays in `test/`. | Clean, but `lib/wf/tui/` also has to own a frame builder, escape codes and diffing, which a framework would do. |
+
+Rough edge seen: `ratatui_ruby` raised `RangeError: can't convert negative integer to unsigned` when a `List` got `selected_index: 0` with no items, which was the real, empty inbox. Passing `nil` when the list is empty fixed it. Iteration 05 should test the empty inbox.
+
+### Recommendation
+
+**`ratatui_ruby` (1.5.2).** It is the only candidate that renders to a headless buffer you can inject keys into and read back, which is exactly what iteration 08 needs. It also gives flicker-free cell diffing for free.
+
+The runner-up is the tty-\* trio. It is the pick if the owner weighs dependency weight (no native code, no Rust, MIT) above testing the real rendered screen.
