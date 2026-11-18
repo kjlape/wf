@@ -1,6 +1,6 @@
 # 05: a crash in a real run
 
-Status: done (wf master ❯ exe/wf run fix "Add a one-line note to README's wf resume section saying when a run is stale." wf: warning: herdr server 0.9.1 is older than the installed client 0.9.5; it is compatible, but restart herdr when convenient wf: worktree /home/kjlape/dev/kjlape/wf/.wf/worktrees/r-09cf (branch wf/r-09cf from HEAD) wf: run r-09cf started: workflow fix wf: step build wf: dev launched in tab r-09cf/dev (w68:t2) wf: step review wf: reviewer launched in tab r-09cf/reviewer (w68:t3) ^Cwf: run r-09cf ended error (interrupted) wf master ❯ exe/wf resume r-09cf run r-09cf ended error; only a stale run can be resumed).
+Status: done in part (r-c4ba: `kill -9` during `verify`, resumed once, `bin/test` ran again, delivered, ended `done`). Not yet seen for real: adopting a live agent tab (checks 2 and 3; r-c4ba adopted none) and a resume from the TUI. r-09cf, stopped with Ctrl-C, ended `error`/`interrupted` and cannot be resumed (see the overview, Deferred).
 
 ## Goal
 

@@ -1,6 +1,6 @@
 # Cycle: resume after the runner dies
 
-Status: proposed, not started. Written 2026-11-18. Roadmap cycle 7 (`ROADMAP.md`).
+Status: 01–04 done; 05 done in part (r-c4ba). Written 2026-11-18. Roadmap cycle 7 (`ROADMAP.md`).
 
 ## Goal
 
@@ -98,6 +98,10 @@ Recommendation: a tab that is gone is opened again through `session_for`, and th
 - **The workflow's Ruby may not be deterministic.** LEAKS §16's rule is not enforced. The divergence check (C) catches a different step name or exits. It does not catch a different prompt. A prompt built from the clock or the filesystem would be different the second time, but the resumed run sends no recorded prompt again (02), so only the open step's next prompt could change. That is acceptable, and DECISIONS says it.
 - **Turn numbers and timeouts.** An adopted turn keeps its recorded `turn` number, and its timeout starts again from the resume. A run that is resumed again and again could keep a turn open forever. The step cap and `no_result_retries` still bound the entries and the reminders.
 - **The owner's key.** `principal.bound` recorded the key. `wf resume` loads the owner key as `wf run` does, and refuses if its `key_id` is not the recorded one. Signed owner answers verify against the recorded key either way (LEAKS §17).
+
+## Deferred
+
+**Ctrl-C ends a run for good (owner, 2026-11-18: later).** Ctrl-C raises `Interrupt`, and the runner writes `run.ended{cause: error, reason: interrupted}` (`lib/wf/runner.rb`, `conclude`; `DECISIONS.md:20`). So the most natural way to stop a runner makes the run impossible to resume (decision A1). r-09cf hit this in 05. `kill -9` leaves the run stale, and it resumes. The options when this comes back: Ctrl-C leaves the run stale and resumable, which needs a way to end a stale run for good, since `wf dismiss` takes only blocked runs and `wf clean` never touches stale ones; or `wf resume` also takes runs that ended `interrupted`, which appends after `run.ended` (LEAKS §19), and `wf clean` may already have removed their worktree.
 
 ## Departures from the draft-slices procedure
 
