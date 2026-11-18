@@ -1,6 +1,6 @@
 # 03: behind at the gate
 
-Status: built (r-2455), waiting for the owner to merge it by hand. Decision B is B1; the owner merges it because it changes `bin/deliver` and `workflow.rb`.
+Status: done (r-2455), merged by hand at e2366b4. Decision B is B1; the owner merged it because it changes `bin/deliver` and `workflow.rb`.
 
 ## Goal
 
