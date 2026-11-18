@@ -22,13 +22,16 @@ module Wf
         #{step.prompt}
 
         ## How to finish
-        #{finish_lines(step)}
+        #{finish_lines(step, owner: owner)}
         Run exactly one of these, then stop.#{"\n#{ASK_LINE}" if owner}
       PROMPT
     end
 
     ASK_LINE = 'To ask the owner something without ending this step, run:  wf ask "<question>"  ' \
-               "(if you cannot go on without the answer, stop; it will arrive as your next message)"
+               "(it also works for a question you can keep working around). " \
+               "If something only the owner can fix stops you (a locked signing key, a login, a permission prompt, " \
+               "a missing secret), run wf ask with what you need and stop; the owner's reply arrives as your next " \
+               "message, then carry on."
 
     # What the runner types into the agent's tab once the owner has replied
     # to its question (cycle ask-the-owner 01).
@@ -40,7 +43,7 @@ module Wf
         #{answer.strip}
 
         Continue step "#{step.name}".
-        #{finish_lines(step)}
+        #{finish_lines(step, owner: true)}
         Run exactly one of these, then stop.
         #{ASK_LINE}
       TEXT
@@ -65,11 +68,16 @@ module Wf
       "You have not reported a result for step \"#{step.name}\". Run #{step.exits.map { |x| command(x) }.join(" or ")}."
     end
 
-    def finish_lines(step)
+    # owner: with an owner to ask, wf blocked is only for a step that cannot
+    # be done at all; the rest goes to wf ask.
+    def finish_lines(step, owner: false)
       step.exits.map do |x|
         case x
         when DONE then "When you are done, run:  #{command(x, "<one-paragraph summary>")}"
-        when BLOCKED then "If you cannot proceed, run:  #{command(x)}"
+        when BLOCKED
+          if owner then "If the step cannot be done at all, even with the owner's help, run:  #{command(x)}"
+          else "If you cannot proceed, run:  #{command(x)}"
+          end
         else "To finish with #{x}, run:  #{command(x)}"
         end
       end.join("\n")

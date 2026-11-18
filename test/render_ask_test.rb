@@ -6,13 +6,30 @@ require "test_helper"
 class RenderAskTest < Minitest::Test
   STEP = Wf::Step.new(name: "build", kind: :agent, by: "dev", prompt: "Implement it.", exits: %w[done blocked])
   ASK_LINE = 'To ask the owner something without ending this step, run:  wf ask "<question>"  ' \
-             "(if you cannot go on without the answer, stop; it will arrive as your next message)"
+             "(it also works for a question you can keep working around). " \
+             "If something only the owner can fix stops you (a locked signing key, a login, a permission prompt, " \
+             "a missing secret), run wf ask with what you need and stop; the owner's reply arrives as your next " \
+             "message, then carry on."
+  BLOCKED_WITH_OWNER = 'If the step cannot be done at all, even with the owner\'s help, run:  wf blocked "<why>"'
+  BLOCKED_ALONE = 'If you cannot proceed, run:  wf blocked "<why>"'
 
   def test_the_turn_prompt_offers_wf_ask_only_when_an_owner_is_bound
     with = Wf::Render.turn(request: "r", step: STEP, owner: true)
     assert_includes with, ASK_LINE
     assert_operator with.index(ASK_LINE), :>, with.index("Run exactly one of these, then stop.")
     refute_includes Wf::Render.turn(request: "r", step: STEP), "wf ask"
+  end
+
+  def test_with_an_owner_wf_blocked_is_only_for_a_step_that_cannot_be_done_at_all
+    with = Wf::Render.turn(request: "r", step: STEP, owner: true)
+    assert_includes with, BLOCKED_WITH_OWNER
+    refute_includes with, BLOCKED_ALONE
+  end
+
+  def test_without_an_owner_the_blocked_line_stays
+    without = Wf::Render.turn(request: "r", step: STEP)
+    assert_includes without, BLOCKED_ALONE
+    refute_includes without, "owner"
   end
 
   def test_the_answer
@@ -25,7 +42,7 @@ class RenderAskTest < Minitest::Test
 
       Continue step "build".
       When you are done, run:  wf done "<one-paragraph summary>"
-      If you cannot proceed, run:  wf blocked "<why>"
+      #{BLOCKED_WITH_OWNER}
       Run exactly one of these, then stop.
       #{ASK_LINE}
     TEXT
