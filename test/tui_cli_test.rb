@@ -162,4 +162,28 @@ class TuiCLITest < Minitest::Test
   ensure
     r&.close
   end
+
+  # v opens the run view, the loop polls it, enter loads the step's result
+  # blob into the pager, esc twice goes back to the inbox, q quits.
+  def test_the_loop_shows_a_run_view_and_its_result_in_the_pager
+    @store.append("r-1", type: "workflow.bound", author: "runner", payload: { "workflow" => "fix", "digest" => "d" })
+    @store.append("r-1", type: "run.started", author: "runner", payload: { "cause" => "start" })
+    @store.append("r-1", type: "step.entered", author: "runner",
+                         payload: { "from" => nil, "to" => "verify", "trigger" => "start", "turn" => 0, "script" => true })
+    review = (1..30).map { |i| "finding #{i}" }.join("\n")
+    @store.append("r-1", type: "step.reported", author: "runner",
+                         payload: { "step" => "verify", "exit" => "escalate", "text_ref" => @store.put_blob(review) })
+    @store.append("r-1", type: "run.ended", author: "runner", payload: { "cause" => "blocked", "reason" => "exit_escalate" })
+    r, w = IO.pipe
+    w.write("v\r\e[4~")
+    w.close
+    painter = Recorder.new([12, 80])
+    Wf::Tui.run(store: @store, owner_key_id: "k", input: Wf::Tui::Input.new(r), painter: painter, clock: @clock, interval: 1)
+    frames = painter.frames.map { |f| f.map(&:rstrip) }
+    assert(frames.any? { |f| f.include?("run:      r-1 (workflow fix)") }, "the run view was shown")
+    assert(frames.any? { |f| f.include?("finding 1") }, "the pager opened at the top")
+    assert_includes frames.last, "finding 30", "end reaches the last line"
+  ensure
+    r&.close
+  end
 end

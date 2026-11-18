@@ -1,0 +1,43 @@
+# frozen_string_literal: true
+
+require "test_helper"
+
+# Wf::Views::Runs.build: every run in the state directory, newest first, with its state.
+class RunsViewTest < Minitest::Test
+  def setup
+    @tmp = File.realpath(Dir.mktmpdir("wf-runs"))
+    @clock = Wf::FakeClock.new
+    @store = Wf::Store.new(File.join(@tmp, ".wf"), clock: @clock)
+  end
+
+  def teardown = FileUtils.rm_rf(@tmp)
+
+  def append(run, type, payload) = @store.append(run, type: type, author: "runner", payload: payload)
+
+  def started(run, workflow: "fix")
+    append(run, "workflow.bound", { "workflow" => workflow, "digest" => "d" })
+    append(run, "run.started", { "cause" => "start" })
+    append(run, "step.entered", { "from" => nil, "to" => "build", "trigger" => "start", "turn" => 0 })
+  end
+
+  def test_newest_first_with_workflow_state_step_and_age
+    started("r-1")
+    append("r-1", "run.ended", { "cause" => "blocked", "reason" => "no_ready" })
+    @clock.sleep(60)
+    started("r-2", workflow: "gated")
+    rows = Wf::Views::Runs.build(@store, now: @clock.now + 60)
+    assert_equal [["r-2", "gated", :stale, "build", 60], ["r-1", "fix", :blocked, "build", 120]],
+                 rows.map { |r| [r.run, r.workflow, r.state, r.step, r.age] }
+  end
+
+  def test_the_live_run_is_running
+    started("r-1")
+    @store.with_run_lock do
+      assert_equal [:running], Wf::Views::Runs.build(@store, now: @clock.now).map(&:state)
+    end
+  end
+
+  def test_no_runs
+    assert_equal [], Wf::Views::Runs.build(@store, now: @clock.now)
+  end
+end
