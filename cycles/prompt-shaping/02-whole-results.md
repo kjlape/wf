@@ -1,6 +1,6 @@
 # 02: whole results
 
-Status: proposed.
+Status: done.
 
 ## Goal
 

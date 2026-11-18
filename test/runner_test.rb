@@ -160,7 +160,7 @@ class RunnerTest < Minitest::Test
     end
   end
 
-  def test_earlier_steps_include_a_script_result_and_cut_long_text
+  def test_earlier_steps_include_a_script_result_and_send_long_text_to_its_file
     wf = <<~RUBY
       agent :dev,      launch: "claude"
       agent :reviewer, launch: "claude"
@@ -178,10 +178,11 @@ class RunnerTest < Minitest::Test
     } }
     play(script, workflow: wf) do |at, _events|
       prompt = at.adapter.prompts.last[:text]
-      assert_operator prompt.index("### build (done)\nbuilt"), :<, prompt.index("### verify (done)")
+      assert_operator prompt.index("### build (done)\nbuilt"), :<, prompt.index("### verify (done,")
       sha = at.events.select { |e| e["type"] == "step.reported" }[1]["payload"]["text_ref"]
-      assert_includes prompt, "[wf: cut at #{Wf::Render::EARLIER_TEXT_LIMIT} characters; full text in #{at.store.blob_path(sha)}]"
-      assert_operator prompt.length, :<, 2600
+      assert_includes prompt, "### verify (done, 2999 characters; read the file)"
+      assert_includes prompt, "[wf: 2999 characters in all; read the whole result: #{at.store.blob_path(sha)}]"
+      assert_operator prompt.length, :<, 1600
     end
   end
 

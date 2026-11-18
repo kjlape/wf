@@ -6,9 +6,13 @@ module Wf
   module Render
     module_function
 
-    # Earlier results longer than this are cut in the prompt; the full text
-    # stays in its blob, whose path the prompt gives.
+    # An earlier result longer than this is not pasted whole: the prompt
+    # shows its opening (the first EARLIER_HEAD_LINES lines, at most
+    # EARLIER_HEAD_CHARS characters), its size, and the blob's path, and
+    # tells the agent to read the file (cycle prompt-shaping 02, decision B1).
     EARLIER_TEXT_LIMIT = 2000
+    EARLIER_HEAD_LINES = 20
+    EARLIER_HEAD_CHARS = 1000
 
     # earlier: [{step:, exit:, text:, path:}] for each completed step, oldest
     # first. base: the commit the run's worktree started from, if any.
@@ -64,12 +68,19 @@ module Wf
               end
       earlier.each do |e|
         text = e[:text].to_s.strip
+        lines << ""
         if text.length > EARLIER_TEXT_LIMIT
-          text = "#{text[0, EARLIER_TEXT_LIMIT]}\n[wf: cut at #{EARLIER_TEXT_LIMIT} characters; full text in #{e[:path]}]"
+          lines << "### #{e[:step]} (#{e[:exit]}, #{text.length} characters; read the file)" << opening(text) <<
+            "[wf: #{text.length} characters in all; read the whole result: #{e[:path]}]"
+        else
+          lines << "### #{e[:step]} (#{e[:exit]})" << (text.empty? ? "(no text)" : text)
         end
-        lines << "" << "### #{e[:step]} (#{e[:exit]})" << (text.empty? ? "(no text)" : text)
       end
       "#{lines.join("\n")}\n"
+    end
+
+    def opening(text)
+      text.lines.first(EARLIER_HEAD_LINES).join.chomp[0, EARLIER_HEAD_CHARS].rstrip
     end
 
     def reminder(step)

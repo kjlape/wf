@@ -68,7 +68,7 @@ These are the choices I made where the brief was silent, one line each.
 
 - No DSL change: a second `agent` plus a step `by:` it is the whole workflow change (AT-6). Review's default edges are `done → done` and `blocked → run blocked`. A reviewer who finds a problem posts `blocked` (decision B). Both tabs stay open at run end (decision C).
 - The fake adapter keeps state per handle (`fake-tab-N`): status, liveness, env, cwd, and its own action queue. Each poll plays one action per tab, in launch order. A `roles: {<role>: {status_after_launch:, on_prompt:}}` block gives a role its own prompt queue, keyed by the launch env's `WF_ROLE`. Roles not listed there use the flat top-level `on_prompt`, so AT-1 to AT-5 are unchanged. `post:` takes an optional `from: <role>`, to post with another tab's env (the wrong-tab case). `prompts` now records `{role, text}`.
-- `## Earlier steps` (decision A(a)) lists only steps the run has left with an accepted report. A rejected report, or a step in progress, is not listed. A prompt shows at most 2000 characters of each result. Longer text is cut and the prompt names the full text's blob path under `$WF_STATE_DIR/blobs/`.
+- `## Earlier steps` (decision A(a)) lists only steps the run has left with an accepted report. A rejected report, or a step in progress, is not listed. A result of at most 2000 characters is shown whole. A longer one is never cut silently (cycle prompt-shaping 02, decision B1): its header gains its size (`### review_5 (approve, 2148 characters; read the file)`), then its first 20 lines, at most 1,000 characters, then `[wf: <n> characters in all; read the whole result: <path>]`, the blob's absolute path.
 - `WF_BASE` is set only for runs with a worktree, where the base is a recorded commit. Without one, the agent works in the live checkout, and no base was recorded, so none is invented. Scripts' stdin and env do not get the base or earlier steps yet (seam 4).
 - The herdr root-shell-tab rule ("close it after the first role's tab only") was already covered by `test/herdr_adapter_test.rb` since iteration 2. Iteration 4 adds a real-herdr smoke test for two roles in one linked workspace.
 
@@ -382,3 +382,8 @@ These are the choices I made where the brief was silent, one line each.
 - `Runner#earlier_steps(role:)` filters through `unseen_by`; the agent executor passes the session's role and `fresh:` to `Render.turn`, from one projection. With `fresh: true` the section is byte for byte the old one. With `fresh: false` its header is `## Earlier steps (new since your last turn)`, then the not-repeated line, and no `$WF_BASE` line. An empty list still leaves the section out, so a role that loops on its own step alone gets no section at all.
 - A reminder turn's `turn.started` counts as the session's latest turn; nothing can complete between a step's first turn and its reminder, so this changes nothing.
 - The acceptance harness gains `prompt_excludes`, the counterpart of `prompt_includes`, for AT-9.
+
+## Cycle prompt-shaping 02 (whole results)
+
+- `<n>` is the length of the result as the prompt would show it (stripped of leading and trailing whitespace), the same text the 2000-character limit is checked against, so the header and the limit never disagree. For a script's output that ends in a newline, it is one less than the blob's size.
+- The opening is the first 20 lines, then cut to 1,000 characters, with trailing whitespace dropped so the `[wf: ...]` line starts on its own line. Constants: `Render::EARLIER_HEAD_LINES`, `Render::EARLIER_HEAD_CHARS`.
