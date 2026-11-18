@@ -27,7 +27,8 @@ module Wf
         turn = 1
         loop do
           prompt = if turn == 1
-                     Render.turn(request: @r.request, step: step, earlier: @r.earlier_steps, base: @r.workspace.base)
+                     Render.turn(request: @r.request, step: step, earlier: @r.earlier_steps, base: @r.workspace.base,
+                                 owner: @r.definition.human?)
                    else
                      Render.reminder(step)
                    end
@@ -82,20 +83,33 @@ module Wf
         end
       end
 
+      # While the agent's question (cycle ask-the-owner 01) is open and not yet
+      # delivered, an idle agent is waiting, not done, and the turn timeout
+      # does not run; it starts again from the delivery.
       def watch_turn(session, step, turn)
         started_at = @r.clock.now
         timeout = @r.turn_timeout_for(step)
         loop do
           @r.clock.sleep(@r.poll_interval)
           status, edge = @r.observe(session)
+          state = @r.projection
 
-          if (report = accepted_report(step, turn))
+          if (report = accepted_report(step, turn, state))
             settle(session) unless %i[idle unknown].include?(status)
             return [:reported, report]
           end
           unless @r.adapter.alive?(session.handle)
             @r.signal_exit(session)
             return [:exited, nil]
+          end
+          if (question = waiting_question(state, step, session))
+            if question[:answer_ref] && %i[idle unknown].include?(status)
+              deliver(session, step, question)
+              started_at = @r.clock.now
+            elsif edge == :idle && (report = accepted_report(step, turn))
+              return [:reported, report]
+            end
+            next
           end
           if edge == :idle
             # The post may land just after the idle edge: read the log once more.
@@ -118,8 +132,29 @@ module Wf
         end
       end
 
-      def accepted_report(step, turn)
-        report = @r.projection.report
+      # The run's open, undelivered question from this step's agent, if any.
+      # Says so once per question.
+      def waiting_question(state, step, session)
+        q = state.question
+        return unless q && !q[:delivered] && q[:step] == step.name && q[:role] == session.role
+
+        unless @announced == q[:id]
+          @announced = q[:id]
+          @r.say "#{session.role} asks: #{@r.store.blob(q[:text_ref]).lines.first.to_s.strip}"
+        end
+        q
+      end
+
+      def deliver(session, step, question)
+        text = Render.answer(question: @r.store.blob(question[:text_ref]), answer: @r.store.blob(question[:answer_ref]),
+                             step: step)
+        @r.adapter.send_text(session.handle, text)
+        @r.append("question.delivered", question: question[:id])
+        @r.say "answer delivered to #{session.role}"
+      end
+
+      def accepted_report(step, turn, state = @r.projection)
+        report = state.report
         report if report && report["step"] == step.name && report["turn"] == turn
       end
     end

@@ -58,14 +58,19 @@ class AcceptanceRun
       Wf::WritePath.new(env: env, clock: clock)
                    .call(["step.reported", "exit=#{exit_name}", text], out: StringIO.new, err: StringIO.new)
     end
-    @adapter = Wf::Adapters::Fake.new(script, clock: clock, post: post)
+    ask = ->(env, text) { Wf::WritePath.new(env: env, clock: clock).ask([text], out: StringIO.new, err: StringIO.new) }
+    @adapter = Wf::Adapters::Fake.new(script, clock: clock, post: post, ask: ask)
     # The owner's key lives in the test's own user-level state directory.
     owner_env = { "WF_STATE_DIR" => store.root, "XDG_STATE_HOME" => File.join(tmp, "state") }
     owner_key = @owner_key = Wf::OwnerKey.init!(Wf::OwnerKey.dir(owner_env))
     answer = lambda do |exit_name, text|
       Wf::Answer.new(env: owner_env, cwd: tmp, clock: clock).call([exit_name, text], out: StringIO.new, err: StringIO.new)
     end
-    @owner = @scripted_owner && FakeOwner.new(script["owner"], clock: clock, events: -> { store.events(RUN) }, answer: answer)
+    reply = lambda do |text|
+      Wf::Actions::Reply.call(store: Wf::Store.new(store.root, clock: clock), run: RUN, text: text, key: owner_key)
+    end
+    @owner = @scripted_owner && FakeOwner.new(script["owner"], clock: clock, events: -> { store.events(RUN) },
+                                              answer: answer, reply: reply)
     run = script.fetch("run")
     runner = Wf::Runner.new(store: store, definition: definition, workflow: definition.workflow(run.fetch("workflow")),
                             adapter: adapter, clock: clock, invocation_dir: tmp,
@@ -130,28 +135,41 @@ end
 #   owner:
 #     on_turn:
 #       - [ {wait: 2}, {post: {as: owner, exit: changes, text: "..."}} ]
+#     on_question:   # played when an agent's question.asked lands, through Actions::Reply
+#       - [ {wait: 1}, {reply: {text: "Spaces."}} ]
 class FakeOwner
-  attr_reader :results
+  attr_reader :results, :reply_results
 
-  def initialize(script, clock:, events:, answer:)
+  def initialize(script, clock:, events:, answer:, reply: nil)
     @entries = Array(script && script["on_turn"]).map { |e| Array(e) }
+    @questions = Array(script && script["on_question"]).map { |e| Array(e) }
     @events = events
     @answer = answer
+    @reply = reply
     @queue = []
     @turns = 0
+    @asked = 0
     @results = []
+    @reply_results = []
     clock.on_tick { tick }
   end
 
-  def unplayed = @queue.size + @entries.sum(&:size)
+  def unplayed = @queue.size + @entries.sum(&:size) + @questions.sum(&:size)
 
   private
 
   def tick
-    turns = @events.call.count { |e| e["type"] == "turn.started" && e["author"] == "runner" && e.dig("payload", "role") == "owner" }
+    events = @events.call
+    turns = events.count { |e| e["type"] == "turn.started" && e["author"] == "runner" && e.dig("payload", "role") == "owner" }
     if turns > @turns
       @turns = turns
       entry = @entries.shift or raise "fake owner: owner turn #{turns} opened but the script has no on_turn entry for it"
+      @queue.concat(entry)
+    end
+    asked = events.count { |e| e["type"] == "question.asked" }
+    if asked > @asked
+      @asked = asked
+      entry = @questions.shift or raise "fake owner: question #{asked} was asked but the script has no on_question entry for it"
       @queue.concat(entry)
     end
     action = @queue.shift or return
@@ -162,6 +180,9 @@ class FakeOwner
       raise "fake owner: post as #{value["as"].inspect}; only as: owner is supported" unless value["as"] == "owner"
 
       @results << @answer.call(value.fetch("exit").to_s, value.fetch("text", "").to_s)
+    when "reply"
+      result = @reply.call(value.fetch("text").to_s)
+      @reply_results << (result.is_a?(Wf::Actions::Reply::Ok) ? 0 : result.code)
     else raise "fake owner: unknown action #{key.inspect}"
     end
   end

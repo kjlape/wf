@@ -13,6 +13,7 @@ module Wf
     #     - - { status: busy }
     #       - { post: { exit: done, text: "..." } }
     #       - { post: { exit: done, text: "...", from: dev } }   # posted with dev's env
+    #       - { ask: { text: "..." } }     # wf ask, with the tab's env
     #       - { wait: 2 }
     #       - { write: { path: bin/test, text: "..." } }   # relative to the launch cwd
     #       - { status: idle }
@@ -29,13 +30,16 @@ module Wf
       # One launched tab: its own state and the actions its prompts queued.
       Tab = Struct.new(:handle, :role, :env, :cwd, :status, :alive, :queue, keyword_init: true)
 
-      attr_reader :post_results, :prompts, :launches
+      attr_reader :post_results, :ask_results, :prompts, :launches
 
       # post: ->(env, exit, text) { exit_code } — the real write path, in-process.
-      def initialize(script, clock:, post:)
+      # ask: ->(env, text) { exit_code } — wf ask's write path, in-process.
+      def initialize(script, clock:, post:, ask: nil)
         super()
         @script = script
         @post = post
+        @ask = ask
+        @ask_results = []
         @on_prompt = entries(script["on_prompt"])
         @roles = (script["roles"] || {}).to_h do |role, s|
           [role.to_s, { "status_after_launch" => s["status_after_launch"], "on_prompt" => entries(s["on_prompt"]) }]
@@ -132,6 +136,10 @@ module Wf
               raise Error, "fake adapter: post from #{from}, but no tab was launched for that role"
           end
           @post_results << @post.call(env, value.fetch("exit").to_s, value.fetch("text").to_s)
+        when "ask"
+          raise Error, "fake adapter: an ask action, but no ask write path was given" unless @ask
+
+          @ask_results << @ask.call(tab.env, value.fetch("text").to_s)
         when "write"
           path = File.expand_path(value.fetch("path"), tab.cwd)
           raise Error, "fake adapter: write outside the agent's cwd: #{path}" unless path.start_with?("#{tab.cwd}/")
