@@ -1,18 +1,30 @@
 #!/bin/sh
 # Delivers a wf run: fast-forwards master in the main checkout to this run's
-# branch. Exit 0 delivered, 2 refused (needs the owner), anything else failed.
-# stdin is the step's JSON; unused.
+# branch. Exit 0 delivered, 2 refused (needs the owner) or behind (the first
+# line starts "behind: "; the workflow sends the run back to rebase), anything
+# else failed. stdin is the step's JSON; unused.
+#
+# Deliveries take turns: flock(1) on <git common dir>/wf-deliver.lock, shared
+# by every worktree of the repo, is held from the first check to the end of
+# the merge, waiting up to WF_DELIVER_LOCK_WAIT seconds (default 60).
 set -u
 refuse() { echo "not delivered: $*"; exit 2; }
+
+common=$(git rev-parse --path-format=absolute --git-common-dir) || exit 1
+wait=${WF_DELIVER_LOCK_WAIT:-60}
+exec 9>"$common/wf-deliver.lock" || exit 1
+flock -w "$wait" 9 || { echo "not delivered: another delivery held the lock for ${wait}s"; exit 1; }
 
 branch=$(git symbolic-ref --quiet --short HEAD) || refuse "the worktree is not on a branch"
 [ -z "$(git status --porcelain)" ] ||
   refuse "the worktree has uncommitted changes, so the tested files are not the committed ones"
-main=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")
+main=$(dirname "$common")
 [ "$(git -C "$main" symbolic-ref --quiet --short HEAD)" = master ] || refuse "$main is not on master"
 [ "$(git rev-parse HEAD)" != "$(git rev-parse master)" ] || refuse "nothing to deliver: the branch is master"
-git merge-base --is-ancestor master HEAD ||
-  refuse "master has moved since the run started; merge or rebase by hand"
+if ! git merge-base --is-ancestor master HEAD; then
+  echo "behind: master moved to $(git rev-parse --short master) since the branch left it; rebase onto master and test again"
+  exit 2
+fi
 gate=$(git diff --name-only master...HEAD -- :/workflow.rb :/bin/)
 [ -z "$gate" ] || refuse "the change touches the delivery gate, which only the owner merges: $gate"
 git -C "$main" merge --ff-only --quiet "$branch" || exit 1

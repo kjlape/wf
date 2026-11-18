@@ -48,8 +48,9 @@ class DeliverTest < Minitest::Test
     git(dir, "commit", "--quiet", "-m", message)
   end
 
-  def deliver(subdir: nil)
-    out, err, st = Open3.capture3(GIT_ENV, DELIVER, chdir: subdir ? File.join(@wt, subdir) : @wt, stdin_data: "{}")
+  def deliver(subdir: nil, env: {})
+    out, err, st = Open3.capture3(GIT_ENV.merge(env), DELIVER, chdir: subdir ? File.join(@wt, subdir) : @wt,
+                                                               stdin_data: "{}")
     [st.exitstatus, out + err]
   end
 
@@ -99,13 +100,72 @@ class DeliverTest < Minitest::Test
     repos { assert_refused(/nothing to deliver/) }
   end
 
-  def test_refuses_when_master_has_moved
+  # Behind is its own outcome: exit 2 like a refusal, told apart by its
+  # first line (decision B1).
+  def test_a_branch_behind_master_is_reported_as_behind
     repos do
       write(@wt, "app.rb", "v2\n")
       commit(@wt, "change")
       write(@main, "other.rb", "x\n")
       commit(@main, "meanwhile on master")
-      assert_refused(/master has moved/)
+      before = master
+      rc, out = deliver
+      assert_equal 2, rc, out
+      assert_equal "behind: master moved to #{before[0, 7]} since the branch left it; rebase onto master and test again\n",
+                   out
+      assert_equal before, master
+    end
+  end
+
+  # Behind is checked before the gate, so a rebased version meets the gate.
+  def test_behind_is_reported_before_the_gate
+    repos do
+      write(@wt, "bin/test", "changed\n")
+      commit(@wt, "change the gate")
+      write(@main, "other.rb", "x\n")
+      commit(@main, "meanwhile on master")
+      rc, out = deliver
+      assert_equal 2, rc, out
+      assert_match(/\Abehind: /, out)
+    end
+  end
+
+  def lock_path = File.join(@main, ".git", "wf-deliver.lock")
+
+  def holding_the_lock
+    File.open(lock_path, File::RDWR | File::CREAT, 0o644) do |f|
+      f.flock(File::LOCK_EX)
+      yield f
+    end
+  end
+
+  def test_a_delivery_waits_for_the_lock
+    repos do
+      write(@wt, "app.rb", "v2\n")
+      commit(@wt, "change")
+      before = master
+      waiting = holding_the_lock do
+        t = Thread.new { deliver(env: { "WF_DELIVER_LOCK_WAIT" => "10" }) }
+        sleep 0.5
+        assert t.alive?, "the delivery waits while the lock is held"
+        assert_equal before, master
+        t
+      end
+      rc, out = waiting.value
+      assert_equal 0, rc, out
+      assert_equal git(@wt, "rev-parse", "HEAD"), master
+    end
+  end
+
+  def test_a_delivery_fails_when_the_lock_stays_held
+    repos do
+      write(@wt, "app.rb", "v2\n")
+      commit(@wt, "change")
+      before = master
+      rc, out = holding_the_lock { deliver(env: { "WF_DELIVER_LOCK_WAIT" => "1" }) }
+      assert_equal 1, rc, out
+      assert_equal "not delivered: another delivery held the lock for 1s\n", out
+      assert_equal before, master
     end
   end
 
