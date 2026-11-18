@@ -115,6 +115,17 @@ class RunViewTest < Minitest::Test
     end
   end
 
+  def test_a_halted_run_shows_the_halt_message_in_the_header
+    with_store do |store, clock|
+      running(store, "r-1")
+      store.append("r-1", type: "run.ended", author: "runner",
+                          payload: { "cause" => "blocked", "reason" => "halted", "message" => "3 rounds; over to you" })
+      view = Wf::Views::Run.build(store, run: "r-1", now: clock.now)
+      assert_equal ["halted", "3 rounds; over to you"], [view.header.blocked_reason, view.header.halt_message]
+      assert_includes Wf::Views::Run.header_lines(view.header), "blocked:  halted: 3 rounds; over to you"
+    end
+  end
+
   def test_anomalies_are_listed
     with_store do |store, clock|
       running(store, "r-1")

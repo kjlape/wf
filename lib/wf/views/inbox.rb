@@ -44,9 +44,12 @@ module Wf
                     exits: s.exits, waiting: [(now - Time.iso8601(opened["ts"])).to_i, 0].max,
                     bound_key_id: bound, read_only: owner_key_id.nil? || bound != owner_key_id)
         elsif s.state == :blocked
-          Entry.new(kind: :blocked, **base, reason: s.blocked_reason, text: blob_text(store, s.result))
+          Entry.new(kind: :blocked, **base, reason: s.blocked_reason, text: blocked_text(store, s))
         end
       end
+
+      # A halt's message says why better than the last result does.
+      def blocked_text(store, s) = s.halt_message || blob_text(store, s.result)
 
       # One bad ref must not hide the rest of the inbox.
       def blob_text(store, ref)

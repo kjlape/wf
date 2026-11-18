@@ -1,6 +1,6 @@
 # 01: `halt`
 
-Status: not started.
+Status: done.
 
 ## Goal
 

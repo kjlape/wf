@@ -163,4 +163,39 @@ class RunContextTest < Minitest::Test
       assert_equal "exit_blocked", events.last["payload"]["reason"]
     end
   end
+
+  def test_halt_ends_the_run_blocked_with_its_message_and_nothing_after_it_runs
+    body = <<~RUBY
+      step :build, by: :dev, prompt: "Build."
+      halt "too many rounds"
+      step :never, by: :dev, prompt: "unreachable"
+    RUBY
+    play({ "on_prompt" => [done, done] }, workflow: workflow(body)) do |at, events|
+      assert_equal 1, at.rc
+      assert_equal({ "cause" => "blocked", "reason" => "halted", "message" => "too many rounds", "rc" => 1 },
+                   events.last["payload"])
+      assert_equal %w[build], entered(events).map { |e| e["to"] }
+      assert_equal done.size, at.adapter.unplayed, "the step after halt never ran"
+    end
+  end
+
+  def test_halt_as_the_first_statement_ends_the_run_before_any_step
+    play({}, workflow: workflow(%(  halt "not today"\n))) do |at, events|
+      assert_equal 1, at.rc
+      assert_equal %w[workflow.bound run.started run.ended], types(events)
+      assert_equal "halted", events.last["payload"]["reason"]
+    end
+  end
+
+  def test_a_halt_message_is_cut_to_300_characters
+    play({}, workflow: workflow(%(  halt "x" * 400\n))) do |_at, events|
+      assert_equal "x" * 300, events.last["payload"]["message"]
+    end
+  end
+
+  def test_halt_needs_a_non_empty_string
+    assert_run_error(%(  halt :why\n), /\Aworkflow\.rb:4: halt: the message must be a non-empty string, got :why/)
+    assert_run_error(%(  halt ""\n), /\Aworkflow\.rb:4: halt: the message must be a non-empty string/)
+    assert_run_error(%(  halt "  "\n), /\Aworkflow\.rb:4: halt: the message must be a non-empty string/)
+  end
 end

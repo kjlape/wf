@@ -27,7 +27,7 @@ module Wf
   module Projection
     State = Struct.new(:run, :workflow, :state, :step, :turns, :result, :blocked_reason, :sessions, :anomalies,
                        :turn, :turn_open, :report, :worktree, :group, :completed, :turn_role, :exits,
-                     :principals, :script_step, keyword_init: true) do
+                     :principals, :script_step, :halt_message, keyword_init: true) do
       # worktree appears only for runs that have one, so the iteration-1 shape
       # is unchanged for runs without it.
       def to_h
@@ -154,6 +154,7 @@ module Wf
         s.state = p["cause"].to_s.to_sym
         s.turn_open = false
         s.blocked_reason = p["reason"] if p["cause"] == "blocked"
+        s.halt_message = p["message"] if p["cause"] == "blocked" && p["reason"] == "halted"
       when "worktree.created"
         s.worktree = { path: p["path"], branch: p["branch"], head: p["head"] }
       when "group.opened"

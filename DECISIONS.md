@@ -168,3 +168,11 @@ These are the choices I made where the brief was silent, one line each.
 ## Old logs without the script-step marker
 
 - Logs recorded before `step.entered` carried `script: true` (r-777d, r-81ff) projected their runner `step.reported` as an anomaly. The fold now treats a step without the marker as a script step once a runner `script.started` names it before any turn opened in it, so those logs project as they did when recorded. A marked step keeps the marker rule; the gap this leaves is in LEAKS.md §17.
+
+## Cycle run-limits 01 (`halt`)
+
+- `RunContext#halt(message)` calls `Runner#halt!`, which raises the existing `Runner::Halt` with `Ended(cause: blocked, reason: halted, message:, rc: 1)`, so a workflow `rescue StandardError` cannot swallow it and the usual `finish` path runs.
+- A message that is not a String, or is empty or only whitespace, is a `DSL::Error` naming `workflow.rb:<line>` (the run ends `error`, rc 2). The message is cut to 300 characters, like other reasons; it is stored as given otherwise (not stripped).
+- `run.ended.message` is written only when present, so every other `run.ended` (and every AT event) is unchanged.
+- The projection keeps it as `halt_message`, set only for `blocked`/`halted`; `to_h` is unchanged.
+- `Views.blocked(reason, halt_message)` formats `halted: <why>` for `wf status` and the run view's header (so `wf show` and the TUI's run screen). The inbox entry's `text` is the halt message in place of the last result text, which the inbox and the TUI's inbox row already show.

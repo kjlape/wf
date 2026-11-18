@@ -52,6 +52,15 @@ workflow :fix do
 end
 ```
 
+`halt "<why>"` ends the run blocked from the workflow's own Ruby (reason `halted`), and nothing after it runs. The message (a non-empty string, cut to 300 characters) is recorded on `run.ended` and shown by `wf status`, `wf show`, `wf inbox` and `wf tui`:
+
+```ruby
+workflow :fix do
+  r = step :build, by: :dev, prompt: "Implement the request.", exits: [:done, :question]
+  halt "dev asked: #{r.text}" if r.exit == :question
+end
+```
+
 Inside its tab, the agent finishes a step with `wf done "<summary>"` or `wf blocked "<why>"` (or, for an exit its step offers, `wf post step.reported exit=<exit> "<text>"`).
 
 A collaborator can be you. `human :owner` declares the owner, and a step `by: :owner` waits, with no timeout, until you answer. Answers are signed with your ed25519 key (under `$XDG_STATE_HOME/wf/owner/`), whose public half is bound to the run when it starts; an unsigned or wrongly signed owner event is ignored.

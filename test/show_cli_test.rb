@@ -116,4 +116,14 @@ class ShowCLITest < Minitest::Test
   def test_an_unknown_run_is_refused
     assert_equal 1, show("r-nope")[0]
   end
+
+  def test_status_and_show_print_a_halt_message_with_the_reason
+    append("r-1", "workflow.bound", { "workflow" => "fix", "digest" => "d" })
+    append("r-1", "run.started", { "cause" => "start" })
+    append("r-1", "run.ended", { "cause" => "blocked", "reason" => "halted", "message" => "over to the owner", "rc" => 1 })
+    assert_includes show("r-1")[1], "blocked:  halted: over to the owner\n"
+    out = StringIO.new
+    Wf::CLI.start(["status", "r-1"], env: @env, cwd: @tmp, out: out, err: StringIO.new, clock: @clock)
+    assert_includes out.string, "blocked:  halted: over to the owner\n"
+  end
 end

@@ -16,6 +16,10 @@ module Wf
       runs.select { |_, s, _| s.running? }.max_by { |run, _, ts| [ts.to_s, run] }&.first
     end
 
+    # A blocked reason as the header and `wf status` print it: a halt adds the
+    # workflow's message.
+    def blocked(reason, halt_message) = halt_message ? "#{reason}: #{halt_message}" : reason.to_s
+
     # Seconds as the largest whole unit: 45s, 4m, 2h, 3d.
     def age(seconds)
       [[86_400, "d"], [3600, "h"], [60, "m"]].each { |n, unit| return "#{seconds / n}#{unit}" if seconds >= n }

@@ -205,7 +205,7 @@ module Wf
       @out.puts "step:     #{s.step}"
       @out.puts "turns:    #{s.turns}"
       @out.puts "worktree: #{s.worktree[:path]} (#{s.worktree[:branch]} from #{s.worktree[:head][0, 12]})" if s.worktree
-      @out.puts "blocked:  #{s.blocked_reason}" if s.blocked_reason
+      @out.puts "blocked:  #{Views.blocked(s.blocked_reason, s.halt_message)}" if s.blocked_reason
       s.sessions.each do |role, sess|
         @out.puts "session:  #{role} tab #{sess[:tab_id]} pane #{sess[:pane_id]} status #{sess[:status] || "-"}"
       end

@@ -21,7 +21,8 @@ module Wf
     # What an executor hands back: either a reported exit (with its result
     # text), or the end of the run.
     Reported = Struct.new(:exit, :cause_ref, :turn, :text_ref, keyword_init: true)
-    Ended = Struct.new(:cause, :reason, :rc, keyword_init: true)
+    # message: the workflow author's words, only for a halt.
+    Ended = Struct.new(:cause, :reason, :rc, :message, keyword_init: true)
     Session = Struct.new(:role, :handle, :signal, keyword_init: true)
 
     AUTHOR = "runner"
@@ -118,6 +119,12 @@ module Wf
 
       @last = { step: step.name, exit: outcome.exit, cause_ref: outcome.cause_ref, turn: outcome.turn }
       Result.new(step: step.name.to_sym, exit: outcome.exit.to_sym, text: store.blob(outcome.text_ref)).freeze
+    end
+
+    # `halt` from the workflow block: end the run blocked, through the same
+    # unwind as a step that ends it.
+    def halt!(message)
+      raise Halt, Ended.new(cause: "blocked", reason: "halted", message: message[0, 300], rc: 1)
     end
 
     def limit!(**opts)
@@ -297,6 +304,7 @@ module Wf
     def finish(ended)
       payload = { cause: ended.cause }
       payload[:reason] = ended.reason if ended.reason
+      payload[:message] = ended.message if ended.message
       payload[:rc] = ended.rc
       append("run.ended", **payload)
       say "run #{run} ended #{ended.cause}#{" (#{ended.reason})" if ended.reason}"

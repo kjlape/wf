@@ -85,6 +85,17 @@ class InboxTest < Minitest::Test
                  [entry.kind, entry.run, entry.step, entry.reason, entry.text]
   end
 
+  def test_a_halted_run_shows_the_halt_message_in_place_of_the_last_result
+    started("r-1")
+    enter("r-1", "build")
+    append("r-1", "turn.started", { "role" => "dev", "turn" => 1, "round" => 0, "prompt_ref" => @store.put_blob("Build it.") })
+    append("r-1", "step.reported", { "step" => "build", "exit" => "done", "text_ref" => @store.put_blob("built") })
+    append("r-1", "run.ended", { "cause" => "blocked", "reason" => "halted", "message" => "3 rounds; over to you", "rc" => 1 })
+    entry, = build
+    assert_equal [:blocked, "halted", "3 rounds; over to you"], [entry.kind, entry.reason, entry.text]
+    assert_includes Wf::Views::Inbox.render([entry], owner_key_id: @key.key_id, now: @clock.now), "3 rounds; over to you"
+  end
+
   def test_a_blocked_run_without_a_result_has_no_text
     started("r-1")
     enter("r-1", "build")

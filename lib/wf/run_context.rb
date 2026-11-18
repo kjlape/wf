@@ -46,6 +46,16 @@ module Wf
                                handled: handled.freeze, turn_timeout: opts[:turn_timeout], location: loc).freeze)
     end
 
+    # Ends the run blocked, reason halted, with the author's message.
+    def halt(message)
+      loc = location
+      unless message.is_a?(String) && !message.strip.empty?
+        raise Error, "#{loc}: halt: the message must be a non-empty string, got #{message.inspect}"
+      end
+
+      @runner.halt!(message)
+    end
+
     # Applies from where it is called on.
     def limits(**opts)
       loc = location
