@@ -51,7 +51,7 @@ class TuiFrameTest < Minitest::Test
   end
 
   def test_the_last_line_says_how_to_move_and_quit
-    assert_equal "up/down select  q quit", frame(app([])).last.rstrip
+    assert_equal Wf::Tui::Frame::HELP, frame(app([])).last.rstrip
   end
 
   def test_an_error_replaces_the_help_line

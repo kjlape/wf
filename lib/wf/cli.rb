@@ -163,7 +163,7 @@ module Wf
       end
 
       require_relative "tui"
-      Tui.start(store: store, owner_key_id: key.key_id, stdin: @stdin, out: @out, clock: @clock)
+      Tui.start(store: store, owner_key_id: key.key_id, key: key, stdin: @stdin, out: @out, clock: @clock)
     rescue OwnerKey::Error => e
       @err.puts e.message
       1

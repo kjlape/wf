@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "io/console"
+require_relative "actions/answer"
 require_relative "tui/app"
 require_relative "tui/frame"
 require_relative "tui/painter"
@@ -14,15 +15,20 @@ module Wf
 
     # A real terminal: raw mode on the tty, the alternate screen, and both
     # restored however the loop ends.
-    def start(store:, owner_key_id:, stdin:, out:, clock:)
+    def start(store:, owner_key_id:, stdin:, out:, clock:, key: nil)
       painter = Painter.new(out)
-      go = -> { run(store: store, owner_key_id: owner_key_id, input: Input.new(stdin), painter: painter, clock: clock) }
+      go = lambda do
+        run(store: store, owner_key_id: owner_key_id, key: key, input: Input.new(stdin), painter: painter, clock: clock)
+      end
       stdin.tty? ? stdin.raw { go.call } : go.call
     rescue Interrupt
       0
     end
 
-    def run(store:, owner_key_id:, input:, painter:, clock:, interval: 1)
+    # A submitted answer goes through Actions::Answer, exactly as `wf answer`
+    # does, and its result goes back to the App. After an Ok the store is
+    # polled again at once, so the answered entry goes away.
+    def run(store:, owner_key_id:, input:, painter:, clock:, interval: 1, key: nil)
       app = App.new(owner_key_id: owner_key_id, state_dir: store.root)
       painter.open
       polled = nil
@@ -35,6 +41,12 @@ module Wf
         painter.paint(Frame.build(app, width: width, height: height))
         event = input.next_event([interval - (clock.now - polled), 0].max)
         app = app.update(event) if event
+        next unless app.submit
+
+        s = app.submit
+        app = app.update(App::Answered.new(Actions::Answer.call(store: store, run: s.run, exit: s.exit, text: s.text,
+                                                                key: key)))
+        polled = nil if app.mode == :inbox
       end
       0
     ensure

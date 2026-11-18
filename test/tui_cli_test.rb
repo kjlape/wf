@@ -34,8 +34,12 @@ class TuiCLITest < Minitest::Test
   class Recorder
     attr_reader :frames, :opened, :closed
 
-    def initialize = @frames = []
-    def size = [8, 120]
+    def initialize(size = [8, 120])
+      @frames = []
+      @size = size
+    end
+
+    def size = @size
     def open = @opened = true
     def close = @closed = true
     def paint(lines) = @frames << lines
@@ -146,7 +150,7 @@ class TuiCLITest < Minitest::Test
     r, w = IO.pipe
     w.write("\r\x13")
     w.close
-    painter = Recorder.new
+    painter = Recorder.new([20, 200])
     @store.with_run_lock do
       Wf::Tui.run(store: @store, owner_key_id: key.key_id, key: other, input: Wf::Tui::Input.new(r), painter: painter,
                   clock: @clock, interval: 1)
