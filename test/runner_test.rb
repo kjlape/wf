@@ -211,4 +211,29 @@ class RunnerTest < Minitest::Test
       assert_includes at.adapter.prompts.find { |p| p[:role] == "reviewer" }[:text], "exit=approve"
     end
   end
+
+  # The same workflow.rb's gated path: after an approving review and passing
+  # tests, the owner's changes goes back to build, and only the owner's
+  # approve delivers.
+  def test_gated_dogfood_workflow_delivers_only_after_the_owner_approves
+    workflow = File.read(File.expand_path("../workflow.rb", __dir__))
+    files = { "bin/test" => "#!/bin/sh\necho pass\n", "bin/deliver" => "#!/bin/sh\necho delivered\n" }
+    done = ->(text) { turn_with({ "post" => { "exit" => "done", "text" => text } }) }
+    approve = turn_with({ "post" => { "exit" => "approve", "text" => "ok" } })
+    script = {
+      "run" => { "workflow" => "gated", "request" => "do it" },
+      "roles" => { "dev" => { "on_prompt" => [done["v1"], done["v2"]] },
+                   "reviewer" => { "on_prompt" => [approve, approve] } },
+      "owner" => { "on_turn" => [[{ "post" => { "as" => "owner", "exit" => "changes", "text" => "rename it" } }],
+                                 [{ "post" => { "as" => "owner", "exit" => "approve", "text" => "ship it" } }]] }
+    }
+    play(script, workflow: workflow, files: files) do |_at, events|
+      entered = events.select { |e| e["type"] == "step.entered" }.map { |e| e["payload"].values_at("to", "trigger") }
+      assert_equal [%w[build start], %w[review done], %w[verify approve], %w[approve done], %w[build changes],
+                    %w[review done], %w[verify approve], %w[approve done], %w[deliver approve], %w[done done]], entered
+      assert_equal %w[owner owner], events.select { |e| e["type"] == "step.reported" && e["payload"]["step"] == "approve" }
+                                          .map { |e| e["author"] }
+      assert_equal({ "cause" => "done", "rc" => 0 }, events.last["payload"])
+    end
+  end
 end
