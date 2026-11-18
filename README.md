@@ -131,17 +131,26 @@ The layers are `Wf::Tui::App` (pure state and `update`), `Wf::Tui::Frame` (the s
 
 ## Working on wf: cycles (repo helper)
 
-`script/cycle` is a DX helper for this repo, not part of wf. It runs a cycle's iterations (`cycles/<cycle>/NN-*.md`) through the dogfood workflow:
+`bin/cycle` is a DX helper for this repo, not part of wf. It runs a cycle's iterations (`cycles/<cycle>/NN-*.md`) through the dogfood workflow:
 
 ```sh
-script/cycle use run-limits     # set the current cycle (saved in tmp/cycle)
-script/cycle                    # its iterations and their Status:, with > on the next one
-script/cycle run next           # wf run fix "Build cycles/run-limits/01-halt.md. Read …/00-overview.md first."
-script/cycle run 2 --gated      # wf run gated, so you approve before delivery
-script/cycle run 1 -n           # print the command instead of running it
+bin/cycle use run-limits     # set the current cycle (saved in tmp/cycle)
+bin/cycle                    # its iterations and their Status:, with > on the next one
+bin/cycle run next           # wf run fix "Build cycles/run-limits/01-halt.md. Read …/00-overview.md first."
+bin/cycle run 2 --gated      # wf run gated, so you approve before delivery
+bin/cycle run 1 -n           # print the command instead of running it
+bin/cycle run all            # wf run cycle run-limits: every iteration, unattended
 ```
 
 It refuses to re-run an iteration whose `Status:` says done, unless you pass `--force`.
+
+`bin/cycle run all` starts the `cycle` workflow in `workflow.rb`: one run that picks the next iteration (`bin/cycle pick`, a pinned script step), builds, reviews, tests and delivers it, and repeats until every iteration is done. It asks the owner, through the inbox, the TUI or `wf answer`, when:
+- an iteration's `Status:` says it waits on the owner (`checkpoint_N`: `build`, `again` or `stop`);
+- dev runs `wf blocked` with a question (`question_N`: `continue` with your answer, or `stop`);
+- 3 rounds have not delivered (`rounds_N`: `continue` or `stop`);
+- `bin/deliver` refuses or fails (`undelivered_N`: `retry` or `stop`).
+
+Each reviewer sees only its iteration's diff. The run holds the state directory's lock until the cycle ends. `bin/cycle` lives in `bin/` because the cycle workflow runs it, so `bin/deliver` refuses to deliver a change to it, like any other change to the gate.
 
 ## Tests
 

@@ -27,8 +27,9 @@ The same rules as `cycles/tui-mvp/00-overview.md`, "How the cycle runs":
 - record small choices in DECISIONS.
 
 ```sh
-script/cycle use run-lifecycle
-script/cycle run next
+bin/cycle use run-lifecycle
+bin/cycle run next     # one iteration, or:
+bin/cycle run all      # every iteration in one unattended run (02 and 04 stop at owner checkpoints)
 ```
 
 **AT rule:** AT-1 to AT-7 must pass unchanged, except for the change decision A allows in iteration 02. If an iteration finds it needs any other AT change, it stops and runs `wf blocked` (brief rule 4).

@@ -3,10 +3,12 @@
 
 # Repo DX helper (not part of wf): run a cycle's iterations through wf.
 #
-#   script/cycle                     show the current cycle and its iterations
-#   script/cycle list                list the cycles under cycles/
-#   script/cycle use <cycle>         set the current cycle (saved in tmp/cycle)
-#   script/cycle run <N|next> [opts] wf run the iteration's build request
+#   bin/cycle                     show the current cycle and its iterations
+#   bin/cycle list                list the cycles under cycles/
+#   bin/cycle use <cycle>         set the current cycle (saved in tmp/cycle)
+#   bin/cycle run <N|next> [opts] wf run the iteration's build request
+#   bin/cycle run all [-n]        wf run cycle <current>: every iteration, unattended
+#   bin/cycle pick                (the cycle workflow's script step) see below
 #
 # run options:
 #   -g, --gated        use `wf run gated` (the owner approves) instead of `fix`
@@ -17,8 +19,16 @@
 # The request is the cycle convention:
 #   Build cycles/<cycle>/<NN-name>.md. Read cycles/<cycle>/00-overview.md first.
 #
+# pick follows wf's script contract: JSON on stdin, whose "request" is the
+# cycle; it reads the iterations' Status: lines where it runs (the run's
+# worktree), never tmp/cycle. Exit 0 prints the next iteration's request, or
+# "complete: ..." when every one is done; exit 2 prints the request and why the
+# next iteration waits on the owner (its Status: mentions the owner); exit 1 is
+# an error.
+#
 # CYCLE_ROOT overrides the repo root (for tests); it defaults to the git top level.
 
+require "json"
 require "optparse"
 require "fileutils"
 
@@ -57,7 +67,7 @@ module CycleHelper
   end
 
   def current!
-    name = current or raise Error, "no current cycle; run: script/cycle use <cycle> (cycles: #{cycles.join(", ")})"
+    name = current or raise Error, "no current cycle; run: bin/cycle use <cycle> (cycles: #{cycles.join(", ")})"
     raise Error, "current cycle #{name.inspect} (tmp/cycle) no longer exists under cycles/" unless cycles.include?(name)
 
     name
@@ -82,7 +92,7 @@ module CycleHelper
     end
   end
 
-  def pick(cycle, which)
+  def pick_iteration(cycle, which)
     list = iterations(cycle)
     raise Error, "cycle #{cycle} has no iterations" if list.empty?
 
@@ -100,10 +110,38 @@ module CycleHelper
     "Build cycles/#{cycle}/#{iteration.file}. Read cycles/#{cycle}/00-overview.md first."
   end
 
+  def waits_on_owner?(iteration) = !iteration.done? && iteration.status.to_s.match?(/\bowner\b/i)
+
+  def pick(stdin, out)
+    input = begin
+      JSON.parse(stdin.read.to_s)
+    rescue JSON::ParserError
+      nil
+    end
+    raise Error, "pick reads wf's script input (JSON with a request) on stdin" unless input.is_a?(Hash)
+
+    name = input["request"].to_s.strip.delete_prefix("cycles/").chomp("/")
+    raise Error, "no cycle #{name.inspect} (cycles: #{cycles.join(", ")})" unless cycles.include?(name)
+
+    list = iterations(name)
+    raise Error, "cycle #{name} has no iterations" if list.empty?
+
+    it = list.find { |i| !i.done? }
+    unless it
+      out.puts "complete: every iteration of #{name} is done"
+      return 0
+    end
+    out.puts request(name, it)
+    return 0 unless waits_on_owner?(it)
+
+    out.puts "cycles/#{name}/#{it.file} waits on the owner: #{it.status}"
+    2
+  end
+
   def show(out)
     name = current
     unless name
-      out.puts "no current cycle; run: script/cycle use <cycle>"
+      out.puts "no current cycle; run: bin/cycle use <cycle>"
       out.puts "cycles: #{cycles.join(", ")}"
       return
     end
@@ -118,13 +156,25 @@ module CycleHelper
     end
   end
 
-  def main(argv, out: $stdout, err: $stderr)
+  # Runs from the repo root, or prints the command for a dry run.
+  def launch(cmd, dry, out, err, note)
+    if dry
+      out.puts cmd.map { |a| a.include?(" ") ? a.inspect : a }.join(" ")
+      return 0
+    end
+    err.puts note
+    Dir.chdir(root)
+    exec(*cmd)
+  end
+
+  def main(argv, out: $stdout, err: $stderr, stdin: $stdin)
     case (cmd = argv.shift)
+    when "pick" then return pick(stdin, out)
     when nil, "show" then show(out)
     when "list"
       cycles.each { |c| out.puts "#{c == current ? "*" : " "} #{c}" }
     when "use"
-      name = argv.shift or raise Error, "usage: script/cycle use <cycle>"
+      name = argv.shift or raise Error, "usage: bin/cycle use <cycle>"
       out.puts "current cycle: #{use(name)}"
     when "run"
       opts = { workflow: "fix", dry: false, force: false }
@@ -134,23 +184,22 @@ module CycleHelper
         o.on("-n", "--dry-run") { opts[:dry] = true }
         o.on("-f", "--force") { opts[:force] = true }
       end.parse!(argv)
-      which = argv.shift or raise Error, "usage: script/cycle run <N|next> [-g] [-w workflow] [-n] [-f]"
+      which = argv.shift or raise Error, "usage: bin/cycle run <N|next|all> [-g] [-w workflow] [-n] [-f]"
       cycle = current!
-      it = pick(cycle, which)
+      if which == "all"
+        cmd = ["exe/wf", "run", "cycle", cycle]
+        return launch(cmd, opts[:dry], out, err, "cycle: #{cycle}, every iteration, via wf run cycle")
+      end
+
+      it = pick_iteration(cycle, which)
       if it.done? && !opts[:force]
         raise Error, "#{cycle}/#{it.file} is already #{it.status}; pass --force to run it again"
       end
 
-      cmd = ["exe/wf", "run", opts[:workflow], request(cycle, it)] # run from the repo root
-      if opts[:dry]
-        out.puts cmd.map { |a| a.include?(" ") ? a.inspect : a }.join(" ")
-      else
-        err.puts "cycle: #{cycle} #{it.file} via wf run #{opts[:workflow]}"
-        Dir.chdir(root)
-        exec(*cmd)
-      end
+      cmd = ["exe/wf", "run", opts[:workflow], request(cycle, it)]
+      launch(cmd, opts[:dry], out, err, "cycle: #{cycle} #{it.file} via wf run #{opts[:workflow]}")
     else
-      raise Error, "unknown command #{cmd.inspect}; see the header of script/cycle"
+      raise Error, "unknown command #{cmd.inspect}; see the header of bin/cycle"
     end
     0
   rescue Error, OptionParser::ParseError => e

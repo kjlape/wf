@@ -3,12 +3,12 @@
 require "test_helper"
 require "open3"
 
-# script/cycle, the repo's DX helper for running a cycle's iterations. Every
+# bin/cycle, the repo's DX helper for running a cycle's iterations. Every
 # run here is a dry run against fixture cycles under a temp CYCLE_ROOT.
-class CycleScriptTest < Minitest::Test
+class CycleBinTest < Minitest::Test
   include WfTestHelpers
 
-  SCRIPT = File.expand_path("../script/cycle", __dir__)
+  SCRIPT = File.expand_path("../bin/cycle", __dir__)
 
   def fixture
     with_tmp do |root|
@@ -66,6 +66,60 @@ class CycleScriptTest < Minitest::Test
       assert_equal 1, rc
       assert_includes err, "already done (r-1); pass --force"
       assert_includes cycle("run", "1", "-n", "--force")[1], "01-first.md"
+    end
+  end
+
+  # pick is the cycle workflow's script step: wf's script contract (JSON on
+  # stdin, the run's request is the cycle), and it ignores tmp/cycle.
+  def pick(request)
+    out, err, st = Open3.capture3({ "CYCLE_ROOT" => @root }, SCRIPT, "pick",
+                                  stdin_data: JSON.generate({ "run" => "r-1", "request" => request }))
+    [st.exitstatus, out, err]
+  end
+
+  def test_pick_prints_the_next_iterations_request
+    fixture do
+      request = "Build cycles/alpha/02-second.md. Read cycles/alpha/00-overview.md first.\n"
+      assert_equal [0, request, ""], pick("alpha")
+      assert_equal [0, request, ""], pick(" cycles/alpha/\n")
+      refute File.exist?(File.join(@root, "tmp", "cycle"))
+    end
+  end
+
+  def test_pick_says_complete_when_every_iteration_is_done
+    fixture do
+      write("cycles/alpha/02-second.md", "Status: done (r-2).\n")
+      write("cycles/alpha/03-third.md", "Status: complete.\n")
+      assert_equal [0, "complete: every iteration of alpha is done\n", ""], pick("alpha")
+    end
+  end
+
+  def test_pick_escalates_an_iteration_that_waits_on_the_owner
+    fixture do
+      write("cycles/alpha/02-second.md", "Status: not started. Needs the owner's decision A first.\n")
+      rc, out, = pick("alpha")
+      assert_equal 2, rc
+      assert_equal ["Build cycles/alpha/02-second.md. Read cycles/alpha/00-overview.md first.",
+                    "cycles/alpha/02-second.md waits on the owner: not started. Needs the owner's decision A first"],
+                   out.lines.map(&:chomp)
+    end
+  end
+
+  def test_pick_fails_on_an_unknown_cycle_or_bad_input
+    fixture do
+      rc, _, err = pick("gamma")
+      assert_equal 1, rc
+      assert_includes err, 'no cycle "gamma"'
+      out, err, st = Open3.capture3({ "CYCLE_ROOT" => @root }, SCRIPT, "pick", stdin_data: "not json")
+      assert_equal [1, ""], [st.exitstatus, out]
+      assert_includes err, "pick reads wf's script input"
+    end
+  end
+
+  def test_run_all_starts_the_cycle_workflow
+    fixture do
+      cycle("use", "alpha")
+      assert_equal [0, "exe/wf run cycle alpha\n", ""], cycle("run", "all", "-n")
     end
   end
 
