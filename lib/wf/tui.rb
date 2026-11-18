@@ -17,7 +17,7 @@ module Wf
     def start(store:, owner_key_id:, stdin:, out:, clock:)
       painter = Painter.new(out)
       go = -> { run(store: store, owner_key_id: owner_key_id, input: Input.new(stdin), painter: painter, clock: clock) }
-      stdin.tty? ? stdin.raw(&go) : go.call
+      stdin.tty? ? stdin.raw { go.call } : go.call
     rescue Interrupt
       0
     end

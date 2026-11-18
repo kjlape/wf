@@ -79,4 +79,19 @@ class TuiCLITest < Minitest::Test
     r&.close
     w&.close
   end
+
+  def test_start_on_a_real_tty_enters_raw_mode_and_restores_the_terminal
+    require "pty"
+    master, slave = PTY.open
+    master.write("q")
+    out = StringIO.new
+    code = Wf::Tui.start(store: @store, owner_key_id: "k", stdin: slave, out: out, clock: @clock)
+    assert_equal 0, code
+    assert out.string.start_with?(Wf::Tui::Painter::ALT_ON)
+    assert out.string.end_with?(Wf::Tui::Painter::ALT_OFF)
+    assert_match(/(?<!-)icanon/, `stty -a < #{slave.path} 2>/dev/null`)
+  ensure
+    master&.close
+    slave&.close
+  end
 end
