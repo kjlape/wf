@@ -6,6 +6,8 @@ require "support/acceptance"
 # One test per acceptance/<NNN-name>/ directory. These are breadcrumbs: if one
 # fails, stop and talk to the owner before changing it.
 class AcceptanceTest < Minitest::Test
+  include CheckEvents
+
   ROOT = File.expand_path("../acceptance", __dir__)
   HELLO_WORLD_BUDGET = 4
 
@@ -43,34 +45,6 @@ class AcceptanceTest < Minitest::Test
 
   private
 
-  def check_events(at, expected)
-    actual = at.normalized_events
-    expected.each_with_index do |exp, i|
-      act = actual[i] || flunk("missing event ##{i + 1} #{exp["type"]}; got:\n#{dump(actual)}")
-      where = "event ##{i + 1} (#{exp["type"]})"
-      assert_equal exp["type"], act["type"], "#{where}: type\n#{dump(actual)}"
-      assert_equal exp.fetch("author", "runner"), act["author"], "#{where}: author"
-      act_payload = act["payload"].dup
-      exp_payload = resolve_any(exp["payload"], act_payload)
-      if (includes = exp_payload.delete("prompt_includes"))
-        prompt = act_payload.delete("prompt").to_s
-        includes.each { |piece| assert_includes prompt, piece, "#{where}: prompt" }
-      end
-      assert_equal exp_payload, act_payload, "#{where}: payload"
-    end
-    assert_equal expected.size, actual.size, "event count\n#{dump(actual)}"
-  end
-
-  # An expected value "ANY" matches any non-null actual value.
-  def resolve_any(expected, actual)
-    case expected
-    when "ANY" then actual.nil? ? expected : actual
-    when Hash then expected.to_h { |k, v| [k, resolve_any(v, actual.is_a?(Hash) ? actual[k] : nil)] }
-    when Array then expected.each_with_index.map { |v, i| resolve_any(v, actual.is_a?(Array) ? actual[i] : nil) }
-    else expected
-    end
-  end
-
   # Every recorded worktree is a real linked worktree of the test repo, on
   # its recorded branch and head, and sessions that run in it say so.
   def check_worktrees(at)
@@ -87,6 +61,4 @@ class AcceptanceTest < Minitest::Test
       end
     end
   end
-
-  def dump(events) = events.each_with_index.map { |e, i| "  #{i + 1} #{e["type"]} #{e["author"]} #{e["payload"]}" }.join("\n")
 end

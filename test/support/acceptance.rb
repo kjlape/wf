@@ -9,12 +9,16 @@ class AcceptanceRun
   RUN = "r-0001"
   DROPPED = %w[ts id host pid runner_version].freeze
 
-  attr_reader :dir, :tmp, :rc, :store, :adapter, :definition, :script, :owner
+  attr_reader :dir, :tmp, :rc, :store, :adapter, :definition, :script, :owner, :clock, :owner_key
 
-  def initialize(dir, tmp)
+  # scripted_owner: false drops the script's owner: entries, so the run waits
+  # at each owner step for someone else (the TUI) to answer.
+  def initialize(dir, tmp, scripted_owner: true)
     @dir = dir
     @tmp = tmp
     @script = YAML.load_file(File.join(dir, "script.yml"))
+    @scripted_owner = scripted_owner
+    @script.delete("owner") unless scripted_owner
   end
 
   # A deterministic git repository (one commit holding workflow.rb), so ATs
@@ -36,6 +40,8 @@ class AcceptanceRun
   # Files in an AT directory that describe the test rather than the repo.
   META = %w[script.yml expected_events.yml expected_projection.yml NOTES.md].freeze
 
+  # The block, if any, runs just before the runner starts, with the run set
+  # up: it can hook clock ticks or read owner_key.
   def call
     Dir.children(dir).reject { |f| META.include?(f) }.each do |f|
       FileUtils.cp_r(File.join(dir, f), tmp, preserve: true)
@@ -45,7 +51,7 @@ class AcceptanceRun
     git("commit", "--quiet", "-m", "workflow")
     trust = Wf::Trust.new(File.join(tmp, "trust"))
     trust.trust!(Wf::Loader.digest(File.binread(File.join(tmp, "workflow.rb"))))
-    clock = Wf::FakeClock.new
+    clock = @clock = Wf::FakeClock.new
     @store = Wf::Store.new(File.join(tmp, ".wf"), clock: clock)
     @definition = Wf::Loader.load_file(File.join(tmp, "workflow.rb"), trust: trust)
     post = lambda do |env, exit_name, text|
@@ -55,16 +61,17 @@ class AcceptanceRun
     @adapter = Wf::Adapters::Fake.new(script, clock: clock, post: post)
     # The owner's key lives in the test's own user-level state directory.
     owner_env = { "WF_STATE_DIR" => store.root, "XDG_STATE_HOME" => File.join(tmp, "state") }
-    owner_key = Wf::OwnerKey.init!(Wf::OwnerKey.dir(owner_env))
+    owner_key = @owner_key = Wf::OwnerKey.init!(Wf::OwnerKey.dir(owner_env))
     answer = lambda do |exit_name, text|
       Wf::Answer.new(env: owner_env, cwd: tmp, clock: clock).call([exit_name, text], out: StringIO.new, err: StringIO.new)
     end
-    @owner = FakeOwner.new(script["owner"], clock: clock, events: -> { store.events(RUN) }, answer: answer)
+    @owner = @scripted_owner && FakeOwner.new(script["owner"], clock: clock, events: -> { store.events(RUN) }, answer: answer)
     run = script.fetch("run")
     runner = Wf::Runner.new(store: store, definition: definition, workflow: definition.workflow(run.fetch("workflow")),
                             adapter: adapter, clock: clock, ids: Wf::SequenceIds.new([RUN]), invocation_dir: tmp,
                             wf_bin_dir: Wf::CLI::BIN_DIR, env: { "PATH" => ENV.fetch("PATH") }, log: StringIO.new,
                             owner_key: owner_key)
+    yield self if block_given?
     @rc = store.with_run_lock { runner.start(run.fetch("request")) }
     self
   end
@@ -188,4 +195,38 @@ module PlayScript
   def types(events) = events.map { |e| e["type"] }
 
   def turn_with(*actions) = [{ "status" => "busy" }, *actions, { "status" => "idle" }]
+end
+
+# Assertions shared by the acceptance test and anything else that compares a
+# run's normalized events with an expected_events.yml.
+module CheckEvents
+  def check_events(at, expected)
+    actual = at.normalized_events
+    expected.each_with_index do |exp, i|
+      act = actual[i] || flunk("missing event ##{i + 1} #{exp["type"]}; got:\n#{dump(actual)}")
+      where = "event ##{i + 1} (#{exp["type"]})"
+      assert_equal exp["type"], act["type"], "#{where}: type\n#{dump(actual)}"
+      assert_equal exp.fetch("author", "runner"), act["author"], "#{where}: author"
+      act_payload = act["payload"].dup
+      exp_payload = resolve_any(exp["payload"], act_payload)
+      if (includes = exp_payload.delete("prompt_includes"))
+        prompt = act_payload.delete("prompt").to_s
+        includes.each { |piece| assert_includes prompt, piece, "#{where}: prompt" }
+      end
+      assert_equal exp_payload, act_payload, "#{where}: payload"
+    end
+    assert_equal expected.size, actual.size, "event count\n#{dump(actual)}"
+  end
+
+  # An expected value "ANY" matches any non-null actual value.
+  def resolve_any(expected, actual)
+    case expected
+    when "ANY" then actual.nil? ? expected : actual
+    when Hash then expected.to_h { |k, v| [k, resolve_any(v, actual.is_a?(Hash) ? actual[k] : nil)] }
+    when Array then expected.each_with_index.map { |v, i| resolve_any(v, actual.is_a?(Array) ? actual[i] : nil) }
+    else expected
+    end
+  end
+
+  def dump(events) = events.each_with_index.map { |e, i| "  #{i + 1} #{e["type"]} #{e["author"]} #{e["payload"]}" }.join("\n")
 end
