@@ -24,4 +24,4 @@ exe/wf run fix "Add one comment line near the top of bin/test saying it is the t
 
 ## Done when
 
-Every check above held. Write `Status: done (<run>).`, with a one-line note of anything that surprised you, and close the cycle in `00-overview.md` and `ROADMAP.md`.
+Every check above held. Write `Status: done (<run>).`, with a one-line note of anything that surprised you. The run stays in the inbox until 05 lets the owner dismiss it.

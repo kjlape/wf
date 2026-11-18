@@ -9,6 +9,7 @@ Small leftovers from dogfooding, each one a fix run. A run is easy to start but 
 - **The lock does not name its run.** `Store#live?` says only that some runner holds `<state>/lock`. So `wf answer --run <old>` and an agent's `wf post` from an old tab both pass the "is the run live" check for a run that crashed without a `run.ended`, as long as any newer run is live. They record an answer nobody will read. The views guess the live run as "the newest running run" (`Views.live_run`).
 - **New agent steps look like legacy script steps.** The fold accepts a runner `step.reported` in a step without the `script` marker once a `script.started` for it comes before any turn. That keeps pre-marker logs readable, but a new agent step has no marker either, so the gap in LEAKS §17 is still open for new runs.
 - **Delivered runs leave their worktree, branch and tabs behind.** On 2026-11-17 that was 15 worktrees (223 MB) and 15 `wf/*` branches, and the tabs of every completed run have been closed by hand.
+- **A blocked run stays in the inbox forever.** Nothing marks one as dealt with, and `wf clean` keeps the log the inbox reads. r-aee7 (iteration 01) was refused at deliver because master had moved, and the owner delivered it by hand, but it is still listed.
 - **`bin/deliver`'s refusal has never been seen live.** Its tests cover every refusal, but no real run has ended blocked at the delivery gate.
 
 The cycle is complete when:
@@ -16,6 +17,7 @@ The cycle is complete when:
 2. An agent or human step can never take a runner `step.reported` in a run recorded by the new code, including before its first turn.
 3. `wf clean` removes the worktree, branch and tabs of ended runs whose work is safe to drop, and leaves everything else alone.
 4. One real `wf run fix` has ended blocked at the gate, and `wf clean` has cleaned it up.
+5. `wf dismiss <run>` hides a blocked run from the inbox with an owner-signed event in its log, and the log still says why it blocked.
 
 ## How the cycle runs
 
@@ -42,6 +44,7 @@ bin/cycle run all      # every iteration in one unattended run (02 and 04 stop a
 | 02 | [agent steps are marked](02-agent-step-marker.md) | `step.entered` says `script: false` for agent and human steps, and the fold never takes a runner report in one. Closes the new-run half of LEAKS §17. **Needs decision A first.** |
 | 03 | [`wf clean`](03-clean.md) | Removes ended runs' worktrees, branches and tabs when their work is on the base branch; `--dry-run`, and `--force <run>` for one that is not |
 | 04 | [a live refusal at the gate](04-live-refusal.md) | A real run whose change touches `bin/` ends blocked at `bin/deliver`, then `wf clean --force` drops it. A dogfood check, not a code change |
+| 05 | [`wf dismiss`](05-dismiss.md) | An owner-signed `run.dismissed` in a blocked run's log; the inbox and the TUI drop the run, and `wf show` says when it was dismissed. Decision D is non-blocking |
 
 Iterations 01 and 03 are independent of 02, so run 01 while you decide A.
 
