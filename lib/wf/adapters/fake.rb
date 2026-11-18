@@ -16,6 +16,8 @@ module Wf
     #       - { wait: 2 }
     #       - { write: { path: bin/test, text: "..." } }   # relative to the launch cwd
     #       - { status: idle }
+    #   open_tabs: [t1, t2]            # tabs some earlier run left open (wf clean)
+    #   unreachable: true              # tab_exists? and close raise, like a stopped herdr
     #   roles:                         # per-role scripts, keyed by WF_ROLE
     #     reviewer:
     #       status_after_launch: idle
@@ -38,7 +40,9 @@ module Wf
         @roles = (script["roles"] || {}).to_h do |role, s|
           [role.to_s, { "status_after_launch" => s["status_after_launch"], "on_prompt" => entries(s["on_prompt"]) }]
         end
-        @tabs = []
+        @tabs = Array(script["open_tabs"]).map do |id|
+          Tab.new(handle: Handle.new(id, id.sub(/\At/, "p")), status: :idle, alive: true, queue: [])
+        end
         @prompts = []
         @launches = []
         @post_results = []
@@ -73,13 +77,26 @@ module Wf
 
       def status(handle) = tab!(handle).status
       def alive?(handle) = tab!(handle).alive
-      def close(handle) = tab!(handle).alive = false
+      def close(handle)
+        unreachable!
+        tab = @tabs.find { |t| t.handle.tab_id == handle.tab_id }
+        tab.alive = false if tab
+      end
+
+      def tab_exists?(tab_id)
+        unreachable!
+        @tabs.any? { |t| t.handle.tab_id == tab_id && t.alive }
+      end
 
       def unplayed
         @tabs.sum { |t| t.queue.size } + @on_prompt.sum(&:size) + @roles.values.sum { |r| r["on_prompt"].sum(&:size) }
       end
 
       private
+
+      def unreachable!
+        raise Error, "fake adapter: unreachable" if @script["unreachable"]
+      end
 
       def entries(list) = Array(list).map { |entry| Array(entry) }
 

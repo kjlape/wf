@@ -19,13 +19,18 @@ module Wf
         wf status [run]                             show the latest (or named) run
         wf show [run] [ref]                         a run's steps, sessions and event tail; or one blob
         wf events [run]                             dump a run's event log
+        wf clean [--dry-run] | wf clean --force <run>
+                                                    remove ended runs' worktrees, branches and tabs
     TEXT
 
     BIN_DIR = File.expand_path("../../exe", __dir__)
 
     def self.start(argv, **opts) = new(**opts).call(argv)
 
-    def initialize(env: ENV.to_h, cwd: Dir.pwd, stdin: $stdin, out: $stdout, err: $stderr, clock: Clock.new)
+    # adapter: the mux wf clean closes tabs through (herdr unless injected).
+    def initialize(env: ENV.to_h, cwd: Dir.pwd, stdin: $stdin, out: $stdout, err: $stderr, clock: Clock.new,
+                   adapter: nil)
+      @adapter = adapter
       @env = env
       @cwd = cwd
       @stdin = stdin
@@ -48,6 +53,7 @@ module Wf
       when "status" then status(args)
       when "show" then show(args)
       when "events" then events(args)
+      when "clean" then clean(args)
       when "version", "--version", "-v" then @out.puts(VERSION) || 0
       when nil, "help", "-h", "--help" then @out.puts(USAGE) || 0
       else
@@ -133,6 +139,23 @@ module Wf
         return nil
       end
       [st, run]
+    end
+
+    def clean(args)
+      dry_run = args.delete("--dry-run")
+      force = args.first == "--force" && args.size == 2 ? args.last : nil
+      unless args.empty? || force
+        @err.puts "usage: wf clean [--dry-run] | wf clean --force <run>"
+        return 64
+      end
+
+      st = store
+      repo = Git.main_worktree(@cwd) || Git.main_worktree(st.root)
+      adapter = @adapter || Adapters::Herdr.new(env: @env, invocation_dir: @cwd)
+      Clean.new(store: st, repo: repo, adapter: adapter, out: @out, err: @err).call(force: force, dry_run: !!dry_run)
+    rescue Git::Error, Store::Error => e
+      @err.puts e.message
+      1
     end
 
     def events(args)

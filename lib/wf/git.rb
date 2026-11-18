@@ -38,6 +38,43 @@ module Wf
       File.realpath(path)
     end
 
+    # The main worktree of the repository containing dir (the first entry of
+    # `git worktree list`), so a base like HEAD means the owner's checkout
+    # even when wf clean runs from inside a run's worktree. nil outside a repo.
+    def main_worktree(dir)
+      out, _err, st = Open3.capture3("git", "-C", dir, "worktree", "list", "--porcelain")
+      return nil unless st.success?
+
+      line = out.lines.find { |l| l.start_with?("worktree ") }
+      line && File.realpath(line.delete_prefix("worktree ").chomp)
+    rescue Errno::ENOENT
+      raise Error, "wf: git is not installed"
+    end
+
+    # The commit a local branch points at, or nil when it does not exist.
+    def branch_head(repo, branch)
+      out, _err, st = Open3.capture3("git", "-C", repo, "rev-parse", "--verify", "--quiet", "refs/heads/#{branch}")
+      st.success? ? out.strip : nil
+    end
+
+    # True when the worktree at path has uncommitted or untracked changes.
+    def dirty?(path)
+      !git!(path, "status", "--porcelain", fail: "wf: cannot read the status of #{path}").strip.empty?
+    end
+
+    # How many commits are on ref but not on base.
+    def ahead(repo, base, ref)
+      git!(repo, "rev-list", "--count", "#{base}..#{ref}", fail: "wf: cannot compare #{ref} with #{base}").to_i
+    end
+
+    def remove_worktree(repo, path, force: false)
+      git!(repo, "worktree", "remove", *("--force" if force), path, fail: "wf: could not remove worktree #{path}")
+    end
+
+    def delete_branch(repo, branch, force: false)
+      git!(repo, "branch", force ? "-D" : "-d", branch, fail: "wf: could not delete branch #{branch}")
+    end
+
     def git!(repo, *args, fail:)
       out, err, st = Open3.capture3("git", "-C", repo, *args)
       raise Error, [fail, err.strip].reject(&:empty?).join(": ") unless st.success?

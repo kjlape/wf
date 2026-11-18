@@ -24,7 +24,11 @@ module Wf
     # True while the launched command's process runs, not merely while the pane exists.
     def alive?(handle) = raise(NotImplementedError)
 
+    # Closes the handle's tab; a tab that is already gone is not an error.
     def close(handle) = raise(NotImplementedError)
+
+    # True while a tab with this id exists (wf clean asks before closing).
+    def tab_exists?(_tab_id) = raise(NotImplementedError)
 
     # :busy | :idle | :unknown. Only meaningful with the :status capability.
     def status(_handle) = :unknown
