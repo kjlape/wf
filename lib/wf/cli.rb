@@ -12,7 +12,9 @@ module Wf
         wf done [text]                              (agent) report success for the current step
         wf blocked [text]                           (agent) report the step cannot proceed
         wf post step.reported exit=<exit> [text]    (agent) the generic write path
+        wf ask [text]                               (agent) ask the owner without ending the step
         wf answer [--run <id>] <exit> [text]        (owner) answer the run's open owner step
+        wf reply --run <id> [text]                  (owner) answer the run's open question
         wf dismiss <run> [text]                     (owner) take a blocked run out of the inbox
         wf owner init                               create the owner's signing key
         wf inbox                                    list what needs the owner (exit 1 if anything)
@@ -47,6 +49,7 @@ module Wf
       when "trust" then trust(args)
       when "done", "blocked" then write_path(["step.reported", "exit=#{cmd}", *args])
       when "post" then write_path(args)
+      when "ask" then WritePath.new(env: @env, clock: @clock).ask(args, stdin: @stdin, out: @out, err: @err)
       when "answer" then Answer.new(env: @env, cwd: @cwd, clock: @clock).call(args, stdin: @stdin, out: @out, err: @err)
       when "dismiss" then dismiss(args)
       when "owner" then owner(args)

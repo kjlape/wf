@@ -46,14 +46,73 @@ module Wf
       e.code
     end
 
+    # `wf ask [text]`: one agent-authored question.asked for the open turn,
+    # returning at once (cycle ask-the-owner 01). Returns the exit code.
+    def ask(words, stdin: nil, out: $stdout, err: $stderr)
+      out.puts record_question(words, stdin)["id"]
+      OK
+    rescue Rejected => e
+      err.puts e.message
+      e.code
+    end
+
     private
 
-    def post(argv, stdin)
-      missing = ENV_CONTRACT.select { |k| @env[k].to_s.empty? }
-      unless missing.empty?
-        reject ENV_MISSING, "wf: this command is for an agent inside a wf run; missing #{missing.join(", ")}.",
+    def record_question(words, stdin)
+      # A script step has the contract but no WF_ROLE (decision D).
+      if @env["WF_ROLE"].to_s.empty? && !@env["WF_RUN"].to_s.empty? && !@env["WF_STATE_DIR"].to_s.empty?
+        reject ENV_MISSING, "wf: wf ask is for an agent; a script reports through its exit code " \
+                            "(exit 2 to escalate to the owner).", "wf: nothing was recorded."
+      end
+      check_env!
+      run = @env["WF_RUN"]
+      store = Store.new(@env["WF_STATE_DIR"], clock: @clock)
+      events = load_run(store, run)
+      state = Signatures.project(events)
+      unless state.principals.key?(Projection::OWNER)
+        reject NOT_ALLOWED, "wf: this run has no owner to ask; if you cannot go on, run #{Render.command(BLOCKED)}",
                "wf: nothing was recorded."
       end
+
+      text = words.empty? ? read_stdin(stdin) : words.join(" ")
+      reject BAD_SHAPE, "wf: the question is empty.", "wf: nothing was recorded." if text.strip.empty?
+      if text.bytesize > Store::BLOB_CAP
+        reject BAD_SHAPE, "wf: the question is #{text.bytesize} bytes; the limit is #{Store::BLOB_CAP}.",
+               "wf: nothing was recorded. Shorten it and run the command again."
+      end
+      if (why = store.not_live_reason(run))
+        reject BAD_STATE, "wf: #{why}.", "wf: nothing was recorded. Do not retry."
+      end
+      if (q = state.question)
+        reject BAD_STATE, "wf: this run already has an open question (asked at ##{q[:seq]}); wait for the answer",
+               "wf: nothing was recorded."
+      end
+
+      type = "question.asked"
+      author = "agent:#{run}/#{@env["WF_ROLE"]}"
+      payload = { "step" => state.step, "turn" => state.turn }
+      candidate = { "run" => run, "type" => type, "author" => author, "payload" => payload }
+      if (why = Projection.question_rejection(state, candidate))
+        reject BAD_STATE, "wf: #{why}.", "wf: nothing was recorded. Do not retry."
+      end
+
+      begin
+        store.append(run, type: type, author: author, payload: payload.merge("text_ref" => store.put_blob(text)))
+      rescue Store::Error => e
+        reject STORE_FAILED, "wf: could not record the question: #{e.message}", "wf: run the same command again."
+      end
+    end
+
+    def check_env!
+      missing = ENV_CONTRACT.select { |k| @env[k].to_s.empty? }
+      return if missing.empty?
+
+      reject ENV_MISSING, "wf: this command is for an agent inside a wf run; missing #{missing.join(", ")}.",
+             "wf: nothing was recorded."
+    end
+
+    def post(argv, stdin)
+      check_env!
 
       run = @env["WF_RUN"]
       role = @env["WF_ROLE"]
