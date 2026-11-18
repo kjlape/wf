@@ -12,6 +12,7 @@ module Wf
     # gem-free. One character is one column (no wide-character handling).
     module Frame
       HELP = "up/down select  enter answer  v run  r runs  n new run  q quit"
+      STALE_HELP = "up/down select  enter resume  v run  r runs  n new run  q quit"
       FORM_HELP = "tab exit  enter newline  ctrl-o read all  ctrl-s submit  esc cancel"
       REPLY_HELP = "enter newline  ctrl-o read all  ctrl-s submit  esc cancel"
       BLOCKED_HELP = "up/down select  enter read  d dismiss  v run  r runs  n new run  q quit"
@@ -20,6 +21,7 @@ module Wf
       FORM_HELPS = { answer: FORM_HELP, reply: REPLY_HELP, dismiss: DISMISS_HELP, start: START_HELP }.freeze
       RUNS_HELP = "up/down select  enter view  c clean  n new run  esc back  q quit"
       RUN_HELP = "up/down step  enter result  a answer  g tab  c clean  esc back  q quit"
+      RUN_STALE_HELP = "up/down step  enter result  r resume  g tab  c clean  esc back  q quit"
       PAGER_HELP = "up/down scroll  space/pgdn page  home/end  esc back  q quit"
       OUTDATED = "wf changed on disk; R restarts"
       UNTRUSTED = "workflow.rb not trusted; t reviews"
@@ -31,9 +33,12 @@ module Wf
       def build(app, width:, height:)
         header = header(app, width)
         footer = if app.error then "error: #{app.error}"
+                 elsif app.confirm then confirm_line(app.confirm)
                  elsif app.mode == :form then FORM_HELPS.fetch(app.form.kind)
                  elsif app.notice then app.notice
                  elsif app.mode == :inbox && app.selected_entry&.kind == :blocked then BLOCKED_HELP
+                 elsif app.mode == :inbox && app.selected_entry&.kind == :stale then STALE_HELP
+                 elsif app.mode == :run && app.view&.header&.state == :stale then RUN_STALE_HELP
                  elsif app.mode == :pager && app.pager&.trust then TRUST_HELP
                  else HELPS.fetch(app.mode)
                  end
@@ -49,6 +54,8 @@ module Wf
         lines = lines.first(height) if lines.size > height
         lines.map { |l| Text.fit(l, width) }
       end
+
+      def confirm_line(c) = "resume #{c.run}? y/n (#{c.step}, last event #{Views.age(c.age)} ago)"
 
       # The owner key and the state directory, then live <n>. When outdated or
       # untrusted, the line ends with OUTDATED, then UNTRUSTED: the start is
@@ -169,7 +176,7 @@ module Wf
           ["blocked  #{e.run}  #{e.step}  #{e.reason}", (Views::Inbox.first_line(e.text) if e.text)].compact.join("  ")
         when :stale
           ago = now ? [(now - Time.iso8601(e.last_event_at)).to_i, 0].max : 0
-          "stale    #{e.run}  #{e.step}  last event #{Views.age(ago)} ago (no runner)"
+          "stale    #{e.run}  #{e.step}  last event #{Views.age(ago)} ago (no runner; wf resume #{e.run})"
         end
       end
 

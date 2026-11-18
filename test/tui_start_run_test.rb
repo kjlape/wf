@@ -194,4 +194,80 @@ class TuiStartRunTest < Minitest::Test
       r&.close
     end
   end
+
+  # tui 04: y on a stale run resumes it in its own tab.
+
+  def test_a_resume_launches_wf_resume_in_a_tab_with_the_label_and_the_cwd
+    adapter = fake
+    r = Wf::Tui::StartRun.resume(run: "r-3f2a", cwd: "/my repo", env: { "PATH" => "/bin", "WF_RUN" => "x" },
+                                 adapter: adapter, bin: "/opt/wf/exe")
+    assert_equal Wf::Tui::StartRun::ResumeOk.new(run: "r-3f2a", tab: "fake-tab-1"), r
+    l = adapter.launches.first
+    assert_equal "'/opt/wf/exe/wf' resume 'r-3f2a'", l[:command]
+    assert_equal "wf resume r-3f2a", l[:label]
+    assert_equal "/my repo", l[:cwd]
+    assert_equal({ "PATH" => "/bin" }, l[:env])
+  end
+
+  def test_a_resume_without_herdr_gives_the_shell_command
+    adapter = fake
+    adapter.define_singleton_method(:bind!) { raise Wf::Adapter::Error, "herdr: no server is running" }
+    r = Wf::Tui::StartRun.resume(run: "r-3f2a", cwd: "/my repo", env: {}, adapter: adapter, bin: "/opt/wf/exe")
+    assert_instance_of Wf::Tui::StartRun::Rejected, r
+    assert_includes r.message, "cd '/my repo' && '/opt/wf/exe/wf' resume 'r-3f2a'"
+    assert_empty adapter.launches
+  end
+
+  def stale_app
+    stale = Wf::Views::Inbox::Entry.new(kind: :stale, run: "r-3", step: "build", last_event_at: (NOW - 240).iso8601)
+    Wf::Tui::App.new(owner_key_id: "k", state_dir: "/s").update(Wf::Tui::App::Poll.new(entries: [stale], now: NOW))
+  end
+
+  def test_enter_on_a_stale_entry_asks_and_the_footer_says_what
+    a = stale_app.update(:enter)
+    assert_equal Wf::Tui::App::ConfirmResume.new(run: "r-3", step: "build", age: 240), a.confirm
+    assert_equal "resume r-3? y/n (build, last event 4m ago)", frame(a).last
+  end
+
+  def test_n_and_esc_cancel_and_other_keys_wait
+    asked = stale_app.update(:enter)
+    assert_nil asked.update("n").confirm
+    assert_nil asked.update(:escape).confirm
+    assert_nil asked.update("n").resume
+    assert_equal asked.confirm, asked.update("x").confirm
+    refute asked.update("q").quit?, "q answers nothing while the question is open"
+  end
+
+  def test_y_makes_the_resume_request_and_the_result_is_a_notice
+    a = stale_app.update(:enter).update("y")
+    assert_nil a.confirm
+    assert_equal Wf::Tui::App::Resume.new(run: "r-3"), a.resume
+    ok = a.update(Wf::Tui::App::Resumed.new(text: "resuming r-3 in tab w1:t3"))
+    assert_nil ok.resume
+    assert_equal "resuming r-3 in tab w1:t3", ok.notice
+    assert_equal "resuming r-3 in tab w1:t3", frame(ok).last
+  end
+
+  def test_the_stale_entry_help_says_enter_resume
+    assert_includes frame(stale_app).last, "enter resume"
+    assert_operator Wf::Tui::Frame::STALE_HELP.length, :<=, 80
+    assert_operator Wf::Tui::Frame::RUN_STALE_HELP.length, :<=, 80
+  end
+
+  def test_the_runs_list_and_the_run_view_resume_a_stale_run_too
+    row = Wf::Views::Runs::Row.new(run: "r-3", workflow: "fix", state: :stale, step: "build", age: 600)
+    a = stale_app.update("r").update(Wf::Tui::App::Poll.new(entries: [], now: NOW, runs: [row]))
+    a = a.update(:down) if a.runs_selected.nil?
+    assert_equal "r-3", a.update(:enter).confirm.run
+    live = Wf::Views::Runs::Row.new(run: "r-4", workflow: "fix", state: :running, step: "build", age: 1)
+    b = stale_app.update("r").update(Wf::Tui::App::Poll.new(entries: [], now: NOW, runs: [live]))
+    assert_equal :run, b.update(:enter).mode
+
+    header = Wf::Views::Run::Header.new(run: "r-3", workflow: "fix", state: :stale, step: "build", turns: 1)
+    view = Wf::Views::Run::View.new(header: header, steps: [], sessions: [], anomalies: [], tail: [])
+    inrun = stale_app.update("v").update(Wf::Tui::App::Poll.new(entries: [], now: NOW, view: view))
+    assert_equal "r-3", inrun.update("r").confirm.run
+    assert_includes frame(inrun).last, "r resume"
+  end
 end
+

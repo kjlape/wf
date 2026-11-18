@@ -1,6 +1,6 @@
 # 04: resume from the TUI
 
-Status: not started.
+Status: done. Enter and `y` on a stale entry (and Enter on a stale runs row, `r` in a stale run's view) resumes it in its own herdr tab; the stale line names `wf resume <run>`. Choices as built are in DECISIONS (cycle resume 04).
 
 ## Goal
 

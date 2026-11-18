@@ -209,6 +209,16 @@ module Wf
       1
     end
 
+    # y on a stale run: the refusals `wf resume` would give come back at once as
+    # the notice; otherwise `wf resume <run>` starts in its own tab.
+    def tui_resume(st, run)
+      Resume.prepare(store: st, run: run, trust: trust_store, cwd: @cwd,
+                     load_key: -> { OwnerKey.load(OwnerKey.dir(@env)) })
+      Tui::StartRun.resume(run: run, cwd: @cwd, env: @env, adapter: tui_adapter)
+    rescue Resume::Refused, Store::Error, Loader::Untrusted, DSL::Error, Git::Error, OwnerKey::Error => e
+      Tui::StartRun::Rejected.new(message: e.message)
+    end
+
     def tui_adapter = @tui_adapter ||= @adapter || Adapters::Herdr.new(env: @env, invocation_dir: @cwd)
 
     def clean_repo(st) = Git.main_worktree(@cwd) || Git.main_worktree(st.root)
@@ -256,7 +266,7 @@ module Wf
                 workflows: -> { Tui::StartRun.workflows(File.join(@cwd, "workflow.rb"), trust_store) },
                 start: lambda { |workflow, request|
                   Tui::StartRun.call(workflow: workflow, request: request, cwd: @cwd, env: @env, adapter: tui_adapter)
-                }, adapter: tui_adapter)
+                }, adapter: tui_adapter, resume: ->(run) { tui_resume(st, run) })
     rescue OwnerKey::Error => e
       @err.puts e.message
       1

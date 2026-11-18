@@ -440,3 +440,9 @@ These are the choices I made where the brief was silent, one line each.
 - An open question needs no code: the adopted agent's `watch_turn` reads it from the projection.
 - `Resume.prepare` no longer refuses for the open step's kind or whether it had started (`Replay#started?`, `agent_turn?` removed).
 
+## Cycle resume 04 (resume from the TUI)
+
+- The confirm step is `App#confirm` (`App::ConfirmResume{run, step, age}`): while it is set, only `y` (sets `App#resume`, the request the loop carries out), `n` and Esc act, and `q` does not quit. Enter on a stale inbox entry or a stale runs-list row asks; in a stale run's view the key is `r`, since Enter there opens a step's result. `v` still opens a stale run's view from the list.
+- The loop answers `App::Resumed{text}`: `resuming <run> in tab <id>` or the refusal. The refusals come from `Resume.prepare`, called before the tab is launched (`CLI#tui_resume`), so an ended run, an untrusted bound digest or a wrong key is shown at once, and no tab is opened for it. `StartRun.resume` then launches `<bin>/wf resume <run>` in a tab labelled `wf resume <run>` in the TUI's cwd with the same env as `n`; without herdr it returns the shell command.
+- The inbox's stale line is `(no runner holds this run; wf resume <run>)`. The TUI frame's row says `(no runner; wf resume <run>)`, shorter so the command is not cut at 80 columns. Footer helps: `STALE_HELP` (`enter resume`) on a selected stale entry, `RUN_STALE_HELP` (`r resume`) in a stale run's view.
+

@@ -46,6 +46,23 @@ module Wf
         Rejected.new(message: "wf: #{e.message}\nwf: no run was started.")
       end
 
+      ResumeOk = Data.define(:run, :tab)
+
+      # `wf resume <run>` in its own tab, as `n` starts a run: the TUI does not
+      # wait, and the resumed run outlives it.
+      def resume(run:, cwd:, env:, adapter:, bin: CLI::BIN_DIR)
+        cmd = "#{quote(File.join(bin, "wf"))} resume #{quote(run)}"
+        begin
+          adapter.bind!
+        rescue Adapter::Error => e
+          return Rejected.new(message: "herdr is not running; start it in a shell:\ncd #{quote(cwd)} && #{cmd}\n(#{e.message})")
+        end
+        handle = adapter.launch(command: cmd, env: env.slice(*ENV_KEYS), cwd: cwd, label: "wf resume #{run}")
+        ResumeOk.new(run: run, tab: handle.tab_id)
+      rescue Adapter::Error => e
+        Rejected.new(message: "wf: #{e.message}\nwf: #{run} was not resumed.")
+      end
+
       def quote(s) = "'#{s.to_s.gsub("'", %q('"'"'))}'"
     end
   end

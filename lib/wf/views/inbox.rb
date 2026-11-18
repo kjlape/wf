@@ -78,7 +78,7 @@ module Wf
                 ["blocked  #{e.run}  #{e.step}  #{e.reason}", *(INDENT + first_line(e.text) if e.text)]
               when :stale
                 ago = [(now - Time.iso8601(e.last_event_at)).to_i, 0].max
-                ["stale    #{e.run}  #{e.step}  last event #{age(ago)} ago (no runner holds this run)"]
+                ["stale    #{e.run}  #{e.step}  last event #{age(ago)} ago (no runner holds this run; wf resume #{e.run})"]
               end
         out.map { |l| "#{l.rstrip}\n" }.join
       end

@@ -46,12 +46,12 @@ module Wf
     App = Data.define(:owner_key_id, :state_dir, :entries, :selected_run, :now, :mode, :text, :quit, :error,
                       :form, :submit, :notice, :viewing, :view, :row, :run_from, :runs, :runs_selected, :load,
                       :pager, :height, :width, :live, :outdated, :restart, :clean, :untrusted,
-                      :review, :trust, :workflows, :focus) do
+                      :review, :trust, :workflows, :focus, :confirm, :resume) do
       def initialize(owner_key_id:, state_dir:, entries: [], selected_run: nil, now: nil, mode: :inbox, text: "",
                      quit: false, error: nil, form: nil, submit: nil, notice: nil, viewing: nil, view: nil, row: 0,
                      run_from: :inbox, runs: nil, runs_selected: nil, load: nil, pager: nil, height: 24, width: 80,
                      live: 0, outdated: false, restart: false, clean: nil, untrusted: nil, review: nil,
-                     trust: nil, workflows: false, focus: nil)
+                     trust: nil, workflows: false, focus: nil, confirm: nil, resume: nil)
         super
       end
 
@@ -71,6 +71,7 @@ module Wf
         when App::Reviewed then reviewed(event)
         when App::Workflows then start_form(event)
         when App::Focused then with(focus: nil, notice: event.text)
+        when App::Resumed then with(resume: nil, notice: event.text)
         when App::Trusted
           said = event.refused || "trusted workflow.rb (#{event.digest[0, 12]})"
           with(trust: nil, untrusted: event.refused ? untrusted : nil, mode: :inbox, pager: nil, notice: said)
@@ -78,6 +79,7 @@ module Wf
         when :quit then with(quit: true)
         else
           return form_key(event) if mode == :form
+          return confirm_key(event) if confirm
 
           app = notice ? with(notice: nil) : self
           return app.with(quit: true) if event == "q"
@@ -109,7 +111,12 @@ module Wf
           return self if runs.nil? || runs.empty?
 
           with(runs_selected: runs[(runs_index + (event == :up ? -1 : 1)).clamp(0, runs.size - 1)].run)
-        when :enter, "v" then runs_selected ? view_run(runs_selected, from: :runs) : self
+        when :enter
+          row = runs&.find { |r| r.run == runs_selected }
+          return confirm_resume(row.run, row.step, nil, age: row.age) if row&.state == :stale
+
+          runs_selected ? view_run(runs_selected, from: :runs) : self
+        when "v" then runs_selected ? view_run(runs_selected, from: :runs) : self
         when "c" then runs_selected ? with(clean: App::Clean.new(run: runs_selected)) : self
         when "n" then with(workflows: true)
         when :escape then with(mode: :inbox, runs: nil)
@@ -131,6 +138,7 @@ module Wf
 
           with(load: App::Load.new(run: viewing, step: step.step, ref: step.ref))
         when "a" then answer_from_run
+        when "r" then view&.header&.state == :stale ? confirm_resume(viewing, view.header.step, nil, age: 0) : self
         when "d" then dismiss_form(entries.find { |x| x.run == viewing }, from: :run)
         when "c" then with(clean: App::Clean.new(run: viewing))
         when "g" then focus_tab
@@ -164,12 +172,26 @@ module Wf
         case e.kind
         when :waiting, :asked then answer_form(e, from: :inbox)
         when :blocked then blocked_pager(e)
-        when :stale then with(notice: "#{e.run} is stale (no runner); see wf show #{e.run}")
+        when :stale then confirm_resume(e.run, e.step, e.last_event_at)
         else self
         end
       end
 
       private
+
+      # Enter on a stale run asks first (y/n); y asks the loop to resume it.
+      def confirm_resume(run, step, last_event_at, age: nil)
+        age ||= now && last_event_at ? [(now - Time.iso8601(last_event_at)).to_i, 0].max : 0
+        with(confirm: App::ConfirmResume.new(run: run, step: step, age: age))
+      end
+
+      def confirm_key(event)
+        case event
+        when "y" then with(resume: App::Resume.new(run: confirm.run), confirm: nil)
+        when "n", :escape then with(confirm: nil)
+        else self
+        end
+      end
 
       def view_run(run, from:)
         with(mode: :run, viewing: run, view: nil, row: 0, run_from: from)
@@ -398,6 +420,12 @@ module Wf
     # (its tab is closed, or herdr's error) or nil.
     App::Focus = Data.define(:tab, :role)
     App::Focused = Data.define(:text)
+    # Enter on a stale run asks to resume it (y/n). y sets App::Resume; the
+    # loop starts `wf resume <run>` in its own tab and answers Resumed with
+    # the notice (the tab, or why not).
+    App::ConfirmResume = Data.define(:run, :step, :age)
+    App::Resume = Data.define(:run)
+    App::Resumed = Data.define(:text)
     App::Review = Data.define(:digest)
     App::Reviewed = Data.define(:digest, :text, :note, :notice) do
       def initialize(digest:, text:, note:, notice: nil) = super

@@ -44,7 +44,7 @@ class TuiFrameTest < Minitest::Test
     lines = frame(app([waiting("r-1"), blocked("r-2"), stale("r-3")])).map(&:rstrip)
     assert_includes lines, "> waiting  r-1  approve  (4m)  Merge it, or send it back with changes?"
     assert_includes lines, "  blocked  r-2  deliver  exit_escalate  gate failed…"
-    assert_includes lines, "  stale    r-3  build  last event 2h ago (no runner)"
+    assert_includes lines, "  stale    r-3  build  last event 2h ago (no runner; wf resume r-3)"
   end
 
   def test_a_read_only_entry_is_marked

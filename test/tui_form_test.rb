@@ -107,13 +107,14 @@ class TuiFormTest < Minitest::Test
     assert_nil a.update(:submit).submit
   end
 
-  def test_blocked_and_stale_entries_say_why_and_point_at_wf_show
+  def test_a_blocked_entry_says_why_and_points_at_wf_show_and_a_stale_one_asks_to_resume
     a = app(blocked).update(:enter)
     assert_equal :inbox, a.mode
     assert_match(/r-2 is blocked.*see wf show r-2/, a.notice)
+    # A stale entry asks to resume instead (tui 04).
     a = app(stale).update(:enter)
     assert_equal :inbox, a.mode
-    assert_match(/r-3 is stale.*see wf show r-3/, a.notice)
+    assert_equal "r-3", a.confirm.run
   end
 
   def test_the_next_key_clears_a_notice

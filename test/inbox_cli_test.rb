@@ -76,7 +76,7 @@ class InboxCLITest < Minitest::Test
     @clock.sleep(7200)
     code, out, = inbox(live: false)
     assert_equal 1, code
-    assert_equal "stale    r-1  approve  last event 2h ago (no runner holds this run)\n", out
+    assert_equal "stale    r-1  approve  last event 2h ago (no runner holds this run; wf resume r-1)\n", out
   end
 
   def test_multi_line_text_is_cut_to_its_first_line

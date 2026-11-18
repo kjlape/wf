@@ -31,7 +31,7 @@ module Wf
     # clean: run -> the one line a one-run clean printed (Clean.line).
     def start(store:, owner_key_id:, stdin:, out:, clock:, key: nil, stamp: -> { CodeStamp.of },
               exec: Kernel.method(:exec), argv: own_argv, env: ENV.to_h, clean: nil, trust: nil, workflow: nil,
-              workflows: nil, start: nil, adapter: nil)
+              workflows: nil, start: nil, adapter: nil, resume: nil)
       painter = Painter.new(out)
       restart = lambda do
         stdin.cooked! if stdin.tty?
@@ -40,7 +40,7 @@ module Wf
       go = lambda do
         run(store: store, owner_key_id: owner_key_id, key: key, input: Input.new(stdin), painter: painter, clock: clock,
             stamp: stamp, restart: restart, clean: clean, trust: trust, workflow: workflow, workflows: workflows,
-            start: start, adapter: adapter)
+            start: start, adapter: adapter, resume: resume)
       end
       stdin.tty? ? stdin.raw { go.call } : go.call
     rescue Interrupt
@@ -62,10 +62,11 @@ module Wf
     # through WorkflowTrust.
     # workflows: -> App::Workflows, for n; start: (workflow, request) ->
     # StartRun::Ok or Rejected, for its ctrl-s (StartRun.call, in a herdr tab).
+    # resume: run -> StartRun::ResumeOk or Rejected, for y on a stale run.
     # adapter: the mux, for notifications of new inbox entries (with :notify)
     # and g's focus.
     def run(store:, owner_key_id:, input:, painter:, clock:, interval: 1, key: nil, stamp: nil, restart: nil,
-            clean: nil, trust: nil, workflow: nil, workflows: nil, start: nil, adapter: nil)
+            clean: nil, trust: nil, workflow: nil, workflows: nil, start: nil, adapter: nil, resume: nil)
       app = App.new(owner_key_id: owner_key_id, state_dir: store.root)
       painter.open
       closed = false
@@ -102,6 +103,7 @@ module Wf
           run = app.clean.run
           app = app.update(App::Cleaned.new(text: clean ? clean.call(run) : "#{run}: wf clean is not available here"))
         end
+        app = app.update(App::Resumed.new(text: resume_notice(resume, app.resume.run))) if app.resume
         next unless app.submit
 
         app = app.update(App::Answered.new(submit(store, app.submit, key, start: start)))
@@ -110,6 +112,13 @@ module Wf
       0
     ensure
       painter.close unless closed
+    end
+
+    # y on a stale run: the notice for what resume (run -> StartRun::ResumeOk
+    # or Rejected) did.
+    def resume_notice(resume, run)
+      result = resume ? resume.call(run) : StartRun::Rejected.new(message: "wf: cannot resume runs here")
+      result.is_a?(StartRun::ResumeOk) ? "resuming #{run} in tab #{result.tab}" : result.message
     end
 
     # nil once focused, else why not.
