@@ -124,7 +124,7 @@ Without the TUI, `wf inbox` prints the same list once (for a status line or a sc
 
 The top line shows `owner <key_id>` and the state directory, then `live <n>` when any run is live. The inbox below it is `wf inbox`, re-read every second, with the selection held on the same run across redraws. To answer, select a `waiting` entry you own and press Enter: the form shows the question in full, the step's exits and a multi-line text box. Tab picks the exit, Ctrl-S submits through `Wf::Actions::Answer` (the same checks, codes, signature and event as `wf answer`), and Esc cancels without writing anything. A rejection stays on the form, verbatim; after an answer, `answered <run>: <exit>` shows on the bottom line and the entry goes away. Enter on a read-only, `blocked` or `stale` entry only says why.
 
-`v` opens a run view: `wf show`'s screen, polled live (header, step rows, sessions, anomalies, event tail). Enter on a step row opens its result blob in a pager, so a long verify output or review reads in full. `a` there answers a waiting run you own, and returns to the run view. `r` lists every run, newest first.
+`v` opens a run view: `wf show`'s screen, polled live (header, step rows, sessions, anomalies, event tail). Enter on a step row opens its result blob in a pager, so a long verify output or review reads in full. `a` there answers a waiting run you own, and returns to the run view. `r` lists every run, newest first. The list shows every run in the state directory, so two live runs appear as two rows.
 
 | Where | Keys |
 |---|---|
