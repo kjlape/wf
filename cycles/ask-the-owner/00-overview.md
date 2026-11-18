@@ -1,6 +1,6 @@
 # Cycle: agents ask the owner mid-turn
 
-Status: proposed, not started. Written 2026-11-18. Roadmap cycle 4 (`ROADMAP.md`).
+Status: done (01, 02 2026-11-18; 03 r-57ce). Written 2026-11-18. Roadmap cycle 4 (`ROADMAP.md`).
 
 ## Goal
 

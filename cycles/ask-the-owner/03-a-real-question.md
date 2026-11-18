@@ -1,6 +1,6 @@
 # 03: a real question, answered
 
-Status: not started. Waits on the owner: a dogfood check the owner runs, with a run started by hand.
+Status: done (r-57ce), delivered at 72c7625. Surprise: the first try (r-152d) asked and got the answer fine, but dev ran wf blocked on a GPG signing timeout; fixed by 0555d56 (the prompt says to wf ask about what the owner can fix) and ee387f4 (a blocked build or review in fix and gated asks the owner).
 
 ## Goal
 
