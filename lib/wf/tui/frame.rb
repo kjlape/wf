@@ -17,12 +17,13 @@ module Wf
       RUNS_HELP = "up/down select  enter view  esc back  q quit"
       RUN_HELP = "up/down step  enter result  a answer  esc back  q quit"
       PAGER_HELP = "up/down scroll  space/pgdn page  home/end  esc back  q quit"
+      OUTDATED = "wf changed on disk; R restarts"
       HELPS = { inbox: HELP, form: FORM_HELP, runs: RUNS_HELP, run: RUN_HELP, pager: PAGER_HELP }.freeze
 
       module_function
 
       def build(app, width:, height:)
-        header = "wf  owner #{app.owner_key_id}  #{app.state_dir}#{"  live #{app.live}" if app.live.positive?}"
+        header = header(app, width)
         footer = if app.error then "error: #{app.error}"
                  elsif app.mode == :form then app.form.kind == :reply ? REPLY_HELP : FORM_HELP
                  else app.notice || HELPS.fetch(app.mode)
@@ -38,6 +39,21 @@ module Wf
         lines = [header, "", *body, *Array.new(room - body.size, ""), footer]
         lines = lines.first(height) if lines.size > height
         lines.map { |l| Text.fit(l, width) }
+      end
+
+      # The owner key and the state directory, then live <n>. When outdated,
+      # the line ends with OUTDATED: the start is cut to make room for it,
+      # and live <n> follows it only when it fits.
+      def header(app, width)
+        base = "wf  owner #{app.owner_key_id}  #{app.state_dir}"
+        live = app.live.positive? ? "  live #{app.live}" : ""
+        return base + live unless app.outdated
+
+        tail = "  #{OUTDATED}"
+        line = base + tail + live
+        return line if line.length <= width
+
+        base[0, [width - tail.length, 0].max] + tail
       end
 
       # The rows that fit, scrolled so the selection is visible.

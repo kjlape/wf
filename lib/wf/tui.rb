@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "io/console"
+require "rbconfig"
 require_relative "actions/answer"
 require_relative "actions/reply"
 require_relative "views/runs"
@@ -8,6 +9,7 @@ require_relative "tui/app"
 require_relative "tui/frame"
 require_relative "tui/painter"
 require_relative "tui/input"
+require_relative "tui/code_stamp"
 
 module Wf
   # `wf tui`. The loop: input or tick -> App#update -> Frame.build -> Painter.
@@ -15,12 +17,23 @@ module Wf
   module Tui
     module_function
 
+    # The command line this process was started with, to exec on R.
+    def own_argv = [RbConfig.ruby, File.expand_path($PROGRAM_NAME), *ARGV]
+
     # A real terminal: raw mode on the tty, the alternate screen, and both
-    # restored however the loop ends.
-    def start(store:, owner_key_id:, stdin:, out:, clock:, key: nil)
+    # restored however the loop ends. On R (once the code stamp says the
+    # code on disk is newer) the loop closes the painter, raw mode is left,
+    # and the same command line is exec'd with the same environment.
+    def start(store:, owner_key_id:, stdin:, out:, clock:, key: nil, stamp: -> { CodeStamp.of },
+              exec: Kernel.method(:exec), argv: own_argv, env: ENV.to_h)
       painter = Painter.new(out)
+      restart = lambda do
+        stdin.cooked! if stdin.tty?
+        exec.call(env, *argv)
+      end
       go = lambda do
-        run(store: store, owner_key_id: owner_key_id, key: key, input: Input.new(stdin), painter: painter, clock: clock)
+        run(store: store, owner_key_id: owner_key_id, key: key, input: Input.new(stdin), painter: painter, clock: clock,
+            stamp: stamp, restart: restart)
       end
       stdin.tty? ? stdin.raw { go.call } : go.call
     rescue Interrupt
@@ -32,13 +45,19 @@ module Wf
     # does, and its result goes back to the App. After an Ok the store is
     # polled again at once, so the answered entry goes away. The store is
     # also polled at once when the App lacks the run view or list it shows.
-    def run(store:, owner_key_id:, input:, painter:, clock:, interval: 1, key: nil)
+    # stamp: the code stamp, read at start and on every poll; once a fresh
+    # one is newer, polls say outdated. When the App asks for a restart, the
+    # painter is closed before restart is called.
+    def run(store:, owner_key_id:, input:, painter:, clock:, interval: 1, key: nil, stamp: nil, restart: nil)
       app = App.new(owner_key_id: owner_key_id, state_dir: store.root)
       painter.open
+      closed = false
+      started = stamp&.call
       polled = nil
       until app.quit?
         if polled.nil? || app.wants_poll? || clock.now - polled >= interval
-          app = app.update(poll(store, owner_key_id, clock.now, app))
+          outdated = app.outdated || newer?(stamp, started)
+          app = app.update(poll(store, owner_key_id, clock.now, app, outdated: outdated))
           polled = clock.now
         end
         height, width = painter.size
@@ -46,6 +65,12 @@ module Wf
         painter.paint(Frame.build(app, width: width, height: height))
         event = input.next_event([interval - (clock.now - polled), 0].max)
         app = app.update(event) if event
+        if app.restart?
+          painter.close
+          closed = true
+          restart&.call
+          break
+        end
         app = app.update(load(store, app.load)) if app.load
         next unless app.submit
 
@@ -54,7 +79,14 @@ module Wf
       end
       0
     ensure
-      painter.close
+      painter.close unless closed
+    end
+
+    def newer?(stamp, started)
+      return false unless stamp && started
+
+      now = stamp.call
+      !now.nil? && now > started
     end
 
     # An answer goes through Actions::Answer and a reply through
@@ -69,12 +101,13 @@ module Wf
 
     # The inbox always (a from the run view needs its entry), plus the run
     # view or the runs list when the App shows one.
-    def poll(store, owner_key_id, now, app = nil)
+    def poll(store, owner_key_id, now, app = nil, outdated: false)
       App::Poll.new(entries: Views::Inbox.build(store, owner_key_id: owner_key_id, now: now), now: now,
                     view: app&.viewing && Views::Run.build(store, run: app.viewing, now: now),
-                    runs: (Views::Runs.build(store, now: now) if app&.mode == :runs), live: store.live_runs.size)
+                    runs: (Views::Runs.build(store, now: now) if app&.mode == :runs), live: store.live_runs.size,
+                    outdated: outdated)
     rescue Store::Error => e
-      App::Poll.new(entries: nil, now: now, error: e.message)
+      App::Poll.new(entries: nil, now: now, error: e.message, outdated: outdated)
     end
 
     def load(store, request)

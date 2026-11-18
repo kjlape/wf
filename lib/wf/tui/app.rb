@@ -27,19 +27,24 @@ module Wf
     #           drops the entry leaves it open.
     # Esc goes back one level; q quits everywhere but the form.
     #
+    # outdated: a poll found the code on disk newer than the code running.
+    # It stays set (the running code cannot get newer). R, anywhere but the
+    # form and only while outdated, asks the loop to restart (restart?).
+    #
     # The App does no I/O. It asks: wants_poll? when it lacks the run view or
     # runs list its mode shows, `load` for a blob, `submit` for an answer.
     App = Data.define(:owner_key_id, :state_dir, :entries, :selected_run, :now, :mode, :text, :quit, :error,
                       :form, :submit, :notice, :viewing, :view, :row, :run_from, :runs, :runs_selected, :load,
-                      :pager, :height, :width, :live) do
+                      :pager, :height, :width, :live, :outdated, :restart) do
       def initialize(owner_key_id:, state_dir:, entries: [], selected_run: nil, now: nil, mode: :inbox, text: "",
                      quit: false, error: nil, form: nil, submit: nil, notice: nil, viewing: nil, view: nil, row: 0,
                      run_from: :inbox, runs: nil, runs_selected: nil, load: nil, pager: nil, height: 24, width: 80,
-                     live: 0)
+                     live: 0, outdated: false, restart: false)
         super
       end
 
       def quit? = quit
+      def restart? = restart
       def selected = entries.index { |e| e.run == selected_run }
       def selected_entry = selected && entries[selected]
       def runs_index = runs&.index { |r| r.run == runs_selected }
@@ -57,6 +62,7 @@ module Wf
 
           app = notice ? with(notice: nil) : self
           return app.with(quit: true) if event == "q"
+          return app.with(restart: true) if event == "R" && outdated
 
           app.send(:"#{mode}_key", event)
         end
@@ -198,7 +204,7 @@ module Wf
       end
 
       def poll(event)
-        app = self
+        app = event.outdated && !outdated ? with(outdated: true) : self
         if event.view && event.view.header.run == viewing
           app = app.with(view: event.view, row: row.clamp(0, [event.view.steps.size - 1, 0].max))
         end
@@ -228,8 +234,9 @@ module Wf
     # view and runs are polled only when the App shows them; nil keeps what
     # it has.
     # live: how many runs some runner holds.
-    App::Poll = Data.define(:entries, :now, :error, :view, :runs, :live) do
-      def initialize(entries:, now:, error: nil, view: nil, runs: nil, live: 0) = super
+    # outdated: the code on disk is newer than the code running.
+    App::Poll = Data.define(:entries, :now, :error, :view, :runs, :live, :outdated) do
+      def initialize(entries:, now:, error: nil, view: nil, runs: nil, live: 0, outdated: false) = super
     end
 
     # The answer form's fixed part; the text being typed is App#text. from:
