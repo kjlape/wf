@@ -170,7 +170,7 @@ bin/cycle run all            # wf run cycle run-limits: every iteration, unatten
 It refuses to re-run an iteration whose `Status:` says done, unless you pass `--force`.
 
 `bin/cycle run all` starts the `cycle` workflow in `workflow.rb`: one run that picks the next iteration (`bin/cycle pick`, a pinned script step), builds, reviews, tests and delivers it, and repeats until every iteration is done. It asks the owner, through the inbox, the TUI or `wf answer`, when:
-- an iteration's `Status:` says it waits on the owner (`checkpoint_N`: `build`, `again` or `stop`);
+- an iteration's `Status:` says it waits on the owner (`checkpoint_N`: `done`, `build`, `again` or `stop`; `done` runs `bin/cycle mark`, which sets the slice's `Status:` to `done (<your text>).` and commits it, then delivers that commit; a slice run by hand is not offered `build`);
 - dev runs `wf blocked` with a question (`question_N`: `continue` with your answer, or `stop`);
 - 3 rounds have not delivered (`rounds_N`: `continue` or `stop`);
 - `bin/deliver` refuses for the delivery gate (`gate_N`: `merge` or `stop`, see below);
