@@ -44,6 +44,9 @@ module Wf
 
     AGENT_AUTHOR = %r{\Aagent:(?<run>[^/]+)/(?<role>.+)\z}
     RUNNER = "runner"
+    # Blocked reasons whose run.ended carries a message the views show: a
+    # halt from the workflow, and the default step cap.
+    MESSAGE_REASONS = %w[halted step_limit].freeze
     OWNER = "owner"
     NO_SIGNATURES = [].freeze
 
@@ -156,7 +159,7 @@ module Wf
         s.state = p["cause"].to_s.to_sym
         s.turn_open = false
         s.blocked_reason = p["reason"] if p["cause"] == "blocked"
-        s.halt_message = p["message"] if p["cause"] == "blocked" && p["reason"] == "halted"
+        s.halt_message = p["message"] if p["cause"] == "blocked" && MESSAGE_REASONS.include?(p["reason"])
       when "worktree.created"
         s.worktree = { path: p["path"], branch: p["branch"], head: p["head"] }
       when "group.opened"

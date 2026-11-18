@@ -96,6 +96,16 @@ class InboxTest < Minitest::Test
     assert_includes Wf::Views::Inbox.render([entry], owner_key_id: @key.key_id, now: @clock.now), "3 rounds; over to you"
   end
 
+  def test_a_run_stopped_by_the_step_cap_shows_its_message
+    started("r-1")
+    enter("r-1", "build")
+    msg = "step build would be entered a 6th time (max_step_entries 5)"
+    append("r-1", "run.ended", { "cause" => "blocked", "reason" => "step_limit", "message" => msg, "rc" => 1 })
+    entry, = build
+    assert_equal [:blocked, "step_limit", msg], [entry.kind, entry.reason, entry.text]
+    assert_includes Wf::Views::Inbox.render([entry], owner_key_id: @key.key_id, now: @clock.now), msg
+  end
+
   def test_a_blocked_run_without_a_result_has_no_text
     started("r-1")
     enter("r-1", "build")

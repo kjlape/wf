@@ -1,6 +1,6 @@
 # 03: the default step cap
 
-Status: not started.
+Status: done.
 
 ## Goal
 

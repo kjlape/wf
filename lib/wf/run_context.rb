@@ -73,6 +73,10 @@ module Wf
       opts.each do |k, v|
         if k == :no_result_retries
           raise Error, "#{loc}: limits no_result_retries: must be a non-negative integer" unless v.is_a?(Integer) && v >= 0
+        elsif k == :max_step_entries
+          unless v.nil? || (v.is_a?(Integer) && v.positive?)
+            raise Error, "#{loc}: limits max_step_entries: must be nil or a positive integer, got #{v.inspect}"
+          end
         else
           check_duration!("limits #{k}:", v, loc)
         end

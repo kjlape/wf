@@ -126,6 +126,16 @@ class RunViewTest < Minitest::Test
     end
   end
 
+  def test_a_run_stopped_by_the_step_cap_shows_its_message_in_the_header
+    with_store do |store, clock|
+      running(store, "r-1")
+      store.append("r-1", type: "run.ended", author: "runner",
+                          payload: { "cause" => "blocked", "reason" => "step_limit", "message" => "step build would be entered a 6th time" })
+      view = Wf::Views::Run.build(store, run: "r-1", now: clock.now)
+      assert_includes Wf::Views::Run.header_lines(view.header), "blocked:  step_limit: step build would be entered a 6th time"
+    end
+  end
+
   def test_anomalies_are_listed
     with_store do |store, clock|
       running(store, "r-1")

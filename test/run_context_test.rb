@@ -241,4 +241,47 @@ class RunContextTest < Minitest::Test
     assert_run_error(%(  entries(3)\n), /\Aworkflow\.rb:4: entries name must be a symbol, got 3/)
     assert_run_error(%(  entries(:done)\n), /\Aworkflow\.rb:4: entries :done: the name "done" is reserved/)
   end
+
+  RUNAWAY = <<~RUBY
+    loop do
+      step :build, by: :dev, prompt: "Build."
+      r = step :review, by: :dev, prompt: "Review.", exits: [:approve, :changes]
+      break if r.exit == :approve
+    end
+  RUBY
+
+  def rounds(n) = (1..n).flat_map { |i| [done("built #{i}"), post("changes", "again #{i}")] }
+
+  def test_a_runaway_loop_ends_blocked_at_the_default_step_cap_before_a_sixth_entry
+    play({ "on_prompt" => rounds(5) }, workflow: workflow(RUNAWAY)) do |at, events|
+      assert_equal 1, at.rc
+      assert_equal %w[build review] * 5, entered(events).map { |e| e["to"] }
+      assert_equal({ "cause" => "blocked", "reason" => "step_limit",
+                     "message" => "step build would be entered a 6th time (max_step_entries 5)", "rc" => 1 },
+                   events.last["payload"])
+      assert_equal 0, at.adapter.unplayed, "every round in the fake was played, and no sixth turn started"
+      assert_equal 10, types(events).count("turn.started")
+    end
+  end
+
+  def test_limits_max_step_entries_changes_the_cap_or_turns_it_off
+    play({ "on_prompt" => rounds(2) }, workflow: workflow("  limits max_step_entries: 2\n#{RUNAWAY}")) do |at, events|
+      assert_equal 1, at.rc
+      assert_equal %w[build review] * 2, entered(events).map { |e| e["to"] }
+      assert_equal "step build would be entered a 3rd time (max_step_entries 2)", events.last["payload"]["message"]
+    end
+    script = rounds(6)
+    script[-1] = post("approve", "fine")
+    play({ "on_prompt" => script }, workflow: workflow("  limits max_step_entries: nil\n#{RUNAWAY}")) do |at, events|
+      assert_equal 0, at.rc
+      assert_equal 6, entered(events).count { |e| e["to"] == "build" }
+    end
+  end
+
+  def test_max_step_entries_must_be_nil_or_a_positive_integer
+    [0, -1, 2.5, "5", :five].each do |bad|
+      assert_run_error(%(  limits max_step_entries: #{bad.inspect}\n),
+                       /\Aworkflow\.rb:4: limits max_step_entries: must be nil or a positive integer, got #{Regexp.escape(bad.inspect)}/)
+    end
+  end
 end

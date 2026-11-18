@@ -109,6 +109,7 @@ module Wf
     # run its executor, and hand the result back to Ruby. An exit the call
     # did not list ends the run blocked; Ruby never sees it.
     def perform(step)
+      cap!(step.name)
       enter(step.name, exits: (step.exits unless step.kind == :script), script: step.kind == :script)
       say "step #{step.name}"
       outcome = executor_for(step).call(step)
@@ -125,6 +126,21 @@ module Wf
     # unwind as a step that ends it.
     def halt!(message)
       raise Halt, Ended.new(cause: "blocked", reason: "halted", message: message[0, 300], rc: 1)
+    end
+
+    # The default safety net: a step entered max_step_entries times is not
+    # entered again, whatever the workflow's Ruby does.
+    def cap!(name)
+      cap = limits[:max_step_entries] or return
+      return if projection.entered[name] < cap
+
+      raise Halt, Ended.new(cause: "blocked", reason: "step_limit", rc: 1,
+                            message: "step #{name} would be entered a #{ordinal(cap + 1)} time (max_step_entries #{cap})")
+    end
+
+    def ordinal(n)
+      suffix = (11..13).cover?(n % 100) ? "th" : { 1 => "st", 2 => "nd", 3 => "rd" }.fetch(n % 10, "th")
+      "#{n}#{suffix}"
     end
 
     def limit!(**opts)

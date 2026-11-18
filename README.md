@@ -71,6 +71,8 @@ loop do
 end
 ```
 
+As a safety net, no run enters the same step more than 5 times: the run ends `blocked`, reason `step_limit`, before the extra entry, and the inbox, `wf show` and the TUI show why. `limits max_step_entries: 8` changes the cap from that point on, and `limits max_step_entries: nil` turns it off.
+
 Inside its tab, the agent finishes a step with `wf done "<summary>"` or `wf blocked "<why>"` (or, for an exit its step offers, `wf post step.reported exit=<exit> "<text>"`).
 
 A collaborator can be you. `human :owner` declares the owner, and a step `by: :owner` waits, with no timeout, until you answer. Answers are signed with your ed25519 key (under `$XDG_STATE_HOME/wf/owner/`), whose public half is bound to the run when it starts; an unsigned or wrongly signed owner event is ignored.

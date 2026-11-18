@@ -14,7 +14,9 @@ module Wf
     turn_timeout: 30 * 60,
     no_result_retries: 2,
     start_timeout: 60,
-    settle_timeout: 120
+    settle_timeout: 120,
+    # How many times one run may enter one step; nil turns the cap off.
+    max_step_entries: 5
   }.freeze
 
   Location = Struct.new(:path, :line) do

@@ -182,3 +182,10 @@ These are the choices I made where the brief was silent, one line each.
 - The projection keeps `entered`, a count per step name of runner-authored `step.entered` events (`to`), including `done`. Agent-authored ones never reach it, because they are anomalies before the runner branch. `to_h` is unchanged.
 - `RunContext#entries(name)` reads `Runner#projection.entered[name]`, a fresh fold of the log on each call; there is no counter in Ruby.
 - "A valid step name" means what `step` accepts: a Symbol or a String, and not `done` or `blocked`. Anything else is a `DSL::Error` naming `workflow.rb:<line>`. Any other name returns 0 until the step is entered.
+
+## Cycle run-limits 03 (step cap)
+
+- `max_step_entries: 5` joins `DEFAULT_LIMITS`, so `limits` accepts it like the others; `nil` or a positive integer, anything else a `DSL::Error` naming `workflow.rb:<line>`.
+- `Runner#cap!` runs first in `perform`, reading `projection.entered` (the same count `entries` reads), so a resumed run counts the same and the refused entry is never recorded.
+- The message uses a real ordinal ("a 3rd time", "a 6th time") rather than a literal `<n+1>th`.
+- The projection's `halt_message` is now set for any blocked reason in `MESSAGE_REASONS` (`halted`, `step_limit`), so every view shows the cap's message the way it shows a halt's.
