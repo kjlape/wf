@@ -69,6 +69,8 @@ git -C "$main" merge --ff-only --quiet "$branch" || exit 1
 echo "delivered $branch to master at $(git rev-parse --short HEAD)"
 ```
 
+Since the gate step (tasks 00, 2026-11-18), a gate refusal also prints the gate diff (cut at 200 lines), and `bin/deliver --gate` skips only the gate refusal; the dogfood workflows run it from the main checkout after the owner answers `merge` at the `gate` step (option A(b) below).
+
 Since parallel-runs 03, `bin/deliver` also holds `flock` on `<git common dir>/wf-deliver.lock` around its checks and the merge, and reports a branch behind `master` as `behind: ...` before the gate check. The script above is the original; `bin/deliver` is the current one.
 
 Every refusal protects against something specific:
@@ -79,7 +81,7 @@ Every refusal protects against something specific:
 | The main checkout is not on `master` | The merge would land on whatever branch the owner happens to have checked out |
 | Nothing to deliver | A run that changed nothing should not report a delivery |
 | `master` has moved | `--ff-only` refuses this anyway, but saying it up front gives a clearer message. Since parallel-runs 03 this is not a refusal: `bin/deliver` prints `behind: ...` (still exit 2), and the dogfood workflows send the run back to build to rebase |
-| **The diff touches `workflow.rb` or `bin/`** | Pinning protects only the current run, and `wf trust` covers only `workflow.rb`, not the scripts it runs (brief §16). Without this rule, an agent could change `bin/deliver` or `bin/test`, its reviewer could approve it, and every later run would trust the change. Changes to the gate itself always go to the owner. A changed `workflow.rb` would also need re-trusting before the next run |
+| **The diff touches `workflow.rb` or `bin/`** | Pinning protects only the current run, and `wf trust` covers only `workflow.rb`, not the scripts it runs (brief §16). Without this rule, an agent could change `bin/deliver` or `bin/test`, its reviewer could approve it, and every later run would trust the change. Changes to the gate itself always go to the owner: the run asks them at the `gate` step, and `merge` runs master's `bin/deliver --gate`. A changed `workflow.rb` would also need re-trusting before the next run (`--gate` prints the `wf trust` line) |
 
 A merge that fails in the main checkout (for example, the owner has local edits to a file the branch changes) exits 1, which is `failed`, and the run ends blocked. Git leaves the main checkout as it was.
 
@@ -131,7 +133,7 @@ A refusal shows up as `run.ended{cause: blocked, reason: exit_escalate}`, and `d
   ```
   That is a second pinned script mode and more Ruby. It is worth it only if escalations turn out to be common.
 
-Owner:
+Owner: (a) first; since 2026-11-18, (b) for gate refusals only: the `gate` step (`exits: [:merge, :stop]`) runs `deliver_gate`, the main checkout's `bin/deliver --gate`. It is not pinned, since it is master's copy rather than the branch's. Other refusals still end the run (`fix`, `gated`) or ask `undelivered_N` (`cycle`).
 
 ### B. Which branch receives deliveries (non-blocking)
 
