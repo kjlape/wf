@@ -14,6 +14,7 @@ Written 2026-11-17, after the TUI MVP cycle. Each cycle is planned under `cycles
 | `cycles/archive/parallel-runs/` | Several live runs in one state directory: a lock per run (`runs/<run>/lock`, replacing brief rule 6), `wf answer` without `--run` picks the one run waiting on the owner, the TUI's `live <n>`, and `bin/deliver` under a lock reporting `behind:` so a behind run rebases and re-tests (first two-run delivery: r-5308, r-2130) |
 | `cycles/archive/ask-the-owner/` | `wf ask` and `wf reply`: an agent asks the owner mid-turn without ending its step, the answer is typed into its tab when idle, and questions show in the inbox and the TUI's reply form (first real one: r-57ce) |
 | `cycles/archive/tui-v2/` | The owner's whole loop in the TUI: it says when it is out of date and `R` restarts it, `ctrl-o` reads any prompt in full, `d` dismisses and `c` cleans, `t` reviews and trusts `workflow.rb`, `n` starts a run in its own herdr tab, herdr notifications and `g` to an agent's tab; plus the cycle checkpoint's `done` (01–06 in one run, r-2d68; 07 r-ed28) |
+| `cycles/archive/prompt-shaping/` | Prompts that stay small: a reused tab is sent only results it has not seen, a long result is its opening and a path to read (never a silent cut), `step ..., shows: [results]` picks a turn's earlier results, and `workflow.rb` shows review its build and build only what sent it back (01–03 r-1866; 04 r-cc68) |
 
 ## Next
 
@@ -21,5 +22,4 @@ Written 2026-11-17, after the TUI MVP cycle. Each cycle is planned under `cycles
 |---|---|---|---|---|
 | 6 | **Signed runner events** | A runner key signs runner events, and they are verified like owner events. Possibly also trust for the scripts a workflow runs (brief §16) | M | Closes LEAKS §17: today anyone who can write the log can append runner events that move a run |
 | 7 | **Resume after the runner dies** (`cycles/resume/`) | Re-run the workflow's Ruby, answering each `step` from the log, and adopt the existing tabs (`adopted: true`) | M–L | Today a crashed runner means starting over |
-| 8 | **Step inputs and prompt shaping** (`cycles/prompt-shaping/`) | Ruby-built prompts from earlier results, choosing which earlier steps a prompt shows, and long results delivered as file paths instead of cut at 2000 characters | S–M | Prompts carry test dots, and reviews get cut |
 | 9 | **Hardening and promotion** | Replay recorded inputs through the old and new version of a step and list where they disagree, then promote one LLM decision (for example the reviewer's verdict) to a script | L | The brief's long-term payoff (its iteration 9). It needs recorded runs to replay |

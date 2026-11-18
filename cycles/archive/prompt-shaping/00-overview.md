@@ -1,6 +1,6 @@
 # Cycle: step inputs and prompt shaping
 
-Status: proposed, not started. Written 2026-11-18. Roadmap cycle 8 (`ROADMAP.md`).
+Status: done (01–03 r-1866, one cycle run; 04 r-cc68, a one-slice `wf run gated`). Written and closed 2026-11-18. Roadmap cycle 8 (`ROADMAP.md`). 04's check 2, a two-slice cycle run, was not done; 04's `Status:` gives the one-slice run's numbers instead.
 
 ## Goal
 

@@ -10,3 +10,4 @@ Plans for cycles that are done, kept for their decisions and status lines. `bin/
 | [parallel-runs](parallel-runs/00-overview.md) | 3 | done (03 r-2455, merged by hand; 04 r-5308, r-2130) |
 | [ask-the-owner](ask-the-owner/00-overview.md) | 4 | done (03 r-57ce) |
 | [tui-v2](tui-v2/00-overview.md) | 5 | done (01–06 r-2d68; 07 r-ed28) |
+| [prompt-shaping](prompt-shaping/00-overview.md) | 8 | done (01–03 r-1866; 04 r-cc68) |
