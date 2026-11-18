@@ -1,6 +1,6 @@
 # Cycle: run lifecycle and housekeeping
 
-Status: proposed, not started. Written 2026-11-17. Roadmap cycle 2 (`ROADMAP.md`).
+Status: done (01 r-aee7; 02, 03, 05 r-d3a9; 04 r-11f7). Written 2026-11-17. Roadmap cycle 2 (`ROADMAP.md`).
 
 ## Goal
 
@@ -63,10 +63,10 @@ Owner: A1 (run r-d3a9's checkpoint).
 
 Recommendation: no, not in this cycle. A finished run's panes are often worth reading (the reviewer's reasoning, a failed command). `wf clean` closes them when it cleans the run, which is the point where you have decided the run is finished with. Revisit it once `wf show` can show what an agent's pane showed.
 
-Owner:
+Owner: not answered. Shipped as recommended: runs leave their tabs open, and `wf clean` closes them (03, r-d3a9).
 
 ### C. What `wf clean` counts as safe to drop (non-blocking)
 
 Recommendation: an ended run (`done`, `blocked` or `interrupted`) whose worktree has no uncommitted changes and whose branch head is already in the run's recorded base branch (`git merge-base --is-ancestor`). Nothing that is only on the run's branch is lost. Anything else needs `--force <run>`, one run at a time. A running or stale run is never touched, even with `--force`. The run's log and blobs are always kept, so `wf show` still works.
 
-Owner:
+Owner: not answered. Shipped as recommended (03, r-d3a9).
