@@ -1,6 +1,6 @@
 # 07: the run view in the TUI
 
-Status: not started.
+Status: done (r-a200).
 
 ## Goal
 

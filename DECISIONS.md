@@ -147,3 +147,13 @@ These are the choices I made where the brief was silent, one line each.
 - On a short screen the form cuts the question from the bottom, so the exits, the text and any rejection stay visible. Long lines wrap at the screen width.
 - Enter on a read-only entry, a `blocked` one or a `stale` one sets a one-line notice in place of the key help (for `blocked` and `stale`: `see wf show <run>`); the next key clears it. An `Ok` leaves `answered <run>: <exit>` there.
 - `Tui.run` and `Tui.start` take `key:` (the loaded `OwnerKey`) next to `owner_key_id:`; `wf tui` passes both.
+
+## Cycle tui-mvp 07 (the run view in the TUI)
+
+- `App` has five modes: `:inbox`, `:runs`, `:run`, `:pager`, `:form`. Esc goes back one level (pager to run view, run view to wherever it was opened from, runs list to inbox, form to inbox or run view). `q` quits from every mode but the form, where it is text.
+- The App still does no I/O. It says `wants_poll?` when its mode shows a run view or runs list it does not have yet, and the loop polls at once; otherwise the run view is polled each tick with the inbox, and the runs list only while it is shown. A blob is asked for with `app.load` (`App::Load`) and comes back as `App::Loaded` (text, or the store's error, shown on the bottom line). After an answer from the run view, the loop polls at once and the form returns to the run view.
+- `a` on the run view uses the inbox's entry for that run, so "waiting and yours" means exactly what it does on the inbox. Without one it says `<run> is not waiting for an answer`.
+- The runs list is `Wf::Views::Runs.build(store, now:)` (`lib/wf/views/runs.rb`): newest first by first event, state as the projection says except `stale` for a running run no runner holds, and age since the first event. There is no `wf runs` command; `wf status` and `wf show` already cover one run.
+- The TUI's run view reuses `wf show`'s text: `Views::Run.render` is split into `header_lines`, `step_rows` and `sections_after_steps`, and the Frame marks the selected step row in its indent. The header stays put; the rest scrolls to keep the selected row visible. Enter on a step row with no result says so instead of opening an empty pager.
+- The pager wraps lines at the screen width (nothing is cut) and expands tabs to 8 columns; control characters still show as spaces. The App learns the screen size from `App::Resize`, which the loop sends when it changes, so scrolling stops at the last line and a smaller screen keeps it reachable. Its title says `lines a-b of n`.
+- `Input` maps PgUp, PgDn, Home and End; space pages down in the pager.
