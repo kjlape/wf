@@ -1,6 +1,6 @@
 # 06: answering from the TUI
 
-Status: not started.
+Status: done (r-a354).
 
 ## Before starting
 

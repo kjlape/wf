@@ -137,3 +137,13 @@ These are the choices I made where the brief was silent, one line each.
 - A poll that raises `Store::Error` keeps the previous entries and shows `error: <message>` on the bottom line in place of the key help, instead of crashing the TUI.
 - Rows reuse the inbox's text: `[read-only]` sits before a read-only entry's question, a blocked row carries the first line of its result text, and a stale row says `last event <age> ago (no runner)`. One character is one column (no wide-character handling). When the list is taller than the screen it scrolls to keep the selection visible.
 - `Input#next_event` returns `:quit` at end of input, so a closed stdin cannot spin the loop. The Painter uses the alternate screen (`\e[?1049h`/`l`) and hides the cursor while open; neither is a clear.
+
+## Cycle tui-mvp 06 (answering from the TUI)
+
+- `App` stays pure: Ctrl-S only sets `app.submit` (`App::Submit`: run, exit, text). The loop runs `Actions::Answer` with the owner key and feeds the result back as `App::Answered`; while a submit is pending, form keys are ignored. After an `Ok` the loop polls the store at once rather than waiting for the next tick.
+- Keys: Ctrl-S submits (Enter is taken by newlines in the text box; raw mode turns off XON/XOFF, so Ctrl-S reaches the TUI), Tab and right pick the next exit, left the previous one (both wrap), Backspace deletes a character, Esc cancels, Ctrl-C quits from anywhere. The text box has no cursor movement: it appends and deletes at the end.
+- `Input` now yields printable characters as one-character Strings instead of dropping them, and `q` is a String too: the App quits on it only on the inbox, so `q` can be typed in the form.
+- The form offers every exit the step has, in the step's order, starting on the first. It copies the entry's run, step, question and exits when it opens, so a poll that drops the entry (the step closed while typing) leaves the form open, and submitting then shows the action's rejection.
+- On a short screen the form cuts the question from the bottom, so the exits, the text and any rejection stay visible. Long lines wrap at the screen width.
+- Enter on a read-only entry, a `blocked` one or a `stale` one sets a one-line notice in place of the key help (for `blocked` and `stale`: `see wf show <run>`); the next key clears it. An `Ok` leaves `answered <run>: <exit>` there.
+- `Tui.run` and `Tui.start` take `key:` (the loaded `OwnerKey`) next to `owner_key_id:`; `wf tui` passes both.
