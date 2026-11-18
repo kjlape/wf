@@ -1,6 +1,6 @@
 # 05: start a run
 
-Status: not started.
+Status: done.
 
 ## Goal
 
