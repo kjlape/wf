@@ -137,12 +137,14 @@ The top line shows `owner <key_id>` and the state directory, then `live <n>` whe
 
 `v` opens a run view: `wf show`'s screen, polled live (header, step rows, sessions, anomalies, event tail). Enter on a step row opens its result blob in a pager, so a long verify output or review reads in full. A run with an open question shows it as a row under the step it was asked in; Enter on that row opens the question and the answer in the pager. `a` there answers a waiting run you own, or replies to its question, and returns to the run view. `r` lists every run, newest first. The list shows every run in the state directory, so two live runs appear as two rows.
 
+To finish with a run without a shell: `d` on a `blocked` entry (or on its run view) opens the dismiss form, titled `dismiss <run>  <step>  <reason>`, with the blocked text above a note, which may be empty. Ctrl-S dismisses it through `Wf::Actions::Dismiss`, the same checks and signed `run.dismissed` as `wf dismiss`; `dismissed <run>` shows on the bottom line and the entry leaves the inbox. A rejection stays on the form. `d` on any other entry says `only a blocked run can be dismissed`. `c` on the runs list or the run view cleans that one run as `wf clean` would, never with `--force`, and its line (`<run>: cleaned: ...` or `<run>: left alone: ...`, or `<run>: nothing to clean`) shows on the bottom line. The runs list shows a dismissed run as `dismissed`.
+
 | Where | Keys |
 |---|---|
-| inbox | up/down select, Enter answer, or read a blocked run's text (or say why not), `v` run view, `r` runs list |
+| inbox | up/down select, Enter answer, or read a blocked run's text (or say why not), `d` dismiss a blocked run, `v` run view, `r` runs list |
 | answer form | Tab or right/left pick the exit, Enter newline, Backspace, Ctrl-O read the question in full, Ctrl-S submit, Esc cancel |
-| runs list | up/down select, Enter or `v` run view |
-| run view | up/down pick a step, Enter its result, `a` answer |
+| runs list | up/down select, Enter or `v` run view, `c` clean the run |
+| run view | up/down pick a step, Enter its result, `a` answer, `d` dismiss (a blocked run), `c` clean |
 | pager | up/down, space or PgDn/PgUp, Home/End or `g`/`G` |
 | everywhere | Esc back one level; `q` quits (except in the form, where it is text); Ctrl-C quits |
 

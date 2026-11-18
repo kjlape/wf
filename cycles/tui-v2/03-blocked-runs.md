@@ -1,6 +1,6 @@
 # 03: blocked runs
 
-Status: not started.
+Status: done.
 
 ## Goal
 

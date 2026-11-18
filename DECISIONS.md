@@ -334,3 +334,12 @@ These are the choices I made where the brief was silent, one line each.
 - The help line always lists `ctrl-o read all`, since ctrl-o works whether or not the question is cut. At 66 columns FORM_HELP no longer fits a 60-column screen and loses `cancel` there; the form frame test checks the help line at 80 columns.
 - A blocked entry whose text is nil or empty keeps the old notice.
 - verify_2 failed once in `ParallelRunsTest#test_two_runs_end_to_end_share_a_state_directory` (1 in 40 locally), unrelated to 02. After the barrier, one runner could send its prompt, finish and release its lock before the other read `live_runs`, which then saw only itself. A second barrier, after each thread reads `live_runs` and before it sends, closes the race; 0 failures in 150 runs. This may be the unexplained one-off in ask-the-owner 02.
+
+## Cycle tui-v2 03 (blocked runs)
+
+- The dismiss form is `App::Form` with `kind: :dismiss`, no exits and the entry's `reason` (a new Form field). Its question is the blocked text, so ctrl-o reads it in the pager, titled `<run>  <step>  blocked: <reason>`. `App::Submit` of kind `:dismiss` goes to `Actions::Dismiss` in `Tui.submit`; an Ok repolls at once, as an answer does. Its help line is `enter newline  ctrl-o read all  ctrl-s dismiss  esc cancel`.
+- `d` on the run view uses the inbox entry for the viewed run; with no blocked entry (not blocked, or already dismissed) it gives the same notice as on the inbox.
+- `Wf::Clean#call(run:)` cleans one named run, never forced. `Clean.line` runs it into a buffer and returns the last line printed, the same line `wf clean` prints for that run, or `<run>: nothing to clean` where `wf clean` prints nothing. The CLI hands the TUI a lambda built from the same repo and adapter lookup `wf clean` uses (`clean_repo`, `clean_adapter`), so the two cannot drift apart. The `left alone` lines still mention `wf clean --force <run>`, which stays a shell command (decision D).
+- The clean runs in the loop, between keys. A herdr that is slow to answer holds the screen until it returns; that is acceptable for a one-key action.
+- The runs list's state column says `dismissed` for a dismissed run (stale still wins for a running log no runner holds). `wf status` and `wf show` are unchanged.
+- The inbox help line becomes `up/down select  enter read  d dismiss  v run  r runs  q quit` while a blocked entry is selected.
