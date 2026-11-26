@@ -23,6 +23,9 @@ module Wf
         wf status [run]                             show the latest (or named) run
         wf show [run] [ref]                         a run's steps, sessions and event tail; or one blob
         wf events [run]                             dump a run's event log
+        wf agree <step> <script> [--accept <run>/<step> <why>]
+                                                    replay a candidate fallback script against the
+                                                    step's recorded results (exit 1 on a disagreement)
         wf clean [--dry-run] | wf clean --force <run>
                                                     remove ended runs' worktrees, branches and tabs
     TEXT
@@ -62,6 +65,7 @@ module Wf
       when "show" then show(args)
       when "events" then events(args)
       when "clean" then clean(args)
+      when "agree" then agree(args)
       when "version", "--version", "-v" then @out.puts(VERSION) || 0
       when nil, "help", "-h", "--help" then @out.puts(USAGE) || 0
       else
@@ -191,6 +195,42 @@ module Wf
         return nil
       end
       [st, run]
+    end
+
+    AGREE_USAGE = "usage: wf agree <step> <script> [--accept <run>/<step> <why>]"
+
+    # `wf agree`: the report, and with --accept, one disagreement accepted
+    # with its reason first (cycle hardening-and-promotion 03).
+    def agree(args)
+      step, script, flag, key, *why = args
+      if step.nil? || script.nil? || (flag && flag != "--accept") || (flag && key.nil?)
+        @err.puts AGREE_USAGE
+        return 64
+      end
+      if flag && why.join(" ").strip.empty?
+        @err.puts "wf agree: --accept #{key} needs a reason: wf agree #{step} #{script} --accept #{key} \"<why>\""
+        return 64
+      end
+
+      repo = Git.main_worktree(@cwd) or raise Agree::Error, "wf agree: #{@cwd} is not in a git repository"
+      report = Agree.new(store: store, repo: repo, step: step, script: File.expand_path(script, @cwd), label: script,
+                         env: @env, wf_bin_dir: BIN_DIR)
+      list = report.entries
+      replayed = report.replay(list)
+      if flag
+        hit = replayed.find { |r| r.entry.key == key }
+        unless hit&.outcome == :disagree
+          @err.puts "wf agree: #{key} is not a disagreement in this report; nothing was accepted"
+          return 1
+        end
+        report.accept!(key, why.join(" "))
+      end
+      text, ok = report.render(list, replayed)
+      @out.print text
+      ok ? 0 : 1
+    rescue Agree::Error, Git::Error, Store::Error => e
+      @err.puts e.message
+      1
     end
 
     def clean(args)

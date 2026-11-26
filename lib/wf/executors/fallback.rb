@@ -22,6 +22,43 @@ module Wf
         @r = runner
       end
 
+      # How a script's run (a Script::Ran) answers a step that offers exits:
+      # [verdict, nil] when it decided ({"exit" => ..., "text" => ...}), or
+      # [nil, the note] when it did not. wf agree judges a candidate the same
+      # way.
+      def self.verdict(exits, ran)
+        res = ran.result
+        return [nil, ran.text] if !res.timed_out && res.rc == 2
+        unless res.rc&.zero? && !res.timed_out
+          return [nil, "wf: #{ran.command} #{failure(res)}, so it did not decide.\n#{ran.text}"]
+        end
+
+        data = begin
+          JSON.parse(ran.text)
+        rescue JSON::ParserError
+          nil
+        end
+        unless data.is_a?(Hash) && data["exit"].is_a?(String) && (data["text"].nil? || data["text"].is_a?(String))
+          return [nil, "wf: #{ran.command}'s answer is not a JSON verdict ({\"exit\": ..., \"text\": ...}), " \
+                       "so it did not decide:\n#{ran.text}"]
+        end
+
+        decidable = exits - [BLOCKED]
+        unless decidable.include?(data["exit"])
+          return [nil, "wf: #{ran.command} answered #{data["exit"].inspect}, which is not one of this step's exits " \
+                       "(#{decidable.join(", ")}), so it did not decide:\n#{ran.text}"]
+        end
+
+        [data, nil]
+      end
+
+      def self.failure(res)
+        return "timed out" if res.timed_out
+        return "was killed by signal #{res.signal}" if res.rc.nil?
+
+        "exited #{res.rc}"
+      end
+
       # resume: the agent turn that was open when a runner died. The script
       # had already escalated (only the agent opens turns), so the agent goes
       # on with the note the log recorded.
@@ -33,7 +70,7 @@ module Wf
         note = if ran.is_a?(Runner::Reported)
                  @r.store.blob(ran.text_ref) # a pinned file changed; nothing ran
                else
-                 verdict, why = verdict(step, ran)
+                 verdict, why = Fallback.verdict(step.handled, ran)
                  return script.report(step, verdict["exit"], verdict["text"].to_s) if verdict
 
                  why
@@ -46,38 +83,6 @@ module Wf
       private
 
       def fallback(step) = @r.definition.script(step.by).fallback
-
-      # [verdict, nil] when the script decided, else [nil, the note].
-      def verdict(step, ran)
-        res = ran.result
-        return [nil, ran.text] if !res.timed_out && res.rc == 2
-        return [nil, "wf: #{ran.command} #{failure(res)}, so it did not decide.\n#{ran.text}"] unless res.rc&.zero? && !res.timed_out
-
-        data = begin
-          JSON.parse(ran.text)
-        rescue JSON::ParserError
-          nil
-        end
-        unless data.is_a?(Hash) && data["exit"].is_a?(String) && (data["text"].nil? || data["text"].is_a?(String))
-          return [nil, "wf: #{ran.command}'s answer is not a JSON verdict ({\"exit\": ..., \"text\": ...}), " \
-                       "so it did not decide:\n#{ran.text}"]
-        end
-
-        decidable = step.handled - [BLOCKED]
-        unless decidable.include?(data["exit"])
-          return [nil, "wf: #{ran.command} answered #{data["exit"].inspect}, which is not one of this step's exits " \
-                       "(#{decidable.join(", ")}), so it did not decide:\n#{ran.text}"]
-        end
-
-        [data, nil]
-      end
-
-      def failure(res)
-        return "timed out" if res.timed_out
-        return "was killed by signal #{res.signal}" if res.rc.nil?
-
-        "exited #{res.rc}"
-      end
 
       def recorded_note(step)
         esc = @r.store.events(@r.run).reverse_each.find do |e|
