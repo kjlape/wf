@@ -11,6 +11,10 @@ module Wf
     class Painter
       ALT_ON = "\e[?1049h"
       ALT_OFF = "\e[?1049l"
+      # Report presses with their cell (1000), in the SGR form (1006), so a
+      # tap on a touch terminal reaches Input.
+      TAPS_ON = "\e[?1000h\e[?1006h"
+      TAPS_OFF = "\e[?1006l\e[?1000l"
 
       def initialize(out)
         @out = out
@@ -20,8 +24,8 @@ module Wf
       # [height, width]
       def size = TTY::Screen.size
 
-      def open = write(ALT_ON, TTY::Cursor.hide)
-      def close = write(TTY::Cursor.show, ALT_OFF)
+      def open = write(ALT_ON, TAPS_ON, TTY::Cursor.hide)
+      def close = write(TAPS_OFF, TTY::Cursor.show, ALT_OFF)
 
       def paint(lines)
         return if lines == @last

@@ -40,4 +40,12 @@ class TuiPainterTest < Minitest::Test
     assert @out.string.end_with?("\e[?25h\e[?1049l")
     refute_match CLEAR, @out.string
   end
+
+  def test_open_turns_on_tap_reporting_and_close_turns_it_off
+    @painter.open
+    assert_includes @out.string, "\e[?1000h\e[?1006h"
+    @painter.close
+    assert_includes @out.string, "\e[?1006l\e[?1000l"
+    assert_operator @out.string.index("\e[?1000l"), :<, @out.string.index("\e[?1049l")
+  end
 end

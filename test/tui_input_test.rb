@@ -35,6 +35,18 @@ class TuiInputTest < Minitest::Test
     assert_equal [:down], events("\x01\e[B")
   end
 
+  def test_a_tap_comes_out_as_a_zero_based_tap
+    assert_equal [Wf::Tui::Input::Tap.new(row: 4, col: 11)], events("\e[<0;12;5M")
+  end
+
+  def test_a_release_motion_or_other_button_is_ignored
+    assert_equal [:down], events("\e[<0;12;5m\e[<32;3;3M\e[<2;1;1M\e[B")
+  end
+
+  def test_the_wheel_moves_up_and_down
+    assert_equal %i[up down], events("\e[<64;1;1M\e[<65;1;1M")
+  end
+
   def test_no_input_within_the_timeout_is_nil
     assert_nil @input.next_event(0.01)
   end
