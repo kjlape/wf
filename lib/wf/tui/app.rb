@@ -292,6 +292,7 @@ module Wf
         when :escape then with(mode: form.from, form: nil, text: "")
         when :tab, :right then with(form: form.pick(1))
         when :left then with(form: form.pick(-1))
+        when App::Choose then with(form: form.with(choice: event.index.clamp(0, [form.exits.size - 1, 0].max)))
         when :enter then with(text: "#{text}\n")
         when :backspace then with(text: text[0...-1])
         when :open then form_pager
@@ -429,6 +430,8 @@ module Wf
     # A tap on an inbox or runs-list entry (Frame.tap): it selects that run,
     # or opens it (as enter does) when it is already selected.
     App::Pick = Data.define(:run)
+    # A tap on one of the form's exits (or workflows): it picks that one.
+    App::Choose = Data.define(:index)
     # A run the owner asked to clean (c), and the one line the clean printed.
     App::Clean = Data.define(:run)
     App::Cleaned = Data.define(:text)

@@ -116,3 +116,46 @@ class TuiTallRowsTest < Minitest::Test
     assert_nil tap(runs_app, 2)
   end
 end
+
+# On the answer and start forms, a tap on an exit (or a workflow) picks it.
+class TuiTapExitsTest < Minitest::Test
+  F = Wf::Tui::Frame
+  Tap = Wf::Tui::Input::Tap
+
+  def form_app(kind: :answer, exits: %w[approve changes reject])
+    form = Wf::Tui::App::Form.new(run: "r-1", step: "s", question: "ok?", exits: exits, kind: kind)
+    Wf::Tui::App.new(owner_key_id: "k", state_dir: "/s").with(mode: :form, form: form, text: "hi")
+  end
+
+  def lines(a) = F.build(a, width: 40, height: 20).map(&:rstrip)
+  def tap(a, row, col) = F.tap(a, Tap.new(row: row, col: col), width: 40, height: 20)
+
+  def test_a_tap_on_an_exit_picks_it_and_keeps_the_text
+    a = form_app
+    row = lines(a).index { |l| l.start_with?("exit:") }
+    picked = a.update(tap(a, row, lines(a)[row].index("reject")))
+    assert_equal "reject", picked.form.exit
+    assert_equal "hi", picked.text
+    assert_equal "exit:   approve   changes  [reject]", lines(picked)[row]
+  end
+
+  def test_the_gap_after_an_exit_belongs_to_it
+    a = form_app
+    row = lines(a).index { |l| l.start_with?("exit:") }
+    assert_equal "changes", a.update(tap(a, row, lines(a)[row].index("changes") - 1)).form.exit
+    assert_equal "approve", a.update(tap(a, row, lines(a)[row].index(" changes") - 1)).form.exit
+  end
+
+  def test_a_tap_on_the_label_or_the_question_is_nothing
+    a = form_app
+    row = lines(a).index { |l| l.start_with?("exit:") }
+    assert_nil tap(a, row, 0)
+    assert_nil tap(a, 3, 1)
+  end
+
+  def test_a_tap_on_a_workflow_picks_it_on_the_start_form
+    a = form_app(kind: :start, exits: %w[cycle deliver])
+    row = lines(a).index { |l| l.start_with?("workflow:") }
+    assert_equal "deliver", a.update(tap(a, row, lines(a)[row].index("deliver"))).form.exit
+  end
+end

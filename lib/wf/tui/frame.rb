@@ -63,7 +63,7 @@ module Wf
         footer = footer(app, width)
         room = room(footer, height)
         at = tap.row - 2
-        return pick(app, room, width, at) if at < room
+        return pick(app, room, width, at, tap.col) if at < room
 
         hit = footer[at - room]&.hits&.find { |from, to, _| tap.col >= from && tap.col < to }
         hit&.last
@@ -71,11 +71,19 @@ module Wf
 
       def room(footer, height) = [height - 2 - footer.size, 0].max
 
-      def pick(app, room, width, at)
+      def pick(app, room, width, at, col)
+        return choose(app, room, width, at, col) if app.mode == :form
         return nil unless %i[inbox runs].include?(app.mode)
 
         run = body(app, room, width).owners[at]
         run && App::Pick.new(run: run)
+      end
+
+      def choose(app, room, width, at, col)
+        _, row, exits = form_layout(app, room, width)
+        return nil unless row == at
+
+        exits.hits.find { |from, to, _| col >= from && col < to }&.last
       end
 
       def body(app, room, width)
@@ -207,15 +215,14 @@ module Wf
       # text with a cursor, and a rejection verbatim. When it does not fit, the
       # question is cut so the rest stays on screen, and its last visible line
       # says how to read all of it (as many lines as the pager will show).
-      def form(app, room, width)
+      def form(app, room, width) = form_layout(app, room, width).first
+
+      # The form's lines, the row of its exit picker (nil: none shows), and
+      # the picker as a Buttons::Row whose hits send App::Choose.
+      def form_layout(app, room, width)
         f = app.form
-        exits = f.exits.each_with_index.map { |x, i| i == f.choice ? "[#{x}]" : " #{x} " }.join(" ")
-        # A reply has no exits to pick.
-        picker = case f.kind
-                 when :answer then ["", "exit:  #{exits}"]
-                 when :start then f.exits.empty? ? [] : ["", "workflow:  #{exits}"]
-                 else []
-                 end
+        exits = picker(f)
+        picker = exits ? ["", exits.text] : []
         rest = [*picker, "", *wrap("#{app.text}_", width),
                 *(["", *wrap(f.message, width)] if f.message), *(["", "submitting…"] if app.submit)]
         question = cut(wrap(f.question, width), [room - 1 - rest.size, 0].max,
@@ -226,7 +233,20 @@ module Wf
                 when :start then "new run"
                 else "answer  #{f.run}  #{f.step}"
                 end
-        [title, *question, *rest].first(room)
+        lines = [title, *question, *rest].first(room)
+        at = 2 + question.size if exits
+        [lines, (at if at && at < lines.size), exits]
+      end
+
+      # A reply or a dismissal has no exits to pick; a start with no
+      # workflows shows none.
+      def picker(f)
+        label = { answer: "exit:  ", start: "workflow:  " }[f.kind]
+        return nil if label.nil? || f.exits.empty? && f.kind == :start
+
+        cells = f.exits.each_with_index.map { |x, i| [i == f.choice ? "[#{x}]" : " #{x} ", App::Choose.new(index: i)] }
+        row = Buttons.row(cells)
+        Buttons::Row.new(text: label + row.text, hits: row.hits.map { |from, to, e| [from + label.length, to + label.length, e] })
       end
 
       def wrap(text, width) = Text.wrap(text, width)
