@@ -55,6 +55,37 @@ class TuiButtonsTest < Minitest::Test
     assert_nil a.update(event).notice
   end
 
+  def failing(a, error = "boom") = a.update(Wf::Tui::App::Poll.new(entries: nil, now: NOW, error: error))
+
+  def test_tapping_an_error_hides_it_and_brings_the_buttons_back
+    a = failing(app)
+    assert_equal "error: boom", F.build(a, width: 80, height: 10).last.rstrip
+    a = a.update(tap(a, 9, 0))
+    assert_equal F::HELP, F.build(a, width: 80, height: 10).last.rstrip
+  end
+
+  def test_a_hidden_error_stays_hidden_while_polls_repeat_it
+    a = failing(app)
+    a = failing(a.update(tap(a, 9, 0)))
+    assert_equal F::HELP, F.build(a, width: 80, height: 10).last.rstrip
+  end
+
+  def test_a_new_error_or_the_same_one_after_a_good_poll_shows_again
+    a = failing(app)
+    a = a.update(tap(a, 9, 0))
+    assert_equal "error: bang", F.build(failing(a, "bang"), width: 80, height: 10).last.rstrip
+    again = failing(a.update(Wf::Tui::App::Poll.new(entries: [], now: NOW)))
+    assert_equal "error: boom", F.build(again, width: 80, height: 10).last.rstrip
+  end
+
+  def test_tapping_an_error_on_the_form_hides_it_and_keeps_the_text
+    form = Wf::Tui::App::Form.new(run: "r-1", step: "s", question: "ok?", exits: %w[yes no])
+    a = failing(app.with(mode: :form, form: form, text: "hi"))
+    a = a.update(tap(a, 9, 0))
+    assert_equal "hi", a.text
+    assert_equal F::FORM_HELP, F.build(a, width: 80, height: 10).last.rstrip
+  end
+
   def test_the_resume_question_has_yes_and_no_buttons
     stale = Wf::Views::Inbox::Entry.new(kind: :stale, run: "r-3", step: "build", last_event_at: (NOW - 240).iso8601)
     a = app([stale]).update(:enter)

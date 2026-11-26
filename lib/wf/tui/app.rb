@@ -36,6 +36,10 @@ module Wf
     #           drops the entry leaves it open.
     # Esc goes back one level; q quits everywhere but the form.
     #
+    # hushed: the error a tap on it hid (Frame::ACK). Polls that repeat it
+    # keep it hidden; a different error, or the same one after a good poll,
+    # shows again.
+    #
     # outdated: a poll found the code on disk newer than the code running.
     # It stays set (the running code cannot get newer). R, anywhere but the
     # form and only while outdated, asks the loop to restart (restart?).
@@ -47,12 +51,12 @@ module Wf
     App = Data.define(:owner_key_id, :state_dir, :entries, :selected_run, :now, :mode, :text, :quit, :error,
                       :form, :submit, :notice, :viewing, :view, :row, :run_from, :runs, :runs_selected, :load,
                       :pager, :height, :width, :live, :outdated, :restart, :clean, :untrusted,
-                      :review, :trust, :workflows, :focus, :confirm, :resume) do
+                      :review, :trust, :workflows, :focus, :confirm, :resume, :hushed) do
       def initialize(owner_key_id:, state_dir:, entries: [], selected_run: nil, now: nil, mode: :inbox, text: "",
                      quit: false, error: nil, form: nil, submit: nil, notice: nil, viewing: nil, view: nil, row: 0,
                      run_from: :inbox, runs: nil, runs_selected: nil, load: nil, pager: nil, height: 24, width: 80,
                      live: 0, outdated: false, restart: false, clean: nil, untrusted: nil, review: nil,
-                     trust: nil, workflows: false, focus: nil, confirm: nil, resume: nil)
+                     trust: nil, workflows: false, focus: nil, confirm: nil, resume: nil, hushed: nil)
         super
       end
 
@@ -60,6 +64,7 @@ module Wf
       def restart? = restart
       def selected = entries.index { |e| e.run == selected_run }
       def selected_entry = selected && entries[selected]
+      def shown_error = (error unless error == hushed)
       def runs_index = runs&.index { |r| r.run == runs_selected }
       def wants_poll? = (mode == :run && view.nil?) || (mode == :runs && runs.nil?)
 
@@ -78,6 +83,7 @@ module Wf
           with(trust: nil, untrusted: event.refused ? untrusted : nil, mode: :inbox, pager: nil, notice: said)
         when App::Resize then with(height: event.height, width: event.width, pager: pager&.clamp(event.height, event.width))
         when :quit then with(quit: true)
+        when :ack then with(notice: nil, hushed: error)
         else
           return form_key(event) if mode == :form
           return confirm_key(event) if confirm
@@ -324,6 +330,7 @@ module Wf
 
       def poll(event)
         app = event.outdated && !outdated ? with(outdated: true) : self
+        app = app.with(hushed: nil) unless event.error
         app = app.with(untrusted: event.untrusted) unless app.untrusted == event.untrusted
         if event.view && event.view.header.run == viewing
           app = app.with(view: event.view, row: row.clamp(0, [event.view.steps.size - 1, 0].max))

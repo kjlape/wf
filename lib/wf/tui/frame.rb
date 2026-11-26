@@ -30,8 +30,8 @@ module Wf
                     start: Buttons::START }.freeze
       BARS = { inbox: Buttons::INBOX, form: Buttons::FORM, runs: Buttons::RUNS, run: Buttons::RUN,
                pager: Buttons::PAGER }.freeze
-      # What a tap on a notice sends: a key no mode uses, so the App just
-      # drops the notice, as it does on any key.
+      # What a tap on a notice or an error sends: the App drops the notice
+      # and hides the error (App#hushed), and the buttons come back.
       ACK = :ack
 
       module_function
@@ -53,7 +53,7 @@ module Wf
       end
 
       # The event a tap at a zero-based cell sends, as build lays the frame
-      # out: a footer button's key, ACK on a notice, else nil.
+      # out: a footer button's key, ACK on a notice or an error, else nil.
       def tap(app, tap, width:, height:)
         footer = footer(app, width)
         row = footer[tap.row - [height - 2 - footer.size, 0].max - 2] if tap.row >= 2
@@ -61,10 +61,10 @@ module Wf
         hit&.last
       end
 
-      # The footer's rows: an error or a notice alone, the resume question
+      # The footer's rows: an error (until a tap hides it) or a notice alone, the resume question
       # over its buttons, else the mode's bar (wrapped to the width).
       def footer(app, width)
-        return [plain("error: #{app.error}")] if app.error
+        return [Buttons::Row.new(text: "error: #{app.shown_error}", hits: [[0, width, ACK]])] if app.shown_error
         return [plain(confirm_line(app.confirm)), *Buttons.rows(Buttons::CONFIRM, width)] if app.confirm
         return Buttons.rows(FORM_BARS.fetch(app.form.kind), width) if app.mode == :form
         return [Buttons::Row.new(text: app.notice, hits: [[0, width, ACK]])] if app.notice
