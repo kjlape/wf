@@ -106,12 +106,13 @@ module Wf
       def script(name, **opts)
         loc = location
         name = declare!("script", name, loc)
-        check_options!("script :#{name}", opts, %i[run], loc)
+        check_options!("script :#{name}", opts, %i[run fallback], loc)
         unless opts[:run].is_a?(String) || opts[:run].respond_to?(:call)
           raise Error, "#{loc}: script :#{name}: run: must be a command string or a callable"
         end
 
-        @collaborators[name] = ScriptSpec.new(name: name, run: opts[:run], location: loc)
+        fallback = (check_name!("script :#{name}: fallback:", opts[:fallback], loc) if opts.key?(:fallback))
+        @collaborators[name] = ScriptSpec.new(name: name, run: opts[:run], fallback: fallback, location: loc)
         nil
       end
 
@@ -153,6 +154,8 @@ module Wf
       def build(digest:, source:)
         raise Error, "#{@path}: no workflow is declared" if @workflows.empty?
 
+        check_fallbacks!
+
         deep_freeze(Definition.new(
           collaborators: @collaborators, workflows: @workflows,
           mux: @mux || Mux.new(kind: :herdr, options: {}, location: nil), worktree: @worktree,
@@ -161,6 +164,16 @@ module Wf
       end
 
       private
+
+      # A fallback names an agent declared anywhere in the file.
+      def check_fallbacks!
+        @collaborators.each_value do |c|
+          next unless c.kind == :script && c.fallback
+          next if @collaborators[c.fallback]&.kind == :agent
+
+          raise Error, "#{c.location}: script :#{c.name}: fallback: :#{c.fallback} is not a declared agent"
+        end
+      end
 
       # Agents, humans and scripts share one namespace: a step names one by:.
       def declare!(what, name, loc)

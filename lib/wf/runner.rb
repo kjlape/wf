@@ -11,6 +11,7 @@ require_relative "script_runner"
 require_relative "run_context"
 require_relative "executors/agent"
 require_relative "executors/script"
+require_relative "executors/fallback"
 require_relative "executors/human"
 
 module Wf
@@ -183,7 +184,7 @@ module Wf
       outcome = if report && report["step"] == step.name
                   Reported.new(exit: report["exit"], cause_ref: report["id"], turn: report["turn"],
                                text_ref: report["text_ref"])
-                elsif turn && %i[agent human].include?(step.kind)
+                elsif turn && %i[agent human fallback].include?(step.kind)
                   executor_for(step).call(step, resume: turn)
                 else
                   say_script_again(step, entry) if step.kind == :script
@@ -202,7 +203,8 @@ module Wf
 
     def perform_live(step)
       cap!(step.name)
-      enter(step.name, exits: (step.exits unless step.kind == :script), script: step.kind == :script)
+      enter(step.name, exits: (step.exits unless step.kind == :script), script: step.runner_reports?,
+                       fallback: (definition.script(step.by).fallback if step.kind == :fallback))
       note_commit(step.name, "entered")
       say "step #{step.name}"
       finish_step(step, executor_for(step).call(step))
@@ -522,14 +524,17 @@ module Wf
     # step.entered is the recorded decision: replays read it, never re-run
     # the Ruby. exits is recorded only when it differs from the default, and
     # never for a script, whose result the runner reports itself. script: true
-    # marks a script step, the only kind whose result the runner may report;
-    # script: false marks an agent or human step, which never takes one.
+    # marks a script step (fallback: or not), the only kind whose result the
+    # runner may report; script: false marks an agent or human step, which
+    # never takes one. fallback: names the agent a script declared with
+    # fallback: hands the step to when it does not decide it.
     # done has no collaborator, so its step.entered has no script key.
-    def enter(to, exits: nil, script: nil)
+    def enter(to, exits: nil, script: nil, fallback: nil)
       payload = { from: @last[:step], to: to, trigger: @last[:exit], cause_ref: @last[:cause_ref], guards: [],
                   round: 0, turn: @last[:turn] }
       payload[:exits] = exits if exits && exits != DEFAULT_EXITS
       payload[:script] = script unless script.nil?
+      payload[:fallback] = fallback if fallback
       append("step.entered", **payload)
     end
 
@@ -538,6 +543,7 @@ module Wf
       case step.kind
       when :agent then Executors::Agent.new(self)
       when :script then Executors::Script.new(self)
+      when :fallback then Executors::Fallback.new(self)
       when :human then Executors::Human.new(self)
       else raise Error, "step #{step.name}: no executor for kind #{step.kind.inspect}"
       end

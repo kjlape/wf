@@ -30,14 +30,20 @@ module Wf
       # dismissed: { seq:, age:, note: } once the owner dismissed a blocked run.
       Header = Struct.new(:run, :workflow, :state, :step, :turns, :worktree, :blocked_reason, :halt_message,
                           :dismissed, :asked, :resumed, keyword_init: true)
-      # by: the role, "script <name>", "human <role>", or nil when nothing
-      # performed the step (done, or a step that never opened a turn).
+      # by: the role, "script <name>", "human <role>", "<role>, after <script>
+      # escalated" (fallback:), or nil when nothing performed the step (done,
+      # or a step that never opened a turn).
       # outcome: the accepted exit, "open" while the step is current in a
       # running run, else nil. duration: seconds until the next step.entered
       # or run.ended, or until now. ref: the accepted result's blob. commit:
       # the branch's commit the step reported at (or started at, while it is
       # open), from step.commit; nil without one.
-      Step = Struct.new(:step, :by, :human, :trigger, :outcome, :duration, :ref, :commit, keyword_init: true)
+      Step = Struct.new(:step, :by, :human, :trigger, :outcome, :duration, :ref, :commit, :fallback, keyword_init: true) do
+        # Who decided a step whose script has a fallback, once it is decided:
+        # "review_3 approve (script precheck)" or "review_3 changes (reviewer,
+        # after precheck escalated)". nil for any other step.
+        def decided = (fallback && outcome && outcome != "open" ? "#{step} #{outcome} (#{by})" : nil)
+      end
       Session = Struct.new(:role, :tab, :pane, :status, keyword_init: true)
       Event = Struct.new(:seq, :age, :type, :author, :summary, keyword_init: true)
 
@@ -124,7 +130,7 @@ module Wf
           outcome = report&.fetch("exit", nil) || ("open" if nxt.nil? && s.running? && p["to"] != DONE)
           Step.new(step: p["to"], by: by, human: human, trigger: p["trigger"], outcome: outcome,
                    duration: seconds(e["ts"], stop ? stop["ts"] : now), ref: report&.fetch("text_ref", nil),
-                   commit: commit(span))
+                   commit: commit(span), fallback: !p["fallback"].nil?)
         end
       end
 
@@ -135,15 +141,19 @@ module Wf
 
       def performer(entered, span, s, pinned)
         started = span.find { |x| x["type"] == "script.started" }&.dig("payload")
-        return ["script", false] if entered["script"] == true && !started
+        escalated = span.find { |x| x["type"] == "step.escalated" }
+        return ["script", false] if entered["script"] == true && !started && !escalated
 
+        role = span.find { |x| x["type"] == "turn.started" }&.dig("payload", "role")
         if started
-
           paths = Array(started["pins"]).map { |f| f["path"] }
           name = pinned.find { |x| Array(x["files"]).map { |f| f["path"] } == paths && !paths.empty? }&.fetch("script", nil)
-          return ["script #{name || started["command"]}", false]
+          script = name || started["command"]
+          # fallback: the script handed the step to its agent (cycle hardening-and-promotion 02).
+          return ["#{role || escalated.dig("payload", "to")}, after #{script} escalated", false] if escalated
+
+          return ["script #{script}", false]
         end
-        role = span.find { |x| x["type"] == "turn.started" }&.dig("payload", "role")
         return [nil, false] unless role
         return ["human #{role}", true] if s.principals.key?(role)
 

@@ -34,7 +34,9 @@ module Wf
     def kind = :human
   end
 
-  ScriptSpec = Struct.new(:name, :run, :location, keyword_init: true) do
+  # fallback: the agent a script hands the step to when it does not decide
+  # it (cycle hardening-and-promotion 02), or nil.
+  ScriptSpec = Struct.new(:name, :run, :fallback, :location, keyword_init: true) do
     def kind = :script
   end
 
@@ -42,9 +44,13 @@ module Wf
   # or human is always offered blocked too); handled is what the workflow's
   # Ruby asked to have returned. Anything else ends the run blocked.
   # shows: the refs of the Results the turn's ## Earlier steps lists, or nil
-  # for the default (cycle prompt-shaping 03).
+  # for the default (cycle prompt-shaping 03). kind is the collaborator's,
+  # or :fallback for a script declared with fallback:.
   Step = Struct.new(:name, :kind, :by, :prompt, :exits, :handled, :turn_timeout, :input, :shows, :location,
-                    keyword_init: true)
+                    keyword_init: true) do
+    # A script step, with or without a fallback: the runner may report its result.
+    def runner_reports? = %i[script fallback].include?(kind)
+  end
 
   # What `step` returns to the workflow's Ruby. ref is the id of the accepted
   # step.reported it was read from, so `shows:` and a script's input: can

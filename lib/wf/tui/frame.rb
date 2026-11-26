@@ -285,7 +285,13 @@ module Wf
         end
       end
 
+      # The entry's text, then who decided its latest fallback: step, if any.
       def detail(e, now)
+        text = detail_text(e, now).to_s
+        e.decided ? [text, "[#{e.decided}]"].reject(&:empty?).join("  ") : text
+      end
+
+      def detail_text(e, now)
         case e.kind
         when :waiting, :asked then Views::Inbox.first_line(e.question)
         when :blocked then Views::Inbox.first_line(e.text)

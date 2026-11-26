@@ -15,7 +15,9 @@ module Wf
     OPTIONS = {
       agent: %i[by prompt exits turn_timeout shows],
       human: %i[by prompt exits shows],
-      script: %i[by exits turn_timeout input]
+      script: %i[by exits turn_timeout input],
+      # A script with fallback: takes what its agent takes, and input:.
+      fallback: %i[by prompt exits turn_timeout shows input]
     }.freeze
     EXIT_NAME = /\A[a-z][a-z0-9_]*\z/
     LIMIT_OPTIONS = DEFAULT_LIMITS.keys.freeze
@@ -34,8 +36,9 @@ module Wf
 
       by = opts[:by].to_s
       who = @definition.collaborator(by) or raise Error, undeclared(name, by, loc)
-      check_options!("step :#{name}", opts, OPTIONS.fetch(who.kind), loc)
-      if who.kind != :script && !opts[:prompt].is_a?(String)
+      kind = who.kind == :script && who.fallback ? :fallback : who.kind
+      check_options!("step :#{name}", opts, OPTIONS.fetch(kind), loc)
+      if kind != :script && !opts[:prompt].is_a?(String)
         raise Error, "#{loc}: step :#{name}: prompt: must be a string"
       end
       check_duration!("step :#{name}: turn_timeout:", opts[:turn_timeout], loc)
@@ -45,9 +48,9 @@ module Wf
 
       shows = shows!(name, opts[:shows], loc) if opts.key?(:shows)
 
-      handled = exits!(name, who, opts.fetch(:exits, [DONE]), loc)
-      offered = who.kind == :script ? handled : (handled + [BLOCKED]).uniq
-      @runner.perform(Step.new(name: name, kind: who.kind, by: by, prompt: opts[:prompt], exits: offered.freeze,
+      handled = exits!(name, kind, opts.fetch(:exits, [DONE]), loc)
+      offered = kind == :script ? handled : (handled + [BLOCKED]).uniq
+      @runner.perform(Step.new(name: name, kind: kind, by: by, prompt: opts[:prompt], exits: offered.freeze,
                                handled: handled.freeze, turn_timeout: opts[:turn_timeout], input: opts[:input], shows: shows,
                                location: loc).freeze)
     end
@@ -93,12 +96,12 @@ module Wf
 
     private
 
-    def exits!(name, who, exits, loc)
+    def exits!(name, kind, exits, loc)
       list = Array(exits).map(&:to_s)
       unless list.any? && list.all? { |x| x.match?(EXIT_NAME) }
         raise Error, "#{loc}: step :#{name}: exits: must be a list of lower-case names, got #{exits.inspect}"
       end
-      if who.kind == :script && !(list - SCRIPT_EXITS).empty?
+      if kind == :script && !(list - SCRIPT_EXITS).empty?
         raise Error, "#{loc}: step :#{name}: a script exits only #{SCRIPT_EXITS[0..-2].join(", ")} or " \
                      "#{SCRIPT_EXITS.last}, got #{(list - SCRIPT_EXITS).join(", ")}"
       end

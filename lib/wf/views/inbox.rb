@@ -3,6 +3,7 @@
 require "time"
 require_relative "../signatures"
 require_relative "support"
+require_relative "run"
 
 module Wf
   module Views
@@ -17,7 +18,7 @@ module Wf
     #   stale    the projection says running, but no runner holds this run's lock
     module Inbox
       Entry = Struct.new(:kind, :run, :workflow, :step, :started_at, :question, :exits, :waiting, :bound_key_id,
-                         :read_only, :reason, :text, :last_event_at, :role, keyword_init: true)
+                         :read_only, :reason, :text, :last_event_at, :role, :decided, keyword_init: true)
 
       module_function
 
@@ -34,7 +35,7 @@ module Wf
       end
 
       def entry(store, run, events, s, started_at, live, waiting, owner_key_id, now, asked = nil)
-        base = { run: run, workflow: s.workflow, step: s.step, started_at: started_at }
+        base = { run: run, workflow: s.workflow, step: s.step, started_at: started_at, decided: decided(events, s, now) }
         if s.running? && !live
           Entry.new(kind: :stale, **base, last_event_at: events.last["ts"])
         elsif waiting
@@ -49,6 +50,14 @@ module Wf
         elsif s.state == :blocked && !s.dismissed
           Entry.new(kind: :blocked, **base, reason: s.blocked_reason, text: blocked_text(store, s))
         end
+      end
+
+      # Who decided the run's latest step whose script has a fallback
+      # (Run::Step#decided), or nil.
+      def decided(events, s, now)
+        return unless events.any? { |e| e["type"] == "step.entered" && e.dig("payload", "fallback") }
+
+        Run.steps(events, s, now).reverse_each.lazy.filter_map(&:decided).first
       end
 
       # A halt's message says why better than the last result does.
@@ -80,6 +89,7 @@ module Wf
                 ago = [(now - Time.iso8601(e.last_event_at)).to_i, 0].max
                 ["stale    #{e.run}  #{e.step}  last event #{age(ago)} ago (no runner holds this run; wf resume #{e.run})"]
               end
+        out << INDENT + e.decided if e.decided
         out.map { |l| "#{l.rstrip}\n" }.join
       end
 

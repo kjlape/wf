@@ -38,7 +38,7 @@ module Wf
       p = entry["payload"]
       called = step.kind == :script ? nil : (step.exits == DEFAULT_EXITS ? nil : step.exits)
       return "the exits differ" unless called == p["exits"]
-      return "the collaborator differs" if p.key?("script") && (p["script"] == true) != (step.kind == :script)
+      return "the collaborator differs" if p.key?("script") && (p["script"] == true) != step.runner_reports?
 
       nil
     end
