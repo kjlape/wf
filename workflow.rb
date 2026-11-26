@@ -27,6 +27,12 @@ script :tests,   run: "bin/test"
 script :deliver, run: "bin/deliver"
 script :pick,    run: "bin/cycle pick"
 script :mark,    run: "bin/cycle mark"
+# Review is promoted to rung R3 (cycle hardening-and-promotion 04): the
+# pre-check decides a review only by the diff's shape (empty: changes; only
+# Markdown, no Status: line: approve) and hands every other one to the
+# reviewer, with why. Check a rule change with: wf agree review bin/review-precheck
+# To hand review back to the reviewer alone, set the review steps' by: to :reviewer.
+script :precheck, run: "bin/review-precheck", fallback: :reviewer
 # The main checkout's (master's) scripts: callable, so not pinned to the branch.
 main_checkout = ->(ctx, script) { Shellwords.escape(File.join(ctx.repo_root, script)) }
 script :deliver_gate, run: ->(ctx) { "#{main_checkout.(ctx, "bin/deliver")} --gate" }
@@ -85,7 +91,7 @@ build_until_delivered = proc do |gated|
                          prompt: "Implement the request. Commit your work on the run's branch. #{rebase}"
     next sent_back = [unblocked.(build)] if build.exit == :blocked
 
-    review = step :review, by: :reviewer, prompt: "Review the change for correctness.", shows: [build],
+    review = step :review, by: :precheck, prompt: "Review the change for correctness.", shows: [build],
                            exits: [:approve, :changes, :blocked]
     next sent_back = [review, unblocked.(review)] if review.exit == :blocked
     next sent_back = [review] if review.exit == :changes
@@ -218,7 +224,7 @@ workflow(:cycle) do
         halt "the owner stopped the cycle at question_#{n}" if reply.exit == :stop
         next sent_back = [reply]
       end
-      review = step :"review_#{n}", by: :reviewer, exits: [:approve, :changes], shows: [build],
+      review = step :"review_#{n}", by: :precheck, exits: [:approve, :changes], shows: [build],
                                     prompt: "Review this iteration's change for correctness (#{request}). " \
                                             "Only this iteration: git diff master...HEAD."
       next sent_back = [review] if review.exit == :changes

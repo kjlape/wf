@@ -245,6 +245,37 @@ class RunnerTest < Minitest::Test
     end
   end
 
+  # The dogfood review is the pre-check with the reviewer as its fallback
+  # (cycle hardening-and-promotion 04): a Markdown-only change is approved
+  # without the reviewer; a code change goes to the reviewer with the
+  # pre-check's note.
+  def test_dogfood_review_is_the_precheck_then_the_reviewer
+    workflow = File.read(File.expand_path("../workflow.rb", __dir__))
+    files = { "bin/test" => "#!/bin/sh\necho pass\n", "bin/deliver" => "#!/bin/sh\necho delivered\n",
+              "bin/review-precheck" => File.read(File.expand_path("../bin/review-precheck", __dir__)) }
+    docs = turn_with({ "write" => { "path" => "NOTES.md", "text" => "a note\n" } }, { "commit" => "a note" },
+                     { "post" => { "exit" => "done", "text" => "noted" } })
+    play({ "roles" => { "dev" => { "on_prompt" => [docs] } } }, workflow: workflow, files: files) do |at, events|
+      assert_equal 0, at.rc
+      review = events.find { |e| e["type"] == "step.reported" && e["payload"]["step"] == "review" }
+      assert_equal %w[runner approve], [review["author"], review["payload"]["exit"]]
+      assert_empty at.adapter.launches.select { |l| l[:env]["WF_ROLE"] == "reviewer" }
+      assert_equal "script precheck", Wf::Views::Run.build(at.store, run: "r-0001", now: Time.now).steps[1].by
+    end
+
+    code = turn_with({ "write" => { "path" => "app.rb", "text" => "puts 1\n" } }, { "commit" => "app" },
+                     { "post" => { "exit" => "done", "text" => "built" } })
+    approve = turn_with({ "post" => { "exit" => "approve", "text" => "ok" } })
+    play({ "roles" => { "dev" => { "on_prompt" => [code] }, "reviewer" => { "on_prompt" => [approve] } } },
+         workflow: workflow, files: files) do |at, _events|
+      assert_equal 0, at.rc
+      prompt = at.adapter.prompts.find { |p| p[:role] == "reviewer" }[:text]
+      assert_includes prompt, "Review the change for correctness."
+      assert_includes prompt, "bin/review-precheck looked first and handed this step to you:\nThe change is not only Markdown: app.rb."
+      assert_equal "reviewer, after precheck escalated", Wf::Views::Run.build(at.store, run: "r-0001", now: Time.now).steps[1].by
+    end
+  end
+
   # The same workflow.rb's gated path: after an approving review and passing
   # tests, the owner's changes goes back to build, and only the owner's
   # approve delivers.
@@ -265,7 +296,7 @@ class RunnerTest < Minitest::Test
       assert_equal [%w[build start], %w[review done], %w[verify approve], %w[approve done], %w[build changes],
                     %w[review done], %w[verify approve], %w[approve done], %w[deliver approve], %w[done done]], entered
       marks = events.select { |e| e["type"] == "step.entered" }.first(5).map { |e| e["payload"].values_at("to", "script") }
-      assert_equal [["build", false], ["review", false], ["verify", true], ["approve", false], ["build", false]], marks
+      assert_equal [["build", false], ["review", true], ["verify", true], ["approve", false], ["build", false]], marks
       refute events.select { |e| e["type"] == "step.entered" }.last["payload"].key?("script")
       assert_equal %w[owner owner], events.select { |e| e["type"] == "step.reported" && e["payload"]["step"] == "approve" }
                                           .map { |e| e["author"] }

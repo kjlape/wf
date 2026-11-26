@@ -1,0 +1,57 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+# The review step's fallback: script when wf runs on itself (cycle
+# hardening-and-promotion 04): workflow.rb's `script :precheck, ...,
+# fallback: :reviewer`. It decides a review only by the shape of the diff
+# the reviewer would read (git diff base...commit, from the step's JSON):
+#
+#   empty                                  changes: nothing was committed
+#   only Markdown (*.md), no Status: line  approve
+#   anything else                          exit 2: over to the reviewer
+#
+# A Status: line is where a slice says it is done and what it measured; the
+# reviewer checks it against the slice's Done when (r-1866's review_4 asked
+# for the numbers the line promised). Anything beyond the diff's paths and
+# lines is the reviewer's job, not this script's. Check a change to these
+# rules against the past with: wf agree review bin/review-precheck
+require "json"
+require "open3"
+
+def escalate(why)
+  puts why
+  exit 2
+end
+
+def git(*args)
+  out, err, st = Open3.capture3("git", *args)
+  escalate("git #{args.join(" ")} failed: #{err.strip}") unless st.success?
+  out
+end
+
+input = JSON.parse($stdin.read)
+commit = input["commit"]
+base = input["base"]
+escalate("The step's input has no commit and base (a run without a worktree?), so the diff is unknown.") unless commit && base
+
+range = "#{base}...#{commit}"
+files = git("diff", "--name-only", "--no-renames", range).split("\n")
+if files.empty?
+  puts JSON.generate(exit: "changes", text: "Nothing was committed: git diff base...commit is empty (#{base[0, 7]}...#{commit[0, 7]}).")
+  exit 0
+end
+
+other = files.reject { |f| f.end_with?(".md") }
+escalate("The change is not only Markdown: #{other.first(5).join(", ")}#{" and more" if other.size > 5}.") unless other.empty?
+
+status = []
+current = nil
+git("diff", "--no-renames", "-U0", range).each_line do |line|
+  current = line.delete_prefix("--- a/").chomp if line.start_with?("--- a/")
+  current = line.delete_prefix("+++ b/").chomp if line.start_with?("+++ b/")
+  status << current if line.match?(/\A[+-]Status:/) && !line.start_with?("+++", "---")
+end
+escalate("A Status: line changes (#{status.uniq.join(", ")}); the reviewer checks it against the slice.") unless status.empty?
+
+puts JSON.generate(exit: "approve", text: "The change is only Markdown (#{files.size} file#{"s" unless files.size == 1}: " \
+                                          "#{files.first(5).join(", ")}#{" and more" if files.size > 5}) and changes no Status: line.")
