@@ -193,6 +193,35 @@ class AgreeTest < Minitest::Test
     end
   end
 
+  # A run that enters the step again (a review that asked for changes, then
+  # the one after it) gives each entry its own key: <run>/<step>, then #2, ...
+  def test_a_step_entered_twice_in_a_run_has_a_key_for_each_entry
+    world do |repo, store, c|
+      a = ->(type, payload, author = "runner") { store.append("r-h", type: type, author: author, payload: payload) }
+      log(store, "r-h", exit: "changes", text: "Changes.", head: c[:base], commit: c[:a], base: c[:base])
+      events = store.events("r-h")
+      # Drop r-h's end, so the run enters review_1 again.
+      File.write(store.events_path("r-h"), events.reject { |e| %w[step.entered run.ended].include?(e["type"]) && e.dig("payload", "to") != "review_1" }
+                                              .map { |e| "#{JSON.generate(e)}\n" }.join)
+      rep = store.events("r-h").find { |e| e["type"] == "step.reported" }
+      a.("step.entered", { "from" => "review_1", "to" => "review_1", "trigger" => "changes", "cause_ref" => rep["id"],
+                           "exits" => %w[approve changes blocked], "script" => false })
+      a.("step.commit", { "step" => "review_1", "at" => "entered", "commit" => c[:b], "base" => c[:base] })
+      a.("turn.started", { "role" => "reviewer", "turn" => 1, "round" => 0, "prompt_ref" => store.put_blob("p") })
+      a.("step.reported", { "step" => "review_1", "exit" => "approve", "text_ref" => store.put_blob("ok") }, "agent:r-h/reviewer")
+      a.("turn.ended", { "role" => "reviewer", "turn" => 1, "outcome" => "reported" })
+      rc, out, = agree(repo, "review", "bin/approve-all")
+      assert_equal 1, rc
+      assert_includes out, "  r-h  review_1  reviewer: changes  script: approve\n"
+      assert_includes out, "--accept r-b/review_1"
+      rc, = agree(repo, "review", "bin/approve-all", "--accept", "r-h/review_1", "first pass")
+      assert_equal 1, rc, "r-b still disagrees"
+      keys = Wf::Agree.new(store: store, repo: repo, step: "review", script: File.join(repo, "bin", "precheck"))
+                      .entries.select { |e| e.run == "r-h" }.map(&:key)
+      assert_equal %w[r-h/review_1 r-h/review_1#2], keys
+    end
+  end
+
   def test_only_the_named_step_and_its_numbered_copies_count
     world do |repo, store, c|
       log(store, "r-f", exit: "approve", text: "Approve.", head: c[:base], commit: c[:a], base: c[:base], step: "review")

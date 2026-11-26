@@ -34,10 +34,13 @@ module Wf
     DELIVERED = /^delivered \S+ to (?<branch>\S+) at (?<sha>\h{7,40})\b/
 
     # A recorded result of the step, and the code it was decided on.
-    # skipped: why it cannot be replayed, or nil.
+    # skipped: why it cannot be replayed, or nil. nth: which entry of the
+    # step in its run this is (a review that asked for changes, then the
+    # next one), so the key names each: r-1866/review_4, r-1866/review_4#2.
     Entry = Struct.new(:run, :workflow, :request, :step, :exit, :exits, :role, :text, :commit, :base, :head, :subdir,
-                       :skipped, keyword_init: true) do
-      def key = "#{run}/#{step}"
+                       :skipped, :nth, keyword_init: true) do
+      def label = nth > 1 ? "#{step}##{nth}" : step
+      def key = "#{run}/#{label}"
     end
 
     # outcome: :agree, :disagree or :escalated; answer: the script's exit, or
@@ -131,7 +134,7 @@ module Wf
 
     private
 
-    def row(r) = "#{r.entry.run}  #{r.entry.step}  #{r.entry.role || "agent"}: #{r.entry.exit}  script: #{r.answer}"
+    def row(r) = "#{r.entry.run}  #{r.entry.label}  #{r.entry.role || "agent"}: #{r.entry.exit}  script: #{r.answer}"
 
     def quote(text)
       head = text.to_s.strip.lines.first.to_s.strip
@@ -151,9 +154,11 @@ module Wf
       results = s.completed + [s.report].compact.reject { |r| s.completed.any? { |c| c["id"] == r["id"] } }
       wt = events.find { |e| e["type"] == "worktree.created" }&.dig("payload")
       request = events.find { |e| e["type"] == "run.started" }&.dig("payload", "request_ref")
+      seen = Hash.new(0)
       results.each_with_index.filter_map do |c, i|
         next unless step?(c["step"])
 
+        seen[c["step"]] += 1
         entered = events.select { |e| e["type"] == "step.entered" && e.dig("payload", "to") == c["step"] && e["seq"] < c["seq"] }.last
         note = events.find do |e|
           e["type"] == "step.commit" && e.dig("payload", "step") == c["step"] && e.dig("payload", "at") == "entered" &&
@@ -163,7 +168,8 @@ module Wf
         skipped ||= "commit gone" unless commit?(commit) && commit?(base)
         Entry.new(run: run, workflow: s.workflow, request: request && blob(request), step: c["step"], exit: c["exit"],
                   exits: entered.dig("payload", "exits") || DEFAULT_EXITS, role: c["role"], text: blob(c["text_ref"]),
-                  commit: commit, base: base, head: wt&.dig("head"), subdir: subdir(events, wt), skipped: skipped)
+                  commit: commit, base: base, head: wt&.dig("head"), subdir: subdir(events, wt), skipped: skipped,
+                  nth: seen[c["step"]])
       end
     end
 
