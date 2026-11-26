@@ -13,7 +13,7 @@ class TuiPagerTest < Minitest::Test
   REF = "b" * 64
   TEXT = (1..50).map { |i| "line #{i}" }.join("\n") << "\n"
 
-  def pager(text = TEXT, height: 10, width: 40)
+  def pager(text = TEXT, height: 10, width: 60)
     entry = E.new(kind: :blocked, run: "r-1", step: "verify", reason: "exit_escalate")
     view = V::View.new(header: V::Header.new(run: "r-1", workflow: "fix", state: :blocked, step: "verify", turns: 2),
                        steps: [V::Step.new(step: "verify", by: "script tests", outcome: "escalate", duration: 1, ref: REF)],
@@ -56,7 +56,7 @@ class TuiPagerTest < Minitest::Test
   end
 
   def test_long_lines_wrap_so_nothing_is_cut
-    a = pager("#{"x" * 25}\nline 2\n", width: 10)
+    a = pager("#{"x" * 25}\nline 2\n", width: 10, height: 20)
     lines = frame(a).map(&:rstrip)
     assert_equal %w[xxxxxxxxxx xxxxxxxxxx xxxxx], lines.grep(/\Ax+\z/)
   end
@@ -66,7 +66,7 @@ class TuiPagerTest < Minitest::Test
   end
 
   def test_a_shorter_screen_keeps_the_last_line_reachable
-    a = pager.update(:end).update(App::Resize.new(height: 6, width: 40))
+    a = pager.update(:end).update(App::Resize.new(height: 6, width: 60))
     assert_equal "line 50", body(a.update(:end)).last
   end
 

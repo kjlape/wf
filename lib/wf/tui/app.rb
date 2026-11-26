@@ -4,6 +4,7 @@ require_relative "../actions/answer"
 require_relative "../actions/reply"
 require_relative "../actions/dismiss"
 require_relative "text"
+require_relative "buttons"
 require_relative "start_run"
 
 module Wf
@@ -148,7 +149,7 @@ module Wf
       end
 
       def pager_key(event)
-        page = [App::Pager.room(height), 1].max
+        page = [pager.room(height, width), 1].max
         by = { up: -1, down: 1, page_up: -page, page_down: page, " " => page }
         case event
         when :escape then with(mode: pager.back, pager: nil)
@@ -371,16 +372,20 @@ module Wf
     end
 
     # A blob in the pager. top: the first visible line of the text wrapped at
-    # the screen width. CHROME: the rows that are not the blob (the header,
-    # a gap, the title and the footer). back: the mode Esc returns to.
+    # the screen width. CHROME: the rows that are not the blob or its button
+    # bar (the header, a gap and the title); the bar takes as many rows as it
+    # wraps onto. back: the mode Esc returns to.
     # trust: the TrustIt t asks for, on the trust pager only.
     App::Pager = Data.define(:title, :text, :top, :back, :trust) do
       def initialize(title:, text:, top: 0, back: :run, trust: nil) = super
 
-      def self.room(height) = [height - App::Pager::CHROME, 0].max
+      def room(height, width)
+        bar = Buttons.rows(trust ? Buttons::TRUST : Buttons::PAGER, width)
+        [height - App::Pager::CHROME - bar.size, 0].max
+      end
 
       def lines(width) = Text.wrap(Text.expand_tabs(text), width)
-      def last_top(height, width) = [lines(width).size - App::Pager.room(height), 0].max
+      def last_top(height, width) = [lines(width).size - room(height, width), 0].max
 
       def scroll(by, height, width)
         with(top: (top + by).clamp(0, last_top(height, width)).to_i)
@@ -388,7 +393,7 @@ module Wf
 
       def clamp(height, width) = scroll(0, height, width)
     end
-    App::Pager::CHROME = 4
+    App::Pager::CHROME = 3
 
     # What the owner asked to answer; the loop hands it to Actions::Answer,
     # or to Actions::Reply when kind is :reply.

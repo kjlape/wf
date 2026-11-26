@@ -81,7 +81,7 @@ class TuiReadItAllTest < Minitest::Test
     refute_nil i, lines.inspect
     assert_equal "", lines[i + 1]
     assert lines[i + 2].start_with?("exit:"), lines[i + 2]
-    assert_includes lines.last, "ctrl-o read all"
+    assert_includes lines.last(2).join(" "), "ctrl-o read all", "the bar wraps at 60 columns"
   end
 
   def test_a_question_that_fits_has_no_read_all_line
@@ -96,7 +96,7 @@ class TuiReadItAllTest < Minitest::Test
     a = app(e).update(:enter)
     assert_equal :reply, a.form.kind
     assert_includes frame(a), "[ctrl-o reads all 42 lines]"
-    assert_includes frame(a).last, "ctrl-o read all"
+    assert_includes frame(a).last(2).join(" "), "ctrl-o read all"
     assert_equal "r-3  build  question", a.update(:open).pager.title
   end
 

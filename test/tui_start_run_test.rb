@@ -226,7 +226,7 @@ class TuiStartRunTest < Minitest::Test
   def test_enter_on_a_stale_entry_asks_and_the_footer_says_what
     a = stale_app.update(:enter)
     assert_equal Wf::Tui::App::ConfirmResume.new(run: "r-3", step: "build", age: 240), a.confirm
-    assert_equal "resume r-3? y/n (build, last event 4m ago)", frame(a).last
+    assert_equal ["resume r-3? (build, last event 4m ago)", "[y resume] [n cancel]"], frame(a).last(2)
   end
 
   def test_n_and_esc_cancel_and_other_keys_wait

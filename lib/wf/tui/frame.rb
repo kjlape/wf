@@ -4,6 +4,7 @@ require_relative "../views/inbox"
 require_relative "../views/run"
 require_relative "../views/support"
 require_relative "text"
+require_relative "buttons"
 
 module Wf
   module Tui
@@ -11,38 +12,34 @@ module Wf
     # the Painter writes and what tests read instead of a terminal. Pure and
     # gem-free. One character is one column (no wide-character handling).
     module Frame
-      HELP = "up/down select  enter answer  v run  r runs  n new run  q quit"
-      STALE_HELP = "up/down select  enter resume  v run  r runs  n new run  q quit"
-      FORM_HELP = "tab exit  enter newline  ctrl-o read all  ctrl-s submit  esc cancel"
-      REPLY_HELP = "enter newline  ctrl-o read all  ctrl-s submit  esc cancel"
-      BLOCKED_HELP = "up/down select  enter read  d dismiss  v run  r runs  n new run  q quit"
-      DISMISS_HELP = "enter newline  ctrl-o read all  ctrl-s dismiss  esc cancel"
-      START_HELP = "tab workflow  enter newline  ctrl-s start  esc cancel"
-      FORM_HELPS = { answer: FORM_HELP, reply: REPLY_HELP, dismiss: DISMISS_HELP, start: START_HELP }.freeze
-      RUNS_HELP = "up/down select  enter view  c clean  n new run  esc back  q quit"
-      RUN_HELP = "up/down step  enter result  a answer  g tab  c clean  esc back  q quit"
-      RUN_STALE_HELP = "up/down step  enter result  r resume  g tab  c clean  esc back  q quit"
-      PAGER_HELP = "up/down scroll  space/pgdn page  home/end  esc back  q quit"
+      HELP = Buttons.text(Buttons::INBOX)
+      STALE_HELP = Buttons.text(Buttons::STALE)
+      FORM_HELP = Buttons.text(Buttons::FORM)
+      REPLY_HELP = Buttons.text(Buttons::REPLY)
+      BLOCKED_HELP = Buttons.text(Buttons::BLOCKED)
+      DISMISS_HELP = Buttons.text(Buttons::DISMISS)
+      START_HELP = Buttons.text(Buttons::START)
+      RUNS_HELP = Buttons.text(Buttons::RUNS)
+      RUN_HELP = Buttons.text(Buttons::RUN)
+      RUN_STALE_HELP = Buttons.text(Buttons::RUN_STALE)
+      PAGER_HELP = Buttons.text(Buttons::PAGER)
       OUTDATED = "wf changed on disk; R restarts"
       UNTRUSTED = "workflow.rb not trusted; t reviews"
-      TRUST_HELP = "up/down scroll  space/pgdn page  t trust  esc back  q quit"
-      HELPS = { inbox: HELP, form: FORM_HELP, runs: RUNS_HELP, run: RUN_HELP, pager: PAGER_HELP }.freeze
+      TRUST_HELP = Buttons.text(Buttons::TRUST)
+      FORM_BARS = { answer: Buttons::FORM, reply: Buttons::REPLY, dismiss: Buttons::DISMISS,
+                    start: Buttons::START }.freeze
+      BARS = { inbox: Buttons::INBOX, form: Buttons::FORM, runs: Buttons::RUNS, run: Buttons::RUN,
+               pager: Buttons::PAGER }.freeze
+      # What a tap on a notice sends: a key no mode uses, so the App just
+      # drops the notice, as it does on any key.
+      ACK = :ack
 
       module_function
 
       def build(app, width:, height:)
         header = header(app, width)
-        footer = if app.error then "error: #{app.error}"
-                 elsif app.confirm then confirm_line(app.confirm)
-                 elsif app.mode == :form then FORM_HELPS.fetch(app.form.kind)
-                 elsif app.notice then app.notice
-                 elsif app.mode == :inbox && app.selected_entry&.kind == :blocked then BLOCKED_HELP
-                 elsif app.mode == :inbox && app.selected_entry&.kind == :stale then STALE_HELP
-                 elsif app.mode == :run && app.view&.header&.state == :stale then RUN_STALE_HELP
-                 elsif app.mode == :pager && app.pager&.trust then TRUST_HELP
-                 else HELPS.fetch(app.mode)
-                 end
-        room = [height - 3, 0].max
+        footer = footer(app, width)
+        room = [height - 2 - footer.size, 0].max
         body = case app.mode
                when :form then form(app, room, width)
                when :runs then runs(app, room)
@@ -50,12 +47,43 @@ module Wf
                when :pager then pager(app, room, width)
                else rows(app, room)
                end
-        lines = [header, "", *body, *Array.new(room - body.size, ""), footer]
+        lines = [header, "", *body, *Array.new(room - body.size, ""), *footer.map(&:text)]
         lines = lines.first(height) if lines.size > height
         lines.map { |l| Text.fit(l, width) }
       end
 
-      def confirm_line(c) = "resume #{c.run}? y/n (#{c.step}, last event #{Views.age(c.age)} ago)"
+      # The event a tap at a zero-based cell sends, as build lays the frame
+      # out: a footer button's key, ACK on a notice, else nil.
+      def tap(app, tap, width:, height:)
+        footer = footer(app, width)
+        row = footer[tap.row - [height - 2 - footer.size, 0].max - 2] if tap.row >= 2
+        hit = row&.hits&.find { |from, to, _| tap.col >= from && tap.col < to }
+        hit&.last
+      end
+
+      # The footer's rows: an error or a notice alone, the resume question
+      # over its buttons, else the mode's bar (wrapped to the width).
+      def footer(app, width)
+        return [plain("error: #{app.error}")] if app.error
+        return [plain(confirm_line(app.confirm)), *Buttons.rows(Buttons::CONFIRM, width)] if app.confirm
+        return Buttons.rows(FORM_BARS.fetch(app.form.kind), width) if app.mode == :form
+        return [Buttons::Row.new(text: app.notice, hits: [[0, width, ACK]])] if app.notice
+
+        Buttons.rows(bar(app), width)
+      end
+
+      def bar(app)
+        if app.mode == :inbox && app.selected_entry&.kind == :blocked then Buttons::BLOCKED
+        elsif app.mode == :inbox && app.selected_entry&.kind == :stale then Buttons::STALE
+        elsif app.mode == :run && app.view&.header&.state == :stale then Buttons::RUN_STALE
+        elsif app.mode == :pager && app.pager&.trust then Buttons::TRUST
+        else BARS.fetch(app.mode)
+        end
+      end
+
+      def plain(text) = Buttons::Row.new(text: text, hits: [])
+
+      def confirm_line(c) = "resume #{c.run}? (#{c.step}, last event #{Views.age(c.age)} ago)"
 
       # The owner key and the state directory, then live <n>. When outdated or
       # untrusted, the line ends with OUTDATED, then UNTRUSTED: the start is

@@ -44,7 +44,7 @@ class TuiFormFrameTest < Minitest::Test
   end
 
   def test_a_short_screen_keeps_the_exits_and_text_and_cuts_the_question
-    lines = frame(form(question: (1..20).map { |i| "q#{i}" }.join("\n")), height: 8)
+    lines = frame(form(question: (1..20).map { |i| "q#{i}" }.join("\n")), height: 8, width: 80)
     assert_equal 8, lines.size
     assert(lines.any? { |l| l.start_with?("exit:") })
     assert(lines.any? { |l| l.start_with?("_") })

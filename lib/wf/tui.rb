@@ -85,6 +85,7 @@ module Wf
         app = app.update(App::Resize.new(height: height, width: width)) if [height, width] != [app.height, app.width]
         painter.paint(Frame.build(app, width: width, height: height))
         event = input.next_event([interval - (clock.now - polled), 0].max)
+        event = Frame.tap(app, event, width: width, height: height) if event.is_a?(Input::Tap)
         app = app.update(event) if event
         if app.restart?
           painter.close
