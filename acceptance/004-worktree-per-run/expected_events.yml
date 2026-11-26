@@ -23,6 +23,12 @@
     round: 0
     turn: 0
     script: false
+- type: step.commit
+  payload:
+    step: build
+    at: entered
+    commit: ANY
+    base: ANY
 - type: session.opened
   payload:
     role: dev
@@ -64,12 +70,18 @@
     role: dev
     turn: 1
     outcome: reported
+- type: step.commit
+  payload:
+    step: build
+    at: reported
+    commit: ANY
+    base: ANY
 - type: step.entered
   payload:
     from: build
     to: done
     trigger: done
-    cause_ref: "#9"
+    cause_ref: "#10"
     guards: []
     round: 0
     turn: 1

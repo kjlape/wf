@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "open3"
 require_relative "../adapter"
 
 module Wf
@@ -16,6 +17,7 @@ module Wf
     #       - { ask: { text: "..." } }     # wf ask, with the tab's env
     #       - { wait: 2 }
     #       - { write: { path: bin/test, text: "..." } }   # relative to the launch cwd
+    #       - { commit: "message" }        # git add -A and commit in the launch cwd
     #       - { status: idle }
     #   open_tabs: [t1, t2]            # tabs some earlier run left open (wf clean)
     #   unreachable: true              # tab_exists? and close raise, like a stopped herdr
@@ -28,6 +30,10 @@ module Wf
     # status, liveness, env and cwd.
     class Fake < Adapter
       # One launched tab: its own state and the actions its prompts queued.
+      # A fixed identity, so a scripted commit needs no git config.
+      COMMIT_ENV = { "GIT_AUTHOR_NAME" => "wf-fake", "GIT_AUTHOR_EMAIL" => "wf-fake@example.invalid",
+                     "GIT_COMMITTER_NAME" => "wf-fake", "GIT_COMMITTER_EMAIL" => "wf-fake@example.invalid" }.freeze
+
       Tab = Struct.new(:handle, :role, :env, :cwd, :status, :alive, :queue, keyword_init: true)
 
       attr_reader :post_results, :ask_results, :prompts, :launches, :notifications, :focused
@@ -153,6 +159,10 @@ module Wf
           raise Error, "fake adapter: write outside the agent's cwd: #{path}" unless path.start_with?("#{tab.cwd}/")
 
           File.write(path, value.fetch("text"))
+        when "commit"
+          out, st = Open3.capture2e("git", "-C", tab.cwd, "add", "-A")
+          out, st = Open3.capture2e(COMMIT_ENV, "git", "-C", tab.cwd, "commit", "--quiet", "-m", value.to_s) if st.success?
+          raise Error, "fake adapter: commit failed: #{out}" unless st.success?
         when "wait"
           tab.queue.unshift({ "wait" => value - 1 }) if value > 1
         else

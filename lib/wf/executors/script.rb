@@ -30,6 +30,7 @@ module Wf
 
         contract = { run: @r.run, workflow: @r.workflow.name, step: step.name, request: @r.request,
                      worktree: @r.workspace.root, cwd: cwd }
+        contract.merge!(@r.commit_now || {})
         contract[:input] = plain(step.input) if step.input
         input = JSON.generate(contract)
         timeout = @r.turn_timeout_for(step)

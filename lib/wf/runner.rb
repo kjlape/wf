@@ -203,12 +203,15 @@ module Wf
     def perform_live(step)
       cap!(step.name)
       enter(step.name, exits: (step.exits unless step.kind == :script), script: step.kind == :script)
+      note_commit(step.name, "entered")
       say "step #{step.name}"
       finish_step(step, executor_for(step).call(step))
     end
 
     def finish_step(step, outcome)
       raise Halt, outcome if outcome.is_a?(Ended)
+
+      note_commit(step.name, "reported")
       unless step.handled.include?(outcome.exit)
         raise Halt, Ended.new(cause: "blocked", reason: "exit_#{outcome.exit}", rc: 1)
       end
@@ -262,6 +265,26 @@ module Wf
       @warned_status = true
       say "warning: the adapter reports no agent status, so turns end only by a result or turn_timeout " \
           "(#{limits[:turn_timeout]}s); set limits turn_timeout: explicitly to silence this"
+    end
+
+    # The code a step ran against, in a run with a worktree: the branch's
+    # commit, and base, where the worktree's base: (the main checkout's
+    # HEAD, by default) is now, which is what the step's diff is read from.
+    # nil without a worktree, or when git cannot say.
+    def commit_now
+      return unless definition.worktree && @workspace&.base
+
+      { commit: Git.head(@workspace.root), base: Git.resolve(@repo_root, definition.worktree.base) }
+    rescue Git::Error
+      nil
+    end
+
+    # step.commit: what wf agree replays a step against (cycle
+    # hardening-and-promotion 01).
+    def note_commit(step_name, at)
+      now = commit_now or return
+
+      append("step.commit", step: step_name, at: at, **now)
     end
 
     def append(type, **payload)

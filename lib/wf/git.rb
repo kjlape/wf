@@ -25,6 +25,11 @@ module Wf
            fail: "wf: worktree base #{ref.inspect} does not name a commit in #{repo}").strip
     end
 
+    # The commit checked out in dir.
+    def head(dir)
+      git!(dir, "rev-parse", "--verify", "HEAD", fail: "wf: cannot read the commit in #{dir}").strip
+    end
+
     # True when the tree at sha contains dir (a repo-relative directory).
     def tracked_dir?(repo, sha, dir)
       _out, _err, st = Open3.capture3("git", "-C", repo, "cat-file", "-e", "#{sha}:#{dir}")

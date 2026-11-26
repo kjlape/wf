@@ -34,8 +34,10 @@ module Wf
       # performed the step (done, or a step that never opened a turn).
       # outcome: the accepted exit, "open" while the step is current in a
       # running run, else nil. duration: seconds until the next step.entered
-      # or run.ended, or until now. ref: the accepted result's blob.
-      Step = Struct.new(:step, :by, :human, :trigger, :outcome, :duration, :ref, keyword_init: true)
+      # or run.ended, or until now. ref: the accepted result's blob. commit:
+      # the branch's commit the step reported at (or started at, while it is
+      # open), from step.commit; nil without one.
+      Step = Struct.new(:step, :by, :human, :trigger, :outcome, :duration, :ref, :commit, keyword_init: true)
       Session = Struct.new(:role, :tab, :pane, :status, keyword_init: true)
       Event = Struct.new(:seq, :age, :type, :author, :summary, keyword_init: true)
 
@@ -43,6 +45,7 @@ module Wf
       REF = /\A[0-9a-f]{64}\z/
       MIN_PREFIX = 8
       SHORT = 12
+      COMMIT = 7
       SUMMARY_VALUE = 40
 
       module_function
@@ -120,8 +123,14 @@ module Wf
           by, human = performer(p, span, s, pinned)
           outcome = report&.fetch("exit", nil) || ("open" if nxt.nil? && s.running? && p["to"] != DONE)
           Step.new(step: p["to"], by: by, human: human, trigger: p["trigger"], outcome: outcome,
-                   duration: seconds(e["ts"], stop ? stop["ts"] : now), ref: report&.fetch("text_ref", nil))
+                   duration: seconds(e["ts"], stop ? stop["ts"] : now), ref: report&.fetch("text_ref", nil),
+                   commit: commit(span))
         end
+      end
+
+      def commit(span)
+        notes = span.select { |x| x["type"] == "step.commit" }.map { |x| x["payload"] }
+        (notes.find { |n| n["at"] == "reported" } || notes.first)&.fetch("commit", nil)
       end
 
       def performer(entered, span, s, pinned)
@@ -237,7 +246,8 @@ module Wf
       # the selected one in the indent).
       def step_rows(steps)
         table(steps.map do |r|
-          [r.step, r.by || "-", r.trigger || "-", r.outcome || "-", Views.age(r.duration), r.ref ? r.ref[0, SHORT] : "-"]
+          [r.step, r.by || "-", r.trigger || "-", r.outcome || "-", Views.age(r.duration), r.ref ? r.ref[0, SHORT] : "-",
+           r.commit ? "at #{r.commit[0, COMMIT]}" : ""]
         end)
       end
 
