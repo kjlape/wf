@@ -20,6 +20,7 @@ wf show          # the run view: header, one row per step, sessions, anomalies, 
 wf show <run> <ref>   # one blob in full, by a step row's ref (or any *_ref in the log); 8+ char unique prefix
 wf events        # the raw log (.wf/runs/<run>/events.jsonl)
 wf resume <run>  # carry on a stale run (its runner died) from its log
+wf agree <step> <script>   # a candidate fallback: script against the step's recorded results
 wf clean [--dry-run]   # remove ended runs' worktrees, wf/<run> branches and tabs once their work is on the base
 wf clean --force <run> # drop one ended run's worktree and branch anyway; prints the sha to recover it
 ```
@@ -71,6 +72,32 @@ end
 ```
 
 A `Result` in a script's `input:` reaches the script's JSON as `{"step": ..., "exit": ..., "text_path": <path>}`, not its text.
+
+In a run with a worktree, every step records the code it ran against: `step.commit` events, when it starts and when it reports, carry the branch's `commit` and the `base` its diff is read from (where the worktree's `base:` is now, the main checkout's `HEAD` by default). `wf show` prints `at <sha>` at the end of each step row. A script's JSON gets `commit` and `base` too, so a script that judges a diff reads `git diff <base>...<commit>` and gets the same answer when its step is replayed later.
+
+A script can decide what it is sure of and hand the rest to an agent (the R3 rung of the hardening ladder). Declare its `fallback:`, and use it where the agent was, with the agent's `prompt:`, `exits:` and `shows:`:
+
+```ruby
+agent  :reviewer, launch: "claude"
+script :precheck, run: "bin/review-precheck", fallback: :reviewer
+
+workflow :fix do
+  step :build, by: :dev, prompt: "Implement the request."
+  review = step :review, by: :precheck,            # was by: :reviewer
+                         prompt: "Review the change for correctness.", exits: [:approve, :changes]
+end
+```
+
+The script runs first, with a script step's JSON on stdin. To decide, it exits 0 and prints a JSON verdict naming one of the step's exits, `{"exit": "approve", "text": "docs only"}`. The step's result is that exit and text, and the run goes on as if the agent had said it. To hand the step on, it exits 2, and its stdout is the note. Anything else also hands the step on, with wf's note saying why: stdout that is not a JSON verdict, an exit the step does not list (or `blocked`), any other exit code, a timeout, or a pinned file that changed. So a broken script only ever sends more work to the agent. The agent gets the step's prompt plus `<script> looked first and handed this step to you:` and the note, and its answer is the result (`step.escalated` records the hand-off). `wf show`, the TUI's run view and `wf inbox` say who decided: `script precheck`, or `reviewer, after precheck escalated`.
+
+Before promoting a script, check it against what the agent actually decided:
+
+```sh
+wf agree review bin/review-precheck                       # exit 1 while any disagreement is not accepted
+wf agree review bin/review-precheck --accept r-1866/review_1 "<why>"
+```
+
+`wf agree <step> <script>` replays every recorded result of the step (and of its numbered copies, `review_1`, `review_2`, ...) in the state directory. The script gets the input a script step gets, with the recorded commit checked out in a scratch worktree, and its answer is judged as a live fallback step would judge it. Only decisions count: an escalation goes to the agent, so it never disagrees. The report counts agreements and lists each disagreement with its diff and what the agent said. Results with no code to replay are skipped, with the reason. For logs from before `step.commit`, the commit is the one the delivery that followed names (`delivered <branch> to <target> at <sha>`), with the base from the target branch's reflog, so only results that were then delivered can be replayed. Accepted disagreements are kept next to the script, one `<run>/<step>  <why>` line each, in `<script>.accepted`. A step entered twice in one run gets `#2` on its key. `wf agree` never writes to a run, and runs no agent and opens no tab.
 
 `halt "<why>"` ends the run blocked from the workflow's own Ruby (reason `halted`), and nothing after it runs. The message (a non-empty string, cut to 300 characters) is recorded on `run.ended` and shown by `wf status`, `wf show`, `wf inbox` and `wf tui`:
 
@@ -197,6 +224,8 @@ It refuses to re-run an iteration whose `Status:` says done, unless you pass `--
 - 3 rounds have not delivered (`rounds_N`: `continue` or `stop`);
 - `bin/deliver` refuses for the delivery gate (`gate_N`: `merge` or `stop`, see below);
 - `bin/deliver` refuses otherwise or fails (`undelivered_N`: `retry` or `stop`).
+
+Review in all three dogfood workflows (`fix`, `gated`, `cycle`) is `bin/review-precheck` with the reviewer as its `fallback:`. The pre-check decides only by the shape of the diff: an empty one goes back with `changes` (nothing was committed), one of only Markdown that changes no `Status:` line is approved, and everything else goes to the reviewer with the pre-check's note. A `Status:` line stays with the reviewer, because it is where a slice says what it promised (r-1866's review_4 asked for the numbers its line left out). Check a change to its rules with `wf agree review bin/review-precheck`. To give review back to the reviewer alone, set the review steps' `by:` to `:reviewer`.
 
 `bin/deliver` is the gate all three dogfood workflows end with. It fast-forwards `master` in the main checkout to the run's branch (exit 0, `delivered <branch> to master at <sha>`), or refuses with exit 2 and `not delivered: <why>` (uncommitted changes, the main checkout not on `master`, nothing to deliver, a change to `workflow.rb` or `bin/`). Deliveries take turns: it holds `flock` on `<git common dir>/wf-deliver.lock` from its first check to the end of the merge, and after 60 seconds of waiting (`WF_DELIVER_LOCK_WAIT`) it fails with `not delivered: another delivery held the lock for 60s`, exit 1. It needs util-linux `flock` on `PATH`. A branch that `master` has moved past is not refused but reported as behind (`behind: master moved to <sha> since the branch left it; rebase onto master and test again`, exit 2, checked before the gate). `fix`, `gated` and `cycle` then go back to build: dev rebases onto master, and review, tests (and in `gated` the owner's approval) run again. That round counts toward the 3-round cap. In `fix` and `gated`, any other refusal or failure halts the run with `deliver <exit>: <bin/deliver's words>`. In `cycle`, it asks `undelivered_N`.
 
