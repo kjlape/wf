@@ -22,4 +22,4 @@ Written 2026-11-17, after the TUI MVP cycle. Each cycle is planned under `cycles
 | # | Cycle | Adds | Size | Why |
 |---|---|---|---|---|
 | 6 | **Signed runner events** | A runner key signs runner events, and they are verified like owner events. Possibly also trust for the scripts a workflow runs (brief §16) | M | Closes LEAKS §17: today anyone who can write the log can append runner events that move a run |
-| 9 | **Hardening and promotion** | Replay recorded inputs through the old and new version of a step and list where they disagree, then promote one LLM decision (for example the reviewer's verdict) to a script | L | The brief's long-term payoff (its iteration 9). It needs recorded runs to replay |
+| 9 | **Hardening and promotion** (`pitches/hardening-and-promotion.md`, pitched) | Replay recorded inputs through the old and new version of a step and list where they disagree, then promote one LLM decision (for example the reviewer's verdict) to a script | L | The brief's long-term payoff (its iteration 9). It needs recorded runs to replay |
