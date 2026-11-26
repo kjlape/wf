@@ -36,29 +36,56 @@ module Wf
 
       module_function
 
+      # Under this many columns (a phone) each inbox and runs-list entry is
+      # a first line, a detail line and a gap, so a fingertip can hit it.
+      NARROW = 60
+
+      # The body's lines, and the run id each line belongs to (nil: none),
+      # for a tap on an entry.
+      Body = Data.define(:lines, :owners)
+
       def build(app, width:, height:)
         header = header(app, width)
         footer = footer(app, width)
-        room = [height - 2 - footer.size, 0].max
-        body = case app.mode
-               when :form then form(app, room, width)
-               when :runs then runs(app, room)
-               when :run then run(app, room)
-               when :pager then pager(app, room, width)
-               else rows(app, room)
-               end
+        room = room(footer, height)
+        body = body(app, room, width).lines
         lines = [header, "", *body, *Array.new(room - body.size, ""), *footer.map(&:text)]
         lines = lines.first(height) if lines.size > height
         lines.map { |l| Text.fit(l, width) }
       end
 
       # The event a tap at a zero-based cell sends, as build lays the frame
-      # out: a footer button's key, ACK on a notice or an error, else nil.
+      # out: a footer button's key, ACK on a notice or an error, an App::Pick
+      # on an inbox or runs-list entry, else nil.
       def tap(app, tap, width:, height:)
+        return nil if tap.row < 2
+
         footer = footer(app, width)
-        row = footer[tap.row - [height - 2 - footer.size, 0].max - 2] if tap.row >= 2
-        hit = row&.hits&.find { |from, to, _| tap.col >= from && tap.col < to }
+        room = room(footer, height)
+        at = tap.row - 2
+        return pick(app, room, width, at) if at < room
+
+        hit = footer[at - room]&.hits&.find { |from, to, _| tap.col >= from && tap.col < to }
         hit&.last
+      end
+
+      def room(footer, height) = [height - 2 - footer.size, 0].max
+
+      def pick(app, room, width, at)
+        return nil unless %i[inbox runs].include?(app.mode)
+
+        run = body(app, room, width).owners[at]
+        run && App::Pick.new(run: run)
+      end
+
+      def body(app, room, width)
+        case app.mode
+        when :form then Body.new(lines: form(app, room, width), owners: [])
+        when :runs then runs(app, room, width)
+        when :run then Body.new(lines: run(app, room), owners: [])
+        when :pager then Body.new(lines: pager(app, room, width), owners: [])
+        else rows(app, room, width)
+        end
       end
 
       # The footer's rows: an error (until a tap hides it) or a notice alone, the resume question
@@ -101,23 +128,54 @@ module Wf
         base[0, [width - tail.length, 0].max] + tail
       end
 
-      # The rows that fit, scrolled so the selection is visible.
-      def rows(app, room)
-        return ["  nothing needs you"].first(room) if app.entries.empty?
+      def narrow?(width) = width < NARROW
 
-        window(app.entries.each_with_index.map { |e, i| (i == app.selected ? "> " : "  ") + row(e, app.now) },
-               app.selected || 0, room)
+      # The entries that fit, scrolled so the selection is visible: one row
+      # each, or on a narrow screen a first line, a detail line and a gap.
+      def rows(app, room, width)
+        return Body.new(lines: ["  nothing needs you"].first(room), owners: []) if app.entries.empty?
+
+        blocks = app.entries.each_with_index.map do |e, i|
+          mark = i == app.selected ? "> " : "  "
+          lines = narrow?(width) ? ["#{mark}#{head(e)}", "    #{detail(e, app.now)}"] : [mark + row(e, app.now)]
+          [e.run, lines]
+        end
+        blocks(blocks, app.selected || 0, room, width)
       end
 
       # Every run, newest first, under a title.
-      def runs(app, room)
+      def runs(app, room, width)
         list = app.runs || []
-        return ["runs", "  loading…"].first(room) if app.runs.nil?
-        return ["runs", "  no runs yet"].first(room) if list.empty?
+        return Body.new(lines: ["runs", "  loading…"].first(room), owners: []) if app.runs.nil?
+        return Body.new(lines: ["runs", "  no runs yet"].first(room), owners: []) if list.empty?
 
-        lines = Views::Run.table(list.map { |r| [r.run, r.workflow, r.state, r.step, "#{Views.age(r.age)} ago"] })
-        lines = mark(lines, app.runs_index)
-        ["runs", *window(lines, app.runs_index || 0, room - 1)].first(room)
+        cells = list.map { |r| [r.run, r.workflow, r.state, r.step, "#{Views.age(r.age)} ago"] }
+        lines = if narrow?(width)
+                  cells.each_with_index.map do |c, i|
+                    ["#{i == app.runs_index ? '> ' : '  '}#{c.first(2).join('  ')}", "    #{c.drop(2).compact.join('  ')}"]
+                  end
+                else
+                  mark(Views::Run.table(cells), app.runs_index).map { |l| [l] }
+                end
+        listed = blocks(list.map(&:run).zip(lines), app.runs_index || 0, room - 1, width)
+        Body.new(lines: ["runs", *listed.lines].first(room), owners: [nil, *listed.owners].first(room))
+      end
+
+      # Entries as [run, lines], each owning its lines (and, on a narrow
+      # screen, the gap after them), scrolled so the index-th one shows.
+      def blocks(blocks, index, room, width)
+        room = [room, 0].max
+        lines = []
+        owners = []
+        focus = 0
+        blocks.each_with_index do |(run, ls), i|
+          focus = lines.size + ls.size - 1 if i == index
+          ls += [""] if narrow?(width)
+          lines.concat(ls)
+          owners.concat([run] * ls.size)
+        end
+        drop = [focus - room + 1, 0].max
+        Body.new(lines: lines.drop(drop).first(room), owners: owners.drop(drop).first(room))
       end
 
       # The run view: the header block stays put; the steps, sessions,
@@ -192,19 +250,28 @@ module Wf
         lines.drop([index - room + 1, 0].max).first(room)
       end
 
-      def row(e, now)
+      # An inbox entry on one row: its head, then its detail.
+      def row(e, now) = [head(e), detail(e, now)].reject(&:empty?).join("  ")
+
+      def head(e)
         case e.kind
         when :waiting
-          ["waiting  #{e.run}  #{e.step}  (#{Views.age(e.waiting)})", ("[read-only]" if e.read_only),
-           Views::Inbox.first_line(e.question)].compact.join("  ")
+          ["waiting  #{e.run}  #{e.step}  (#{Views.age(e.waiting)})", ("[read-only]" if e.read_only)].compact.join("  ")
         when :asked
-          ["asked    #{e.run}  #{e.step}  #{e.role} (#{Views.age(e.waiting)})", ("[read-only]" if e.read_only),
-           Views::Inbox.first_line(e.question)].compact.join("  ")
-        when :blocked
-          ["blocked  #{e.run}  #{e.step}  #{e.reason}", (Views::Inbox.first_line(e.text) if e.text)].compact.join("  ")
+          ["asked    #{e.run}  #{e.step}  #{e.role} (#{Views.age(e.waiting)})", ("[read-only]" if e.read_only)]
+            .compact.join("  ")
+        when :blocked then "blocked  #{e.run}  #{e.step}  #{e.reason}"
+        when :stale then "stale    #{e.run}  #{e.step}"
+        end
+      end
+
+      def detail(e, now)
+        case e.kind
+        when :waiting, :asked then Views::Inbox.first_line(e.question)
+        when :blocked then Views::Inbox.first_line(e.text)
         when :stale
           ago = now ? [(now - Time.iso8601(e.last_event_at)).to_i, 0].max : 0
-          "stale    #{e.run}  #{e.step}  last event #{Views.age(ago)} ago (no runner; wf resume #{e.run})"
+          "last event #{Views.age(ago)} ago (no runner; wf resume #{e.run})"
         end
       end
 

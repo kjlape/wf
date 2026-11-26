@@ -34,7 +34,8 @@ module Wf
     #           or its run view: the blocked text, no exits, a note), or the
     #           start form (n: the workflows to pick, the request). It copies what it needs, so a poll that
     #           drops the entry leaves it open.
-    # Esc goes back one level; q quits everywhere but the form.
+    # Esc goes back one level; q quits everywhere but the form. A Pick (a
+    # tap on an entry) selects it, and a second one opens it.
     #
     # hushed: the error a tap on it hid (Frame::ACK). Polls that repeat it
     # keep it hidden; a different error, or the same one after a good poll,
@@ -103,6 +104,10 @@ module Wf
         when :up then move(-1)
         when :down then move(1)
         when :enter then open
+        when App::Pick
+          return open if event.run == selected_run
+
+          entries.any? { |e| e.run == event.run } ? with(selected_run: event.run) : self
         when "v" then selected_entry ? view_run(selected_run, from: :inbox) : self
         when "d" then selected_entry ? dismiss_form(selected_entry, from: :inbox) : self
         when "r" then with(mode: :runs, runs: nil)
@@ -113,6 +118,12 @@ module Wf
       end
 
       def runs_key(event)
+        if event.is_a?(App::Pick)
+          return runs_key(:enter) if event.run == runs_selected
+
+          return runs&.any? { |r| r.run == event.run } ? with(runs_selected: event.run) : self
+        end
+
         case event
         when :up, :down
           return self if runs.nil? || runs.empty?
@@ -415,6 +426,9 @@ module Wf
       def initialize(ref:, text: nil, error: nil) = super
     end
     App::Resize = Data.define(:height, :width)
+    # A tap on an inbox or runs-list entry (Frame.tap): it selects that run,
+    # or opens it (as enter does) when it is already selected.
+    App::Pick = Data.define(:run)
     # A run the owner asked to clean (c), and the one line the clean printed.
     App::Clean = Data.define(:run)
     App::Cleaned = Data.define(:text)

@@ -69,7 +69,8 @@ class TuiFrameTest < Minitest::Test
   def test_lines_are_exactly_width_wide_and_height_tall
     lines = frame(app([waiting("r-1", question: "#{"x" * 200}\n"), blocked("r-2")]), width: 40, height: 7)
     assert_shape lines, 40, 7
-    assert lines[2].start_with?("> waiting  r-1  approve  (4m)  xxxx")
+    assert lines[2].start_with?("> waiting  r-1  approve  (4m)")
+    assert lines[3].start_with?("    xxxx")
   end
 
   def test_a_tiny_screen_is_still_exactly_its_size
