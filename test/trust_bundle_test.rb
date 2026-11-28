@@ -41,6 +41,14 @@ class TrustBundleTest < Minitest::Test
 
   def trust_in(dir) = Wf::Trust.new(File.join(dir, "trust"))
 
+  # Bundle reads helpers with prism, a default gem only from Ruby 3.3, and
+  # bin/install's GEM_HOME holds only the gemspec's dependencies.
+  def test_the_gemspec_needs_a_ruby_that_ships_prism
+    spec = Gem::Specification.load(File.expand_path("../wf.gemspec", __dir__))
+    refute spec.required_ruby_version.satisfied_by?(Gem::Version.new("3.2.9"))
+    assert spec.required_ruby_version.satisfied_by?(Gem::Version.new("3.3.0"))
+  end
+
   def test_a_single_file_keeps_its_digest
     with_tmp do |dir|
       path = File.join(dir, "workflow.rb")
