@@ -98,12 +98,6 @@ class ProjectCLITest < Minitest::Test
     end
   end
 
-  def test_answer_and_reply_read_the_projects_root
-    client do |dir, env, tmp|
-      assert_equal root(dir, env), Wf::Store.default_root(env, dir)
-    end
-  end
-
   def results(dir, env)
     store = Wf::Store.new(root(dir, env), clock: Wf::FakeClock.new)
     run = store.runs.first
