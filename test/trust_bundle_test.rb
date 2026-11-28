@@ -115,6 +115,20 @@ class TrustBundleTest < Minitest::Test
     end
   end
 
+  # Bundle keys are relative to the workflow's directory, so an absolute
+  # name would be trusted at scan time and missed at load time.
+  def test_an_absolute_require_relative_is_refused
+    with_tmp do |dir|
+      helper = File.join(dir, "elsewhere", "x.rb")
+      FileUtils.mkdir_p(File.dirname(helper))
+      File.write(helper, "")
+      path = layout(dir, main: %(\nrequire_relative #{helper.inspect}\n#{HELLO}))
+      err = assert_raises(Wf::DSL::Error) { Wf::Bundle.read(path) }
+      assert_match(/workflow\.rb:2: require_relative #{Regexp.escape(helper.inspect)}: /, err.message)
+      assert_match(/relative path/, err.message)
+    end
+  end
+
   def test_a_missing_helper_names_it
     with_tmp do |dir|
       path = layout(dir, main: %(require_relative "nope"\n#{HELLO}))
