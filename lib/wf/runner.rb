@@ -112,7 +112,7 @@ module Wf
         started = { host: Socket.gethostname, pid: Process.pid, cause: "start", runner_version: VERSION,
                     dir: File.expand_path(@invocation_dir),
                     request_ref: store.put_blob(request) }
-        started[:inputs] = inputs.to_h { |k, v| [k.to_s, v.to_s] } unless inputs.empty?
+        started[:inputs] = @inputs.transform_keys(&:to_s) unless @inputs.empty?
         append("run.started", **started)
         # Recorded resolution: replays verify the owner against this key, not
         # against whatever key is on disk later.
@@ -278,7 +278,7 @@ module Wf
     # Without agent status a turn ends only by a result or its timeout; say
     # so once, unless the workflow chose a timeout.
     def warn_without_status(step)
-      return if status_capable? || @explicit_turn_timeout || step.turn_timeout || @warned_status
+      return if status_capable? || turn_timeout_chosen?(step) || @warned_status
 
       @warned_status = true
       say "warning: the adapter reports no agent status, so turns end only by a result or turn_timeout " \
