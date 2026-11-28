@@ -41,7 +41,7 @@ wf works on the git repository it is run in, its *project*:
 $ wf where
 project   acme/storefront  (from origin, git@github.com:acme/storefront.git)
 workflow  ~/dev/kjlape/client-workflows/acme/storefront/workflow.rb  (external, trusted)
-state     ~/.local/state/wf/acme/storefront  (per project)
+state     ~/.local/state/wf/acme/storefront-1a2b3c4d  (per checkout)
 base      main  (origin's default branch)
 ```
 
