@@ -3,6 +3,7 @@
 require "digest"
 require "fileutils"
 require_relative "dsl"
+require_relative "bundle"
 
 module Wf
   # User-level trust records: one file per trusted workflow digest, under
@@ -42,20 +43,28 @@ module Wf
     def self.digest(bytes) = Trust.digest(bytes)
 
     # Nothing in the file is evaluated before the trust check passes.
+    # The workflow file and every file it require_relative's are read (not
+    # evaluated) first; the digest covers them all (Bundle).
     def self.load_file(path, trust:, display: File.basename(path), project: nil)
-      bytes = File.binread(path)
-      load_source(bytes, trust: trust, display: display, project: project)
-    rescue Errno::ENOENT
-      raise DSL::Error, "wf: #{display} not found in #{File.dirname(File.expand_path(path))}"
+      raise DSL::Error, "wf: #{display} not found in #{File.dirname(File.expand_path(path))}" unless File.file?(path)
+
+      load_bundle(Bundle.read(path, display: display), trust: trust, display: display, project: project)
     end
 
+    # bytes: a bound blob, a single workflow.rb or a bundle.
     def self.load_source(bytes, trust:, display: "workflow.rb", project: nil)
-      digest = digest(bytes)
+      load_bundle(Bundle.parse(bytes, display: display), trust: trust, display: display, project: project)
+    end
+
+    def self.load_bundle(bundle, trust:, display:, project:)
+      digest = bundle.digest
       unless trust.trusted?(digest)
-        raise Untrusted, "wf: #{display} is not trusted (sha256 #{digest}). Review it, then run: wf trust #{digest}"
+        covers = "; covers #{bundle.files.join(", ")}" if bundle.files.size > 1
+        raise Untrusted, "wf: #{display} is not trusted (sha256 #{digest}#{covers}). Review it, then run: wf trust #{digest}"
       end
 
-      DSL.load(bytes.dup.force_encoding(Encoding::UTF_8), path: display, digest: digest, project: project)
+      DSL.load(bundle.main, path: bundle.main_path, digest: digest, project: project, helpers: bundle.sources,
+                            bound: bundle.bytes.dup.force_encoding(Encoding::UTF_8))
     end
   end
 end

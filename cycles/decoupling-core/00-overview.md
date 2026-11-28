@@ -25,7 +25,7 @@ wf no longer assumes it is run on itself: it finds a project's workflow (in the 
 | 02 | every command on the project | `run`, `resume`, `answer`, `reply`, `inbox`, `tui`, `show`, `status`, `events`, `clean`, `agree`, `dismiss` use the project's workflow and state root; roots are noted for the inbox | done |
 | 03 | the workflow learns its project | `project` in the workflow (name, base, checkout, dir), `WF_BASE_BRANCH`, `WF_CHECKOUT`, `WF_WORKFLOW_DIR` for agents and scripts; scripts named by absolute path under the workflow's directory are pinned | done |
 | 04 | named inputs and a per-run base | `wf run <wf> --input k=v <request>`, inputs in the TUI's start form, `inputs` in the workflow and scripts, `worktree base:` as a callable, the run view showing inputs and base commit, resume from the same place | done |
-| 05 | trust over loaded files | `require_relative` helpers in the digest; untrusted when any changes; the TUI's `t` lists every file | |
+| 05 | trust over loaded files | `require_relative` helpers in the digest; untrusted when any changes; the TUI's `t` lists every file | done |
 | 06 | one inbox across projects | `wf inbox` and the TUI list runs from every noted root, labeled with the project; actions go to that entry's root | |
 | 07 | an agent CLI besides `claude` | a non-`claude` agent (codex or pi) turn end to end; an agent wf can't see fails at its first turn, naming it | |
 | 08 | installed once | `bin/install`: wf on `PATH` with its own Ruby; agents' `wf` is the installed one; `wf --version` says the version and commit | |

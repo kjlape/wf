@@ -88,8 +88,9 @@ module Wf
       line = ->(label, value, note = nil) { @out.puts "#{label.ljust(10)}#{value}#{"  (#{note})" if note}" }
       line.("project", p.name, p.name_source.start_with?("origin") ? "from #{p.name_source}" : p.name_source)
       if (path = p.workflow_path)
-        digest = Loader.digest(File.binread(path))
-        trusted = trust_store.trusted?(digest) ? "trusted" : "not trusted: wf trust #{digest}"
+        bundle = Bundle.read(path)
+        trusted = trust_store.trusted?(bundle.digest) ? "trusted" : "not trusted: wf trust #{bundle.digest}"
+        trusted += "; covers #{bundle.files.join(", ")}" if bundle.files.size > 1
         line.("workflow", p.display(path), "#{p.workflow_place == :external ? "external" : "in the repository"}, #{trusted}")
       else
         line.("workflow", "none")
@@ -100,7 +101,7 @@ module Wf
 
       @err.puts p.no_workflow_message
       1
-    rescue Config::Error => e
+    rescue Config::Error, DSL::Error => e
       @err.puts e.message
       1
     end

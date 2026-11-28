@@ -2,6 +2,7 @@
 
 require_relative "definition"
 require_relative "duration"
+require_relative "bundle"
 
 module Wf
   # Evaluates a workflow file's top-level declarations into a frozen
@@ -11,8 +12,10 @@ module Wf
   module DSL
     class Error < StandardError; end
 
-    def self.load(source, path:, digest:, project: nil)
-      top = TopLevel.new(path, project || NO_PROJECT)
+    # helpers: { bundle key => source } for require_relative (Bundle); bound:
+    # the bytes the digest is of, kept as Definition#source.
+    def self.load(source, path:, digest:, project: nil, helpers: {}, bound: source)
+      top = TopLevel.new(path, project || NO_PROJECT, helpers)
       begin
         top.instance_eval(source, path, 1)
       rescue Error
@@ -20,7 +23,7 @@ module Wf
       rescue ScriptError, StandardError => e
         raise Error, "#{path}: #{e.class}: #{e.message}"
       end
-      top.build(digest: digest, source: source)
+      top.build(digest: digest, source: bound)
     end
 
     # Shared helpers for the DSL objects.
@@ -28,7 +31,7 @@ module Wf
       private
 
       def location
-        loc = caller_locations.find { |l| l.path == @path } || caller_locations(2, 1).first
+        loc = caller_locations.find { |l| l.path == @path || @helpers&.key?(l.path) } || caller_locations(2, 1).first
         Location.new(@path, loc.lineno)
       end
 
@@ -59,9 +62,11 @@ module Wf
       AGENT_OPTIONS = %i[launch cwd prompt_via].freeze
       MUX_KINDS = %i[herdr tmux].freeze
 
-      def initialize(path, project)
+      def initialize(path, project, helpers = {})
         @path = path
         @project = project
+        @helpers = helpers
+        @loaded = {}
         @collaborators = {}
         @workflows = {}
         @mux = nil
@@ -70,6 +75,20 @@ module Wf
 
       # The project this workflow runs for: name, base, checkout, dir.
       attr_reader :project
+
+      # Loads a helper from the bundle the digest covered, never from disk,
+      # once, into this file's scope: its constants and DSL calls are the
+      # workflow's.
+      def require_relative(name)
+        from = caller_locations(1, 1).first.path
+        key = Bundle.resolve(from, name.to_s)
+        source = @helpers[key] or raise Error, "#{from}: require_relative #{name.inspect}: not in the trusted bundle"
+        return false if @loaded[key]
+
+        @loaded[key] = true
+        instance_eval(source, key, 1)
+        true
+      end
 
       def agent(name, **opts)
         loc = location

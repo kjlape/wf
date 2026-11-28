@@ -1,0 +1,103 @@
+# frozen_string_literal: true
+
+require "json"
+require "prism"
+require "digest"
+require "pathname"
+
+module Wf
+  # A workflow file and every Ruby file it loads with require_relative (cycle
+  # decoupling-core 05), read before anything is evaluated, so the trust
+  # digest covers them all and what runs is what was hashed.
+  #
+  # A workflow with no helpers is its own bytes, so its digest is the sha256
+  # of workflow.rb, as before. With helpers, the bytes are HEADER and a JSON
+  # list of {path, source}, the workflow first; paths are relative to the
+  # workflow's directory. Those bytes are the bound blob a resume loads.
+  class Bundle
+    HEADER = "# wf bundle 1\n"
+
+    attr_reader :sources, :bytes, :digest
+
+    # sources: { relative path => source }, the workflow first.
+    def initialize(sources)
+      @sources = sources.freeze
+      @bytes = if sources.size == 1
+                 sources.values.first.b
+               else
+                 list = sources.map { |path, source| { "path" => path, "source" => source } }
+                 "#{HEADER}#{JSON.generate("files" => list)}\n".b
+               end.freeze
+      @digest = Digest::SHA256.hexdigest(@bytes)
+    end
+
+    def files = @sources.keys
+    def main = @sources.values.first
+    def main_path = @sources.keys.first
+
+    # Reads path and, depth first, each file it require_relative's.
+    def self.read(path, display: File.basename(path))
+      dir = File.dirname(File.expand_path(path))
+      sources = {}
+      visit(File.expand_path(path), display, dir, sources)
+      new(sources)
+    end
+
+    # The bundle stored bytes are (a resume's bound blob), whichever form.
+    def self.parse(bytes, display: "workflow.rb")
+      text = bytes.dup.force_encoding(Encoding::UTF_8)
+      return new(display => text) unless text.start_with?(HEADER)
+
+      list = JSON.parse(text.delete_prefix(HEADER)).fetch("files")
+      new(list.to_h { |f| [f.fetch("path"), f.fetch("source")] })
+    end
+
+    # A helper's key: its path relative to the workflow's directory.
+    def self.key(file, dir) = Pathname.new(file).relative_path_from(Pathname.new(dir)).cleanpath.to_s
+
+    # The key require_relative name means from the file keyed from (lexical,
+    # as key is), so a bundle resolves the same without the files.
+    def self.resolve(from, name)
+      name = "#{name}.rb" unless name.end_with?(".rb")
+      Pathname.new(File.dirname(from)).join(name).cleanpath.to_s
+    end
+
+    def self.visit(file, key, dir, sources)
+      return if sources.key?(key)
+
+      source = File.binread(file).force_encoding(Encoding::UTF_8)
+      sources[key] = source
+      requires(source, key).each do |name, line|
+        target = File.expand_path(name.end_with?(".rb") ? name : "#{name}.rb", File.dirname(file))
+        unless File.file?(target)
+          raise DSL::Error, "#{key}:#{line}: require_relative #{name.inspect}: #{target} not found"
+        end
+
+        visit(target, key(target, dir), dir, sources)
+      end
+    end
+
+    # [name, line] of each require_relative call; one whose argument is not a
+    # plain string literal is refused, since trust could not follow it.
+    def self.requires(source, key)
+      found = []
+      queue = [Prism.parse(source).value]
+      until queue.empty?
+        node = queue.shift
+        next unless node
+
+        if node.is_a?(Prism::CallNode) && node.name == :require_relative && node.receiver.nil?
+          args = node.arguments&.arguments || []
+          unless args.size == 1 && args.first.is_a?(Prism::StringNode)
+            raise DSL::Error, "#{key}:#{node.location.start_line}: require_relative needs a string literal, " \
+                              "so the trust digest can cover the file it loads"
+          end
+
+          found << [args.first.unescaped, node.location.start_line]
+        end
+        queue.concat(node.compact_child_nodes)
+      end
+      found.sort_by(&:last)
+    end
+  end
+end

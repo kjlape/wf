@@ -55,6 +55,10 @@ module Wf
                                location: loc).freeze)
     end
 
+    def require_relative(_name)
+      raise Error, "#{location}: require_relative belongs at the top of the file, where trust covers what it loads"
+    end
+
     # The run's named inputs (cycle decoupling-core 04): name (a symbol) => string.
     def inputs = @runner.inputs
 

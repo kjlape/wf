@@ -2,6 +2,7 @@
 
 require "open3"
 require_relative "../trust"
+require_relative "../bundle"
 
 module Wf
   module Tui
@@ -17,25 +18,54 @@ module Wf
         digest unless digest.nil? || trust.trusted?(digest)
       end
 
+      # The digest `wf run` checks: workflow.rb and every file it loads.
       def digest_of(path)
-        Trust.digest(File.binread(path))
-      rescue SystemCallError
+        Bundle.read(path).digest
+      rescue SystemCallError, DSL::Error
         nil
       end
 
       # [text, note] for the trust pager: the digest in full, then the commit
       # that last changed workflow.rb, with its diff (and the uncommitted
       # diff, if any). note: that commit's short sha.
+      # With helpers (Bundle), the digest covers each file: each gets its own
+      # section, and one no commit has changed is shown in full.
       def review(path, digest)
+        files = begin
+          Bundle.read(path).files
+        rescue SystemCallError, DSL::Error
+          [File.basename(path)]
+        end
+        dir = File.dirname(path)
+        text = +"sha256 #{digest}\n\n"
+        text << "covers #{files.join(", ")}\n\n" if files.size > 1
+        shas = files.map do |file|
+          text << "== #{file}\n" if files.size > 1
+          section, sha = file_review(File.expand_path(file, dir), full: files.size > 1)
+          text << section
+          text << "\n" if files.size > 1
+          sha
+        end
+        sha = shas.first
+        [text, sha.to_s.empty? ? "trusted from wf tui (no commit)" : sha]
+      end
+
+      # [the last commit's diff and any uncommitted one, that commit's sha].
+      def file_review(path, full:)
         dir = File.dirname(path)
         name = File.basename(path)
         sha = git(dir, "log", "-1", "--format=%h", "--", name)&.strip
         log = git(dir, "log", "-p", "-1", "--", name)
         dirty = git(dir, "diff", "HEAD", "--", name)
-        text = +"sha256 #{digest}\n\n"
-        text << (log.to_s.empty? ? "no commit has changed #{name}\n" : log)
+        text = +""
+        if log.to_s.empty?
+          text << "no commit has changed #{name}\n"
+          text << File.read(path) if full && File.file?(path)
+        else
+          text << log
+        end
         text << "\nuncommitted changes:\n#{dirty}" unless dirty.to_s.empty?
-        [text, sha.to_s.empty? ? "trusted from wf tui (no commit)" : sha]
+        [text, sha]
       end
 
       # :trusted, or :changed when workflow.rb is no longer that digest.
