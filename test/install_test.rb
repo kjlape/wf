@@ -48,6 +48,40 @@ class InstallTest < Minitest::Test
     end
   end
 
+  # The shim's own GEM_HOME and the variables it clears are wf's alone: a
+  # script wf runs sees the Ruby environment wf was started in, so a
+  # project's `rake` still finds the project's gems.
+  def test_scripts_get_the_ruby_environment_wf_was_started_in
+    with_tmp do |tmp|
+      install(tmp)
+      project = File.join(tmp, "plain")
+      FileUtils.mkdir_p(project)
+      src = <<~RUBY
+        script :look, run: "env > #{File.join(tmp, "seen")}"
+
+        workflow :fix do
+          step :look, by: :look
+        end
+      RUBY
+      File.write(File.join(project, "workflow.rb"), src)
+      # A herdr that says a server is running; a script-only run opens no tab.
+      herdr = File.join(tmp, "herdr")
+      File.write(herdr, "#!/bin/sh\necho '{\"server\":{\"running\":true,\"compatible\":true}}'\n")
+      File.chmod(0o755, herdr)
+      env = hostile(tmp).merge("HERDR_BIN_PATH" => herdr, "HERDR_ENV" => "1", "HERDR_WORKSPACE_ID" => "w1")
+      Wf::Trust.from_env(env).trust!(Wf::Loader.digest(src))
+
+      _, err, st = Open3.capture3(env, File.join(tmp, "bin", "wf"), "run", "fix", "x",
+                                  unsetenv_others: true, chdir: project)
+      assert st.success?, err
+      seen = File.read(File.join(tmp, "seen")).lines.map(&:chomp)
+      %w[GEM_HOME RUBYOPT RUBYLIB BUNDLE_GEMFILE].each do |k|
+        assert_includes seen, "#{k}=#{env.fetch(k)}"
+      end
+      refute(seen.any? { |l| l.start_with?("GEM_PATH=", "WF_OUTER_", "WF_SHIM") }, seen.join("\n"))
+    end
+  end
+
   def test_agents_get_the_installed_wf_on_their_path
     with_tmp do |tmp|
       install(tmp)

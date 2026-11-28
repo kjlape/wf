@@ -3,5 +3,6 @@
 
 $LOAD_PATH.unshift File.expand_path("../lib", __dir__)
 require "wf"
+Wf.restore_outer_env!
 
 exit Wf::CLI.start(ARGV)

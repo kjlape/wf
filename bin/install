@@ -63,10 +63,17 @@ File.write(File.join(gem_dir, "BUILD"), "#{build} #{Time.now.utc.iso8601}\n")
 
 FileUtils.mkdir_p(bin)
 shim = File.join(bin, "wf")
+vars = Wf::SHIM_VARS.join(" ")
 File.write("#{shim}.tmp", <<~SH)
   #!/bin/sh
   # wf #{Wf::VERSION} (#{build}), installed from #{ROOT}. Written by bin/install.
   # Runs wf with its own Ruby and gems, whatever the project around it pins.
+  # What it overrides is saved, and wf puts it back once loaded, so the
+  # scripts wf runs get the project's Ruby environment, not wf's.
+  for v in #{vars}; do
+    eval "[ \\"\\${$v+set}\\" = set ] && export WF_OUTER_$v=\\"\\$$v\\""
+  done
+  export WF_SHIM_VARS="#{vars}"
   unset RUBYOPT RUBYLIB BUNDLE_GEMFILE BUNDLE_BIN_PATH BUNDLER_SETUP BUNDLER_VERSION RUBYGEMS_GEMDEPS
   export GEM_HOME=#{gem_home}
   export GEM_PATH=#{gem_home}

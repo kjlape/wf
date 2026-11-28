@@ -17,6 +17,19 @@ module Wf
       "wf #{VERSION} (checkout #{ROOT})"
     end
   end
+
+  # What the installed shim (bin/install) sets or clears to run wf with its
+  # own gems. It saves each one it found as WF_OUTER_<name>.
+  SHIM_VARS = %w[GEM_HOME GEM_PATH RUBYOPT RUBYLIB BUNDLE_GEMFILE BUNDLE_BIN_PATH BUNDLER_SETUP
+                 BUNDLER_VERSION RUBYGEMS_GEMDEPS].freeze
+
+  # Puts back the Ruby environment the shim overrode, once RubyGems has read
+  # wf's own, so the scripts wf runs see the project's (a `rake` that finds
+  # the project's gems). A name the shim found unset is unset again.
+  def self.restore_outer_env!(env = ENV)
+    names = env.delete("WF_SHIM_VARS") or return
+    names.split.each { |k| env[k] = env.delete("WF_OUTER_#{k}") }
+  end
 end
 
 require_relative "wf/clock"
