@@ -29,4 +29,4 @@ wf no longer assumes it is run on itself: it finds a project's workflow (in the 
 | 06 | one inbox across projects | `wf inbox` and the TUI list runs from every noted root, labeled with the project; actions go to that entry's root | done |
 | 07 | an agent CLI besides `claude` | a non-`claude` agent (codex or pi) turn end to end; an agent wf can't see fails at its first turn, naming it | done (pi, r-c3d0 in a scratch repo) |
 | 08 | installed once | `bin/install`: wf on `PATH` with its own Ruby; agents' `wf` is the installed one; `wf --version` says the version and commit | done |
-| 09 | `wf skill` | the onboarding skill text; `wf skill`, `wf skill install` | |
+| 09 | `wf skill` | the onboarding skill text; `wf skill`, `wf skill install` | done |

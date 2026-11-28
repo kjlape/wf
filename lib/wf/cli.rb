@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "json"
+require "fileutils"
 
 module Wf
   # `wf <command>`. Each command returns a process exit code.
@@ -10,6 +11,8 @@ module Wf
         wf run <workflow> [--input k=v]... <request>
                                                     run a workflow from the project's workflow.rb
         wf where                                    the project, workflow, state and base wf uses here
+        wf skill [install]                          the onboarding skill for coding agents (print, or
+                                                    install it where Claude Code finds skills)
         wf resume <run>                             carry on a run whose runner died (stale)
         wf trust <digest>                           trust a workflow.rb digest
         wf done [text]                              (agent) report success for the current step
@@ -53,6 +56,7 @@ module Wf
       case cmd
       when "run" then run(args)
       when "where" then where
+      when "skill" then skill(args)
       when "resume" then resume(args)
       when "trust" then trust(args)
       when "done", "blocked" then write_path(["step.reported", "exit=#{cmd}", *args])
@@ -85,6 +89,29 @@ module Wf
     # directory (bin/install sets WF_BIN_DIR), else this checkout's exe/.
     def bin_dir = @env["WF_BIN_DIR"].to_s.empty? ? BIN_DIR : @env["WF_BIN_DIR"]
     def project = @project ||= Project.resolve(cwd: @cwd, env: @env)
+
+    SKILL = File.join(Wf::ROOT, "skill", "wf-onboard", "SKILL.md")
+
+    # `wf skill`: the onboarding skill, for this version; `wf skill install`
+    # writes it to $CLAUDE_CONFIG_DIR/skills (default ~/.claude/skills).
+    def skill(args)
+      text = File.read(SKILL).gsub("{{version}}", VERSION)
+      case args
+      when [] then @out.print(text) || 0
+      when ["install"]
+        home = Config.home(@env)
+        base = @env["CLAUDE_CONFIG_DIR"].to_s.empty? ? File.join(home, ".claude") : @env["CLAUDE_CONFIG_DIR"]
+        dir = File.join(base, "skills", "wf-onboard")
+        FileUtils.mkdir_p(dir)
+        File.write(File.join(dir, "SKILL.md"), text)
+        shown = dir.start_with?("#{home}/") ? "~/#{dir.delete_prefix("#{home}/")}" : dir
+        @out.puts "installed wf-onboard (wf #{VERSION}) to #{shown}"
+        0
+      else
+        @err.puts "usage: wf skill [install]"
+        64
+      end
+    end
 
     # `wf where`: what wf will use here. Exit 1 when there is no workflow.
     def where

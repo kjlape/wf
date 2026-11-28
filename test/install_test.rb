@@ -41,6 +41,10 @@ class InstallTest < Minitest::Test
       out, err, st = Open3.capture3(hostile(tmp), link, "where", unsetenv_others: true, chdir: project)
       assert_equal 1, st.exitstatus, err
       assert_includes out, "project   plain"
+
+      out, err, st = Open3.capture3(hostile(tmp), link, "skill", unsetenv_others: true, chdir: project)
+      assert st.success?, err
+      assert out.start_with?("---\nname: wf-onboard\n")
     end
   end
 
