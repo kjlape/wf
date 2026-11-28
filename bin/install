@@ -37,7 +37,7 @@ def run!(env = {}, *cmd, chdir:)
 end
 
 sha = run!("git", "rev-parse", "--short", "HEAD", chdir: ROOT).strip
-dirty = !run!("git", "status", "--porcelain", "--", "lib", "exe", "wf.gemspec", chdir: ROOT).strip.empty?
+dirty = !run!("git", "status", "--porcelain", "--", "lib", "exe", "skill", "wf.gemspec", chdir: ROOT).strip.empty?
 build = "#{sha}#{"+dirty" if dirty}"
 gem_home = File.join(prefix, "versions", "#{Wf::VERSION}-#{build}")
 bin = File.join(prefix, "bin")

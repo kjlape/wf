@@ -10,10 +10,10 @@ class InstallTest < Minitest::Test
 
   ROOT = File.expand_path("..", __dir__)
 
-  def install(tmp)
+  def install(tmp, root: ROOT)
     env = { "WF_PREFIX" => File.join(tmp, "share", "wf"), "WF_LINK_DIR" => File.join(tmp, "bin"),
             "HOME" => tmp }
-    out, err, st = Open3.capture3(env, RbConfig.ruby, File.join(ROOT, "bin", "install"), "--local", chdir: ROOT)
+    out, err, st = Open3.capture3(env, RbConfig.ruby, File.join(root, "bin", "install"), "--local", chdir: root)
     assert st.success?, "#{out}\n#{err}"
     out
   end
@@ -89,6 +89,22 @@ class InstallTest < Minitest::Test
       body = File.read(shim)
       assert_includes body, "export WF_BIN_DIR=#{File.dirname(shim)}"
       assert_includes body, RbConfig.ruby
+    end
+  end
+
+  # The gem packages skill/, so a change there makes the build +dirty too.
+  def test_a_changed_skill_makes_the_build_dirty
+    with_tmp do |tmp|
+      src = File.join(tmp, "src")
+      _, err, st = Open3.capture3("git", "clone", "--quiet", ROOT, src)
+      assert st.success?, err
+      # This checkout's bin/install, committed or not (bin/ is not packaged).
+      FileUtils.cp(File.join(ROOT, "bin", "install"), File.join(src, "bin", "install"))
+      skill = Dir[File.join(src, "skill", "**", "*.md")].first
+      File.write(skill, "\nlocal change\n", mode: "a")
+
+      install(tmp, root: src)
+      assert_match(/\A#!\/bin\/sh\n# wf \S+ \([0-9a-f]{7,}\+dirty\)/, File.read(File.join(tmp, "bin", "wf")))
     end
   end
 
