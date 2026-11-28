@@ -190,7 +190,13 @@ module Wf
     # and a dismissal through Actions::Dismiss, exactly as `wf answer`,
     # `wf reply` and `wf dismiss` do.
     # A start goes to start (StartRun.call, as the CLI builds it).
+    # With Stores (every project's root), the action goes to the run's root.
     def submit(store, s, key, answer: Actions::Answer, reply: Actions::Reply, dismiss: Actions::Dismiss, start: nil)
+      if s.kind != :start && store.respond_to?(:route)
+        routed, run = store.route(s.run)
+        return submit(routed, s.with(run: run), key, answer: answer, reply: reply, dismiss: dismiss, start: start)
+      end
+
       case s.kind
       when :start
         start ? start.call(s.exit, s.text) : StartRun::Rejected.new(message: "wf: cannot start runs here")

@@ -286,10 +286,14 @@ module Wf
 
     # y on a stale run: the refusals `wf resume` would give come back at once as
     # the notice; otherwise `wf resume <run>` starts in its own tab.
-    def tui_resume(st, run)
-      Resume.prepare(store: st, run: run, trust: trust_store, cwd: @cwd, project: project.info,
+    # A run of another project resumes from that project's checkout.
+    def tui_resume(stores, qrun)
+      st, run = stores.route(qrun)
+      cwd = stores.root_for(qrun).then { |r| r.home ? @cwd : r.checkout || @cwd }
+      here = cwd == @cwd ? project : Project.resolve(cwd: cwd, env: @env)
+      Resume.prepare(store: st, run: run, trust: trust_store, cwd: cwd, project: here.info,
                      load_key: -> { OwnerKey.load(OwnerKey.dir(@env)) })
-      Tui::StartRun.resume(run: run, cwd: @cwd, env: @env, adapter: tui_adapter)
+      Tui::StartRun.resume(run: run, cwd: cwd, env: @env, adapter: tui_adapter)
     rescue Resume::Refused, Store::Error, Loader::Untrusted, DSL::Error, Git::Error, OwnerKey::Error => e
       Tui::StartRun::Rejected.new(message: e.message)
     end
@@ -304,8 +308,11 @@ module Wf
     def clean_adapter = @adapter || Adapters::Herdr.new(env: @env, invocation_dir: @cwd)
 
     # The TUI's c: one run, as wf clean cleans it, never --force.
-    def tui_clean(st, run)
-      Clean.line(store: st, repo: clean_repo(st), adapter: clean_adapter, run: run)
+    def tui_clean(stores, qrun)
+      st, run = stores.route(qrun)
+      root = stores.root_for(qrun)
+      repo = root.home ? clean_repo(st) : Git.main_worktree(root.checkout.to_s) || Git.main_worktree(st.root)
+      Clean.line(store: st, repo: repo, adapter: clean_adapter, run: run)
     rescue Git::Error => e
       "#{run}: failed: #{e.message}"
     end
@@ -318,9 +325,12 @@ module Wf
       0
     end
 
+    # Every project's root on this machine (Stores), this one's runs unlabeled.
+    def stores = Stores.for(project, env: @env, clock: @clock)
+
     def inbox
       key_id = OwnerKey.load(OwnerKey.dir(@env))&.key_id
-      entries = Views::Inbox.build(store, owner_key_id: key_id, now: @clock.now)
+      entries = Views::Inbox.build(stores, owner_key_id: key_id, now: @clock.now)
       @out.print Views::Inbox.render(entries, owner_key_id: key_id, now: @clock.now)
       entries.empty? ? 0 : 1
     rescue Store::Error, OwnerKey::Error => e
@@ -338,7 +348,7 @@ module Wf
       end
 
       require_relative "tui"
-      st = store
+      st = stores
       Tui.start(store: st, owner_key_id: key.key_id, key: key, stdin: @stdin, out: @out, clock: @clock,
                 env: @env, clean: ->(run) { tui_clean(st, run) }, trust: trust_store,
                 workflow: tui_workflow,
