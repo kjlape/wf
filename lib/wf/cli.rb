@@ -103,13 +103,11 @@ module Wf
       case args
       when [] then @out.print(text) || 0
       when ["install"]
-        home = Config.home(@env)
-        base = @env["CLAUDE_CONFIG_DIR"].to_s.empty? ? File.join(home, ".claude") : @env["CLAUDE_CONFIG_DIR"]
+        base = @env["CLAUDE_CONFIG_DIR"].to_s.empty? ? File.join(Config.home(@env), ".claude") : @env["CLAUDE_CONFIG_DIR"]
         dir = File.join(base, "skills", "wf-onboard")
         FileUtils.mkdir_p(dir)
         File.write(File.join(dir, "SKILL.md"), text)
-        shown = dir.start_with?("#{home}/") ? "~/#{dir.delete_prefix("#{home}/")}" : dir
-        @out.puts "installed wf-onboard (wf #{VERSION}) to #{shown}"
+        @out.puts "installed wf-onboard (wf #{VERSION}) to #{Config.tilde(dir, @env)}"
         0
       else
         @err.puts "usage: wf skill [install]"

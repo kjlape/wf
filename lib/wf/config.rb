@@ -25,6 +25,12 @@ module Wf
 
     def self.home(env) = env["HOME"].to_s.empty? ? Dir.home : env["HOME"]
 
+    # path for people to read, with ~ for the home directory.
+    def self.tilde(path, env)
+      home = home(env)
+      path.start_with?("#{home}/") ? "~/#{path.delete_prefix("#{home}/")}" : path
+    end
+
     def self.load(env)
       path = path(env)
       values = File.exist?(path) ? parse(File.read(path), path) : {}
