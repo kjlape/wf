@@ -5,6 +5,7 @@
 - type: run.started
   payload:
     cause: start
+    dir: TESTDIR
     request: indent the config file
 - type: principal.bound
   payload:
