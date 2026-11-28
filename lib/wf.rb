@@ -9,6 +9,7 @@ end
 require_relative "wf/clock"
 require_relative "wf/ids"
 require_relative "wf/store"
+require_relative "wf/project"
 require_relative "wf/definition"
 require_relative "wf/dsl"
 require_relative "wf/trust"

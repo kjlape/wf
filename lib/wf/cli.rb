@@ -7,7 +7,8 @@ module Wf
   class CLI
     USAGE = <<~TEXT
       usage:
-        wf run <workflow> <request>                 run a workflow from ./workflow.rb
+        wf run <workflow> <request>                 run a workflow from the project's workflow.rb
+        wf where                                    the project, workflow, state and base wf uses here
         wf resume <run>                             carry on a run whose runner died (stale)
         wf trust <digest>                           trust a workflow.rb digest
         wf done [text]                              (agent) report success for the current step
@@ -50,6 +51,7 @@ module Wf
       cmd, *args = argv
       case cmd
       when "run" then run(args)
+      when "where" then where
       when "resume" then resume(args)
       when "trust" then trust(args)
       when "done", "blocked" then write_path(["step.reported", "exit=#{cmd}", *args])
@@ -77,6 +79,30 @@ module Wf
     private
 
     def trust_store = Trust.from_env(@env)
+    def project = @project ||= Project.resolve(cwd: @cwd, env: @env)
+
+    # `wf where`: what wf will use here. Exit 1 when there is no workflow.
+    def where
+      p = project
+      line = ->(label, value, note = nil) { @out.puts "#{label.ljust(10)}#{value}#{"  (#{note})" if note}" }
+      line.("project", p.name, p.name_source.start_with?("origin") ? "from #{p.name_source}" : p.name_source)
+      if (path = p.workflow_path)
+        digest = Loader.digest(File.binread(path))
+        trusted = trust_store.trusted?(digest) ? "trusted" : "not trusted: wf trust #{digest}"
+        line.("workflow", p.display(path), "#{p.workflow_place == :external ? "external" : "in the repository"}, #{trusted}")
+      else
+        line.("workflow", "none")
+      end
+      line.("state", p.display(p.state_root), p.state_source)
+      line.("base", p.base || "none", p.base_source || "not a git repository")
+      return 0 if p.workflow_path
+
+      @err.puts p.no_workflow_message
+      1
+    rescue Config::Error => e
+      @err.puts e.message
+      1
+    end
     def store = Store.new(Store.default_root(@env, @cwd), clock: @clock)
 
     def run(args)
