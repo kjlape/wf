@@ -27,6 +27,8 @@ wf has delivered dozens of runs, all on itself. The owner can't point it at anyt
 
 **Trust doesn't cover enough.** Trust is the digest of `workflow.rb` alone. Once several client workflows share Ruby helpers kept beside them, a trusted workflow can load a file nobody reviewed.
 
+**A run can only start fresh.** Every run branches from the base its workflow fixed when it was written. Pull requests on client projects collect review feedback, and that work has to land on the PR's own branch. Today it can't come back through wf at all, so it would be done by hand, outside the record.
+
 **It has only been tried with one agent vendor.** Every agent is `claude`. The personas project shows the value of a builder and a reviewer from different model families, but no other CLI has been tried with wf.
 
 ## Appetite
@@ -74,6 +76,15 @@ base      master                    (the checked-out branch; no remote)
 
 **The workflow learns its project.** A workflow can read the base branch, the main checkout and where its own directory is, so its prompts and scripts name the real branch and find their own files. wf never assumes `master`.
 
+**Named run inputs, and a worktree base chosen per run.** A run can be started with named inputs beside its request, from the CLI or from the TUI's start form:
+
+```
+$ wf run pr-feedback --input pr=123 "address the review on #123"
+wf: run r-7a2e  base origin/acme-checkout-fix at 5d91c0e  (from input pr=123)
+```
+
+The workflow reads its inputs as it reads its request. Its worktree base can be fixed, as today, or worked out per run from the inputs, for example by a script that fetches a pull request's branch and names its head. Core records the inputs and the commit the base resolved to, so the run view shows where a run started and a resumed run starts from the same place. Core knows nothing about pull requests: `pr=123` means something only to the workflow that reads it.
+
 **Trust covers what the workflow loads.** A workflow's digest covers the workflow file and every Ruby file it loads, wherever it lives. A change to any of them makes the workflow untrusted again until the owner reviews it with `t` in the TUI, which shows every file the digest covers. Scripts are pinned at run start, as today.
 
 **One inbox across projects.** With state split per project, the owner still needs one place to see what's waiting on them. `wf inbox` and the TUI list waiting runs from every project on this machine, each labeled with its project. Each project's data stays in its own root; only the owner's screen brings them together.
@@ -103,14 +114,15 @@ The owner onboards each target project by asking an agent to use the skill, then
 
 - **A new Qt app in `~/Work`**, its workflow in its own repository. Verify builds from clean, then launches the binary offscreen and checks it stays up without crashing until it's closed. Delivery fast-forwards the base branch. The reviewer is an agent other than `claude`.
 - **A mature client Rails repository**, its workflow in the external workflows repository. The workflow's first step is a setup script that installs gems, links credentials and prepares a database for the worktree. Local verify runs a focused subset of the suite. Delivery pushes the branch and opens a PR whose description says what wf did (the run, each review's verdict and who decided it, what verify ran). It counts as delivered when the PR's checks pass, and failing checks go back to build. wf's review decides whether to open the PR. The client's own reviewers and rules decide the merge.
+- **Review feedback on that client's pull requests comes back through wf.** The owner starts a follow-up run by hand, naming the PR, from the CLI or the TUI. It works for any PR on the project, including ones people opened. The project's follow-up workflow fetches the PR's review comments into the build's prompt, builds on a fresh branch from the PR's head, reviews and verifies as usual, and pushes onto the PR's branch, so the PR updates in place and its checks run again. The run changes code only. The owner replies to reviewers and resolves threads.
 - **This repository**, from the installed wf, with its own workflow unchanged.
 
 **Core grows only when a workflow proves it must.** When one of these workflows can't do something in Ruby and scripts, the cycle adds the smallest core change that unblocks it, and DECISIONS records which workflow needed it and why. Cleaning up a worktree (`wf clean` runs outside any run, so a workflow can't do it) is the likeliest case. Whatever the skill and the three workflows show they share goes into a list for the plugins cycle, not into core.
 
 ### Done when
 
-1. **Part 1:** the installed wf runs this repository's `fix` from outside this checkout. `wf where` resolves a client repository (external workflow) and a Qt app (in-repo workflow) correctly. The inbox shows waiting runs from two projects. A changed helper file makes a workflow untrusted. A non-`claude` agent completes a turn. `wf skill` prints the skill and `wf skill install` installs it.
-2. **Part 2:** a new Qt app in `~/Work` and a mature client Rails repository, each onboarded by an agent using the skill, each deliver a real change: by fast-forward with a non-`claude` reviewer, and by a PR with passing CI and nothing from wf committed to the client's repository. This repository's runs work unchanged from the installed wf. DECISIONS lists every core change Part 2 needed and the workflow that needed it, and the cycle leaves a list of what the workflows share.
+1. **Part 1:** the installed wf runs this repository's `fix` from outside this checkout. `wf where` resolves a client repository (external workflow) and a Qt app (in-repo workflow) correctly. The inbox shows waiting runs from two projects. A changed helper file makes a workflow untrusted. A run started with an input builds on a base its workflow worked out from that input, and the run view shows the input and the base commit. A non-`claude` agent completes a turn. `wf skill` prints the skill and `wf skill install` installs it.
+2. **Part 2:** a new Qt app in `~/Work` and a mature client Rails repository, each onboarded by an agent using the skill, each deliver a real change: by fast-forward with a non-`claude` reviewer, and by a PR with passing CI and nothing from wf committed to the client's repository. A follow-up run on that PR addresses real review feedback and pushes onto the same PR, whose checks pass again. This repository's runs work unchanged from the installed wf. DECISIONS lists every core change Part 2 needed and the workflow that needed it, and the cycle leaves a list of what the workflows share.
 
 ## Rabbit Holes
 
@@ -118,7 +130,9 @@ The owner onboards each target project by asking an agent to use the skill, then
 - **`wf init` with project detection.** Detecting qmake, CMake or Rails and generating a workflow is project knowledge in core. The skill does that job with an agent, and wf only prints a document.
 - **A skill that writes the whole workflow unattended.** Where the workflow lives, how it ships and what the owner approves are the owner's decisions. The skill asks for them; it doesn't guess them.
 - **A package system for external workflows.** Versions, a registry, workflows installed as gems. A git repository the owner keeps is enough for a handful of clients, and its history is the versioning.
-- **Following a PR to its merge.** Answering client reviewers' comments and rebasing after their approvals is a different loop with people outside wf. Delivery ends when the PR is open and green.
+- **Watching PRs.** Polling open PRs and starting a follow-up whenever a comment lands is tempting once follow-ups work. It means deciding which comments are work and which are conversation, and that's the owner's call for now. Automatic triggers come with intake (roadmap 8). In the MVP the owner starts each follow-up.
+- **PR knowledge in core.** A `--pr` flag, or wf fetching comments itself, would make core a GitHub client. Named inputs and a base computed per run are all core offers. The follow-up workflow's scripts do the rest.
+- **Reusing the original run's branch or worktree.** Checking the PR's branch out directly collides with a worktree that may still have it checked out, and ties the follow-up to the first run's leftovers. Build on a fresh branch from the PR's head, and push onto the PR's branch at delivery.
 - **Orchestrating services.** If a client app needs Redis or Elasticsearch, its setup script starts them or points at shared ones. Don't build service management into wf.
 - **A full agent abstraction.** Each vendor's CLI differs in how it shows it's idle and how it runs a command. Prove one non-`claude` agent end to end. Check first, before Part 1 commits to it, that herdr can tell when that agent is idle. Generalizing beyond what one second agent needs is speculation.
 - **Moving planning out of repositories now.** Client planning needs a home outside the client's repository, and for the MVP that's the project's directory in the external workflows repository. A real store for work items is the ledger cycle (roadmap 5).
@@ -128,7 +142,8 @@ The owner onboards each target project by asking an agent to use the skill, then
 
 - Doesn't ship general workflows, delivery modes or project templates with wf.
 - Doesn't detect project types or generate workflows itself; only the skill, run by an agent, writes them.
-- Doesn't merge a client's pull request, or reply to the client's reviewers.
+- Doesn't merge a client's pull request, reply to the client's reviewers, or resolve their threads.
+- Doesn't watch pull requests or start follow-up runs on its own.
 - Doesn't give the kids or anyone else their own keys; the owner answers and approves every run.
 - Doesn't send any run data off the machine, or sync between machines.
 - Doesn't run agents in containers or limit what they do in their worktree.
