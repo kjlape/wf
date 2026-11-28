@@ -91,4 +91,21 @@ class DslTest < Minitest::Test
   def test_ruby_errors_name_the_file
     assert_error("agent :dev, launch: \"c\"\nnonsense_call\n", /\Aworkflow\.rb: NameError/)
   end
+
+  # The workflow and its helpers are evaluated with none of the loader's
+  # locals in scope, so `project` is the DSL's (NO_PROJECT when none is
+  # given), never nil, and names like source or key are the workflow's own.
+  def test_the_workflow_sees_no_loader_locals
+    d = load(%(worktree base: project.base || "HEAD"\n) +
+             %(raise "leak" if defined?(source) || defined?(digest) || defined?(top)\n#{HELLO}))
+    assert_equal "HEAD", d.worktree.base
+  end
+
+  def test_a_helper_sees_no_loader_locals
+    info = Wf::ProjectInfo.new(name: "p", base: "trunk", checkout: "/c", dir: "/w")
+    helper = %(worktree base: project.base\nraise "leak" if defined?(key) || defined?(from) || defined?(source)\n)
+    d = Wf::DSL.load(%(require_relative "lib/ship"\n#{HELLO}), path: "workflow.rb", digest: "d", project: info,
+                                                             helpers: { "lib/ship.rb" => helper })
+    assert_equal "trunk", d.worktree.base
+  end
 end

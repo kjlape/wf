@@ -17,7 +17,7 @@ module Wf
     def self.load(source, path:, digest:, project: nil, helpers: {}, bound: source)
       top = TopLevel.new(path, project || NO_PROJECT, helpers)
       begin
-        top.instance_eval(source, path, 1)
+        top.send(:evaluate, source, path, 1)
       rescue Error
         raise
       rescue ScriptError, StandardError => e
@@ -89,9 +89,15 @@ module Wf
         return false if @loaded[key]
 
         @loaded[key] = true
-        instance_eval(source, key, 1)
+        evaluate(source, key, 1)
         true
       end
+
+      # Evaluates workflow or helper source on this object. String
+      # instance_eval sees its caller's locals, so the arguments are
+      # anonymous: a workflow's `project` is the DSL's, and names like
+      # source or key are its own, never the loader's.
+      private def evaluate(*) = instance_eval(*)
 
       def agent(name, **opts)
         loc = location
