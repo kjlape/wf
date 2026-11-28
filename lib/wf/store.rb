@@ -22,10 +22,9 @@ module Wf
 
     attr_reader :root
 
-    def self.default_root(env, invocation_dir)
-      dir = env["WF_STATE_DIR"]
-      dir && !dir.empty? ? File.expand_path(dir, invocation_dir) : File.join(invocation_dir, ".wf")
-    end
+    # The project's state root (Project#state_root): WF_STATE_DIR, an
+    # existing .wf/, or one root per project under the user's state directory.
+    def self.default_root(env, invocation_dir) = Project.resolve(cwd: invocation_dir, env: env).state_root
 
     def initialize(root, clock:)
       @root = File.expand_path(root)

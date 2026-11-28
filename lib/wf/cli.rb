@@ -103,7 +103,7 @@ module Wf
       @err.puts e.message
       1
     end
-    def store = Store.new(Store.default_root(@env, @cwd), clock: @clock)
+    def store = Store.new(project.state_root, clock: @clock)
 
     def run(args)
       name, *words = args
@@ -113,7 +113,7 @@ module Wf
         return 64
       end
 
-      definition = Loader.load_file(File.join(@cwd, "workflow.rb"), trust: trust_store)
+      definition = Loader.load_file(project.workflow_path!, trust: trust_store)
       workflow = definition.workflow(name)
       unless workflow
         @err.puts "wf: no workflow :#{name} in workflow.rb (declared: #{definition.workflows.keys.join(", ")})"
@@ -121,13 +121,15 @@ module Wf
       end
 
       st = store
-      runner = Runner.new(store: st, definition: definition, workflow: workflow, adapter: adapter_for(definition.mux),
+      Projects.new(@env).note(project)
+      runner = Runner.new(store: st, definition: definition, workflow: workflow,
+                          adapter: @adapter || adapter_for(definition.mux),
                           clock: @clock, invocation_dir: @cwd, wf_bin_dir: BIN_DIR, env: @env, log: @err,
                           owner_key: definition.human? ? OwnerKey.load(OwnerKey.dir(@env)) : nil)
       # Claimed before the run's first event; the run holds its lock until it ends.
       st.claim_run(RunIds.new) { |id| runner.start(request, run: id) }
     rescue Store::Error, Loader::Untrusted, DSL::Error, Adapter::Error, Runner::Error, Git::Error, OwnerKey::Error,
-           NotImplementedError => e
+           Project::NoWorkflow, Config::Error, NotImplementedError => e
       @err.puts e.message
       1
     end
@@ -142,6 +144,7 @@ module Wf
       end
 
       st = store
+      Projects.new(@env).note(project)
       plan = Resume.prepare(store: st, run: run, trust: trust_store, cwd: @cwd,
                             load_key: -> { OwnerKey.load(OwnerKey.dir(@env)) })
       runner = Runner.new(store: st, definition: plan.definition, workflow: plan.workflow,
@@ -285,6 +288,10 @@ module Wf
       Tui::StartRun::Rejected.new(message: e.message)
     end
 
+    # The workflow file `wf run` would load here (a path that does not exist
+    # when there is none, so the TUI offers nothing to start or trust).
+    def tui_workflow = project.workflow_path || project.candidates.first
+
     def tui_adapter = @tui_adapter ||= @adapter || Adapters::Herdr.new(env: @env, invocation_dir: @cwd)
 
     def clean_repo(st) = Git.main_worktree(@cwd) || Git.main_worktree(st.root)
@@ -328,8 +335,8 @@ module Wf
       st = store
       Tui.start(store: st, owner_key_id: key.key_id, key: key, stdin: @stdin, out: @out, clock: @clock,
                 env: @env, clean: ->(run) { tui_clean(st, run) }, trust: trust_store,
-                workflow: File.join(@cwd, "workflow.rb"),
-                workflows: -> { Tui::StartRun.workflows(File.join(@cwd, "workflow.rb"), trust_store) },
+                workflow: tui_workflow,
+                workflows: -> { Tui::StartRun.workflows(tui_workflow, trust_store) },
                 start: lambda { |workflow, request|
                   Tui::StartRun.call(workflow: workflow, request: request, cwd: @cwd, env: @env, adapter: tui_adapter)
                 }, adapter: tui_adapter, resume: ->(run) { tui_resume(st, run) })

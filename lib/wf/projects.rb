@@ -1,0 +1,41 @@
+# frozen_string_literal: true
+
+require "json"
+require "digest"
+require "fileutils"
+require_relative "project"
+
+module Wf
+  # The state roots wf has run in on this machine, one file each under
+  # $XDG_STATE_HOME/wf/projects/, so the inbox can list every project's runs
+  # (cycle decoupling-core 02, 06). A note says only where a root is; each
+  # project's runs stay in its own root.
+  class Projects
+    Noted = Struct.new(:name, :root, :checkout, keyword_init: true)
+
+    def initialize(env)
+      @dir = File.join(Project.state_home(env), "projects")
+    end
+
+    def note(project)
+      FileUtils.mkdir_p(@dir)
+      path = File.join(@dir, "#{Digest::SHA256.hexdigest(project.state_root)[0, 16]}.json")
+      body = JSON.generate("name" => project.name, "root" => project.state_root, "checkout" => project.checkout)
+      File.write(path, "#{body}\n") unless File.exist?(path) && File.read(path) == "#{body}\n"
+    rescue SystemCallError
+      nil # the inbox misses this project until the next note; the run goes on
+    end
+
+    # Every noted root that still has runs, sorted by name.
+    def all
+      return [] unless Dir.exist?(@dir)
+
+      Dir.glob(File.join(@dir, "*.json")).filter_map do |f|
+        h = JSON.parse(File.read(f))
+        Noted.new(name: h["name"], root: h["root"], checkout: h["checkout"]) if Dir.exist?(File.join(h["root"], "runs"))
+      rescue JSON::ParserError, SystemCallError
+        nil
+      end.sort_by { |p| [p.name, p.root] }
+    end
+  end
+end
