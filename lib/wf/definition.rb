@@ -75,7 +75,9 @@ module Wf
   ProjectInfo = Struct.new(:name, :base, :checkout, :dir, keyword_init: true)
   NO_PROJECT = ProjectInfo.new.freeze
 
-  Definition = Struct.new(:collaborators, :workflows, :mux, :worktree, :digest, :source, :path, :project,
+  # files: the workflow's path and its helpers' bundle keys, the paths its
+  # frames carry, so errors can name the file a line is in.
+  Definition = Struct.new(:collaborators, :workflows, :mux, :worktree, :digest, :source, :path, :files, :project,
                           keyword_init: true) do
     def workflow(name) = workflows[name.to_s]
     def collaborator(name) = collaborators[name.to_s]

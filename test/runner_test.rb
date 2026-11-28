@@ -29,6 +29,14 @@ class RunnerTest < Minitest::Test
     end
   end
 
+  def test_an_error_in_a_helper_names_the_helper
+    wf = "require_relative \"lib/oops\"\n#{HELLO.sub("workflow :fix do\n", "workflow :fix do\n  Oops.go\n")}"
+    play({ "on_prompt" => [] }, workflow: wf, files: { "lib/oops.rb" => "module Oops\n  def self.go = raise(\"no\")\nend\n" }) do |at, events|
+      assert_equal 2, at.rc
+      assert_equal "lib/oops.rb:2: RuntimeError: no", events.last["payload"]["reason"]
+    end
+  end
+
   def test_never_idle_ends_blocked_no_ready
     play("status_after_launch" => "busy", "on_prompt" => []) do |at, events|
       assert_equal 1, at.rc

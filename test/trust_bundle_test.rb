@@ -41,6 +41,14 @@ class TrustBundleTest < Minitest::Test
 
   def trust_in(dir) = Wf::Trust.new(File.join(dir, "trust"))
 
+  # Bundle reads helpers with prism, a default gem only from Ruby 3.3, and
+  # bin/install's GEM_HOME holds only the gemspec's dependencies.
+  def test_the_gemspec_needs_a_ruby_that_ships_prism
+    spec = Gem::Specification.load(File.expand_path("../wf.gemspec", __dir__))
+    refute spec.required_ruby_version.satisfied_by?(Gem::Version.new("3.2.9"))
+    assert spec.required_ruby_version.satisfied_by?(Gem::Version.new("3.3.0"))
+  end
+
   def test_a_single_file_keeps_its_digest
     with_tmp do |dir|
       path = File.join(dir, "workflow.rb")
@@ -107,11 +115,49 @@ class TrustBundleTest < Minitest::Test
     end
   end
 
+  # Bundle keys are relative to the workflow's directory, so an absolute
+  # name would be trusted at scan time and missed at load time.
+  def test_an_absolute_require_relative_is_refused
+    with_tmp do |dir|
+      helper = File.join(dir, "elsewhere", "x.rb")
+      FileUtils.mkdir_p(File.dirname(helper))
+      File.write(helper, "")
+      path = layout(dir, main: %(\nrequire_relative #{helper.inspect}\n#{HELLO}))
+      err = assert_raises(Wf::DSL::Error) { Wf::Bundle.read(path) }
+      assert_match(/workflow\.rb:2: require_relative #{Regexp.escape(helper.inspect)}: /, err.message)
+      assert_match(/relative path/, err.message)
+    end
+  end
+
   def test_a_missing_helper_names_it
     with_tmp do |dir|
       path = layout(dir, main: %(require_relative "nope"\n#{HELLO}))
       err = assert_raises(Wf::DSL::Error) { Wf::Bundle.read(path) }
       assert_match(%r{workflow\.rb:1: require_relative "nope": #{dir}/nope\.rb not found}, err.message)
+    end
+  end
+
+  # An error raised from a helper names the helper's own file and line.
+  def test_a_declaration_in_a_helper_names_the_helper
+    with_tmp do |dir|
+      path = layout(dir, words: %(WORDS = "please"\n\nagent :dev, launch: "codex"\n))
+      trust = trust_in(dir)
+      trust.trust!(Wf::Bundle.read(path).digest)
+      err = assert_raises(Wf::DSL::Error) { Wf::Loader.load_file(path, trust: trust) }
+      assert_match(%r{\Aworkflow\.rb:3: agent :dev: :dev is already declared \(agent, lib/words\.rb:3\)}, err.message)
+    end
+  end
+
+  def test_a_step_a_helper_takes_names_the_helper
+    with_tmp do |dir|
+      ship = SHIP.sub("module Ship\n", "module Ship\n  def self.oops(ctx) = ctx.step(:x, by: :nobody, prompt: \"p\")\n")
+      path = layout(dir, ship: ship, main: MAIN.sub("workflow :fix do\n", "workflow :fix do\n  Ship.oops(self)\n"))
+      trust = trust_in(dir)
+      trust.trust!(Wf::Bundle.read(path).digest)
+      d = Wf::Loader.load_file(path, trust: trust)
+      ctx = Wf::RunContext.new(Object.new, d)
+      err = assert_raises(Wf::DSL::Error) { ctx.instance_exec(&d.workflow(:fix).block) }
+      assert_match(%r{\Alib/ship\.rb:4: step :x: }, err.message)
     end
   end
 

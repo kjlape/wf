@@ -26,6 +26,7 @@ module Wf
       @runner = runner
       @definition = definition
       @path = definition.path
+      @files = definition.files
     end
 
     def step(name, **opts)

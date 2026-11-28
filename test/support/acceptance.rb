@@ -95,7 +95,7 @@ class AcceptanceRun
     git("add", "-A")
     git("commit", "--quiet", "-m", "workflow")
     trust = Wf::Trust.new(File.join(tmp, "trust"))
-    trust.trust!(Wf::Loader.digest(File.binread(File.join(tmp, "workflow.rb"))))
+    trust.trust!(Wf::Bundle.read(File.join(tmp, "workflow.rb")).digest)
     clock = @clock = Wf::FakeClock.new
     stopper = Stopper.new(script["stop_after"])
     @store = if script["stop_after"]

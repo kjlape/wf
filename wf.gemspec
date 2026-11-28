@@ -8,7 +8,7 @@ Gem::Specification.new do |s|
   s.summary = "Run workflows of AI coding agents in terminal tabs, recorded as an append-only event log"
   s.authors = ["Kaleb Lape"]
   s.license = "MIT"
-  s.required_ruby_version = ">= 3.2"
+  s.required_ruby_version = ">= 3.3" # prism (Bundle) is a default gem from 3.3
   s.files = Dir["lib/**/*.rb", "exe/*", "skill/**/*"]
   s.bindir = "exe"
   s.executables = ["wf"]

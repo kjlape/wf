@@ -68,7 +68,15 @@ module Wf
       source = File.binread(file).force_encoding(Encoding::UTF_8)
       sources[key] = source
       requires(source, key).each do |name, line|
-        target = File.expand_path(name.end_with?(".rb") ? name : "#{name}.rb", File.dirname(file))
+        # Keys are relative to the workflow's directory, and resolve joins
+        # lexically, so an absolute name could be hashed but never loaded.
+        if Pathname.new(name).absolute?
+          raise DSL::Error, "#{key}:#{line}: require_relative #{name.inspect}: helpers must be relative paths " \
+                            "beside the workflow, not absolute ones"
+        end
+
+        # absolute_path, as require_relative does: no ~ expansion.
+        target = File.absolute_path(name.end_with?(".rb") ? name : "#{name}.rb", File.dirname(file))
         unless File.file?(target)
           raise DSL::Error, "#{key}:#{line}: require_relative #{name.inspect}: #{target} not found"
         end
