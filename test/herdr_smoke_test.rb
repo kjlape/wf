@@ -22,7 +22,7 @@ class HerdrSmokeTest < Minitest::Test
 
   def test_stub_agent_round_trip
     with_tmp do |dir|
-      source = %(agent :dev, launch: #{STUB.inspect}\n\nworkflow :fix do\n  step :build, by: :dev, prompt: "Say hi."\nend\n)
+      source = %(agent :dev, launch: #{STUB.inspect}\n\nworkflow :fix do\n  limits turn_timeout: 60\n  step :build, by: :dev, prompt: "Say hi."\nend\n)
       File.write(File.join(dir, "workflow.rb"), source)
       # The agent's tab does not inherit this process's env, so trust must be
       # recorded in the real user-level trust dir the agent's `wf done` reads.
@@ -63,7 +63,7 @@ class HerdrSmokeTest < Minitest::Test
   def test_worktree_run_opens_a_linked_workspace
     with_tmp do |dir|
       git = ->(*a) { Open3.capture3("git", "-C", dir, *a).last.success? || flunk("git #{a.join(" ")}") }
-      source = %(worktree\nagent :dev, launch: #{STUB.inspect}\n\nworkflow :fix do\n  step :build, by: :dev, prompt: "Say hi."\nend\n)
+      source = %(worktree\nagent :dev, launch: #{STUB.inspect}\n\nworkflow :fix do\n  limits turn_timeout: 60\n  step :build, by: :dev, prompt: "Say hi."\nend\n)
       File.write(File.join(dir, "workflow.rb"), source)
       git.call("init", "--quiet")
       git.call("add", "workflow.rb")
@@ -102,7 +102,7 @@ class HerdrSmokeTest < Minitest::Test
     with_tmp do |dir|
       git = ->(*a) { Open3.capture3("git", "-C", dir, *a).last.success? || flunk("git #{a.join(" ")}") }
       source = %(worktree\nagent :dev, launch: #{STUB.inspect}\nagent :reviewer, launch: #{STUB.inspect}\n\n) +
-               %(workflow :fix do\n  step :build, by: :dev, prompt: "Say hi."\n  step :review, by: :reviewer, prompt: "Say ok."\nend\n)
+               %(workflow :fix do\n  limits turn_timeout: 60\n  step :build, by: :dev, prompt: "Say hi."\n  step :review, by: :reviewer, prompt: "Say ok."\nend\n)
       File.write(File.join(dir, "workflow.rb"), source)
       git.call("init", "--quiet")
       git.call("add", "workflow.rb")

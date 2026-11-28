@@ -48,10 +48,25 @@ class RunnerTest < Minitest::Test
   end
 
   def test_unknown_status_with_a_post_reports
-    play("status_after_launch" => "unknown",
-         "on_prompt" => [[{ "wait" => 3 }, { "post" => { "exit" => "done", "text" => "ok" } }]]) do |at, events|
+    wf = HELLO.sub("workflow :fix do\n", "workflow :fix do\n  limits turn_timeout: 300\n")
+    play({ "status_after_launch" => "unknown",
+           "on_prompt" => [[{ "wait" => 3 }, { "post" => { "exit" => "done", "text" => "ok" } }]] }, workflow: wf) do |at, events|
       assert_equal 0, at.rc
       assert_equal %w[step.reported turn.ended step.entered run.ended], types(events)[-4..]
+    end
+  end
+
+  # Decoupling 07: an agent the adapter cannot see (status unknown through
+  # start-up) ends the run before its first turn, naming it, unless the
+  # workflow chose a turn_timeout for agents without status.
+  def test_an_agent_the_adapter_cannot_see_ends_the_run_at_its_first_turn
+    play("status_after_launch" => "unknown", "on_prompt" => [[{ "wait" => 100 }]]) do |at, events|
+      assert_equal 1, at.rc
+      ended = events.last
+      assert_equal "agent_unseen", ended["payload"]["reason"]
+      assert_match(/agent :dev \(claude\): the mux never saw it as an agent/, ended["payload"]["message"])
+      assert_match(/limits turn_timeout:/, ended["payload"]["message"])
+      refute_includes types(events), "turn.started"
     end
   end
 

@@ -46,6 +46,7 @@ module Wf
           case wait_ready(session)
           when :no_ready then return ended("no_ready")
           when :exited then return ended("harness_exited")
+          when :unseen then return unseen(agent, step) unless @r.turn_timeout_chosen?(step)
           end
         end
 
@@ -97,6 +98,21 @@ module Wf
 
       def ended(reason) = Runner::Ended.new(cause: "blocked", reason: reason, rc: 1)
 
+      # A status-capable mux that never saw the agent cannot say when its turn
+      # ends, so the turn would last until turn_timeout: say so now instead
+      # (cycle decoupling-core 07). A workflow that chose a turn_timeout runs
+      # such an agent anyway.
+      def unseen(agent, step)
+        command = @r.store.events(@r.run).reverse_each
+                    .find { |e| e["type"] == "session.opened" && e.dig("payload", "role") == agent.name }
+                    &.dig("payload", "command")
+        Runner::Ended.new(cause: "blocked", reason: "agent_unseen", rc: 1,
+                          message: "agent :#{agent.name} (#{command}): the mux never saw it as an agent, so wf cannot " \
+                                   "tell when its turn ends (herdr: check `herdr integration status`). To run it " \
+                                   "anyway, with turns ended only by a result or a timeout, set limits turn_timeout: " \
+                                   "or step :#{step.name}, turn_timeout:"[0, 300])
+      end
+
       def wait_ready(session)
         return :ready unless @r.status_capable?
 
@@ -112,7 +128,7 @@ module Wf
 
           if status == :unknown
             unknown_since ||= @r.clock.now
-            return :ready if @r.clock.now - unknown_since >= [UNKNOWN_READY_GRACE, @r.limits[:start_timeout]].min
+            return :unseen if @r.clock.now - unknown_since >= [UNKNOWN_READY_GRACE, @r.limits[:start_timeout]].min
           else
             unknown_since = nil
           end

@@ -270,6 +270,9 @@ module Wf
 
     def turn_timeout_for(step) = step.turn_timeout || limits[:turn_timeout]
 
+    # True when the workflow chose a turn timeout (limits or the step's).
+    def turn_timeout_chosen?(step) = @explicit_turn_timeout || !step.turn_timeout.nil?
+
     # Without agent status a turn ends only by a result or its timeout; say
     # so once, unless the workflow chose a timeout.
     def warn_without_status(step)
