@@ -30,9 +30,11 @@ module Wf
     module Support
       private
 
+      # The innermost frame in the workflow or one of its helpers (a helper's
+      # frames carry its bundle key, the path errors show for it).
       def location
-        loc = caller_locations.find { |l| l.path == @path || @helpers&.key?(l.path) } || caller_locations(2, 1).first
-        Location.new(@path, loc.lineno)
+        loc = caller_locations.find { |l| @files.include?(l.path) }
+        loc ? Location.new(loc.path, loc.lineno) : Location.new(@path, caller_locations(2, 1).first.lineno)
       end
 
       def check_options!(what, opts, allowed, loc)
@@ -66,6 +68,7 @@ module Wf
         @path = path
         @project = project
         @helpers = helpers
+        @files = [path, *helpers.keys].uniq.freeze
         @loaded = {}
         @collaborators = {}
         @workflows = {}
@@ -184,7 +187,7 @@ module Wf
         deep_freeze(Definition.new(
           collaborators: @collaborators, workflows: @workflows,
           mux: @mux || Mux.new(kind: :herdr, options: {}, location: nil), worktree: @worktree,
-          digest: digest, source: source, path: @path, project: @project
+          digest: digest, source: source, path: @path, files: @files, project: @project
         ))
       end
 

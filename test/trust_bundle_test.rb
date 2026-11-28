@@ -137,6 +137,30 @@ class TrustBundleTest < Minitest::Test
     end
   end
 
+  # An error raised from a helper names the helper's own file and line.
+  def test_a_declaration_in_a_helper_names_the_helper
+    with_tmp do |dir|
+      path = layout(dir, words: %(WORDS = "please"\n\nagent :dev, launch: "codex"\n))
+      trust = trust_in(dir)
+      trust.trust!(Wf::Bundle.read(path).digest)
+      err = assert_raises(Wf::DSL::Error) { Wf::Loader.load_file(path, trust: trust) }
+      assert_match(%r{\Aworkflow\.rb:3: agent :dev: :dev is already declared \(agent, lib/words\.rb:3\)}, err.message)
+    end
+  end
+
+  def test_a_step_a_helper_takes_names_the_helper
+    with_tmp do |dir|
+      ship = SHIP.sub("module Ship\n", "module Ship\n  def self.oops(ctx) = ctx.step(:x, by: :nobody, prompt: \"p\")\n")
+      path = layout(dir, ship: ship, main: MAIN.sub("workflow :fix do\n", "workflow :fix do\n  Ship.oops(self)\n"))
+      trust = trust_in(dir)
+      trust.trust!(Wf::Bundle.read(path).digest)
+      d = Wf::Loader.load_file(path, trust: trust)
+      ctx = Wf::RunContext.new(Object.new, d)
+      err = assert_raises(Wf::DSL::Error) { ctx.instance_exec(&d.workflow(:fix).block) }
+      assert_match(%r{\Alib/ship\.rb:4: step :x: }, err.message)
+    end
+  end
+
   def test_require_relative_at_run_time_is_refused
     with_tmp do |dir|
       path = File.join(dir, "workflow.rb")

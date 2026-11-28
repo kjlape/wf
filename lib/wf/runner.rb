@@ -596,13 +596,13 @@ module Wf
     end
 
     # A DSL error already names its line; any other error in the workflow's
-    # Ruby gets the innermost workflow.rb frame.
+    # Ruby gets the innermost frame in workflow.rb or one of its helpers.
     def error_reason(e)
       text = "#{e.class}: #{e.message}"
       return e.message if e.is_a?(DSL::Error)
 
-      loc = e.backtrace_locations&.find { |l| l.path == definition.path }
-      loc ? "#{definition.path}:#{loc.lineno}: #{text}" : text
+      loc = e.backtrace_locations&.find { |l| definition.files.include?(l.path) }
+      loc ? "#{loc.path}:#{loc.lineno}: #{text}" : text
     end
 
     def finish(ended)
