@@ -79,6 +79,10 @@ module Wf
         @err.puts "wf: unknown command #{cmd.inspect}\n#{USAGE}"
         64
       end
+    # A malformed config.toml is one line for every command, not a backtrace.
+    rescue Config::Error => e
+      @err.puts e.message
+      1
     end
 
     private

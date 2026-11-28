@@ -51,6 +51,9 @@ class ProjectCLITest < Minitest::Test
     end
   end
 
+  # The per-project state root wf resolves for dir.
+  def root(dir, env) = Wf::Project.resolve(cwd: dir, env: env).state_root
+
   def wf(dir, env, *args)
     out = StringIO.new
     err = StringIO.new
@@ -63,8 +66,7 @@ class ProjectCLITest < Minitest::Test
     client do |dir, env, tmp|
       code, _out, err = wf(dir, env, "run", "fix", "say hi")
       assert_equal 0, code, err
-      root = File.join(tmp, "state", "wf", "acme", "storefront")
-      store = Wf::Store.new(root, clock: Wf::FakeClock.new)
+      store = Wf::Store.new(root(dir, env), clock: Wf::FakeClock.new)
       assert_equal 1, store.runs.size
       assert_equal "done", Wf::Signatures.project(store.events(store.runs.first)).state.to_s
       refute Dir.exist?(File.join(dir, ".wf"))
@@ -80,7 +82,7 @@ class ProjectCLITest < Minitest::Test
     client do |dir, env, tmp|
       wf(dir, env, "run", "fix", "say hi")
       noted = Wf::Projects.new(env).all
-      assert_equal [["acme/storefront", File.join(tmp, "state", "wf", "acme", "storefront")]],
+      assert_equal [["acme/storefront", root(dir, env)]],
                    noted.map { |p| [p.name, p.root] }
     end
   end
@@ -98,12 +100,12 @@ class ProjectCLITest < Minitest::Test
 
   def test_answer_and_reply_read_the_projects_root
     client do |dir, env, tmp|
-      assert_equal File.join(tmp, "state", "wf", "acme", "storefront"), Wf::Store.default_root(env, dir)
+      assert_equal root(dir, env), Wf::Store.default_root(env, dir)
     end
   end
 
-  def results(tmp)
-    store = Wf::Store.new(File.join(tmp, "state", "wf", "acme", "storefront"), clock: Wf::FakeClock.new)
+  def results(dir, env)
+    store = Wf::Store.new(root(dir, env), clock: Wf::FakeClock.new)
     run = store.runs.first
     events = store.events(run)
     reported = events.select { |e| e["type"] == "step.reported" }.to_h { |e| [e.dig("payload", "step"), e] }
@@ -125,7 +127,7 @@ class ProjectCLITest < Minitest::Test
     client(flow, scripts: { "bin/check" => "#!/bin/sh\ncat\n" }) do |dir, env, tmp|
       code, _out, err = wf(dir, env, "run", "fix", "look")
       assert_equal 0, code, err
-      _events, said = results(tmp)
+      _events, said = results(dir, env)
       flows = File.join(tmp, "flows", "acme", "storefront")
       assert_includes said["env"][1], "WF_PROJECT=acme/storefront\n"
       assert_includes said["env"][1], "WF_BASE_BRANCH=main\n"
@@ -152,7 +154,7 @@ class ProjectCLITest < Minitest::Test
     client(flow, scripts: { "bin/check" => "#!/bin/sh\necho ok\n" }) do |dir, env, tmp|
       code, _out, err = wf(dir, env, "run", "fix", "look")
       assert_equal 0, code, err
-      events, said = results(tmp)
+      events, said = results(dir, env)
       pinned = events.find { |e| e["type"] == "script.pinned" && e.dig("payload", "script") == "check" }
       assert_equal File.join(tmp, "flows", "acme", "storefront", "bin/check"), pinned.dig("payload", "files", 0, "path")
       assert_equal "escalate", said["check"][0]

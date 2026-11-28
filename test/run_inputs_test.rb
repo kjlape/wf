@@ -33,7 +33,7 @@ class RunInputsTest < Minitest::Test
       env = { "XDG_STATE_HOME" => File.join(tmp, "state"), "XDG_CONFIG_HOME" => File.join(tmp, "config"),
               "HOME" => tmp, "PATH" => ENV.fetch("PATH") }
       Wf::Trust.from_env(env).trust!(Wf::Loader.digest(flow))
-      yield dir, env, Wf::Store.new(File.join(tmp, "state", "wf", "lush"), clock: Wf::FakeClock.new)
+      yield dir, env, Wf::Store.new(Wf::Project.resolve(cwd: dir, env: env).state_root, clock: Wf::FakeClock.new)
     end
   end
 

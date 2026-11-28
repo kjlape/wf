@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "digest"
 require "open3"
 require_relative "config"
 require_relative "git"
@@ -121,7 +122,9 @@ module Wf
 
     # WF_STATE_DIR; an existing .wf/ (in the run directory, as before, or at
     # the repository's top level); else one root per project under the
-    # user's state directory.
+    # user's state directory, tagged with its main checkout (checkout_tag) so
+    # two repositories with one name, or two clones of one origin, never
+    # share a root, while linked worktrees of one repository do.
     def state!
       dir = @env["WF_STATE_DIR"]
       if dir && !dir.empty?
@@ -137,10 +140,14 @@ module Wf
         @state_root = File.join(@cwd, DOT_WF)
         @state_source = "not a git repository: .wf/ in the directory"
       else
-        @state_root = File.join(Project.state_home(@env), *@name.split("/"))
+        *owner, last = @name.split("/")
+        @state_root = File.join(Project.state_home(@env), *owner, "#{last}-#{checkout_tag}")
         @state_source = "per project"
       end
     end
+
+    # Eight hex of the sha256 of the main checkout's real path.
+    def checkout_tag = Digest::SHA256.hexdigest(File.realpath(@checkout))[0, 8]
 
     def git(*args)
       out, _err, st = Open3.capture3("git", "-C", @toplevel, *args)
