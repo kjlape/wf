@@ -91,3 +91,17 @@ In priority order. Sizes are guesses until each is pitched.
 | 10 | **Bounding what agents do** | Mostly in workflows: per-step limits on an agent's actions (paths, tools, network), checked by a script after the turn, not only by the reviewer. More promotions through `wf agree` as recorded runs pile up | M | Exits bound what an agent concludes; nothing yet bounds what it does in its worktree |
 | 11 | **Risk and maturity policy** | In workflows, not core: plain Ruby in `workflow.rb` that reads risk signals (paths touched, a security tag, grade, outcome history) to pick the gates and which role signs off, instead of `fix` or `gated` by hand. Outcome records on shipped items (as personas' `outcomes` persona does), so the owner can see when to tighten or loosen | M | How the workflow evolves from move-fast mode to high stakes, as data the Ruby reads, not as a new DSL |
 | 12 | **Peer to peer** (iroh, through a small Rust sidecar wf talks to locally) | In stages, each useful alone: (a) read-only copies, so a phone follows runs and the ledger; (b) remote answers, where the owner signs from any device and the runner orders them; (c) remote agent hosts that run their own adapter and report over the network; (d) several people in their own roles. Liveness becomes a lease the runner signs instead of a `flock`. Git still carries the code | L+ | Agents and people connect from their own devices. Cycles 3 to 5 are its groundwork, so this one is transport, not a redesign |
+
+## Known bugs
+
+Found while dogfooding; not scheduled. Each says what is wrong and what is undecided.
+
+### An interrupted run cannot be cleaned (found 2026-11-28, run r-832c)
+
+- **Symptom:** after a Ctrl-C the runner appends `run.ended{cause: "error", reason: "interrupted", rc: 130}`, and the fold gives state `error`. `wf clean --force r-832c` then says `left alone: stale (no run.ended and no runner holds it); --force cleans only an ended run`, though the log has a `run.ended`. `wf dismiss` refuses it too, since it is not `blocked`. The owner has to remove the worktree, branch and tab by hand.
+- **Cause:** `Clean::ENDED` (`lib/wf/clean.rb:13`) is `done blocked interrupted`, so `error` fails the check, and the message blames a missing `run.ended` that is there. Whether the Ctrl-C case should fold to `interrupted` rather than `error` is unchecked.
+- **Solution undecided.** The options so far:
+  - Count `error` as ended in `Clean::ENDED`, and fix the message to say what the state is.
+  - Fold an interrupted `run.ended` to `interrupted`, the state clean already accepts.
+  - Do not treat `error` as terminal. Let the owner try to revive an errored run (as `wf resume` does for a stale one), and clean only what the owner abandons. This is the direction the owner leans toward, and it changes what `error` means in the projection, `wf inbox` and the TUI, so it needs a pitch rather than a patch.
+- **Workaround:** `git worktree remove --force .wf/worktrees/<run>`, `git branch -D wf/<run>`, close the herdr tab.
