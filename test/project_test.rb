@@ -55,7 +55,7 @@ class ProjectTest < Minitest::Test
         dir = repo(File.join(tmp, "r#{i}"), origin: url)
         p = resolve(dir, env_for(tmp))
         assert_equal name, p.name, url
-        assert_equal "origin, #{url}", p.name_source
+        assert_equal "from origin, #{url}", p.name_source
       end
     end
   end

@@ -95,7 +95,7 @@ module Wf
       url = origin_url
       if url && (from_url = name_from_url(url))
         @name = from_url
-        @name_source = "origin, #{url}"
+        @name_source = "from origin, #{url}"
       else
         @name = safe(File.basename(@checkout || @cwd))
         @name_source = git? ? "no remote: named after its directory" : "not a git repository: named after its directory"

@@ -118,7 +118,7 @@ module Wf
     def where
       p = project
       line = ->(label, value, note = nil) { @out.puts "#{label.ljust(10)}#{value}#{"  (#{note})" if note}" }
-      line.("project", p.name, p.name_source.start_with?("origin") ? "from #{p.name_source}" : p.name_source)
+      line.("project", p.name, p.name_source)
       if (path = p.workflow_path)
         bundle = Bundle.read(path)
         trusted = trust_store.trusted?(bundle.digest) ? "trusted" : "not trusted: wf trust #{bundle.digest}"
