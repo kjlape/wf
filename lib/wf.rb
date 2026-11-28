@@ -3,7 +3,20 @@
 require "time"
 
 module Wf
-  VERSION = "0.1.0"
+  VERSION = "0.2.0"
+  ROOT = File.expand_path("..", __dir__)
+
+  # `wf --version`: the version and, installed, the build bin/install wrote
+  # (commit and time); from a checkout, the checkout.
+  def self.version_line
+    build = File.join(ROOT, "BUILD")
+    if File.file?(build)
+      sha, at = File.read(build).split
+      "wf #{VERSION} (#{sha}, installed #{at})"
+    else
+      "wf #{VERSION} (checkout #{ROOT})"
+    end
+  end
 end
 
 require_relative "wf/clock"

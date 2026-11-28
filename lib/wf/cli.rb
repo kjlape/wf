@@ -69,7 +69,7 @@ module Wf
       when "events" then events(args)
       when "clean" then clean(args)
       when "agree" then agree(args)
-      when "version", "--version", "-v" then @out.puts(VERSION) || 0
+      when "version", "--version", "-v" then @out.puts(Wf.version_line) || 0
       when nil, "help", "-h", "--help" then @out.puts(USAGE) || 0
       else
         @err.puts "wf: unknown command #{cmd.inspect}\n#{USAGE}"
@@ -80,6 +80,10 @@ module Wf
     private
 
     def trust_store = Trust.from_env(@env)
+
+    # Where the wf that agents and scripts run is: the installed shim's
+    # directory (bin/install sets WF_BIN_DIR), else this checkout's exe/.
+    def bin_dir = @env["WF_BIN_DIR"].to_s.empty? ? BIN_DIR : @env["WF_BIN_DIR"]
     def project = @project ||= Project.resolve(cwd: @cwd, env: @env)
 
     # `wf where`: what wf will use here. Exit 1 when there is no workflow.
@@ -127,7 +131,7 @@ module Wf
       Projects.new(@env).note(project)
       runner = Runner.new(store: st, definition: definition, workflow: workflow,
                           adapter: @adapter || adapter_for(definition.mux),
-                          clock: @clock, invocation_dir: @cwd, wf_bin_dir: BIN_DIR, env: @env, log: @err,
+                          clock: @clock, invocation_dir: @cwd, wf_bin_dir: bin_dir, env: @env, log: @err,
                           owner_key: definition.human? ? OwnerKey.load(OwnerKey.dir(@env)) : nil)
       # Claimed before the run's first event; the run holds its lock until it ends.
       st.claim_run(RunIds.new) { |id| runner.start(request, run: id, inputs: inputs) }
@@ -155,7 +159,7 @@ module Wf
                             load_key: -> { OwnerKey.load(OwnerKey.dir(@env)) })
       runner = Runner.new(store: st, definition: plan.definition, workflow: plan.workflow,
                           adapter: @adapter || adapter_for(plan.definition.mux), clock: @clock, invocation_dir: @cwd,
-                          wf_bin_dir: BIN_DIR, env: @env, log: @err, owner_key: plan.owner_key)
+                          wf_bin_dir: bin_dir, env: @env, log: @err, owner_key: plan.owner_key)
       st.hold_run(run) { runner.resume(run: run) }
     rescue Resume::Refused, Store::Error, Loader::Untrusted, DSL::Error, Adapter::Error, Runner::Error, Git::Error,
            OwnerKey::Error, NotImplementedError => e
@@ -249,7 +253,7 @@ module Wf
 
       repo = Git.main_worktree(@cwd) or raise Agree::Error, "wf agree: #{@cwd} is not in a git repository"
       report = Agree.new(store: store, repo: repo, step: step, script: File.expand_path(script, @cwd), label: script,
-                         env: @env, wf_bin_dir: BIN_DIR)
+                         env: @env, wf_bin_dir: bin_dir)
       list = report.entries
       replayed = report.replay(list)
       if flag
@@ -293,7 +297,7 @@ module Wf
       here = cwd == @cwd ? project : Project.resolve(cwd: cwd, env: @env)
       Resume.prepare(store: st, run: run, trust: trust_store, cwd: cwd, project: here.info,
                      load_key: -> { OwnerKey.load(OwnerKey.dir(@env)) })
-      Tui::StartRun.resume(run: run, cwd: cwd, env: @env, adapter: tui_adapter)
+      Tui::StartRun.resume(run: run, cwd: cwd, env: @env, adapter: tui_adapter, bin: bin_dir)
     rescue Resume::Refused, Store::Error, Loader::Untrusted, DSL::Error, Git::Error, OwnerKey::Error => e
       Tui::StartRun::Rejected.new(message: e.message)
     end
@@ -354,7 +358,8 @@ module Wf
                 workflow: tui_workflow,
                 workflows: -> { Tui::StartRun.workflows(tui_workflow, trust_store, project: project.info) },
                 start: lambda { |workflow, request|
-                  Tui::StartRun.call(workflow: workflow, request: request, cwd: @cwd, env: @env, adapter: tui_adapter)
+                  Tui::StartRun.call(workflow: workflow, request: request, cwd: @cwd, env: @env, adapter: tui_adapter,
+                                     bin: bin_dir)
                 }, adapter: tui_adapter, resume: ->(run) { tui_resume(st, run) })
     rescue OwnerKey::Error => e
       @err.puts e.message

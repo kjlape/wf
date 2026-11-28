@@ -1,0 +1,89 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+# Installs wf from this checkout onto the owner's PATH, with its own Ruby
+# (cycle decoupling-core 08): the gem is built and installed, with its
+# dependencies, into its own GEM_HOME, and a shim runs it with the Ruby that
+# ran this script, whatever the project wf is run in pins or lacks.
+#
+#   bin/install            # wf at ~/.local/bin/wf
+#   bin/install --local    # dependencies only from this Ruby's gem cache (offline)
+#
+#   WF_PREFIX    where versions and the shim go (default ~/.local/share/wf)
+#   WF_LINK_DIR  where the wf link goes (default ~/.local/bin)
+
+require "fileutils"
+require "open3"
+require "rbconfig"
+require "tmpdir"
+require "time"
+
+ROOT = File.expand_path("..", __dir__)
+require File.join(ROOT, "lib", "wf")
+
+local = ARGV.delete("--local")
+abort "usage: bin/install [--local]" unless ARGV.empty?
+
+home = ENV.fetch("HOME")
+prefix = File.expand_path(ENV["WF_PREFIX"] || File.join(home, ".local", "share", "wf"))
+link_dir = File.expand_path(ENV["WF_LINK_DIR"] || File.join(home, ".local", "bin"))
+ruby = RbConfig.ruby
+gem_cmd = File.join(RbConfig::CONFIG["bindir"], "gem")
+
+def run!(env = {}, *cmd, chdir:)
+  out, err, st = Open3.capture3(env, *cmd, chdir: chdir)
+  abort "bin/install: #{cmd.join(" ")} failed:\n#{out}#{err}" unless st.success?
+  out
+end
+
+sha = run!("git", "rev-parse", "--short", "HEAD", chdir: ROOT).strip
+dirty = !run!("git", "status", "--porcelain", "--", "lib", "exe", "wf.gemspec", chdir: ROOT).strip.empty?
+build = "#{sha}#{"+dirty" if dirty}"
+gem_home = File.join(prefix, "versions", "#{Wf::VERSION}-#{build}")
+bin = File.join(prefix, "bin")
+# Nothing of a Bundler or Ruby environment around this script reaches gem.
+clean_env = ENV.keys.grep(/\A(BUNDLE|BUNDLER|RUBYGEMS)_/).to_h { |k| [k, nil] }
+               .merge("GEM_HOME" => gem_home, "GEM_PATH" => gem_home, "RUBYOPT" => nil, "RUBYLIB" => nil)
+
+Dir.mktmpdir("wf-install") do |tmp|
+  run!(clean_env, gem_cmd, "build", File.join(ROOT, "wf.gemspec"), "--output", File.join(tmp, "wf.gem"), chdir: ROOT)
+  args = %w[install --no-document --install-dir] + [gem_home]
+  if local
+    # Every cached .gem beside wf's, so --local resolves its dependencies.
+    cache = File.join(Gem.dir, "cache")
+    Dir.glob(File.join(cache, "*.gem")).each { |g| FileUtils.cp(g, tmp) }
+    args << "--local"
+  end
+  FileUtils.rm_rf(gem_home)
+  run!(clean_env, gem_cmd, *args, File.join(tmp, "wf.gem"), chdir: tmp)
+end
+
+gem_dir = File.join(gem_home, "gems", "wf-#{Wf::VERSION}")
+File.write(File.join(gem_dir, "BUILD"), "#{build} #{Time.now.utc.iso8601}\n")
+
+FileUtils.mkdir_p(bin)
+shim = File.join(bin, "wf")
+File.write("#{shim}.tmp", <<~SH)
+  #!/bin/sh
+  # wf #{Wf::VERSION} (#{build}), installed from #{ROOT}. Written by bin/install.
+  # Runs wf with its own Ruby and gems, whatever the project around it pins.
+  unset RUBYOPT RUBYLIB BUNDLE_GEMFILE BUNDLE_BIN_PATH BUNDLER_SETUP BUNDLER_VERSION RUBYGEMS_GEMDEPS
+  export GEM_HOME=#{gem_home}
+  export GEM_PATH=#{gem_home}
+  # Agents and scripts find this wf first on their PATH.
+  export WF_BIN_DIR=#{bin}
+  exec #{ruby} #{File.join(gem_dir, "exe", "wf")} "$@"
+SH
+File.chmod(0o755, "#{shim}.tmp")
+File.rename("#{shim}.tmp", shim)
+
+FileUtils.mkdir_p(link_dir)
+link = File.join(link_dir, "wf")
+FileUtils.rm_f(link)
+File.symlink(shim, link)
+
+puts "installed wf #{Wf::VERSION} (#{build}) at #{link}"
+puts "  ruby #{ruby}"
+puts "  gems #{gem_home}"
+on_path = ENV["PATH"].to_s.split(File::PATH_SEPARATOR).map { |d| File.expand_path(d) }.include?(link_dir)
+puts "  #{link_dir} is not on your PATH; add it" unless on_path

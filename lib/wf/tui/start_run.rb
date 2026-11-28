@@ -15,7 +15,7 @@ module Wf
       Rejected = Data.define(:message)
       # What the launched run needs to find the same state, trust and owner
       # key as the TUI. The agent-only WF_* variables are never passed.
-      ENV_KEYS = %w[PATH WF_STATE_DIR XDG_STATE_HOME HERDR_BIN_PATH].freeze
+      ENV_KEYS = %w[PATH WF_STATE_DIR XDG_STATE_HOME XDG_CONFIG_HOME HERDR_BIN_PATH].freeze
 
       module_function
 

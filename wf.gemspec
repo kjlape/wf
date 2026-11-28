@@ -9,7 +9,7 @@ Gem::Specification.new do |s|
   s.authors = ["Kaleb Lape"]
   s.license = "MIT"
   s.required_ruby_version = ">= 3.2"
-  s.files = Dir["lib/**/*.rb", "exe/*"]
+  s.files = Dir["lib/**/*.rb", "exe/*", "skill/**/*"]
   s.bindir = "exe"
   s.executables = ["wf"]
   s.add_dependency "tty-cursor", "~> 0.7"
