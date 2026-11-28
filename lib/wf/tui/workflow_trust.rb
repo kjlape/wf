@@ -37,13 +37,14 @@ module Wf
           [File.basename(path)]
         end
         dir = File.dirname(path)
+        helpers = files.size > 1
         text = +"sha256 #{digest}\n\n"
-        text << "covers #{files.join(", ")}\n\n" if files.size > 1
+        text << "covers #{files.join(", ")}\n\n" if helpers
         shas = files.map do |file|
-          text << "== #{file}\n" if files.size > 1
-          section, sha = file_review(File.expand_path(file, dir), full: files.size > 1)
+          text << "== #{file}\n" if helpers
+          section, sha = file_review(File.expand_path(file, dir), full: helpers)
           text << section
-          text << "\n" if files.size > 1
+          text << "\n" if helpers
           sha
         end
         sha = shas.first
