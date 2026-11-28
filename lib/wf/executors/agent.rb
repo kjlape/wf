@@ -103,14 +103,15 @@ module Wf
       # (cycle decoupling-core 07). A workflow that chose a turn_timeout runs
       # such an agent anyway.
       def unseen(agent, step)
-        command = @r.store.events(@r.run).reverse_each
-                    .find { |e| e["type"] == "session.opened" && e.dig("payload", "role") == agent.name }
-                    &.dig("payload", "command")
+        opened = @r.store.events(@r.run).reverse_each
+                   .find { |e| e["type"] == "session.opened" && e.dig("payload", "role") == agent.name }
+        command = opened&.dig("payload", "command").to_s
+        command = "#{command[0, 120]}…" if command.length > 120
         Runner::Ended.new(cause: "blocked", reason: "agent_unseen", rc: 1,
                           message: "agent :#{agent.name} (#{command}): the mux never saw it as an agent, so wf cannot " \
                                    "tell when its turn ends (herdr: check `herdr integration status`). To run it " \
                                    "anyway, with turns ended only by a result or a timeout, set limits turn_timeout: " \
-                                   "or step :#{step.name}, turn_timeout:"[0, 300])
+                                   "or step :#{step.name}, turn_timeout:")
       end
 
       def wait_ready(session)

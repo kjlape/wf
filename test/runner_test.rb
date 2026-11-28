@@ -70,6 +70,20 @@ class RunnerTest < Minitest::Test
     end
   end
 
+  # A long launch command is cut short in the message; the advice never is.
+  def test_an_unseen_agent_with_a_long_launch_command_keeps_the_advice
+    long = "claude #{"--flag-#{"x" * 20} " * 8}".strip
+    assert_operator long.length, :>, 190
+    wf = HELLO.sub(%(launch: "claude"), %(launch: #{long.inspect}))
+    play({ "status_after_launch" => "unknown", "on_prompt" => [[{ "wait" => 100 }]] }, workflow: wf) do |_at, events|
+      message = events.last["payload"]["message"]
+      assert_equal "agent_unseen", events.last["payload"]["reason"]
+      assert_match(/agent :dev \(claude --flag-x+.*…\)/, message)
+      refute_includes message, long
+      assert message.end_with?("set limits turn_timeout: or step :build, turn_timeout:"), message
+    end
+  end
+
   def test_post_after_idle_edge_in_the_same_poll_counts
     play("on_prompt" => [[{ "status" => "busy" }, { "wait" => 2 }, { "post" => { "exit" => "done", "text" => "ok" } },
                           { "status" => "idle" }]]) do |at, events|
