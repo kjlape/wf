@@ -71,18 +71,13 @@ module Wf
 
     def latest_run = runs.max_by { |r| [events(r).first&.fetch("ts", "") || "", r] }
 
-    # Blobs are content addressed: the first root that has it.
-    def blob(sha)
-      st = @roots.map(&:store).find { |s| File.exist?(s.blob_path(sha)) } || @roots.first.store
-      st.blob(sha)
-    end
-
-    def blob_path(sha)
-      st = @roots.map(&:store).find { |s| File.exist?(s.blob_path(sha)) } || @roots.first.store
-      st.blob_path(sha)
-    end
+    def blob(sha) = blob_store(sha).blob(sha)
+    def blob_path(sha) = blob_store(sha).blob_path(sha)
 
     private
+
+    # Blobs are content addressed: the first root that has it.
+    def blob_store(sha) = @roots.map(&:store).find { |s| File.exist?(s.blob_path(sha)) } || @roots.first.store
 
     def on(run)
       st, local = route(run)
