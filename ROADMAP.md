@@ -1,6 +1,56 @@
 # Roadmap
 
-Written 2026-11-17, after the TUI MVP cycle. Each cycle is planned under `cycles/<name>/`: an overview plus iterations sized for one `wf run fix` (or `wf run gated`). Run them in order, and let dogfooding reorder 5 to 9. Numbers are the original order; done cycles move to the table above, and their plans to `cycles/archive/<name>/`.
+Rewritten 2026-11-28, against the owner's goals for wf (first written 2026-11-17, after the TUI MVP cycle). Each cycle is pitched under `pitches/` and planned under `cycles/<name>/`: an overview plus iterations sized for one `wf run fix` (or `wf run gated`). The Next table is in priority order; run it top down, and let dogfooding reorder it. Done cycles move to the Done table, and their plans to `cycles/archive/<name>/`.
+
+## Where wf is going
+
+The workflow wf is for, and where wf stands on each part today:
+
+| Goal | Today |
+|---|---|
+| **Ingest work** from bugs, maintenance needs, security issues and planned cycles | Not started. Work enters as a typed `wf run` request or a hand-written cycle directory. The personas project catches work (digests, followups, a triage menu) with little structure; wf is to add the structure first, so the automation after it can be trusted |
+| **Refine it into units of work** at two levels. An *iteration* is the smallest unit safe to ship: small, tightly scoped and/or feature flagged. A *cycle* is a target end state with scope boundaries, shipped as a series of iterations, the first few of which may only answer questions; it can be canceled at any point. Small work (a tiny bug, a UI refinement, a low-risk dependency bump) is an iteration with no cycle | Conventions only: `pitches/*.md` frontmatter, `cycles/<name>/` files with `Status:` lines, read by `bin/cycle` (a repo helper, not part of wf). Shaping happens in skills outside wf. No record of a work item, its grade, its scope or its cancellation |
+| **Iterate on a cycle** until it is complete or canceled | Mostly there: `wf run cycle` picks iterations, asks the owner at checkpoints and on questions, and caps rounds. Stopping a run is not canceling the cycle, and replanning the rest of a cycle is a hand edit nothing records |
+| **Ship iterations reliably**, with reviews, QA and the rest done by a mix of agents and people, with a clear history and proof that the right entity made each judgement call | The strongest part: an append-only log, signed owner answers, a trusted `workflow.rb`, an owner-signed gate, a pinned `bin/deliver`, two agents on different models. Runner events are unsigned (LEAKS §17), there is one human role (LEAKS §18), QA is `bin/test`, delivery stops at the merge, and nothing supports feature flags |
+| **Script the deterministic parts**, and bound the judgement calls an agent can make | Good progress: script steps, declared exits, `halt`, step caps, `fallback:` (R3), `wf agree`, and one promotion (the review pre-check). Exits bound what an agent concludes, not what it does in its worktree |
+| **Evolve the workflow** as the project goes from greenfield, move-fast mode to a mature product where failures are costly | The means exist (plain Ruby, trust digests, the gate, `wf agree`), but no policy: `fix` or `gated` is picked by hand per run, and nothing measures outcomes to say when to tighten |
+| **Distribute it peer to peer** (probably iroh), so agents and people connect from their own devices | Not started, but the core fits: a log plus content-addressed blobs, a pure fold any peer can check, ed25519 signatures, collaborators behind one interface. In the way: one writer orders a log under a local `flock`, owner signatures cover the `seq` the store assigns, runner events are unsigned, one owner key on one machine, agents in local herdr tabs, and no Ruby iroh binding (assume a small Rust sidecar) |
+
+wf records *runs*, not *work*. The middle of the Next table, the work-item ledger, makes cycles and standalone iterations wf's own records, and the rest of the front half of the workflow is built on it. The signing and principals cycles before it are the groundwork both proof and peer to peer need.
+
+## MVP: wf on other projects
+
+The end state for the MVP: wf no longer depends on the specifics of dogfooding this repository. It runs successfully on a range of other projects, from mature, very large client Rails repositories to the small, brand-new Qt apps in `~/Work` that the owner and the owner's kids start all the time (today about 20 qmake or CMake apps, nearly all on `master`, a couple not yet in git).
+
+The MVP is done when the same installed wf has delivered real work on at least:
+- this repository;
+- a mature client Rails repository;
+- a new Qt app in `~/Work`;
+
+without editing wf's own code for any of them.
+
+Where wf is coupled to this repository today:
+- **wf is not installed.** It runs from this checkout (`exe/wf`, Ruby from this repository's `mise.toml`); no other project has it on its `PATH`.
+- **The only real workflows are this repository's `workflow.rb`.** `fix`, `gated` and `cycle`, the gate on delivery-gate changes, the 3-round cap and the prompts all live in one file, which other projects can only copy.
+- **Its scripts are this repository's `bin/`.** `bin/deliver` fast-forwards `master` in the main checkout and treats `workflow.rb` and `bin/` as the gate. `bin/test` runs this repository's suite. `bin/cycle`, `bin/review-precheck` and `bin/gate-diff` know this repository's layout.
+- **`master` is written into the prompts** ("rebase onto master", "git diff master...HEAD") and the scripts. wf's `lib/` itself never names a branch.
+- **Planning lives in the repository**: `pitches/`, `cycles/`, `ROADMAP.md`. A client repository may not want those files.
+- **The agents are fixed**: `claude --model sonnet` and `claude --model opus`, in herdr tabs.
+- **One owner key per user, on one machine.** No other person, such as a kid working on their own app, can answer or approve.
+
+The owner's decisions for the MVP (2026-11-28):
+- **Decoupling comes right after hardening and promotion is finished** (Next, cycle 2), so signing, principals, the ledger and the rest are designed against several real projects, not only this one.
+- **Where a project's workflow lives depends on the project.** The owner's and the kids' projects hold their workflow in their own repository: the best case for adoption. Clients aren't ready to adopt wf, so their workflows, and the scripts those workflows run, are version-controlled together in one shared repository the owner keeps, outside the client repositories. wf finds a project's workflow in either place, and trust by digest works the same for both.
+- **State and planning live outside the repository**, as personas keeps them (`~/.local/state/personas/<org>/<repo>/`): runs, logs and blobs, and for client projects the planning too. Nothing from wf lands in a client repository.
+- **Delivery is chosen per project**: fast-forward the default branch (this repository, the kids' apps), or push a branch and open a PR that waits on CI (client repositories). Personas already does both.
+- **The owner answers and approves every run in the MVP**, the kids' apps included. Kids ask for work and watch it happen; their own keys and roles come with the principals cycle.
+- **Verify is whatever the project names.** For a Qt app with no tests, the default is a build and launch smoke test: qmake or CMake, then make, succeed, and the binary starts and exits cleanly offscreen.
+- **Agents are any CLI, set per project.** `launch:` is already a command string. The MVP proves it with at least one agent other than claude (codex or pi), so the builder and the reviewer can come from different vendors, as in personas.
+- **Mature client Rails repositories** bring four pressures the MVP handles:
+  - Slow test suites: verify runs a focused subset, or waits on the PR's CI instead of running the whole suite locally.
+  - Worktree setup cost: a fresh worktree needs gems, credentials, a database and maybe services, so wf runs a per-project setup and teardown hook.
+  - Client confidentiality: each client's logs, prompts and blobs stay in that client's own state root, never mixed with another client's or with personal projects, and never leave the machine.
+  - Their review rules: the client's reviewers and conventions (CODEOWNERS, required approvals) gate the PR, and wf's review is only a check before the people.
 
 ## Done
 
@@ -21,7 +71,18 @@ Written 2026-11-17, after the TUI MVP cycle. Each cycle is planned under `cycles
 
 ## Next
 
+In priority order. Sizes are guesses until each is pitched.
+
 | # | Cycle | Adds | Size | Why |
 |---|---|---|---|---|
-| 6 | **Signed runner events** | A runner key signs runner events, and they are verified like owner events. Possibly also trust for the scripts a workflow runs (brief §16) | M | Closes LEAKS §17: today anyone who can write the log can append runner events that move a run |
-| 9 | **Hardening and promotion** (`pitches/hardening-and-promotion.md`, built on branch hardening-and-promotion; done check 1 met, check 2 waits on a real cycle run) | Replay recorded inputs through the old and new version of a step and list where they disagree, then promote one LLM decision (for example the reviewer's verdict) to a script | L | The brief's long-term payoff (its iteration 9). It needs recorded runs to replay |
+| 1 | **Hardening and promotion: finish it** (`pitches/hardening-and-promotion.md`, in progress; done check 1 met) | Done check 2: a real cycle run with the pre-check, where at least one review is decided by the script and one is handed to the reviewer, both shown in the TUI with who decided | S | Nearly done, and the run adds the recorded results later promotions replay |
+| 2 | **Decoupling (MVP)** | wf installed once and run from any repository. It finds a project's workflow in the project's repository or in the shared client-workflows repository, keeps state outside the repository, and comes with general workflows and scripts (`fix`, `gated`, `cycle`, deliver by fast-forward or by PR, a gate on the workflow's own files, test by a command the project names, with a build and launch smoke test for a Qt app) that a project uses or overrides. A worktree setup and teardown hook per project, a state root per client, agents set per project, and a PR that waits on CI and the client's own review rules. The default branch is read, never assumed to be `master`. This repository's `workflow.rb` becomes one user of them. Done when it delivers real work on this repository, a mature client Rails repository and a new Qt app in `~/Work` (see MVP above) | L | The MVP's end state. Every later cycle is then shaped by several real projects, not by dogfooding alone |
+| 3 | **Signed runner events** | A runner key per node signs runner events, verified like owner events. Each event carries the hash of the one before it, so a log shows tampering and gaps. Signers sign a request (run, payload, the last event they saw) that the runner orders and countersigns, instead of the stored event with its `seq`. Possibly trust for the scripts a workflow runs (brief §16) | M | Closes LEAKS §17: today anyone who can write the log can move a run. Proof of who decided depends on it, and it is the first piece of peer to peer: a peer must check a log it did not write |
+| 4 | **Principals** | A roster of who can sign: people with several devices each, agent hosts, and runner nodes, with roles and revocation. A second human role (LEAKS §18), and steps that name which role must decide | M | "The right entity made the call" needs more than one entity. Every peer-to-peer stage needs it too |
+| 5 | **The work-item ledger** | A cycle and a standalone iteration become wf's own signed records, logged like runs: created, graded, scope boundary, iterations planned and replanned, canceled with a reason, shipped. A run belongs to the item it builds. `wf run cycle` and `bin/cycle` read the ledger instead of `Status:` lines. The grade (nit, 1-day, 3-day) and unit template come over from personas as data, not as its shell scripts | L | The front half of the workflow (ingest, refine, cancel, measure) has nothing to build on until work is a record. Designed as the same kind of log as a run, so it syncs the same way later |
+| 6 | **Shaping into the ledger** | Pitch, stress-test and slice (today the `draft-pitch`, `stress-test-pitch` and `draft-slices` skills) write ledger records as workflow steps the owner signs off. An iteration can be a question: its result is an answer, not shipped code, and the cycle is replanned from it as a recorded step. Cycle cancellation at any checkpoint | M | Iterations and cycles as the owner defined them, with their lifecycle recorded instead of hand-edited |
+| 7 | **Intake** | Sources that propose ledger items: bugs logged, dependency and CVE scanners, maintenance needs, agents' followups, planned cycles. A triage step decides take, later or drop, signed by the owner. Automated triage only after the recorded decisions show what a script can safely decide (`wf agree` over triage) | L | The first goal, with structure first and automation second |
+| 8 | **Shipping past the merge** | A QA step beside review (agent or person, by role), deploy and health check after delivery (personas' `persona-deliver` has one), and a feature-flag convention an iteration can declare and the reviewer checks | M | An iteration is "safe to ship" partly because it is flagged; delivery today ends at master |
+| 9 | **Bounding what agents do** | Per-step limits on an agent's actions (paths, tools, network), checked by a script after the turn, not only by the reviewer. More promotions through `wf agree` as recorded runs pile up | M | Exits bound what an agent concludes; nothing yet bounds what it does in its worktree |
+| 10 | **Risk and maturity policy** | Plain Ruby in `workflow.rb` that reads risk signals (paths touched, a security tag, grade, outcome history) to pick the gates and which role signs off, instead of `fix` or `gated` by hand. Outcome records on shipped items (as personas' `outcomes` persona does), so the owner can see when to tighten or loosen | M | How the workflow evolves from move-fast mode to high stakes, as data the Ruby reads, not as a new DSL |
+| 11 | **Peer to peer** (iroh, through a small Rust sidecar wf talks to locally) | In stages, each useful alone: (a) read-only copies, so a phone follows runs and the ledger; (b) remote answers, where the owner signs from any device and the runner orders them; (c) remote agent hosts that run their own adapter and report over the network; (d) several people in their own roles. Liveness becomes a lease the runner signs instead of a `flock`. Git still carries the code | L+ | Agents and people connect from their own devices. Cycles 3 to 5 are its groundwork, so this one is transport, not a redesign |
