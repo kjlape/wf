@@ -262,7 +262,7 @@ module Wf
         return with(workflows: false, notice: "workflow.rb not trusted; t reviews") if event.untrusted
 
         with(workflows: false, mode: :form, text: "",
-             form: App::Form.new(run: nil, step: nil, question: "", exits: Array(event.names), from: mode,
+             form: App::Form.new(run: nil, step: nil, question: "the request (named inputs first, one per line: --input name=value)", exits: Array(event.names), from: mode,
                                  kind: :start, message: event.error))
       end
 

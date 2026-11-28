@@ -7,7 +7,8 @@ module Wf
   class CLI
     USAGE = <<~TEXT
       usage:
-        wf run <workflow> <request>                 run a workflow from the project's workflow.rb
+        wf run <workflow> [--input k=v]... <request>
+                                                    run a workflow from the project's workflow.rb
         wf where                                    the project, workflow, state and base wf uses here
         wf resume <run>                             carry on a run whose runner died (stale)
         wf trust <digest>                           trust a workflow.rb digest
@@ -106,10 +107,11 @@ module Wf
     def store = Store.new(project.state_root, clock: @clock)
 
     def run(args)
-      name, *words = args
+      name, *rest = args
+      inputs, words = RunInputs.parse_args(rest)
       request = words.join(" ")
       if name.nil? || request.strip.empty?
-        @err.puts "usage: wf run <workflow> <request>"
+        @err.puts "usage: wf run <workflow> [--input name=value]... <request>"
         return 64
       end
 
@@ -127,7 +129,10 @@ module Wf
                           clock: @clock, invocation_dir: @cwd, wf_bin_dir: BIN_DIR, env: @env, log: @err,
                           owner_key: definition.human? ? OwnerKey.load(OwnerKey.dir(@env)) : nil)
       # Claimed before the run's first event; the run holds its lock until it ends.
-      st.claim_run(RunIds.new) { |id| runner.start(request, run: id) }
+      st.claim_run(RunIds.new) { |id| runner.start(request, run: id, inputs: inputs) }
+    rescue RunInputs::Error => e
+      @err.puts "#{e.message}\nusage: wf run <workflow> [--input name=value]... <request>"
+      64
     rescue Store::Error, Loader::Untrusted, DSL::Error, Adapter::Error, Runner::Error, Git::Error, OwnerKey::Error,
            Project::NoWorkflow, Config::Error, NotImplementedError => e
       @err.puts e.message

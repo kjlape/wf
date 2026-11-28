@@ -149,7 +149,9 @@ module Wf
         raise Error, "#{loc}: worktree is declared twice" if @worktree
 
         base = opts.fetch(:base, "HEAD")
-        raise Error, "#{loc}: worktree base: must be a non-empty string" unless base.is_a?(String) && !base.empty?
+        unless (base.is_a?(String) && !base.empty?) || base.respond_to?(:call)
+          raise Error, "#{loc}: worktree base: must be a non-empty string or a callable"
+        end
 
         @worktree = WorktreeSpec.new(base: base, location: loc)
         nil

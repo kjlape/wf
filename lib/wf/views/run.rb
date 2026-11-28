@@ -29,7 +29,7 @@ module Wf
       Question = Struct.new(:step, :role, :text, :answer, :status, :seq, keyword_init: true)
       # dismissed: { seq:, age:, note: } once the owner dismissed a blocked run.
       Header = Struct.new(:run, :workflow, :state, :step, :turns, :worktree, :blocked_reason, :halt_message,
-                          :dismissed, :asked, :resumed, keyword_init: true)
+                          :dismissed, :asked, :resumed, :inputs, keyword_init: true)
       # by: the role, "script <name>", "human <role>", "<role>, after <script>
       # escalated" (fallback:), or nil when nothing performed the step (done,
       # or a step that never opened a turn).
@@ -66,6 +66,7 @@ module Wf
                              blocked_reason: s.blocked_reason, halt_message: s.halt_message,
                              dismissed: dismissed(store, events, s, now), asked: Views.asked(store, s.question),
                              resumed: resumed(events),
+                             inputs: events.find { |e| e["type"] == "run.started" }&.dig("payload", "inputs"),
                              worktree: wt && { path: wt["path"], branch: wt["branch"], base: wt["base"], head: wt["head"] }),
           steps: steps(events, s, now),
           sessions: s.sessions.map { |role, x| Session.new(role: role, tab: x[:tab_id], pane: x[:pane_id], status: x[:status]) },
@@ -230,6 +231,7 @@ module Wf
                  "state:    #{h.state}#{" (no runner holds this run)" if h.state == :stale}",
                  "step:     #{h.step}",
                  "turns:    #{h.turns}"]
+        lines << "inputs:   #{h.inputs.map { |k, v| "#{k}=#{v}" }.join(" ")}" if h.inputs && !h.inputs.empty?
         if (w = h.worktree)
           lines << "worktree: #{w[:path]} (#{w[:branch]} from #{w[:base]} at #{w[:head].to_s[0, SHORT]})"
         end

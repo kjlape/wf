@@ -2,6 +2,7 @@
 
 require_relative "../trust"
 require_relative "../adapter"
+require_relative "../run_inputs"
 
 module Wf
   module Tui
@@ -29,12 +30,19 @@ module Wf
         App::Workflows.new(names: [], error: e.message)
       end
 
+      # Leading `--input name=value` lines of the request are named inputs.
       def command(bin, workflow, request)
-        "#{quote(File.join(bin, "wf"))} run #{quote(workflow)} #{quote(request)}"
+        inputs, request = RunInputs.parse_text(request)
+        flags = RunInputs.to_args(inputs).map { |w| w == RunInputs::FLAG ? w : quote(w) }
+        [quote(File.join(bin, "wf")), "run", quote(workflow), *flags, quote(request)].join(" ")
       end
 
       def call(workflow:, request:, cwd:, env:, adapter:, bin: CLI::BIN_DIR)
-        cmd = command(bin, workflow, request)
+        cmd = begin
+          command(bin, workflow, request)
+        rescue RunInputs::Error => e
+          return Rejected.new(message: "#{e.message}\nwf: no run was started.")
+        end
         begin
           adapter.bind!
         rescue Adapter::Error => e

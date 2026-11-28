@@ -149,6 +149,21 @@ class TuiStartRunTest < Minitest::Test
     end
   end
 
+  # Decoupling 04: leading --input lines in the request are named inputs.
+  def test_leading_input_lines_become_input_flags
+    with_tmp do |dir|
+      stub = File.join(dir, "wf")
+      File.write(stub, "#!/bin/sh\nfor a in \"$@\"; do printf '<%s>\\n' \"$a\"; done\n")
+      File.chmod(0o755, stub)
+      adapter = fake
+      request = "--input pr=123\n--input who=it's me\naddress the review"
+      Wf::Tui::StartRun.call(workflow: "fix", request: request, cwd: dir, env: {}, adapter: adapter, bin: dir)
+      out, st = Open3.capture2("/bin/sh", "-c", adapter.launches.first[:command])
+      assert st.success?
+      assert_equal "<run>\n<fix>\n<--input>\n<pr=123>\n<--input>\n<who=it's me>\n<address the review>\n", out
+    end
+  end
+
   def test_an_adapter_that_cannot_bind_gives_the_shell_command_and_launches_nothing
     adapter = fake
     adapter.define_singleton_method(:bind!) { raise Wf::Adapter::Error, "herdr: no server is running (start herdr first)" }

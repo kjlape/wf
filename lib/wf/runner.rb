@@ -63,12 +63,14 @@ module Wf
 
     # Where a run's agents work: the invocation dir, or the run's worktree.
     # subdir keeps the agent in the same repo-relative directory wf ran from.
-    Workspace = Struct.new(:root, :subdir, :group, :base, keyword_init: true) do
+    # base: the commit the worktree started from; base_ref: the ref it was
+    # resolved from (recorded as worktree.created's base).
+    Workspace = Struct.new(:root, :subdir, :group, :base, :base_ref, keyword_init: true) do
       def default_cwd = subdir.empty? ? root : File.join(root, subdir)
     end
 
     attr_reader :store, :definition, :workflow, :adapter, :clock, :run, :request, :limits, :poll_interval,
-                :workspace, :pins, :scripts
+                :workspace, :pins, :scripts, :inputs
 
     def initialize(store:, definition:, workflow:, adapter:, clock:, invocation_dir:, wf_bin_dir:,
                    env: ENV.to_h, log: $stderr, poll_interval: 1, scripts: ScriptRunner.new, owner_key: nil)
@@ -88,13 +90,17 @@ module Wf
       @scripts = scripts
       @owner_key = owner_key
       @pins = {}
+      @inputs = {}.freeze
     end
 
     # Runs to the end and returns the process exit code. run is an id the
     # caller has claimed and holds the lock for (Store#claim_run).
-    def start(request, run:)
+    # inputs: the run's named inputs (name => string), recorded on run.started
+    # only when there are any.
+    def start(request, run:, inputs: {})
       conclude do
         @request = request
+        @inputs = symbolize(inputs)
         repo = @repo_root = bind
         @run = run # set after bind: a refusal there ends nothing, as no event is written
         # The bound source is the blob that the digest names; readers load it from there.
@@ -102,8 +108,10 @@ module Wf
         raise Error, "workflow source digest mismatch" unless stored == definition.digest
 
         bound = append("workflow.bound", workflow: workflow.name, digest: definition.digest)
-        append("run.started", host: Socket.gethostname, pid: Process.pid, cause: "start", runner_version: VERSION,
-                              request_ref: store.put_blob(request))
+        started = { host: Socket.gethostname, pid: Process.pid, cause: "start", runner_version: VERSION,
+                    request_ref: store.put_blob(request) }
+        started[:inputs] = inputs.to_h { |k, v| [k.to_s, v.to_s] } unless inputs.empty?
+        append("run.started", **started)
         # Recorded resolution: replays verify the owner against this key, not
         # against whatever key is on disk later.
         if definition.human?
@@ -279,7 +287,7 @@ module Wf
     def commit_now
       return unless definition.worktree && @workspace&.base
 
-      { commit: Git.head(@workspace.root), base: Git.resolve(@repo_root, definition.worktree.base) }
+      { commit: Git.head(@workspace.root), base: Git.resolve(@repo_root, @workspace.base_ref) }
     rescue Git::Error
       nil
     end
@@ -328,7 +336,8 @@ module Wf
 
     def launch_context(role:, step:)
       LaunchContext.new(run: run, role: role, step: step.name, invocation_dir: @invocation_dir,
-                        worktree: @workspace.root, repo_root: @repo_root, project: definition.project)
+                        worktree: @workspace.root, repo_root: @repo_root, project: definition.project,
+                        inputs: inputs)
     end
 
     # Callables (launch:, cwd:, run:) are evaluated by the runner, once, and
@@ -461,6 +470,7 @@ module Wf
     def rebuild(events, run)
       first = events.find { |e| e["type"] == "run.started" } or raise Error, "run #{run} has no run.started"
       @request = store.blob(first.dig("payload", "request_ref"))
+      @inputs = symbolize(first.dig("payload", "inputs") || {})
       @replay = Replay.new(events)
       @calls = 0
       @cutoff = @replay.entry(0)&.fetch("seq")
@@ -481,28 +491,30 @@ module Wf
       @repo_root = Git.toplevel(@invocation_dir)
       subdir = File.realpath(@invocation_dir).delete_prefix(@repo_root.to_s).delete_prefix("/")
       group = events.find { |e| e["type"] == "group.opened" }&.dig("payload", "group_id")
-      Workspace.new(root: p["path"], subdir: subdir, group: group, base: p["head"])
+      Workspace.new(root: p["path"], subdir: subdir, group: group, base: p["head"], base_ref: p["base"])
     end
 
     # repo_root: the repository's top level that bind found (wherever in it
     # wf run started); nil for a workflow without a worktree.
     # project: the workflow's ProjectInfo (cycle decoupling-core 03).
-    LaunchContext = Struct.new(:run, :role, :step, :invocation_dir, :worktree, :repo_root, :project, keyword_init: true)
+    LaunchContext = Struct.new(:run, :role, :step, :invocation_dir, :worktree, :repo_root, :project, :inputs,
+                               keyword_init: true)
 
     # Returns the repo top level when the workflow opts into worktrees.
     def bind
       repo = nil
       if (spec = definition.worktree)
-        repo = Git.toplevel(@invocation_dir)
+        repo = @repo_root = Git.toplevel(@invocation_dir)
         raise Error, "wf: #{spec.location}: worktree needs a git repository, and #{@invocation_dir} is not in one" unless repo
 
-        @base_sha = Git.resolve(repo, spec.base)
+        @base_ref = base_ref(spec)
+        @base_sha = Git.resolve(repo, @base_ref)
         @subdir = File.realpath(@invocation_dir).delete_prefix(repo).delete_prefix("/")
         # A directory the base commit lacks (untracked, ignored, or a project
         # nested in another repo) has no counterpart in the worktree, and the
         # agent would work on the enclosing repo instead.
         unless @subdir.empty? || Git.tracked_dir?(repo, @base_sha, @subdir)
-          raise Error, "wf: #{spec.location}: worktree: #{@subdir}/ is not in #{repo} at #{spec.base} " \
+          raise Error, "wf: #{spec.location}: worktree: #{@subdir}/ is not in #{repo} at #{@base_ref} " \
                        "(untracked, ignored, or uncommitted), so the run's worktree would not contain it. " \
                        "Make it its own repository (git init) or commit it first."
         end
@@ -518,7 +530,7 @@ module Wf
     # One worktree per run on branch wf/<run>, at <state>/worktrees/<run>. The
     # resolved base commit is recorded; nothing re-resolves it later.
     def open_worktree(repo)
-      base = definition.worktree.base
+      base = @base_ref
       sha = @base_sha
       branch = "wf/#{run}"
       path = Git.add_worktree(repo, path: File.join(store.root, "worktrees", run), branch: branch, sha: sha)
@@ -529,8 +541,28 @@ module Wf
         group = adapter.group(path: path, repo: repo, label: run)
         append("group.opened", group_id: group, path: path, label: run)
       end
-      Workspace.new(root: path, subdir: @subdir, group: group, base: sha)
+      Workspace.new(root: path, subdir: @subdir, group: group, base: sha, base_ref: base)
     end
+
+    # What a callable worktree base: is given: the run's inputs and project.
+    BaseContext = Struct.new(:inputs, :project, :repo_root, keyword_init: true)
+
+    # The ref the worktree starts from: base: as written, or what a callable
+    # base: returns for this run's inputs, called once, before any event.
+    def base_ref(spec)
+      return spec.base unless spec.base.respond_to?(:call)
+
+      ref = begin
+        resolve(spec.base, BaseContext.new(inputs: @inputs, project: definition.project, repo_root: @repo_root))
+      rescue StandardError => e
+        raise Error, "wf: #{spec.location}: worktree base: #{e.class}: #{e.message}"
+      end
+      return ref if ref.is_a?(String) && !ref.strip.empty?
+
+      raise Error, "wf: #{spec.location}: worktree base: returned #{ref.inspect}, not a ref"
+    end
+
+    def symbolize(inputs) = inputs.to_h { |k, v| [k.to_sym, v.to_s.freeze] }.freeze
 
     # step.entered is the recorded decision: replays read it, never re-run
     # the Ruby. exits is recorded only when it differs from the default, and

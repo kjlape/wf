@@ -1,0 +1,129 @@
+# frozen_string_literal: true
+
+require "test_helper"
+require "support/acceptance"
+
+# Decoupling 04: named run inputs, and a worktree base worked out per run.
+class RunInputsTest < Minitest::Test
+  include WfTestHelpers
+
+  def git(dir, *args)
+    out, err, st = Open3.capture3(AcceptanceRun::GIT_ENV, "git", "-C", dir, *args)
+    raise err unless st.success?
+
+    out
+  end
+
+  # A repo (no origin) with branch main and a feature branch one commit on.
+  def project(flow)
+    with_tmp do |tmp|
+      dir = File.join(tmp, "lush")
+      FileUtils.mkdir_p(dir)
+      git(dir, "init", "--quiet", "--initial-branch=main")
+      File.write(File.join(dir, "README"), "hi\n")
+      git(dir, "add", "-A")
+      git(dir, "commit", "--quiet", "-m", "init")
+      git(dir, "checkout", "--quiet", "-b", "feature")
+      File.write(File.join(dir, "README"), "feature\n")
+      git(dir, "commit", "--quiet", "-am", "feature")
+      git(dir, "checkout", "--quiet", "main")
+      File.write(File.join(dir, "workflow.rb"), flow)
+      git(dir, "add", "workflow.rb")
+      git(dir, "commit", "--quiet", "-m", "flow")
+      env = { "XDG_STATE_HOME" => File.join(tmp, "state"), "XDG_CONFIG_HOME" => File.join(tmp, "config"),
+              "HOME" => tmp, "PATH" => ENV.fetch("PATH") }
+      Wf::Trust.from_env(env).trust!(Wf::Loader.digest(flow))
+      yield dir, env, Wf::Store.new(File.join(tmp, "state", "wf", "lush"), clock: Wf::FakeClock.new)
+    end
+  end
+
+  def wf(dir, env, *args)
+    out = StringIO.new
+    err = StringIO.new
+    code = Wf::CLI.start(args, env: env, cwd: dir, out: out, err: err, clock: Wf::FakeClock.new,
+                               adapter: Wf::Adapters::Fake.new({}, clock: Wf::FakeClock.new, post: ->(*) { 0 }))
+    [code, out.string, err.string]
+  end
+
+  def reported(store, step)
+    e = store.events(store.runs.first).find { |x| x["type"] == "step.reported" && x.dig("payload", "step") == step }
+    store.blob(e.dig("payload", "text_ref"))
+  end
+
+  FLOW = <<~RUBY
+    script :look, run: "cat"
+
+    workflow :fix do
+      step :look, by: :look, input: { pr: inputs[:pr], all: inputs }
+    end
+  RUBY
+
+  def test_inputs_are_recorded_and_the_workflow_and_scripts_read_them
+    project(FLOW) do |dir, env, store|
+      code, _out, err = wf(dir, env, "run", "fix", "--input", "pr=123", "--input=who=me", "address", "it")
+      assert_equal 0, code, err
+      started = store.events(store.runs.first).find { |e| e["type"] == "run.started" }
+      assert_equal({ "pr" => "123", "who" => "me" }, started.dig("payload", "inputs"))
+      assert_equal "address it", store.blob(started.dig("payload", "request_ref"))
+      json = JSON.parse(reported(store, "look"))
+      assert_equal "123", json.dig("input", "pr")
+      assert_equal({ "pr" => "123", "who" => "me" }, json["inputs"])
+      show = wf(dir, env, "show")[1]
+      assert_includes show, "inputs:   pr=123 who=me\n"
+    end
+  end
+
+  def test_a_run_without_inputs_records_none
+    project(FLOW) do |dir, env, store|
+      code, _out, err = wf(dir, env, "run", "fix", "just do it")
+      assert_equal 0, code, err
+      started = store.events(store.runs.first).find { |e| e["type"] == "run.started" }
+      refute started["payload"].key?("inputs")
+      refute JSON.parse(reported(store, "look")).key?("inputs")
+    end
+  end
+
+  def test_a_bad_input_is_a_usage_error
+    project(FLOW) do |dir, env, store|
+      ["pr", "=1", "PR=1", "pr=1=2x"].first(3).each do |bad|
+        code, _out, err = wf(dir, env, "run", "fix", "--input", bad, "req")
+        assert_equal 64, code, bad
+        assert_match(/--input name=value/, err)
+      end
+      code, _out, err = wf(dir, env, "run", "fix", "--input", "pr=1", "--input", "pr=2", "req")
+      assert_equal 64, code
+      assert_match(/pr is given twice/, err)
+      assert_empty store.runs
+    end
+  end
+
+  BASED = <<~RUBY
+    worktree base: ->(run) { run.inputs.fetch(:branch) }
+    script :where, run: "git log -1 --format=%s"
+
+    workflow :fix do
+      step :where, by: :where
+    end
+  RUBY
+
+  def test_a_worktree_base_worked_out_from_the_inputs
+    project(BASED) do |dir, env, store|
+      code, _out, err = wf(dir, env, "run", "fix", "--input", "branch=feature", "on the feature")
+      assert_equal 0, code, err
+      created = store.events(store.runs.first).find { |e| e["type"] == "worktree.created" }
+      assert_equal "feature", created.dig("payload", "base")
+      assert_equal git(dir, "rev-parse", "feature").strip, created.dig("payload", "head")
+      assert_equal "feature\n", reported(store, "where")
+      assert_match(/worktree: .* from feature at #{created.dig("payload", "head")[0, 12]}/, wf(dir, env, "show")[1])
+    end
+  end
+
+  def test_a_base_that_fails_refuses_the_run_with_no_event
+    project(BASED) do |dir, env, store|
+      code, _out, err = wf(dir, env, "run", "fix", "no branch given")
+      assert_equal 1, code
+      assert_match(/worktree base: KeyError: key not found: :branch/, err)
+      assert_empty store.runs
+    end
+  end
+end

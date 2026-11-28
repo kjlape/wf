@@ -55,6 +55,9 @@ module Wf
                                location: loc).freeze)
     end
 
+    # The run's named inputs (cycle decoupling-core 04): name (a symbol) => string.
+    def inputs = @runner.inputs
+
     # The project the run is for (ProjectInfo: name, base, checkout, dir).
     def project = @definition.project
 

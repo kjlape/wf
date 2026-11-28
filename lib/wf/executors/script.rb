@@ -52,6 +52,7 @@ module Wf
                      worktree: @r.workspace.root, cwd: cwd }
         contract.merge!(@r.commit_now || {})
         contract[:input] = plain(step.input) if step.input
+        contract[:inputs] = @r.inputs unless @r.inputs.empty?
         input = JSON.generate(contract)
         timeout = @r.turn_timeout_for(step)
         @r.append("script.started", step: step.name, command: command, cwd: cwd, input_ref: @r.blob(input),
