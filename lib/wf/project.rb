@@ -23,6 +23,13 @@ module Wf
 
     def self.resolve(cwd:, env:) = new(cwd: cwd, env: env)
 
+    # $XDG_STATE_HOME/wf: where per-project roots, trust and the project list live.
+    def self.state_home(env)
+      base = env["XDG_STATE_HOME"]
+      base = File.join(Config.home(env), ".local", "state") if base.nil? || base.empty?
+      File.join(base, "wf")
+    end
+
     def initialize(cwd:, env:)
       @cwd = File.expand_path(cwd)
       @env = env
@@ -79,15 +86,14 @@ module Wf
     def display(path)
       return "./#{path.delete_prefix("#{@cwd}/")}" if path.start_with?("#{@cwd}/")
 
-      home = Config.home(@env)
-      path.start_with?("#{home}/") ? "~/#{path.delete_prefix("#{home}/")}" : path
+      Config.tilde(path, @env)
     end
 
     private
 
     def name!
-      url = git? ? git("config", "--get", "remote.origin.url")&.strip : nil
-      if url && !url.empty? && (from_url = name_from_url(url))
+      url = origin_url
+      if url && (from_url = name_from_url(url))
         @name = from_url
         @name_source = "origin, #{url}"
       else
@@ -118,7 +124,15 @@ module Wf
       end
     end
 
-    def remote? = !git("config", "--get", "remote.origin.url").to_s.strip.empty?
+    def remote? = !origin_url.nil?
+
+    # origin's URL, or nil without one (or outside git).
+    def origin_url
+      return @origin_url if defined?(@origin_url)
+
+      url = git? ? git("config", "--get", "remote.origin.url")&.strip : nil
+      @origin_url = url.to_s.empty? ? nil : url
+    end
 
     # WF_STATE_DIR; an existing .wf/ (in the run directory, as before, or at
     # the repository's top level); else one root per project under the
@@ -154,13 +168,5 @@ module Wf
       st.success? ? out : nil
     end
 
-    public
-
-    # $XDG_STATE_HOME/wf: where per-project roots, trust and the project list live.
-    def self.state_home(env)
-      base = env["XDG_STATE_HOME"]
-      base = File.join(Config.home(env), ".local", "state") if base.nil? || base.empty?
-      File.join(base, "wf")
-    end
   end
 end
