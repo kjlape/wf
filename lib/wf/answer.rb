@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative "store"
+require_relative "stores"
 require_relative "owner_key"
 require_relative "write_path"
 require_relative "actions/answer"
@@ -50,12 +51,19 @@ module Wf
       end
       reject WritePath::ENV_MISSING, "wf: there is no owner key in #{OwnerKey.dir(@env)}. Run: wf owner init" unless key
 
-      store = Store.new(Store.default_root(@env, @cwd), clock: @clock)
+      store, run = locate(run)
       text = words.empty? ? read_stdin(stdin) : words.join(" ")
       result = Actions::Answer.call(store: store, run: run, exit: exit_name, text: text, key: key)
       raise WritePath::Rejected.new(result.code, result.message) if result.is_a?(Actions::Answer::Rejected)
 
       result.event
+    end
+
+    # The store a --run id (maybe <run>@<project>) lives in, and its id there.
+    def locate(run)
+      Stores.locate(Project.resolve(cwd: @cwd, env: @env), run, env: @env, clock: @clock)
+    rescue Store::Error => e
+      reject WritePath::BAD_STATE, e.message
     end
 
     def read_stdin(stdin)

@@ -215,7 +215,12 @@ module Wf
                  rescue OwnerKey::Error => e
                    return @err.puts(e.message) || WritePath::ENV_MISSING
                  end
-                 Actions::Dismiss.call(store: store, run: run, text: words.join(" "), key: key)
+                 st, local = begin
+                   locate(run)
+                 rescue Store::Error => e
+                   return @err.puts("#{e.message}\nwf: nothing was recorded.") || WritePath::BAD_STATE
+                 end
+                 Actions::Dismiss.call(store: st, run: local, text: words.join(" "), key: key)
                end
       return @err.puts(result.message) || result.code if result.is_a?(Actions::Dismiss::Rejected)
 
@@ -253,15 +258,22 @@ module Wf
       WritePath.new(env: @env, clock: @clock).call(args, stdin: @stdin, out: @out, err: @err)
     end
 
+    # [store, run] for a run as the inbox names it (<run>@<project> for
+    # another project's), this project's latest without one.
     def resolve_run(args)
-      st = store
-      run = args.first || st.latest_run
+      st, run = locate(args.first)
+      run ||= st.latest_run
       unless run && File.exist?(st.events_path(run))
-        @err.puts run ? "wf: no run #{run} in #{st.root}" : "wf: no runs in #{st.root}"
+        @err.puts run ? "wf: no run #{args.first || run} in #{st.root}" : "wf: no runs in #{st.root}"
         return nil
       end
       [st, run]
+    rescue Store::Error => e
+      @err.puts e.message
+      nil
     end
+
+    def locate(run) = Stores.locate(project, run, env: @env, clock: @clock)
 
     AGREE_USAGE = "usage: wf agree <step> <script> [--accept <run>/<step> <why>]"
 

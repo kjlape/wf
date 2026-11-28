@@ -27,6 +27,14 @@ module Wf
       new([home, *others])
     end
 
+    # [store, run] for a run id as the inbox prints it: a plain id (or nil) is
+    # the project's own, found without reading the other roots.
+    def self.locate(project, run, env:, clock:)
+      return [Store.new(project.state_root, clock: clock), run] unless run.to_s.include?(SEP)
+
+      self.for(project, env: env, clock: clock).route(run)
+    end
+
     def initialize(roots)
       @roots = roots
       @labels = label(roots)
