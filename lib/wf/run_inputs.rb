@@ -10,6 +10,7 @@ module Wf
 
     NAME = /\A[a-z][a-z0-9_]*\z/
     FLAG = "--input"
+    LINE = /\A#{FLAG}[ =]/
     USAGE = "--input name=value (a lower-case name, then =, then the value)"
 
     module_function
@@ -26,13 +27,14 @@ module Wf
       [inputs.freeze, rest]
     end
 
-    # [inputs, the request] from a request whose leading lines are `--input k=v`.
+    # [inputs, the request] from a request whose leading lines are
+    # `--input k=v` or `--input=k=v`.
     def parse_text(text)
       lines = text.lines
       inputs = {}
-      while (line = lines.first) && line.start_with?("#{FLAG} ")
+      while (line = lines.first)&.match?(LINE)
         lines.shift
-        add(inputs, line.chomp.delete_prefix("#{FLAG} ").strip)
+        add(inputs, line.chomp.delete_prefix(FLAG)[1..].strip)
       end
       [inputs.freeze, lines.join]
     end

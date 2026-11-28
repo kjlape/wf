@@ -58,6 +58,13 @@ class RunInputsTest < Minitest::Test
     end
   RUBY
 
+  # The start form's leading lines take both spellings the command line does.
+  def test_leading_lines_take_input_with_a_space_or_an_equals
+    inputs, request = Wf::RunInputs.parse_text("--input pr=123\n--input=who=it's me\naddress the review\n")
+    assert_equal({ "pr" => "123", "who" => "it's me" }, inputs)
+    assert_equal "address the review\n", request
+  end
+
   def test_inputs_are_recorded_and_the_workflow_and_scripts_read_them
     project(FLOW) do |dir, env, store|
       code, _out, err = wf(dir, env, "run", "fix", "--input", "pr=123", "--input=who=me", "address", "it")
