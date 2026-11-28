@@ -36,6 +36,7 @@ module Wf
     TEXT
 
     BIN_DIR = File.expand_path("../../exe", __dir__)
+    SKILL = File.join(Wf::ROOT, "skill", "wf-onboard", "SKILL.md")
 
     def self.start(argv, **opts) = new(**opts).call(argv)
 
@@ -94,8 +95,6 @@ module Wf
     def bin_dir = @env["WF_BIN_DIR"].to_s.empty? ? BIN_DIR : @env["WF_BIN_DIR"]
     def project = @project ||= Project.resolve(cwd: @cwd, env: @env)
 
-    SKILL = File.join(Wf::ROOT, "skill", "wf-onboard", "SKILL.md")
-
     # `wf skill`: the onboarding skill, for this version; `wf skill install`
     # writes it to $CLAUDE_CONFIG_DIR/skills (default ~/.claude/skills).
     def skill(args)
@@ -138,6 +137,7 @@ module Wf
       @err.puts e.message
       1
     end
+
     def store = Store.new(project.state_root, clock: @clock)
 
     def run(args)
@@ -362,14 +362,16 @@ module Wf
 
     def tui_adapter = @tui_adapter ||= @adapter || Adapters::Herdr.new(env: @env, invocation_dir: @cwd)
 
-    def clean_repo(st) = Git.main_worktree(@cwd) || Git.main_worktree(st.root)
+    # The repository a run's worktree belongs to: dir's (the project's
+    # checkout), else the state root's.
+    def clean_repo(st, dir = @cwd) = Git.main_worktree(dir) || Git.main_worktree(st.root)
     def clean_adapter = @adapter || Adapters::Herdr.new(env: @env, invocation_dir: @cwd)
 
     # The TUI's c: one run, as wf clean cleans it, never --force.
     def tui_clean(stores, qrun)
       st, run = stores.route(qrun)
       root = stores.root_for(qrun)
-      repo = root.home ? clean_repo(st) : Git.main_worktree(root.checkout.to_s) || Git.main_worktree(st.root)
+      repo = clean_repo(st, root.home ? @cwd : root.checkout.to_s)
       Clean.line(store: st, repo: repo, adapter: clean_adapter, run: run)
     rescue Git::Error => e
       "#{run}: failed: #{e.message}"
