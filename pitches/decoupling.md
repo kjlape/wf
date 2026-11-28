@@ -11,37 +11,52 @@ slices: ~
 
 Roadmap cycle 2, and the MVP's end state. The same installed wf delivers real work on this repository, on a mature client Rails repository and on a new Qt app in `~/Work`, without editing wf's own code for any of them.
 
+wf's core stays small. What differs between projects (how they verify, how they ship, how a worktree is set up, which agents run) lives in each project's workflow and its scripts, not in wf. Reusable blocks come later, as plugins drawn from what the real workflows written here turn out to share. The overlap between them is the evidence for those plugins, so it is expected.
+
 ## Problem
 
 wf has delivered dozens of runs, all on itself. The owner can't point it at anything else.
 
 **It only runs from this checkout.** There is no `wf` on the owner's `PATH`. To use it on a kid's Qt app, the owner would have to run this repository's executable with this repository's Ruby, from inside another project that has no Ruby at all or, in a client's Rails app, pins a different one.
 
-**The workflows are this repository's.** `fix`, `gated` and `cycle`, the delivery gate, the round cap and every prompt live in one `workflow.rb`, and the scripts it calls are this repository's `bin/`. They fast-forward `master`, run this repository's tests, and treat this repository's `workflow.rb` and `bin/` as the gate. A new project would copy all of it and edit it by hand, and the copies would drift.
+**It only looks for a workflow in the project's own repository.** Clients haven't adopted wf, so their workflows can't go in their repositories. They have to live somewhere the owner controls, and wf can't find them there.
 
-**wf writes into the project.** Run state goes in a `.wf/` directory in the checkout, and the cycle workflow reads planning files committed beside the code. That's fine for the owner's own projects. It is not acceptable in a client's repository: the clients haven't adopted wf, and nothing from it should land in their code.
+**wf writes into the project.** Run state goes in a `.wf/` directory in the checkout. That's fine for the owner's projects. It is not acceptable in a client's repository, where nothing from wf should land.
 
-**It assumes this repository's way of shipping.** Delivery means fast-forwarding a local `master` once one test command passes. A client's Rails app ships through a pull request on `main`, behind a CI suite too slow to run on every round, and behind the client's own reviewers. A fresh worktree of it won't even boot without gems, credentials and a database. A kid's Qt app has no tests at all, so passing tests proves nothing there.
+**Writing a workflow for a new project starts from a blank page.** The only real workflow is this repository's, and it's full of this repository's specifics: `master`, `bin/deliver`, `bin/test`, the gate on its own files. Writing one for a Qt app with no tests, or for a Rails app that ships through PRs behind slow CI and whose worktrees need gems, credentials and a database, means knowing wf's workflow language and contracts well. Today only the owner does. That's the adoption barrier for every new project, and there are many new projects: the owner and the owner's kids start one most weeks.
 
-**It assumes one agent vendor.** Every agent is `claude`. The personas project already shows the value of a builder and reviewer from different model families, and nothing here has tried another CLI.
+**Trust doesn't cover enough.** Trust is the digest of `workflow.rb` alone. Once several client workflows share Ruby helpers kept beside them, a trusted workflow can load a file nobody reviewed.
+
+**It has only been tried with one agent vendor.** Every agent is `claude`. The personas project shows the value of a builder and a reviewer from different model families, but no other CLI has been tried with wf.
 
 ## Appetite
 
-Three cycles, one per part below, each bet on separately and each ending with a real delivery on one of the target projects. After any of them the owner can stop and keep what shipped. The scope is finding, running and delivering on other projects. Signing, new people's keys, the work-item ledger and syncing between machines are out of scope; they have their own roadmap cycles.
+Two cycles, bet on separately. Part 1 is the core changes. Part 2 onboards the three target projects using the onboarding skill, and adds to core only what a real workflow proves it needs. The owner can stop after Part 1 and keep what shipped. Signing, other people's keys, the work-item ledger, plugins and syncing between machines are out of scope; each has its own roadmap cycle.
 
 ## Solution
 
-### Part 1: wf anywhere
+### Part 1: core
 
-**Installed once.** wf installs as a tool on the owner's `PATH`, with its own Ruby, so it works the same in a project with no Ruby and in one that pins another version. Upgrading wf is one command, and `wf --version` says which version is running.
+**Installed once.** wf installs as a tool on the owner's `PATH`, with its own Ruby, so it works the same in a project with no Ruby and in one that pins another version. `wf --version` says which version is running.
 
-**`wf where` says what wf will use here.** Every command resolves the same four things, and `wf where` prints them:
+**A project's workflow is found in one of two places.**
+- *In the repository*, as today. This is where the owner's and the kids' projects keep theirs, and it is the best case for adoption.
+- *In an external workflows repository* the owner keeps under version control, with one directory per project holding that project's workflow and the scripts it runs. The owner names these repositories once, in a user-level config:
+
+```toml
+# ~/.config/wf/config.toml
+workflow_repos = ["~/dev/kjlape/client-workflows"]
+```
+
+A project is matched by its origin remote's owner and name, or by its directory name when it has no remote. When both places have a workflow, the repository's own wins: that's the upgrade path for a client who later adopts wf. A project with neither gets a refusal that names both places wf looked and points at `wf skill`.
+
+**`wf where` says what wf will use here:**
 
 ```
 $ cd ~/clients/acme/storefront
 $ wf where
 project   acme/storefront           (from origin, git@github.com:acme/storefront.git)
-workflow  ~/dev/kjlape/client-workflows/acme/storefront/workflow.rb   (shared, trusted)
+workflow  ~/dev/kjlape/client-workflows/acme/storefront/workflow.rb   (external, trusted)
 state     ~/.local/state/wf/acme/storefront
 base      main                      (origin's default branch)
 ```
@@ -55,82 +70,64 @@ state     ~/.local/state/wf/lush
 base      master                    (the checked-out branch; no remote)
 ```
 
-**A project's workflow is found in one of two places.**
-- *In the repository*, as today. This is how the owner's and the kids' projects work, and it is the best case for adoption.
-- *In a shared workflows repository* the owner keeps under version control, holding a directory per client project, with that project's workflow and the scripts it runs. The owner names these repositories once, in a user-level config:
+**State lives outside the repository**, under the user's state directory, with one root per project. Two projects never share a root, so one client's prompts, logs and agent output never sit beside another's. `WF_STATE_DIR` still overrides it. A repository that already has a `.wf/` (this one) keeps using it, and `wf where` says so.
 
-```toml
-# ~/.config/wf/config.toml
-workflow_repos = ["~/dev/kjlape/client-workflows"]
-```
+**The workflow learns its project.** A workflow can read the base branch, the main checkout and where its own directory is, so its prompts and scripts name the real branch and find their own files. wf never assumes `master`.
 
-When both exist, the repository's own wins, and `wf where` says the shared one was passed over. That's the upgrade path for a client who adopts wf: they commit a workflow, and it takes over. A project with neither gets a refusal that names both places it looked and suggests `wf init`.
+**Trust covers what the workflow loads.** A workflow's digest covers the workflow file and every Ruby file it loads, wherever it lives. A change to any of them makes the workflow untrusted again until the owner reviews it with `t` in the TUI, which shows every file the digest covers. Scripts are pinned at run start, as today.
 
-**Trust works the same wherever the workflow lives.** A workflow is refused until its digest is trusted, whether it's in the repository or the shared one, and `t` in the TUI reviews either.
+**One inbox across projects.** With state split per project, the owner still needs one place to see what's waiting on them. `wf inbox` and the TUI list waiting runs from every project on this machine, each labeled with its project. Each project's data stays in its own root; only the owner's screen brings them together.
 
-**State lives outside the repository**, under the user's state directory, one root per project. Two projects never share a root, so one client's prompts, logs and agent output never sit beside another's. `WF_STATE_DIR` still overrides it. A repository that already has a `.wf/` (this one) keeps using it, and `wf where` says so; moving it is the owner's call.
+**Agent CLIs other than `claude`.** A workflow names each agent's launch command, as it does now. wf can tell when at least one other CLI (codex or pi) is idle, and that agent can post its results. An agent wf can't work with fails as soon as its first turn starts, naming the agent, instead of hanging the run.
 
-**The base branch is read, never assumed.** It is the remote's default branch, or the checked-out branch when there's no remote. Prompts, reviews and delivery all name the real branch.
-
-**One inbox across projects.** With state split per project, the owner still needs one place to see what's waiting on them. `wf inbox` and the TUI list waiting runs from every project on this machine, each labeled with its project. Opening one works as it does today. Each project's data stays in its own root; only the owner's screen brings them together.
-
-A project must be a git repository. In a directory that isn't one, wf refuses and says to `git init`.
-
-### Part 2: workflows that come with wf
-
-**wf ships `fix`, `gated` and `cycle`, and the scripts they run.** A project's workflow file uses them and sets only what is particular to it: its agents, its verify command, how it delivers, and which of its files are the gate. This repository's `workflow.rb` becomes one more user of the shipped workflows, and its runs behave as they do today.
-
-**`wf init` writes a starter workflow**, into the repository, or into the shared repository with `--shared`. It guesses the verify command from what it finds and says what it guessed:
+**`wf skill`: an onboarding skill for coding agents.** wf ships a skill, a document written for coding agents, that teaches an agent to design a workflow for a project with the owner. It's kept with wf, so it always matches the installed version's workflow language and contracts.
 
 ```
-$ cd ~/Work/fray
-$ wf init
-found     fray.pro (qmake)
-verify    build with qmake and make, then launch it offscreen as a smoke test
-agents    dev: claude --model sonnet   reviewer: codex
-delivery  fast-forward master
-wrote     ./workflow.rb   (review it, then: wf trust 4be0…)
+$ wf skill                 # print it, for any agent to read
+$ wf skill install         # put it where Claude Code finds skills
+installed wf-onboard (wf 0.9.0) to ~/.claude/skills/wf-onboard
 ```
 
-**Verify is whatever the project names.** A Rails app names its test command, or a focused subset (Part 3). A Qt app with no tests gets the build-and-launch smoke test: it builds from clean, then the binary starts offscreen and stays up without crashing until wf closes it. A failure sends the build back with the build or crash output, as a failed test run does today.
+The skill has the agent:
+- read the project: its language and build, its tests, its default branch and remote, how it ships today, and what setting up a fresh checkout takes;
+- ask the owner what it can't read: where the workflow should live (checked into the project, or kept in an external workflows repository), how work ships (fast-forward the base branch or open a PR), which agents build and review, what the owner must approve, and what counts as verified;
+- write the workflow and its scripts in that place, starting from patterns it can read in existing workflows (this repository's, and those in the owner's workflows repositories), and copying what fits rather than depending on it;
+- check its work: `wf where` resolves to the new workflow, the workflow loads, and each script runs on its own (the Qt build and smoke test, the setup script, the delivery script dry-run);
+- hand off to the owner to review and trust, and suggest a first small request to try.
 
-**Delivery is chosen per project.**
-- *Fast-forward* the base branch in the main checkout, as today: this repository and the kids' apps. "Behind" goes back to build for a rebase, as today.
-- *Pull request:* wf pushes the run's branch and opens a PR against the base. The PR's description says what wf did: the run, each review's verdict and who decided it, and what verify ran. The iteration counts as delivered when the PR is open and its checks pass. Failing checks go back to build as a round. A conflict with the base goes back as "behind" does.
+Everything project-specific stays in what the skill writes. The skill is text, so improving it doesn't add code to core.
 
-**The gate follows the workflow.** In a project whose workflow lives in the repository, a change to the workflow or its scripts still waits for the owner's signed merge, as it does here. A project whose workflow lives in the shared repository has nothing on its branch that could change its own workflow, so it has no gate step.
+### Part 2: three real projects, onboarded with the skill
 
-**Agents are any CLI, set per project.** A workflow names each agent's launch command, as now. The MVP proves it with at least one agent other than `claude` (codex or pi), so a project can have a builder and a reviewer from different vendors. An agent that can't take part (wf can't tell when it is idle, or it never posts a result) fails loudly when the run starts, naming the agent, instead of hanging the run.
+The owner onboards each target project by asking an agent to use the skill, then sends one real request through the workflow it wrote. Each workflow and its scripts live in that project's chosen place.
 
-### Part 3: client Rails repositories
+- **A new Qt app in `~/Work`**, its workflow in its own repository. Verify builds from clean, then launches the binary offscreen and checks it stays up without crashing until it's closed. Delivery fast-forwards the base branch. The reviewer is an agent other than `claude`.
+- **A mature client Rails repository**, its workflow in the external workflows repository. The workflow's first step is a setup script that installs gems, links credentials and prepares a database for the worktree. Local verify runs a focused subset of the suite. Delivery pushes the branch and opens a PR whose description says what wf did (the run, each review's verdict and who decided it, what verify ran). It counts as delivered when the PR's checks pass, and failing checks go back to build. wf's review decides whether to open the PR. The client's own reviewers and rules decide the merge.
+- **This repository**, from the installed wf, with its own workflow unchanged.
 
-**Setup and teardown hooks per project.** A workflow can name a setup script that runs in each fresh worktree before the first step, and a teardown script that `wf clean` runs. For a Rails app, setup installs gems, links credentials and prepares a database for that worktree. A failed setup ends the run blocked, with the hook's output, before any agent starts. For a shared workflow the hooks live in the shared repository, so the client's repository doesn't change.
-
-**Slow suites: verify locally on a focus, and treat CI as the whole suite.** The project's local verify can be a focused subset, such as the tests that touch the changed files. In pull-request delivery the PR's CI checks are the full verify: red sends it back to build, green delivers.
-
-**The client's review rules decide the merge.** wf's review is a check before people see the change: it decides whether to open the PR, not whether to merge it. The client's required approvals, CODEOWNERS and conventions gate the merge, and wf never merges a client's PR.
-
-**Client data stays on the machine and in its own place.** Each client's state root holds everything wf records for that client. wf sends none of it anywhere, and nothing from one client's runs appears in another's prompts.
+**Core grows only when a workflow proves it must.** When one of these workflows can't do something in Ruby and scripts, the cycle adds the smallest core change that unblocks it, and DECISIONS records which workflow needed it and why. Cleaning up a worktree (`wf clean` runs outside any run, so a workflow can't do it) is the likeliest case. Whatever the skill and the three workflows show they share goes into a list for the plugins cycle, not into core.
 
 ### Done when
 
-1. **Part 1:** the installed wf (not this checkout) runs this repository's `fix` with its state outside the repository, and `wf where` resolves a client Rails repository (shared workflow) and a Qt app in `~/Work` (in-repo workflow) correctly. The cross-project inbox shows waiting runs from two projects.
-2. **Part 2:** a new Qt app in `~/Work` gets a real change delivered by fast-forward through a shipped workflow written by `wf init`, verified by the smoke test, and reviewed by an agent other than `claude`. This repository's runs work unchanged on the shipped workflows.
-3. **Part 3:** a mature client Rails repository gets a real change delivered as a PR with passing CI, from a workflow in the shared repository, with a setup hook that boots the worktree, and with nothing from wf committed to the client's repository.
+1. **Part 1:** the installed wf runs this repository's `fix` from outside this checkout. `wf where` resolves a client repository (external workflow) and a Qt app (in-repo workflow) correctly. The inbox shows waiting runs from two projects. A changed helper file makes a workflow untrusted. A non-`claude` agent completes a turn. `wf skill` prints the skill and `wf skill install` installs it.
+2. **Part 2:** a new Qt app in `~/Work` and a mature client Rails repository, each onboarded by an agent using the skill, each deliver a real change: by fast-forward with a non-`claude` reviewer, and by a PR with passing CI and nothing from wf committed to the client's repository. This repository's runs work unchanged from the installed wf. DECISIONS lists every core change Part 2 needed and the workflow that needed it, and the cycle leaves a list of what the workflows share.
 
 ## Rabbit Holes
 
-- **No workflow file at all.** It's tempting to have wf detect the project and run with no file. But trust works on the digest of a file the owner has read, and an inferred workflow can't be trusted that way. `wf init` writing a file to review is the zero-config path.
-- **A package system for shared workflows.** Versions, a registry, workflows installed as gems. A git repository the owner keeps is enough for a handful of clients. If workflows need versioning, that's what the repository's history is.
-- **Following a PR to its merge.** Answering client reviewers' comments, rebasing after their approvals, waiting days to merge. That's a different loop with people outside wf. Delivery ends when the PR is open and green. Following PRs gets its own pitch if the MVP shows it's needed.
-- **Orchestrating services.** The setup hook is the project's script. If a client app needs Redis or Elasticsearch, the hook starts them or points at shared ones. Don't build service management into wf; personas' and the dotfiles worktree hooks show the hook is enough.
-- **Matching projects by path.** Checkouts move and get cloned twice. Match by the origin remote's org and name, and fall back to the directory name only when there's no remote. If two remotes collide, add an explicit override then, not now.
-- **A full agent abstraction.** Each vendor's CLI differs in how it shows it's idle and how it runs a command. Prove one non-`claude` agent end to end through the existing launch command, and check first, before Part 2 commits to it, that herdr can tell when it's idle. Generalizing beyond what one second agent needs is speculation.
-- **Moving planning out of repositories now.** Client planning needs a home outside the client's repository, and for the MVP that's the client's directory in the shared repository, where the cycle workflow reads it. A real store for work items is the ledger cycle (roadmap 5); don't build it here.
+- **Shipping workflows in core.** The general `fix`, `gated` and `cycle`, delivery modes and project-type detection are tempting to build in. That decides the blocks before any real workflow has shown which ones recur. Keep them in the projects' workflows and the skill's guidance. Plugins come after.
+- **`wf init` with project detection.** Detecting qmake, CMake or Rails and generating a workflow is project knowledge in core. The skill does that job with an agent, and wf only prints a document.
+- **A skill that writes the whole workflow unattended.** Where the workflow lives, how it ships and what the owner approves are the owner's decisions. The skill asks for them; it doesn't guess them.
+- **A package system for external workflows.** Versions, a registry, workflows installed as gems. A git repository the owner keeps is enough for a handful of clients, and its history is the versioning.
+- **Following a PR to its merge.** Answering client reviewers' comments and rebasing after their approvals is a different loop with people outside wf. Delivery ends when the PR is open and green.
+- **Orchestrating services.** If a client app needs Redis or Elasticsearch, its setup script starts them or points at shared ones. Don't build service management into wf.
+- **A full agent abstraction.** Each vendor's CLI differs in how it shows it's idle and how it runs a command. Prove one non-`claude` agent end to end. Check first, before Part 1 commits to it, that herdr can tell when that agent is idle. Generalizing beyond what one second agent needs is speculation.
+- **Moving planning out of repositories now.** Client planning needs a home outside the client's repository, and for the MVP that's the project's directory in the external workflows repository. A real store for work items is the ledger cycle (roadmap 5).
 - **Smart test selection.** Working out which tests a change affects in a big Rails app is a project in itself. The focused subset is the project's own command, and CI is the backstop.
 
 ## No Gos
 
+- Doesn't ship general workflows, delivery modes or project templates with wf.
+- Doesn't detect project types or generate workflows itself; only the skill, run by an agent, writes them.
 - Doesn't merge a client's pull request, or reply to the client's reviewers.
 - Doesn't give the kids or anyone else their own keys; the owner answers and approves every run.
 - Doesn't send any run data off the machine, or sync between machines.
@@ -138,4 +135,4 @@ wrote     ./workflow.rb   (review it, then: wf trust 4be0…)
 - Doesn't work outside a git repository.
 - Doesn't change the event log, its signatures or how runs are recorded.
 - Doesn't publish wf for people other than the owner to install.
-- Doesn't move this repository's existing `.wf/` state.
+- Doesn't move this repository's existing `.wf/` state or change its workflow.
