@@ -1,7 +1,7 @@
 ---
-status: pitched
+status: in progress
 pitched: 2026-11-28
-started: ~
+started: 2026-11-28
 completed: ~
 audited: ~
 slices: ~

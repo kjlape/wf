@@ -13,6 +13,7 @@ end
 
 ```sh
 wf run fix "add a copy-to-clipboard button"   # refused until trusted: prints the digest
+wf where         # the project, workflow, state root and base branch wf uses here
 wf trust <digest>
 wf run fix "add a copy-to-clipboard button"
 wf status        # projection of the latest run
@@ -24,6 +25,48 @@ wf agree <step> <script>   # a candidate fallback: script against the step's rec
 wf clean [--dry-run]   # remove ended runs' worktrees, wf/<run> branches and tabs once their work is on the base
 wf clean --force <run> # drop one ended run's worktree and branch anyway; prints the sha to recover it
 ```
+
+## Install, and wf on any project
+
+```sh
+bin/install          # from this checkout: wf at ~/.local/bin/wf, with its own Ruby and gems
+wf --version         # wf 0.2.0 (<commit>, installed <time>)
+```
+
+`bin/install` builds the gem and installs it, with its dependencies, into `~/.local/share/wf/versions/<version>-<commit>/` (`WF_PREFIX`), and writes a shim that runs it with the Ruby that ran `bin/install`, clearing any Bundler or `RUBYOPT` environment around it. So `wf` works the same in a project with no Ruby and in one that pins another. Agents and scripts get the installed `wf` first on their `PATH` (`WF_BIN_DIR`). `--local` installs the dependencies from that Ruby's gem cache, offline.
+
+wf works on the git repository it is run in, its *project*:
+
+```sh
+$ wf where
+project   acme/storefront  (from origin, git@github.com:acme/storefront.git)
+workflow  ~/dev/kjlape/client-workflows/acme/storefront/workflow.rb  (external, trusted)
+state     ~/.local/state/wf/acme/storefront  (per project)
+base      main  (origin's default branch)
+```
+
+- **Name**: origin's `owner/name`, or the top-level directory's name when there is no origin.
+- **Workflow**: `workflow.rb` in the directory wf is run from, then at the repository's top level, then in each external workflows repository at `<repo>/<owner>/<name>/workflow.rb` (`<repo>/<name>/` with no origin). External repositories are listed in `~/.config/wf/config.toml` (`$XDG_CONFIG_HOME`), which wf reads only for `key = "string"` and `key = ["string", ...]`: `workflow_repos = ["~/dev/kjlape/client-workflows"]`. The repository's own wins. With none, wf refuses, names every place it looked and points at `wf skill`.
+- **State**: `WF_STATE_DIR`; else an existing `.wf/` (in the run directory or at the top level, as this repository has); else `$XDG_STATE_HOME/wf/<owner>/<name>`, outside the repository, one root per project. Every root a run uses is noted under `$XDG_STATE_HOME/wf/projects/`, so `wf inbox` and `wf tui` list waiting runs from every project. Another project's run is shown as `<run>@<project>`, and anything done to it (answer, reply, dismiss, clean, resume) goes to that project's root.
+- **Base**: origin's default branch (`refs/remotes/origin/HEAD`), else the checked-out branch.
+
+A workflow reads its project as `project.name`, `project.base`, `project.checkout` (the main checkout) and `project.dir` (the workflow's own directory), at the top level and in its block; its agents and scripts get `WF_PROJECT`, `WF_BASE_BRANCH`, `WF_CHECKOUT` and `WF_WORKFLOW_DIR`. A script named by an absolute path under `project.dir` is pinned at run start, like `bin/test` in the worktree. `worktree base: project.base` starts each run from the base branch.
+
+A run can take named inputs, read by the workflow as `inputs[:pr]` (strings) and passed to scripts as `inputs` in their JSON. They are recorded on `run.started` (only when there are any) and shown by `wf show`. `worktree base:` can be a callable that works out the base per run, called once at the start with the run's `inputs` and `project`; the ref it returns and the commit it resolved to are recorded on `worktree.created`, so a resumed run starts from the same place. In the TUI's start form, lines `--input name=value` before the request are inputs.
+
+```ruby
+worktree base: ->(run) { `bin/pr-head #{run.inputs.fetch(:pr)}`.strip }
+```
+
+```sh
+wf run feedback --input pr=123 "address the review on #123"
+```
+
+Shared Ruby goes in helpers loaded with `require_relative "<a string literal>"` at the top level. wf reads the workflow and every file it loads before evaluating any of them, the trust digest covers them all, and what runs is the bytes that were hashed (`wf where` and the untrusted refusal list the files). A workflow with no helpers keeps its digest, the sha256 of `workflow.rb`. The TUI's `t` reviews each file.
+
+An agent the mux never sees as an agent (herdr's status stays unknown through start-up) ends the run `agent_unseen` before its first turn, naming it, since wf could not tell when its turns end. A workflow that sets `limits turn_timeout:` (or a step's `turn_timeout:`) runs it anyway. Any agent CLI herdr sees works: `claude`, `codex`, `pi`.
+
+`wf skill` prints an onboarding skill for coding agents, kept with wf so it matches the installed version. It has an agent read the project, ask the owner where the workflow should live, how it ships, who reviews and what the owner approves, then write the workflow and its scripts there and check them. `wf skill install` puts it at `~/.claude/skills/wf-onboard/` (`$CLAUDE_CONFIG_DIR`).
 
 Runs share the state directory (`.wf/`, or `WF_STATE_DIR`) and can run side by side: each `wf run` claims a fresh run id by creating `.wf/runs/<run>/`, and holds `.wf/runs/<run>/lock` (an `flock`) until it ends. A run is live while some process holds its lock; a log that says running but whose lock no one holds is `stale`, in every view, and `wf answer` and an agent's `wf post` refuse it with `run <run> is not live (no runner holds its lock)`. The lock files are left behind when a run ends. While a runner from before per-run locks holds the old directory lock (`.wf/lock`), a new `wf run` refuses to start (`wf: a run is already live in this directory`).
 

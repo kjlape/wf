@@ -1,6 +1,6 @@
 # Cycle: decoupling, part 1 (core)
 
-Status: in progress. Written 2026-11-28. Roadmap cycle 2, part 1 (`pitches/decoupling.md`, "Part 1: core"). Built directly on the `decoupling-core` branch, one commit or more per iteration, test-first. No `wf run`: the iterations change how wf finds its workflow and state, which a run of this repository's workflow depends on.
+Status: built (01–09 on branch `decoupling-core`); the done check's real runs are the owner's. Written 2026-11-28. Roadmap cycle 2, part 1 (`pitches/decoupling.md`, "Part 1: core"). Built directly on the `decoupling-core` branch, one commit or more per iteration, test-first. No `wf run`: the iterations change how wf finds its workflow and state, which a run of this repository's workflow depends on.
 
 ## Goal
 
@@ -30,3 +30,15 @@ wf no longer assumes it is run on itself: it finds a project's workflow (in the 
 | 07 | an agent CLI besides `claude` | a non-`claude` agent (codex or pi) turn end to end; an agent wf can't see fails at its first turn, naming it | done (pi, r-c3d0 in a scratch repo) |
 | 08 | installed once | `bin/install`: wf on `PATH` with its own Ruby; agents' `wf` is the installed one; `wf --version` says the version and commit | done |
 | 09 | `wf skill` | the onboarding skill text; `wf skill`, `wf skill install` | done |
+
+## Done check (pitch, Part 1)
+
+| Check | Where it stands |
+|---|---|
+| the installed wf runs this repository's `fix` from outside this checkout | not yet: needs `bin/install` on the owner's machine and a real run |
+| `wf where` resolves a client repository (external) and a Qt app (in-repo) | tested (`test/project_test.rb`); on the real FaithBI, lush and grove it names each and refuses for want of a workflow |
+| the inbox shows waiting runs from two projects | tested (`test/inbox_projects_test.rb`) |
+| a changed helper makes a workflow untrusted | tested (`test/trust_bundle_test.rb`) |
+| a run started with an input builds on a base worked out from it; the run view shows both | tested (`test/run_inputs_test.rb`) |
+| a non-`claude` agent completes a turn | pi, r-c3d0, in a scratch repository |
+| `wf skill` prints the skill and `wf skill install` installs it | tested (`test/skill_test.rb`, and from the installed shim in `test/install_test.rb`) |
