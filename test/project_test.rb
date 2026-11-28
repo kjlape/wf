@@ -232,6 +232,22 @@ class ProjectTest < Minitest::Test
     with_tmp { |tmp| assert_equal [], Wf::Config.load(env_for(tmp)).workflow_repos }
   end
 
+  def test_a_malformed_config_is_one_line_and_exit_1_for_every_command
+    with_tmp do |tmp|
+      config(tmp, %(foo = { x = 1 }\n))
+      dir = repo(File.join(tmp, "lush"))
+      Wf::OwnerKey.init!(Wf::OwnerKey.dir(env_for(tmp)))
+      [%w[inbox], %w[tui], %w[show], %w[show 1], %w[events 1], %w[resume 1], %w[clean], %w[dismiss --run 1 x],
+       %w[answer --run 1 done], %w[reply --run 1 hi], %w[status]].each do |args|
+        out = StringIO.new
+        err = StringIO.new
+        code = Wf::CLI.new(env: env_for(tmp), cwd: dir, stdin: StringIO.new, out: out, err: err).call(args)
+        assert_equal 1, code, args.join(" ")
+        assert_match(/\Awf: .*config\.toml:1: [^\n]*\n\z/, err.string, args.join(" "))
+      end
+    end
+  end
+
   def where(cwd, env)
     out = StringIO.new
     err = StringIO.new
