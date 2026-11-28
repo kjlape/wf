@@ -1,0 +1,54 @@
+# Cycle: decoupling, part 2 (three real projects)
+
+Status: onboarded; the real runs are the owner's (each workflow needs the owner's `wf trust` first). Written 2026-11-28. Roadmap cycle 2, part 2 (`pitches/decoupling.md`, "Part 2"). Built on branch `decoupling-onboard`. Each workflow was written by following `wf skill` (wf-onboard), with the owner answering its questions.
+
+## Goal
+
+The installed wf delivers real work on a kids' app in `~/Work`, on a mature client Rails repository, and on this repository, each through its own workflow and scripts, with core growing only where a workflow proves it must.
+
+## The owner's answers (wf-onboard, step 2)
+
+| Question | Grove (`~/Work/grove`) | FaithBI (`FaithBibleInstitute/FaithBI`) |
+|---|---|---|
+| Where the workflow lives | in its repository: `workflow.rb`, `bin/smoke`, `bin/deliver` (commit 1899696, not pushed) | external: `~/dev/kjlape/client-workflows/FaithBibleInstitute/FaithBI/` (its own git repository, listed in `~/.config/wf/config.toml`) |
+| How work ships | fast-forward `master` in the main checkout | push `wf/<run>`, open a PR against `main`, wait for its checks; PRs on the client's GitHub are allowed |
+| Who builds and reviews | `claude --model sonnet` builds, `pi` reviews | `claude --model sonnet` builds, `claude --model opus` reviews (as this repository) |
+| What the owner approves | a change to `workflow.rb`, `bin/smoke` or `bin/deliver` (bin/deliver refuses it; the owner merges by hand) | nothing before the PR: wf's review decides whether to open it, the client's reviewers decide the merge |
+| What counts as verified | `bin/smoke`: build from clean with no warnings, the core tests, and `build/grove` up 6s in a headless sway, closing cleanly | `bin/verify`: the specs for the files the branch changed, plus the migration-needs-schema rule; CI runs the full suite |
+
+Grove is the "new Qt app" of the pitch, by the owner's choice. It is SDL3 and CMake, not Qt. It needs a Vulkan GPU, so `QT_QPA_PLATFORM`/`SDL_VIDEO_DRIVER=offscreen` can't present, and the smoke test starts it under a headless sway instead.
+
+## Iterations
+
+| # | Iteration | Delivers | Status |
+|---|---|---|---|
+| 01 | grove's workflow | `fix`: build (claude), review (pi), `bin/smoke`, `bin/deliver` (fast-forward, refuses its own gate files, `behind:` back to build), 3 rounds, blocked steps to the owner | done; scripts checked from a fresh worktree, the loop under fake agents (send-back, behind, gate refusal, cap) |
+| 02 | FaithBI's `fix` | `bin/setup` (the owner's worktree hook for ports and the cluster name; images `fbi-wf-<svc>:<content hash>` built with the `faithbi-local` buildx builder, which reaches the proxy registry; postgres, gems, JS and CSS, test databases as CI loads them), `bin/verify`, `bin/deliver-pr` (push, PR whose body lists each step, who decided it and its outcome, and verify's output), `bin/checks` (failures, with the 60 log lines before each failed job's first error, go back to build), `bin/teardown` after delivery and before every halt | done; setup, verify, teardown and delivery's refusals checked on a real worktree of `origin/main`; `bin/checks` against PR #4440's real failure; the loop under fake agents |
+| 03 | FaithBI's `feedback` | `wf run feedback --input pr=<n> "..."`: base worked out from the PR (open, not from a fork; fetched; `origin/<head>`), `bin/pr-comments` (unresolved threads, review summaries, conversation) shown to the first build, the same loop, and `bin/push-pr` (never forced; `behind:` when the PR moved) | done; `bin/pr-comments` against PRs #4443 and #4370; the loop under fake agents |
+| 04 | a core fix the workflows needed | `DSL.load` evaluated the workflow with string `instance_eval`, so the loader's locals (`project`, `source`, `path`, `digest`, a helper's `key`...) shadowed the DSL: with no project passed, `project` was nil | done (f7a9d36) |
+| 05 | real runs | the done check below | the owner's |
+
+## Done check (pitch, Part 2)
+
+| Check | Where it stands |
+|---|---|
+| grove, onboarded with the skill, delivers a real change by fast-forward with a non-`claude` reviewer | onboarded. Next: `cd ~/Work/grove && wf trust <digest>` (`wf where` prints it), then `wf run fix "<a small real change>"` |
+| FaithBI, onboarded with the skill, delivers a real change by a PR with passing CI, nothing from wf committed to it | onboarded; `git status` in FaithBI shows nothing from wf. Next: trust, then `wf run fix "..."` from the FaithBI checkout |
+| a follow-up run on that PR addresses real review feedback and pushes onto it; its checks pass again | ready: `wf run feedback --input pr=<n> "address the review on #<n>"` |
+| this repository's runs work unchanged from the installed wf | not yet run since this branch; reinstall (`bin/install`) after merging to pick up 04 |
+| DECISIONS lists every core change Part 2 needed and the workflow that needed it | 04, in DECISIONS under this cycle |
+| the cycle leaves a list of what the workflows share | below |
+
+## What the workflows share (for the plugins cycle, roadmap 7)
+
+Seen in at least two of wf's own, grove's and FaithBI's workflows:
+- **The build loop**: build → review → verify → deliver, capped at 3 rounds, with `sent_back` choosing what the next build is shown, `blocked` going to an owner `unblock` step (retry or stop), and `behind:` going back to build to rebase. All three copy it nearly line for line.
+- **Fast-forward delivery** with a lock, a clean-worktree check, `behind:`, and a refusal for changes to the files that decide delivery (wf, grove).
+- **Waiting on a PR's checks** and returning failures as a send-back (FaithBI's `fix` and `feedback` share `bin/checks`).
+- **Setup and teardown around a run**: a per-run environment started by the first step and stopped after delivery and before every halt. `stop = ->(why) { step :teardown ...; halt why }` is the pattern.
+- **A per-run base from an input** (`feedback`'s PR head), with fetching in the base callable.
+
+## Gaps found (not fixed in core: no workflow was blocked)
+
+- A run that ends any other way than a halt the workflow wrote (killed, crashed, `agent_unseen`) leaves its FaithBI cluster up. `wf clean` removes the worktree, but runs no workflow script, so the cluster outlives it; `docker compose -p fbi-wf--<run> down -v` by hand. The pitch named this as the likeliest core change; a workflow-declared clean-up script is the candidate.
+- herdr reports its `claude` integration as outdated (v10 < v11) on this machine. Runs have worked with it; `herdr integration` updates it.
