@@ -55,6 +55,9 @@ module Wf
                                location: loc).freeze)
     end
 
+    # The project the run is for (ProjectInfo: name, base, checkout, dir).
+    def project = @definition.project
+
     # Ends the run blocked, reason halted, with the author's message.
     def halt(message)
       loc = location

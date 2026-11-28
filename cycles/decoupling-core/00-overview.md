@@ -23,7 +23,7 @@ wf no longer assumes it is run on itself: it finds a project's workflow (in the 
 |---|---|---|---|
 | 01 | project and `wf where` | `Wf::Project`: name, in-repo or external workflow, state root, base branch; `wf where`; the refusal that names both places and `wf skill` | done |
 | 02 | every command on the project | `run`, `resume`, `answer`, `reply`, `inbox`, `tui`, `show`, `status`, `events`, `clean`, `agree`, `dismiss` use the project's workflow and state root; roots are noted for the inbox | done |
-| 03 | the workflow learns its project | `project` in the workflow (name, base, checkout, dir), `WF_BASE_BRANCH`, `WF_CHECKOUT`, `WF_WORKFLOW_DIR` for agents and scripts; scripts named by absolute path under the workflow's directory are pinned | |
+| 03 | the workflow learns its project | `project` in the workflow (name, base, checkout, dir), `WF_BASE_BRANCH`, `WF_CHECKOUT`, `WF_WORKFLOW_DIR` for agents and scripts; scripts named by absolute path under the workflow's directory are pinned | done |
 | 04 | named inputs and a per-run base | `wf run <wf> --input k=v <request>`, inputs in the TUI's start form, `inputs` in the workflow and scripts, `worktree base:` as a callable, the run view showing inputs and base commit, resume from the same place | |
 | 05 | trust over loaded files | `require_relative` helpers in the digest; untrusted when any changes; the TUI's `t` lists every file | |
 | 06 | one inbox across projects | `wf inbox` and the TUI list runs from every noted root, labeled with the project; actions go to that entry's root | |

@@ -20,8 +20,8 @@ module Wf
 
       # App::Workflows from loading workflow.rb as `wf run` does: its
       # workflows in file order, untrusted, or the load error verbatim.
-      def workflows(path, trust)
-        names = Loader.load_file(path, trust: trust).workflows.keys.map(&:to_s)
+      def workflows(path, trust, project: nil)
+        names = Loader.load_file(path, trust: trust, project: project).workflows.keys.map(&:to_s)
         App::Workflows.new(names: names, error: nil)
       rescue Loader::Untrusted
         App::Workflows.new(names: nil, error: nil, untrusted: true)

@@ -113,7 +113,7 @@ module Wf
         return 64
       end
 
-      definition = Loader.load_file(project.workflow_path!, trust: trust_store)
+      definition = Loader.load_file(project.workflow_path!, trust: trust_store, project: project.info)
       workflow = definition.workflow(name)
       unless workflow
         @err.puts "wf: no workflow :#{name} in workflow.rb (declared: #{definition.workflows.keys.join(", ")})"
@@ -145,7 +145,7 @@ module Wf
 
       st = store
       Projects.new(@env).note(project)
-      plan = Resume.prepare(store: st, run: run, trust: trust_store, cwd: @cwd,
+      plan = Resume.prepare(store: st, run: run, trust: trust_store, cwd: @cwd, project: project.info,
                             load_key: -> { OwnerKey.load(OwnerKey.dir(@env)) })
       runner = Runner.new(store: st, definition: plan.definition, workflow: plan.workflow,
                           adapter: @adapter || adapter_for(plan.definition.mux), clock: @clock, invocation_dir: @cwd,
@@ -281,7 +281,7 @@ module Wf
     # y on a stale run: the refusals `wf resume` would give come back at once as
     # the notice; otherwise `wf resume <run>` starts in its own tab.
     def tui_resume(st, run)
-      Resume.prepare(store: st, run: run, trust: trust_store, cwd: @cwd,
+      Resume.prepare(store: st, run: run, trust: trust_store, cwd: @cwd, project: project.info,
                      load_key: -> { OwnerKey.load(OwnerKey.dir(@env)) })
       Tui::StartRun.resume(run: run, cwd: @cwd, env: @env, adapter: tui_adapter)
     rescue Resume::Refused, Store::Error, Loader::Untrusted, DSL::Error, Git::Error, OwnerKey::Error => e
@@ -336,7 +336,7 @@ module Wf
       Tui.start(store: st, owner_key_id: key.key_id, key: key, stdin: @stdin, out: @out, clock: @clock,
                 env: @env, clean: ->(run) { tui_clean(st, run) }, trust: trust_store,
                 workflow: tui_workflow,
-                workflows: -> { Tui::StartRun.workflows(tui_workflow, trust_store) },
+                workflows: -> { Tui::StartRun.workflows(tui_workflow, trust_store, project: project.info) },
                 start: lambda { |workflow, request|
                   Tui::StartRun.call(workflow: workflow, request: request, cwd: @cwd, env: @env, adapter: tui_adapter)
                 }, adapter: tui_adapter, resume: ->(run) { tui_resume(st, run) })

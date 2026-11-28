@@ -11,8 +11,8 @@ module Wf
   module DSL
     class Error < StandardError; end
 
-    def self.load(source, path:, digest:)
-      top = TopLevel.new(path)
+    def self.load(source, path:, digest:, project: nil)
+      top = TopLevel.new(path, project || NO_PROJECT)
       begin
         top.instance_eval(source, path, 1)
       rescue Error
@@ -59,13 +59,17 @@ module Wf
       AGENT_OPTIONS = %i[launch cwd prompt_via].freeze
       MUX_KINDS = %i[herdr tmux].freeze
 
-      def initialize(path)
+      def initialize(path, project)
         @path = path
+        @project = project
         @collaborators = {}
         @workflows = {}
         @mux = nil
         @worktree = nil
       end
+
+      # The project this workflow runs for: name, base, checkout, dir.
+      attr_reader :project
 
       def agent(name, **opts)
         loc = location
@@ -159,7 +163,7 @@ module Wf
         deep_freeze(Definition.new(
           collaborators: @collaborators, workflows: @workflows,
           mux: @mux || Mux.new(kind: :herdr, options: {}, location: nil), worktree: @worktree,
-          digest: digest, source: source, path: @path
+          digest: digest, source: source, path: @path, project: @project
         ))
       end
 

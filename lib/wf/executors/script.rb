@@ -88,7 +88,7 @@ module Wf
 
       def changed_pins(pinned, cwd)
         pinned.filter_map do |pin|
-          file = File.join(cwd, pin[:path])
+          file = File.expand_path(pin[:path], cwd)
           actual = File.file?(file) ? Digest::SHA256.file(file).hexdigest : nil
           { path: pin[:path], expected: pin[:sha256], actual: actual } unless actual == pin[:sha256]
         end

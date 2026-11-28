@@ -3,6 +3,7 @@
 require "open3"
 require_relative "config"
 require_relative "git"
+require_relative "definition"
 
 module Wf
   # The project wf is run in, resolved from the directory and the owner's
@@ -63,6 +64,9 @@ module Wf
     end
 
     def workflow_dir = workflow_path && File.dirname(workflow_path)
+
+    # What the workflow is told of its project (Definition#project).
+    def info = ProjectInfo.new(name: @name, base: @base, checkout: @checkout || @cwd, dir: workflow_dir).freeze
 
     def no_workflow_message
       places = candidates.map { |c| "  #{c}" }.join("\n")

@@ -24,7 +24,7 @@ class ProjectCLITest < Minitest::Test
 
   # A client repository (origin acme/storefront) whose workflow lives in an
   # external workflows repository; yields the repo, the env and the flows dir.
-  def client
+  def client(flow = FLOW, scripts: {})
     with_tmp do |tmp|
       dir = File.join(tmp, "storefront")
       FileUtils.mkdir_p(dir)
@@ -35,12 +35,18 @@ class ProjectCLITest < Minitest::Test
       git(dir, "remote", "add", "origin", "git@github.com:acme/storefront.git")
       flows = File.join(tmp, "flows")
       FileUtils.mkdir_p(File.join(flows, "acme", "storefront"))
-      File.write(File.join(flows, "acme", "storefront", "workflow.rb"), FLOW)
+      File.write(File.join(flows, "acme", "storefront", "workflow.rb"), flow)
+      scripts.each do |path, body|
+        file = File.join(flows, "acme", "storefront", path)
+        FileUtils.mkdir_p(File.dirname(file))
+        File.write(file, body)
+        File.chmod(0o755, file)
+      end
       FileUtils.mkdir_p(File.join(tmp, "config", "wf"))
       File.write(File.join(tmp, "config", "wf", "config.toml"), %(workflow_repos = ["#{flows}"]\n))
       env = { "XDG_STATE_HOME" => File.join(tmp, "state"), "XDG_CONFIG_HOME" => File.join(tmp, "config"),
               "HOME" => tmp, "PATH" => ENV.fetch("PATH") }
-      Wf::Trust.from_env(env).trust!(Wf::Loader.digest(FLOW))
+      Wf::Trust.from_env(env).trust!(Wf::Loader.digest(flow))
       yield dir, env, tmp
     end
   end
@@ -93,6 +99,64 @@ class ProjectCLITest < Minitest::Test
   def test_answer_and_reply_read_the_projects_root
     client do |dir, env, tmp|
       assert_equal File.join(tmp, "state", "wf", "acme", "storefront"), Wf::Store.default_root(env, dir)
+    end
+  end
+
+  def results(tmp)
+    store = Wf::Store.new(File.join(tmp, "state", "wf", "acme", "storefront"), clock: Wf::FakeClock.new)
+    run = store.runs.first
+    events = store.events(run)
+    reported = events.select { |e| e["type"] == "step.reported" }.to_h { |e| [e.dig("payload", "step"), e] }
+    [events, reported.transform_values { |e| [e.dig("payload", "exit"), store.blob(e.dig("payload", "text_ref"))] }]
+  end
+
+  # 03: the workflow reads its project at the top level and in its block.
+  def test_the_workflow_learns_its_project
+    flow = <<~RUBY
+      script :env, run: "env | grep '^WF_' | grep -v WF_STATE_DIR | sort"
+      script :mine, run: File.join(project.dir, "bin/check")
+      SAID = "\#{project.name} on \#{project.base} at \#{project.checkout}"
+
+      workflow :fix do
+        step :env, by: :env
+        step :mine, by: :mine, input: { said: SAID, dir: project.dir }
+      end
+    RUBY
+    client(flow, scripts: { "bin/check" => "#!/bin/sh\ncat\n" }) do |dir, env, tmp|
+      code, _out, err = wf(dir, env, "run", "fix", "look")
+      assert_equal 0, code, err
+      _events, said = results(tmp)
+      flows = File.join(tmp, "flows", "acme", "storefront")
+      assert_includes said["env"][1], "WF_PROJECT=acme/storefront\n"
+      assert_includes said["env"][1], "WF_BASE_BRANCH=main\n"
+      assert_includes said["env"][1], "WF_CHECKOUT=#{dir}\n"
+      assert_includes said["env"][1], "WF_WORKFLOW_DIR=#{flows}\n"
+      input = JSON.parse(said["mine"][1])
+      assert_equal "acme/storefront on main at #{dir}", input.dig("input", "said")
+      assert_equal flows, input.dig("input", "dir")
+    end
+  end
+
+  # 03: a script named by an absolute path under the workflow's directory is
+  # pinned at run start, like bin/test in the repository.
+  def test_scripts_in_the_workflows_directory_are_pinned
+    flow = <<~RUBY
+      script :tamper, run: "echo changed >> \#{File.join(project.dir, "bin/check")}"
+      script :check, run: File.join(project.dir, "bin/check")
+
+      workflow :fix do
+        step :tamper, by: :tamper
+        step :check, by: :check, exits: [:done, :escalate]
+      end
+    RUBY
+    client(flow, scripts: { "bin/check" => "#!/bin/sh\necho ok\n" }) do |dir, env, tmp|
+      code, _out, err = wf(dir, env, "run", "fix", "look")
+      assert_equal 0, code, err
+      events, said = results(tmp)
+      pinned = events.find { |e| e["type"] == "script.pinned" && e.dig("payload", "script") == "check" }
+      assert_equal File.join(tmp, "flows", "acme", "storefront", "bin/check"), pinned.dig("payload", "files", 0, "path")
+      assert_equal "escalate", said["check"][0]
+      assert_match(%r{wf: not run: .*bin/check \(pinned}, said["check"][1])
     end
   end
 end

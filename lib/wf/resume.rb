@@ -16,7 +16,7 @@ module Wf
     # load_key: a callable returning the owner key on disk (or nil), called only
     # when the workflow binds an owner. Returns a Plan, or raises Refused
     # (or Loader::Untrusted when the bound source is no longer trusted).
-    def prepare(store:, run:, trust:, cwd:, load_key:)
+    def prepare(store:, run:, trust:, cwd:, load_key:, project: nil)
       raise Refused, run ? "wf: no run #{run} in #{store.root}" : "wf: no runs in #{store.root}" unless run && File.exist?(store.events_path(run))
 
       events = store.events(run)
@@ -24,7 +24,7 @@ module Wf
       raise Refused, "run #{run} is live: its runner is still running" if store.live?(run)
       raise Refused, "run #{run} ended #{state.state || "before it started"}; only a stale run can be resumed" unless state.running?
 
-      definition, workflow = bound(store, events, trust)
+      definition, workflow = bound(store, events, trust, project)
       check_worktree!(definition, events, cwd, run)
       check_setup!(definition, events, cwd, run)
       key = check_owner!(definition, events, load_key)
@@ -33,10 +33,10 @@ module Wf
 
     # The bound source, loaded under the trust check. Errors still name
     # workflow.rb, as they did in the run.
-    def bound(store, events, trust)
+    def bound(store, events, trust, project = nil)
       bound = events.find { |e| e["type"] == "workflow.bound" } or raise Refused, "wf: the run has no workflow.bound event"
       p = bound["payload"]
-      definition = Loader.load_source(store.blob(p["digest"]), trust: trust, display: "workflow.rb")
+      definition = Loader.load_source(store.blob(p["digest"]), trust: trust, display: "workflow.rb", project: project)
       workflow = definition.workflow(p["workflow"]) or
         raise Refused, "wf: the bound workflow.rb has no workflow :#{p["workflow"]}"
       [definition, workflow]
@@ -71,7 +71,9 @@ module Wf
       root = events.find { |e| e["type"] == "worktree.created" }&.dig("payload", "path")
       dir = root ? File.join(root, subdir(cwd)) : cwd
       pinned = events.select { |e| e["type"] == "script.pinned" }.map { |e| e.dig("payload", "script") }
-      missing = definition.scripts.select { |s| !pinned.include?(s.name) && !Runner.pin_files(s, dir).empty? }
+      missing = definition.scripts.select do |s|
+        !pinned.include?(s.name) && !Runner.pin_files(s, dir, workflow_dir: definition.project&.dir).empty?
+      end
       return if missing.empty?
 
       raise Refused, "run #{run} died while pinning scripts (#{missing.map(&:name).join(", ")} unpinned); start a fresh wf run"

@@ -69,7 +69,13 @@ module Wf
   # Opt-in: each run gets its own git worktree on branch wf/<run>, from base.
   WorktreeSpec = Struct.new(:base, :location, keyword_init: true)
 
-  Definition = Struct.new(:collaborators, :workflows, :mux, :worktree, :digest, :source, :path,
+  # What a workflow knows of its project (cycle decoupling-core 03): its name,
+  # base branch, main checkout and the workflow's own directory. Any of them
+  # is nil when wf could not say (a workflow loaded outside a project).
+  ProjectInfo = Struct.new(:name, :base, :checkout, :dir, keyword_init: true)
+  NO_PROJECT = ProjectInfo.new.freeze
+
+  Definition = Struct.new(:collaborators, :workflows, :mux, :worktree, :digest, :source, :path, :project,
                           keyword_init: true) do
     def workflow(name) = workflows[name.to_s]
     def collaborator(name) = collaborators[name.to_s]

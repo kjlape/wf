@@ -42,20 +42,20 @@ module Wf
     def self.digest(bytes) = Trust.digest(bytes)
 
     # Nothing in the file is evaluated before the trust check passes.
-    def self.load_file(path, trust:, display: File.basename(path))
+    def self.load_file(path, trust:, display: File.basename(path), project: nil)
       bytes = File.binread(path)
-      load_source(bytes, trust: trust, display: display)
+      load_source(bytes, trust: trust, display: display, project: project)
     rescue Errno::ENOENT
       raise DSL::Error, "wf: #{display} not found in #{File.dirname(File.expand_path(path))}"
     end
 
-    def self.load_source(bytes, trust:, display: "workflow.rb")
+    def self.load_source(bytes, trust:, display: "workflow.rb", project: nil)
       digest = digest(bytes)
       unless trust.trusted?(digest)
         raise Untrusted, "wf: #{display} is not trusted (sha256 #{digest}). Review it, then run: wf trust #{digest}"
       end
 
-      DSL.load(bytes.dup.force_encoding(Encoding::UTF_8), path: display, digest: digest)
+      DSL.load(bytes.dup.force_encoding(Encoding::UTF_8), path: display, digest: digest, project: project)
     end
   end
 end

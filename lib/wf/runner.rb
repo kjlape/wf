@@ -44,7 +44,9 @@ module Wf
     # The files a script's string `run:` names by relative path, hashed from
     # dir: what pin_scripts records, and what Resume uses to tell whether a
     # dead runner finished pinning. Callable run: values are not pinned.
-    def self.pin_files(script, dir)
+    # An absolute path is pinned too when it is under workflow_dir, the
+    # workflow's own directory (an external workflow's scripts).
+    def self.pin_files(script, dir, workflow_dir: nil)
       return [] unless script.run.is_a?(String)
 
       tokens = begin
@@ -52,8 +54,9 @@ module Wf
       rescue ArgumentError
         []
       end
-      tokens.select { |t| t.include?("/") && !t.start_with?("/") }.uniq.filter_map do |t|
-        file = File.join(dir, t)
+      own = workflow_dir && "#{File.expand_path(workflow_dir)}/"
+      tokens.select { |t| t.include?("/") && (!t.start_with?("/") || (own && t.start_with?(own))) }.uniq.filter_map do |t|
+        file = File.expand_path(t, dir)
         { path: t, sha256: Digest::SHA256.file(file).hexdigest } if File.file?(file)
       end
     end
@@ -325,7 +328,7 @@ module Wf
 
     def launch_context(role:, step:)
       LaunchContext.new(run: run, role: role, step: step.name, invocation_dir: @invocation_dir,
-                        worktree: @workspace.root, repo_root: @repo_root)
+                        worktree: @workspace.root, repo_root: @repo_root, project: definition.project)
     end
 
     # Callables (launch:, cwd:, run:) are evaluated by the runner, once, and
@@ -339,7 +342,14 @@ module Wf
       {
         "WF_STATE_DIR" => store.root, "WF_RUN" => run, "WF_STEP" => step.name, "WF_WORKTREE" => @workspace.root,
         "WF_ROLE" => nil, "WF_BASE" => @workspace.base, "PATH" => [@wf_bin_dir, @env["PATH"]].compact.join(File::PATH_SEPARATOR)
-      }
+      }.merge(project_env)
+    end
+
+    # What the workflow knows of its project, for its agents and scripts.
+    def project_env
+      p = definition.project or return {}
+      { "WF_PROJECT" => p.name, "WF_BASE_BRANCH" => p.base, "WF_CHECKOUT" => p.checkout,
+        "WF_WORKFLOW_DIR" => p.dir }.compact
     end
 
     # Each completed step's name, exit and result text, oldest first, read
@@ -476,7 +486,8 @@ module Wf
 
     # repo_root: the repository's top level that bind found (wherever in it
     # wf run started); nil for a workflow without a worktree.
-    LaunchContext = Struct.new(:run, :role, :step, :invocation_dir, :worktree, :repo_root, keyword_init: true)
+    # project: the workflow's ProjectInfo (cycle decoupling-core 03).
+    LaunchContext = Struct.new(:run, :role, :step, :invocation_dir, :worktree, :repo_root, :project, keyword_init: true)
 
     # Returns the repo top level when the workflow opts into worktrees.
     def bind
@@ -575,7 +586,7 @@ module Wf
     # Callable run: values resolve later and are not pinned.
     def pin_scripts
       definition.scripts.each do |s|
-        files = Runner.pin_files(s, @workspace.default_cwd)
+        files = Runner.pin_files(s, @workspace.default_cwd, workflow_dir: definition.project&.dir)
         next if files.empty?
 
         @pins[s.name] = files
@@ -596,7 +607,7 @@ module Wf
       }
       # The recorded worktree.created head; absent for runs without a worktree.
       env["WF_BASE"] = @workspace.base if @workspace.base
-      env
+      env.merge(project_env)
     end
   end
 end
