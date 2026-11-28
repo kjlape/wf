@@ -108,7 +108,9 @@ module Wf
         raise Error, "workflow source digest mismatch" unless stored == definition.digest
 
         bound = append("workflow.bound", workflow: workflow.name, digest: definition.digest)
+        # dir: where wf run was invoked, so a resume from elsewhere starts there.
         started = { host: Socket.gethostname, pid: Process.pid, cause: "start", runner_version: VERSION,
+                    dir: File.expand_path(@invocation_dir),
                     request_ref: store.put_blob(request) }
         started[:inputs] = inputs.to_h { |k, v| [k.to_s, v.to_s] } unless inputs.empty?
         append("run.started", **started)

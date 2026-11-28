@@ -179,6 +179,7 @@ module Wf
         @err.puts "usage: wf resume <run>"
         return 64
       end
+      return resume_there(run) if run.include?(Stores::SEP)
 
       st = store
       Projects.new(@env).note(project)
@@ -190,6 +191,17 @@ module Wf
       st.hold_run(run) { runner.resume(run: run) }
     rescue Resume::Refused, Store::Error, Loader::Untrusted, DSL::Error, Adapter::Error, Runner::Error, Git::Error,
            OwnerKey::Error, NotImplementedError => e
+      @err.puts e.message
+      1
+    end
+
+    # Another project's run: `wf resume <run>` as if run in that project, from
+    # the directory the run started in, on the root that holds it.
+    def resume_there(qrun)
+      t = Resume.target(stores, qrun)
+      CLI.new(env: @env.merge("WF_STATE_DIR" => t.store.root), cwd: t.dir, stdin: @stdin, out: @out, err: @err,
+              clock: @clock, adapter: @adapter).call(["resume", t.run])
+    rescue Resume::Refused, Store::Error => e
       @err.puts e.message
       1
     end
@@ -329,14 +341,15 @@ module Wf
 
     # y on a stale run: the refusals `wf resume` would give come back at once as
     # the notice; otherwise `wf resume <run>` starts in its own tab.
-    # A run of another project resumes from that project's checkout.
+    # The tab resumes from the directory the run started in (Resume.target),
+    # with WF_STATE_DIR naming the root that holds it, whatever the TUI's own.
     def tui_resume(stores, qrun)
-      st, run = stores.route(qrun)
-      cwd = stores.root_for(qrun).then { |r| r.home ? @cwd : r.checkout || @cwd }
-      here = cwd == @cwd ? project : Project.resolve(cwd: cwd, env: @env)
-      Resume.prepare(store: st, run: run, trust: trust_store, cwd: cwd, project: here.info,
+      t = Resume.target(stores, qrun, fallback: stores.root_for(qrun).home ? @cwd : nil)
+      env = @env.merge("WF_STATE_DIR" => t.store.root)
+      Resume.prepare(store: t.store, run: t.run, trust: trust_store, cwd: t.dir,
+                     project: Project.resolve(cwd: t.dir, env: env).info,
                      load_key: -> { OwnerKey.load(OwnerKey.dir(@env)) })
-      Tui::StartRun.resume(run: run, cwd: cwd, env: @env, adapter: tui_adapter, bin: bin_dir)
+      Tui::StartRun.resume(run: t.run, cwd: t.dir, env: env, adapter: tui_adapter, bin: bin_dir)
     rescue Resume::Refused, Store::Error, Loader::Untrusted, DSL::Error, Git::Error, OwnerKey::Error => e
       Tui::StartRun::Rejected.new(message: e.message)
     end

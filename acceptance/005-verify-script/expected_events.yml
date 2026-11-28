@@ -6,6 +6,7 @@
 - type: run.started
   payload:
     cause: start
+    dir: TESTDIR
     request: add a copy-to-clipboard button
 - type: script.pinned
   payload:

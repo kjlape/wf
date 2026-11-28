@@ -87,7 +87,7 @@ class RouteProjectsTest < Minitest::Test
   def test_an_unknown_project_is_refused_by_name
     turn("r-a")
     [%w[events r-a@nowhere], %w[show r-a@nowhere], %w[dismiss r-a@nowhere x],
-     %w[answer --run r-a@nowhere approve], %w[reply --run r-a@nowhere hi]].each do |args|
+     %w[answer --run r-a@nowhere approve], %w[reply --run r-a@nowhere hi], %w[resume r-a@nowhere]].each do |args|
       code, _out, err = wf(*args)
       refute_equal 0, code, args.join(" ")
       assert_match(/no project nowhere/, err, args.join(" "))
