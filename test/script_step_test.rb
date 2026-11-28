@@ -96,6 +96,9 @@ class ScriptStepTest < Minitest::Test
 
   def test_the_script_gets_json_on_stdin_and_the_env_contract
     probe = "#!/bin/sh\ncat > input.json\nenv | grep '^WF_' | sort > env.txt\necho ok\n"
+    # Run inside a wf run (a dev's verify step), the test process inherits WF_* vars; the contract is what wf adds.
+    inherited = ENV.select { |k, _| k.start_with?("WF_") }
+    inherited.each_key { |k| ENV.delete(k) }
     play(workflow('"bin/probe"', build: false), files: { "bin/probe" => probe }, on_prompt: []) do |at, _ev, work|
       assert_equal 0, at.rc
       input = JSON.parse(File.read(File.join(work, "input.json")))
@@ -104,6 +107,8 @@ class ScriptStepTest < Minitest::Test
       env = File.read(File.join(work, "env.txt")).lines.map { |l| l.split("=", 2).first }
       assert_equal %w[WF_RUN WF_STATE_DIR WF_STEP WF_WORKTREE], env
     end
+  ensure
+    inherited.each { |k, v| ENV[k] = v }
   end
 
   # input: hands a script what the workflow knows (earlier results, the
