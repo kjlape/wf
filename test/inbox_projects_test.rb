@@ -55,7 +55,9 @@ class InboxProjectsTest < Minitest::Test
       grove = project(tmp, "grove")
       assert_equal 1, wf(lush, env, "run", "fix", "one")[0]
       assert_equal 1, wf(grove, env, "run", "fix", "two")[0]
-      stores = %w[lush grove].to_h { |n| [n, Wf::Store.new(File.join(tmp, "state", "wf", n), clock: Wf::FakeClock.new)] }
+      stores = { "lush" => lush, "grove" => grove }.transform_values do |dir|
+        Wf::Store.new(Wf::Project.resolve(cwd: dir, env: env).state_root, clock: Wf::FakeClock.new)
+      end
       yield env, lush, grove, stores
     end
   end
@@ -99,8 +101,9 @@ class InboxProjectsTest < Minitest::Test
       Wf::OwnerKey.init!(Wf::OwnerKey.dir(env))
       lush = project(tmp, "lush")
       wf(lush, env, "run", "fix", "one")
-      multi = Wf::Stores.for(Wf::Project.resolve(cwd: lush, env: env), env: env, clock: Wf::FakeClock.new)
-      assert_equal File.join(tmp, "state", "wf", "lush"), multi.root
+      here = Wf::Project.resolve(cwd: lush, env: env)
+      multi = Wf::Stores.for(here, env: env, clock: Wf::FakeClock.new)
+      assert_equal here.state_root, multi.root
       assert_equal 1, multi.runs.size
       refute_includes multi.runs.first, "@"
     end
