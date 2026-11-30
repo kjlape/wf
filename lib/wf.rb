@@ -3,7 +3,7 @@
 require "time"
 
 module Wf
-  VERSION = "0.2.0"
+  VERSION = "0.3.0"
   ROOT = File.expand_path("..", __dir__)
 
   # `wf --version`: the version and, installed, the build bin/install wrote
@@ -39,6 +39,7 @@ require_relative "wf/project"
 require_relative "wf/projects"
 require_relative "wf/stores"
 require_relative "wf/run_inputs"
+require_relative "wf/migrate"
 require_relative "wf/definition"
 require_relative "wf/bundle"
 require_relative "wf/dsl"

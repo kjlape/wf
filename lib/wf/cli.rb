@@ -13,6 +13,8 @@ module Wf
         wf where                                    the project, workflow, state and base wf uses here
         wf skill [install]                          the onboarding skill for coding agents (print, or
                                                     install it where Claude Code finds skills)
+        wf migrate <from> <to>                      the steps for moving a workflow from one wf version
+                                                    to a later one, as a skill for a coding agent
         wf resume <run>                             carry on a run whose runner died (stale)
         wf trust <digest>                           trust a workflow.rb digest
         wf done [text]                              (agent) report success for the current step
@@ -58,6 +60,7 @@ module Wf
       when "run" then run(args)
       when "where" then where
       when "skill" then skill(args)
+      when "migrate" then migrate(args)
       when "resume" then resume(args)
       when "trust" then trust(args)
       when "done", "blocked" then write_path(["step.reported", "exit=#{cmd}", *args])
@@ -112,6 +115,22 @@ module Wf
         @err.puts "usage: wf skill [install]"
         64
       end
+    end
+
+    MIGRATE_USAGE = "usage: wf migrate <from> <to>"
+
+    # `wf migrate <from> <to>`: the migration skill (Migrate.skill).
+    def migrate(args)
+      unless args.size == 2
+        @err.puts MIGRATE_USAGE
+        return 64
+      end
+
+      @out.print(Migrate.skill(*args))
+      0
+    rescue Migrate::Error => e
+      @err.puts "#{e.message}\n#{MIGRATE_USAGE}"
+      64
     end
 
     # `wf where`: what wf will use here. Exit 1 when there is no workflow.
