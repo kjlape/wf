@@ -4,6 +4,7 @@ require_relative "definition"
 require_relative "duration"
 require_relative "bundle"
 require_relative "run_inputs"
+require_relative "migrate"
 
 module Wf
   # Evaluates a workflow file's top-level declarations into a frozen
@@ -75,6 +76,7 @@ module Wf
         @workflows = {}
         @mux = nil
         @worktree = nil
+        @wf_version = nil
       end
 
       # The project this workflow runs for: name, base, checkout, dir.
@@ -164,6 +166,23 @@ module Wf
         nil
       end
 
+      # `wf_version "0.3.0"`: the wf this workflow is written for. A newer
+      # pin is refused; an older one is migrated with `wf migrate`, which
+      # reads it without running the workflow, so it takes a string literal.
+      def wf_version(version)
+        loc = location
+        raise Error, "#{loc}: wf_version is declared twice" if @wf_version
+        unless version.is_a?(String) && Migrate.version?(version)
+          raise Error, "#{loc}: wf_version must be a version string like \"#{VERSION}\", got #{version.inspect}"
+        end
+        if Gem::Version.new(version) > Gem::Version.new(VERSION)
+          raise Error, "#{loc}: wf_version \"#{version}\": this is wf #{VERSION}; install wf #{version} or later"
+        end
+
+        @wf_version = version
+        nil
+      end
+
       def mux(kind, **opts)
         loc = location
         raise Error, "#{loc}: mux #{kind.inspect} is unknown (known: :herdr, :tmux)" unless MUX_KINDS.include?(kind)
@@ -199,7 +218,7 @@ module Wf
         deep_freeze(Definition.new(
           collaborators: @collaborators, workflows: @workflows,
           mux: @mux || Mux.new(kind: :herdr, options: {}, location: nil), worktree: @worktree,
-          digest: digest, source: source, path: @path, files: @files, project: @project
+          digest: digest, source: source, path: @path, files: @files, project: @project, wf_version: @wf_version
         ))
       end
 

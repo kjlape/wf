@@ -71,8 +71,9 @@ class MigrateTest < Minitest::Test
   end
 
   def test_wf_migrate_usage_and_refusals
-    assert_equal 64, wf[0]
-    assert_match(/usage: wf migrate <from> <to>/, wf("0.2.0")[2])
+    code, _out, err = wf("0.2.0", "0.3.0", "0.4.0")
+    assert_equal 64, code
+    assert_match(/usage: wf migrate \[<from> \[<to>\]\]/, err)
     code, _out, err = wf(Wf::VERSION, "0.2.0")
     assert_equal 64, code
     assert_match(/forward only/, err)

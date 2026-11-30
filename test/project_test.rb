@@ -269,6 +269,7 @@ class ProjectTest < Minitest::Test
       assert_equal <<~TEXT, out
         project   acme/storefront  (from origin, git@github.com:acme/storefront.git)
         workflow  ~/flows/acme/storefront/workflow.rb  (external, trusted)
+        wf        not pinned  (wf_version "#{Wf::VERSION}" pins it)
         state     ~/state/wf/acme/storefront-#{tag(dir)}  (per project)
         base      main  (origin's default branch)
       TEXT

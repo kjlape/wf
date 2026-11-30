@@ -129,6 +129,34 @@ class RunInputsTest < Minitest::Test
     end
   end
 
+  def test_a_workflow_pinned_behind_migrations_still_runs_and_says_how_to_migrate
+    project("wf_version \"0.2.0\"\n" + FLOW) do |dir, env, store|
+      code, _out, err = wf(dir, env, "run", "fix", "go")
+      assert_equal 0, code, err
+      assert_includes err, "workflow.rb is pinned to wf 0.2.0; wf migrate prints the steps to #{Wf::VERSION}"
+      assert_match(/^wf\s+0\.2\.0  \(pinned; wf migrate prints the steps to #{Regexp.escape(Wf::VERSION)}\)$/,
+                   wf(dir, env, "where")[1])
+      code, out, = wf(dir, env, "migrate")
+      assert_equal 0, code
+      assert_includes out, "from wf 0.2.0 to wf #{Wf::VERSION}"
+      assert_includes wf(dir, env, "migrate", "0.2.0")[1], "to wf #{Wf::VERSION}"
+    end
+  end
+
+  def test_a_current_pin_is_quiet_and_no_pin_is_said_by_where
+    project("wf_version \"#{Wf::VERSION}\"\n" + FLOW) do |dir, env, _store|
+      _code, _out, err = wf(dir, env, "run", "fix", "go")
+      refute_includes err, "pinned"
+      assert_match(/^wf\s+#{Regexp.escape(Wf::VERSION)}  \(pinned; up to date\)$/, wf(dir, env, "where")[1])
+    end
+    project(FLOW) do |dir, env, _store|
+      assert_match(/^wf\s+not pinned  \(wf_version "#{Regexp.escape(Wf::VERSION)}" pins it\)$/, wf(dir, env, "where")[1])
+      code, _out, err = wf(dir, env, "migrate")
+      assert_equal 64, code
+      assert_match(/no wf_version.*wf migrate <from>/, err)
+    end
+  end
+
   BASED = <<~RUBY
     worktree base: ->(run) { run.inputs.fetch(:branch) }
     script :where, run: "git log -1 --format=%s"

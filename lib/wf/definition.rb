@@ -81,9 +81,10 @@ module Wf
   NO_PROJECT = ProjectInfo.new.freeze
 
   # files: the workflow's path and its helpers' bundle keys, the paths its
-  # frames carry, so errors can name the file a line is in.
+  # frames carry, so errors can name the file a line is in. wf_version: the
+  # wf version the workflow pins (`wf_version "0.3.0"`), or nil.
   Definition = Struct.new(:collaborators, :workflows, :mux, :worktree, :digest, :source, :path, :files, :project,
-                          keyword_init: true) do
+                          :wf_version, keyword_init: true) do
     def workflow(name) = workflows[name.to_s]
     def collaborator(name) = collaborators[name.to_s]
     def agent(name) = of_kind(:agent)[name.to_s]

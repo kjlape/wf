@@ -13,8 +13,9 @@ module Wf
         wf where                                    the project, workflow, state and base wf uses here
         wf skill [install]                          the onboarding skill for coding agents (print, or
                                                     install it where Claude Code finds skills)
-        wf migrate <from> <to>                      the steps for moving a workflow from one wf version
-                                                    to a later one, as a skill for a coding agent
+        wf migrate [<from> [<to>]]                  the steps for moving a workflow from one wf version
+                                                    to a later one (from: its wf_version; to: this wf),
+                                                    as a skill for a coding agent
         wf resume <run>                             carry on a run whose runner died (stale)
         wf trust <digest>                           trust a workflow.rb digest
         wf done [text]                              (agent) report success for the current step
@@ -117,20 +118,36 @@ module Wf
       end
     end
 
-    MIGRATE_USAGE = "usage: wf migrate <from> <to>"
+    MIGRATE_USAGE = "usage: wf migrate [<from> [<to>]]  (from: the workflow's wf_version; to: wf #{VERSION})"
 
-    # `wf migrate <from> <to>`: the migration skill (Migrate.skill).
+    # `wf migrate [<from> [<to>]]`: the migration skill (Migrate.skill).
+    # from defaults to the project's workflow's pin, to to this wf.
     def migrate(args)
-      unless args.size == 2
+      if args.size > 2
         @err.puts MIGRATE_USAGE
         return 64
       end
 
-      @out.print(Migrate.skill(*args))
+      from, to = args
+      from ||= Migrate.pin(Bundle.read(project.workflow_path!).main) or
+        raise Migrate::Error, "wf: #{project.display(project.workflow_path!)} has no wf_version; say where it starts: wf migrate <from>"
+      @out.print(Migrate.skill(from, to || VERSION))
       0
     rescue Migrate::Error => e
       @err.puts "#{e.message}\n#{MIGRATE_USAGE}"
       64
+    rescue Project::NoWorkflow, Config::Error, DSL::Error => e
+      @err.puts e.message
+      1
+    end
+
+    # wf where's wf line: the pin and what it means for this wf.
+    def pin_note(pin)
+      return ["not pinned", "wf_version \"#{VERSION}\" pins it"] unless pin
+      return [pin, "pinned; newer than this wf #{VERSION}"] if Gem::Version.new(pin) > Gem::Version.new(VERSION)
+      return [pin, "pinned; wf migrate prints the steps to #{VERSION}"] if Migrate.behind?(pin)
+
+      [pin, "pinned; up to date"]
     end
 
     # `wf where`: what wf will use here. Exit 1 when there is no workflow.
@@ -143,6 +160,7 @@ module Wf
         trusted = trust_store.trusted?(bundle.digest) ? "trusted" : "not trusted: wf trust #{bundle.digest}"
         trusted += "; covers #{bundle.files.join(", ")}" if bundle.files.size > 1
         line.("workflow", p.display(path), "#{p.workflow_place == :external ? "external" : "in the repository"}, #{trusted}")
+        line.("wf", *pin_note(Migrate.pin(bundle.main)))
       else
         line.("workflow", "none")
       end
@@ -173,6 +191,9 @@ module Wf
       unless workflow
         @err.puts "wf: no workflow :#{name} in workflow.rb (declared: #{definition.workflows.keys.join(", ")})"
         return 1
+      end
+      if (pin = definition.wf_version) && Migrate.behind?(pin)
+        @err.puts "wf: #{File.basename(definition.path)} is pinned to wf #{pin}; wf migrate prints the steps to #{VERSION}"
       end
       unless (missing = workflow.missing_inputs(inputs)).empty?
         @err.puts "wf: workflow :#{name} needs #{missing.map { |i| "#{RunInputs::FLAG} #{i}=<value>" }.join(" ")}\n" \

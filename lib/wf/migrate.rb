@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "rubygems"
+require "prism"
 
 module Wf
   # `wf migrate <from> <to>`: what a project's workflow must change to move
@@ -38,10 +39,33 @@ module Wf
       end.sort_by(&:first)
     end
 
+    def version?(v) = v.to_s.match?(/\A\d+(\.\d+)*\z/)
+
     def version!(v)
-      raise Error, "wf: #{v.inspect} is not a version (like #{VERSION})" unless v.to_s.match?(/\A\d+(\.\d+)*\z/)
+      raise Error, "wf: #{v.inspect} is not a version (like #{VERSION})" unless version?(v)
 
       Gem::Version.new(v)
+    end
+
+    # The version a workflow's source pins with a top-level
+    # `wf_version "<version>"`, read without running it (so an untrusted
+    # workflow has one too), or nil.
+    def pin(source)
+      Prism.parse(source).value.statements.body.each do |node|
+        next unless node.is_a?(Prism::CallNode) && node.name == :wf_version && node.receiver.nil?
+
+        args = node.arguments&.arguments || []
+        return args.first.unescaped if args.size == 1 && args.first.is_a?(Prism::StringNode)
+      end
+      nil
+    end
+
+    # A pin older than current with steps between: the workflow has
+    # something to migrate.
+    def behind?(pin, current = VERSION, dir: DIR)
+      from = Gem::Version.new(pin)
+      to = Gem::Version.new(current)
+      steps(dir).any? { |v, _| v > from && v <= to }
     end
   end
 end

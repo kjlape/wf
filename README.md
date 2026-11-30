@@ -30,7 +30,8 @@ wf clean --force <run> # drop one ended run's worktree and branch anyway; prints
 
 ```sh
 bin/install          # from this checkout: wf at ~/.local/bin/wf, with its own Ruby and gems
-wf --version         # wf 0.2.0 (<commit>, installed <time>)
+wf --version         # wf 0.3.0 (<commit>, installed <time>)
+wf migrate           # after an upgrade: the steps from the workflow's wf_version to this wf, as a skill
 ```
 
 `bin/install` builds the gem and installs it, with its dependencies, into `~/.local/share/wf/versions/<version>-<commit>/` (`WF_PREFIX`), and writes a shim that runs it with the Ruby that ran `bin/install`, clearing any Bundler or `RUBYOPT` environment around it. So `wf` works the same in a project with no Ruby and in one that pins another. Agents and scripts get the installed `wf` first on their `PATH` (`WF_BIN_DIR`). `--local` installs the dependencies from that Ruby's gem cache, offline.
@@ -53,6 +54,8 @@ base      main  (origin's default branch)
 A workflow reads its project as `project.name`, `project.base`, `project.checkout` (the main checkout) and `project.dir` (the workflow's own directory), at the top level and in its block; its agents and scripts get `WF_PROJECT`, `WF_BASE_BRANCH`, `WF_CHECKOUT` and `WF_WORKFLOW_DIR`. A script named by an absolute path under `project.dir` is pinned at run start, like `bin/test` in the worktree. `worktree base: project.base` starts each run from the base branch.
 
 A run can take named inputs, read by the workflow as `inputs[:pr]` (strings) and passed to scripts as `inputs` in their JSON. They are recorded on `run.started` (only when there are any) and shown by `wf show`. `worktree base:` can be a callable that works out the base per run, called once at the start with the run's `inputs` and `project`; the ref it returns and the commit it resolved to are recorded on `worktree.created`, so a resumed run starts from the same place. A workflow names the inputs it needs with `workflow :feedback, inputs: [:pr] do`: `wf run` refuses to start it without each one (exit 64, no run), and the TUI's start form shows a field for each above the request. In the TUI's start form, lines `--input name=value` before the request are inputs too.
+
+A workflow pins the wf it is written for with `wf_version "0.3.0"` (a string literal, at the top level). wf refuses a workflow pinned newer than itself. When the pin is older and some version since then changed what workflows say, `wf run` and `wf where` say so, and `wf migrate` prints a skill for any coding agent: each version's changes since the pin (`skill/wf-migrate/<version>.md`), in order, ending with bumping the pin. `wf migrate <from> [<to>]` names the versions instead. A release that changes what workflows say adds its `<version>.md`.
 
 ```ruby
 worktree base: ->(run) { `bin/pr-head #{run.inputs.fetch(:pr)}`.strip }

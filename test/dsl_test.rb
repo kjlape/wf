@@ -49,6 +49,25 @@ class DslTest < Minitest::Test
     assert_error(%(workflow(:f, input: [:pr]) {}), /\Aworkflow\.rb:1: workflow :f: unknown option :input/)
   end
 
+  def test_wf_version_pins_the_wf_a_workflow_is_written_for
+    assert_nil load(%(workflow(:f) {})).wf_version
+    assert_equal "0.2.0", load(%(wf_version "0.2.0"\nworkflow(:f) {})).wf_version
+    assert_equal Wf::VERSION, load(%(wf_version "#{Wf::VERSION}"\nworkflow(:f) {})).wf_version
+  end
+
+  def test_a_bad_or_newer_pin_is_refused_at_load
+    assert_error(%(wf_version "0.2"\nwf_version "0.2"\nworkflow(:f) {}), /\Aworkflow\.rb:2: wf_version is declared twice/)
+    assert_error(%(wf_version :latest\nworkflow(:f) {}), /\Aworkflow\.rb:1: wf_version must be a version string like "#{Wf::VERSION}"/)
+    assert_error(%(wf_version "99.0.0"\nworkflow(:f) {}),
+                 /\Aworkflow\.rb:1: wf_version "99\.0\.0": this is wf #{Regexp.escape(Wf::VERSION)}; install wf 99\.0\.0 or later/)
+  end
+
+  def test_the_pin_reads_without_running_the_workflow
+    assert_equal "0.2.0", Wf::Migrate.pin(%(raise "never run"\nwf_version "0.2.0"\nworkflow(:f) {}))
+    assert_nil Wf::Migrate.pin(%(workflow(:f) { wf_version "0.2.0" }))
+    assert_nil Wf::Migrate.pin(%(workflow(:f) {}))
+  end
+
   def test_workflow_needs_a_block_and_a_unique_name
     assert_error(%(agent :dev, launch: "c"\nworkflow :f), /\Aworkflow\.rb:2: workflow :f needs a block/)
     assert_error(%(workflow(:f) {}\nworkflow(:f) {}), /\Aworkflow\.rb:2: workflow :f is declared twice/)
