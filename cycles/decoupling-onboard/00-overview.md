@@ -59,6 +59,7 @@ Run r-8a71 (`fix`, #3550) built, reviewed and verified, then delivery refused it
 The halted run's work was delivered by hand as PR #4479 (`bin/deliver-pr` fed the run's request). Rob's review (two missed sites) and the owner's (bind values, not interpolation, in SQL) then went through `wf run feedback --input pr=4479` (r-8e7f), which built, reviewed, verified and pushed onto the PR, then halted on two faults in `bin/checks`, both fixed (7806348):
 - 9s after the push it reported the previous commit's checks, already finished and failed, because GitHub had not yet moved the PR's head. It now waits for the PR's head to be the pushed commit and for that commit's checks to register.
 - push-pr printed "pushed ..." before "checks failed:", so the workflow's `start_with?("checks failed:")` route back to build missed and the run halted. Delivery now prints checks' verdict first.
+- it missed again in r-9a44 (#4481): `git push 2>&1` put GitHub's "remote: Create a pull request" lines first. Push output now stays off stdout unless the push fails (24a22c6).
 
 #4479's CI failures were neither from its change, and each became its own `fix` run, the first to go from request to PR with no hand-holding:
 - a date time bomb: `support_tickets_spec.rb:1554` dates its ticket 2026-10-27 and expects "N days ago", which became "about 1 month ago" around 2026-11-26, on every branch. PR #4480 (r-1845).
