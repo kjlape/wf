@@ -25,6 +25,7 @@ Grove is the "new Qt app" of the pitch, by the owner's choice. It is SDL3 and CM
 | 01 | grove's workflow | `fix`: build (claude), review (pi), `bin/smoke`, `bin/deliver` (fast-forward, refuses its own gate files, `behind:` back to build), 3 rounds, blocked steps to the owner | done; scripts checked from a fresh worktree, the loop under fake agents (send-back, behind, gate refusal, cap) |
 | 02 | FaithBI's `fix` | `bin/setup` (the owner's worktree hook for ports and the cluster name; images `fbi-wf-<svc>:<content hash>` built with the `faithbi-local` buildx builder, which reaches the proxy registry; postgres, gems, JS and CSS, test databases as CI loads them), `bin/verify`, `bin/deliver-pr` (push, PR whose body lists each step, who decided it and its outcome, and verify's output), `bin/checks` (failures, with the 60 log lines before each failed job's first error, go back to build), `bin/teardown` after delivery and before every halt | done; setup, verify, teardown and delivery's refusals checked on a real worktree of `origin/main`; `bin/checks` against PR #4440's real failure; the loop under fake agents |
 | 03 | FaithBI's `feedback` | `wf run feedback --input pr=<n> "..."`: base worked out from the PR (open, not from a fork; fetched; `origin/<head>`), `bin/pr-comments` (unresolved threads, review summaries, conversation) shown to the first build, the same loop, and `bin/push-pr` (never forced; `behind:` when the PR moved) | done; `bin/pr-comments` against PRs #4443 and #4370; the loop under fake agents |
+| 03b | FaithBI's `update` (added after the real runs, at the owner's request) | `wf run update --input pr=<n> "..."`: `bin/merge-base` merges `origin/<the PR's base>` into the PR's head as GitHub's "Update branch" does (a merge, never a rebase); up to date ends the run; a clean merge goes straight to setup, verify and `bin/push-pr` with no agent turns; a conflict (merge aborted, files named), failing specs or failing checks go to the build loop. The loop gained `verify_first:` and `catch_up:` (rebase for `fix` and `feedback`, merge for `update`) | built (client-workflows 74a142b); the loop under fake agents (clean, up to date, conflicts, verify failing after a clean merge), `bin/merge-base` against a local origin (clean, up to date, conflict) and against #4481 (up to date). No real run yet: #4479 and #4481 were already up to date |
 | 04 | a core fix the workflows needed | `DSL.load` evaluated the workflow with string `instance_eval`, so the loader's locals (`project`, `source`, `path`, `digest`, a helper's `key`...) shadowed the DSL: with no project passed, `project` was nil | done (f7a9d36) |
 | 05 | real runs | the done check below | the owner's |
 
@@ -46,7 +47,8 @@ Seen in at least two of wf's own, grove's and FaithBI's workflows:
 - **Fast-forward delivery** with a lock, a clean-worktree check, `behind:`, and a refusal for changes to the files that decide delivery (wf, grove).
 - **Waiting on a PR's checks** and returning failures as a send-back (FaithBI's `fix` and `feedback` share `bin/checks`).
 - **Setup and teardown around a run**: a per-run environment started by the first step and stopped after delivery and before every halt. `stop = ->(why) { step :teardown ...; halt why }` is the pattern.
-- **A per-run base from an input** (`feedback`'s PR head), with fetching in the base callable.
+- **A per-run base from an input** (`feedback`'s and `update`'s PR head), with fetching in the base callable.
+- **Entering the loop somewhere other than build**: `feedback` shows the first build the PR's comments, `update` verifies and delivers before any build. The loop takes `first:` and `verify_first:` for it; a plugin version would need the same.
 
 ## Found in FaithBI's first real runs (2026-11-30)
 
@@ -70,6 +72,7 @@ What these say about wf, beyond FaithBI's scripts:
 - scripts that parse `wf show`'s human output break when the output changes. A stable, machine-readable way to read a run's steps and a step's output (`wf show --json`, or the step results in the script's stdin) would have avoided it.
 - a fix to a workflow's scripts doesn't reach runs already started (pinned at run start, by design), so their deliveries repeat the bug.
 - an ended run can't be retried from a step, so r-8a71's finished work needed the hand-delivery above.
+- bringing a PR up to date with its base had no wf way: `feedback` halts on a PR with no comments, and spends a build and a review on what git does alone. The `update` workflow (03b) does it in the workflow, with no core change.
 
 **The owner's note: the commands are too verbose.** They work when an LLM types them out, but they are not a good UX for managing runs by hand. Seen in these runs:
 - `wf trust <64 hex digest>` (`wf where` prints it; the TUI's `t` is the short way).
