@@ -54,9 +54,21 @@ Run r-8a71 (`fix`, #3550) built, reviewed and verified, then delivery refused it
 - setup's `db:migrate` re-dumps `db/schema.rb` from the cluster's postgres 16.2, which writes check constraints differently from the committed file, so the worktree was dirty at delivery. Setup now puts back each schema file the migrate changed (7e8b773).
 - a dirty worktree at delivery halted the run; it now goes back to build as `uncommitted:` (b8289d2).
 - deliver-pr pushed whatever branch the worktree was on, and `main` has no branch protection: it now pushes only `wf/$WF_RUN`; push-pr refuses a PR headed by main, master, the default branch or its own base (6ab0d4d).
-- open: deliver-pr's PR body has an empty "Local verify" block and its steps table is off by two columns, since `wf show`'s step lines now end `at <sha>`.
+- deliver-pr's PR body had an empty "Local verify" block, and its steps table showed each step's output ref where the exit belonged: it parsed `wf show`'s text, whose step lines now end `at <sha>`. Rob caught it in review. Fixed by dropping that column (c85d693); the bodies of #4479, #4480 and #4481 were rewritten by hand, since runs pin their scripts at start.
 
-The halted run's work was delivered by hand as PR #4479 (`bin/deliver-pr` fed the run's request); the review feedback then went through `wf run feedback --input pr=4479`.
+The halted run's work was delivered by hand as PR #4479 (`bin/deliver-pr` fed the run's request). Rob's review (two missed sites) and the owner's (bind values, not interpolation, in SQL) then went through `wf run feedback --input pr=4479` (r-8e7f), which built, reviewed, verified and pushed onto the PR, then halted on two faults in `bin/checks`, both fixed (7806348):
+- 9s after the push it reported the previous commit's checks, already finished and failed, because GitHub had not yet moved the PR's head. It now waits for the PR's head to be the pushed commit and for that commit's checks to register.
+- push-pr printed "pushed ..." before "checks failed:", so the workflow's `start_with?("checks failed:")` route back to build missed and the run halted. Delivery now prints checks' verdict first.
+
+#4479's CI failures were neither from its change, and each became its own `fix` run, the first to go from request to PR with no hand-holding:
+- a date time bomb: `support_tickets_spec.rb:1554` dates its ticket 2026-10-27 and expects "N days ago", which became "about 1 month ago" around 2026-11-26, on every branch. PR #4480 (r-1845).
+- a flaky spec: `candidate_language_catalog_spec.rb:50` keeps a Tempfile's path but drops the Tempfile, which GC can unlink between two loads (ENOENT). PR #4481 (r-9a44).
+
+What these say about wf, beyond FaithBI's scripts:
+- a workflow's routing by a script's first line is brittle: a status line printed before the verdict silently turns a send-back into a halt. A script's verdict could be its own field rather than its text's first line.
+- scripts that parse `wf show`'s human output break when the output changes. A stable, machine-readable way to read a run's steps and a step's output (`wf show --json`, or the step results in the script's stdin) would have avoided it.
+- a fix to a workflow's scripts doesn't reach runs already started (pinned at run start, by design), so their deliveries repeat the bug.
+- an ended run can't be retried from a step, so r-8a71's finished work needed the hand-delivery above.
 
 **The owner's note: the commands are too verbose.** They work when an LLM types them out, but they are not a good UX for managing runs by hand. Seen in these runs:
 - `wf trust <64 hex digest>` (`wf where` prints it; the TUI's `t` is the short way).
