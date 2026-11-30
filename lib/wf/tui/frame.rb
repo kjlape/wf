@@ -223,7 +223,9 @@ module Wf
         f = app.form
         exits = picker(f)
         picker = exits ? ["", exits.text] : []
-        rest = [*picker, "", *wrap("#{app.text}_", width),
+        fields = f.kind == :start ? fields(f) : []
+        request = f.in_field? ? app.text : "#{app.text}_"
+        rest = [*picker, *(["", *fields] unless fields.empty?), "", *wrap(request, width),
                 *(["", *wrap(f.message, width)] if f.message), *(["", "submitting…"] if app.submit)]
         question = cut(wrap(f.question, width), [room - 1 - rest.size, 0].max,
                        Text.wrap(Text.expand_tabs(f.question), width).size)
@@ -236,6 +238,15 @@ module Wf
         lines = [title, *question, *rest].first(room)
         at = 2 + question.size if exits
         [lines, (at if at && at < lines.size), exits]
+      end
+
+      # A start form's input fields, one line each, labels aligned; the
+      # focused one has the cursor.
+      def fields(f)
+        pad = f.fields.map(&:length).max.to_i + 1
+        f.fields.each_with_index.map do |n, i|
+          "#{"#{n}:".ljust(pad)}  #{f.values[n]}#{"_" if i == f.field}"
+        end
       end
 
       # A reply or a dismissal has no exits to pick; a start with no

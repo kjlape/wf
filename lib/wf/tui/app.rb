@@ -6,6 +6,7 @@ require_relative "../actions/dismiss"
 require_relative "text"
 require_relative "buttons"
 require_relative "start_run"
+require_relative "../run_inputs"
 
 module Wf
   module Tui
@@ -263,7 +264,7 @@ module Wf
 
         with(workflows: false, mode: :form, text: "",
              form: App::Form.new(run: nil, step: nil, question: "the request (named inputs first, one per line: --input name=value)", exits: Array(event.names), from: mode,
-                                 kind: :start, message: event.error))
+                                 kind: :start, message: event.error, inputs: event.inputs))
       end
 
       # The dismiss form: the blocked text as its question, no exits, and a
@@ -287,11 +288,13 @@ module Wf
 
       def form_key(event)
         return self if submit
+        return field_key(event) if form.in_field?
 
         case event
         when :escape then with(mode: form.from, form: nil, text: "")
         when :tab, :right then with(form: form.pick(1))
         when :left then with(form: form.pick(-1))
+        when :up then with(form: form.move(-1))
         when App::Choose then with(form: form.with(choice: event.index.clamp(0, [form.exits.size - 1, 0].max)))
         when :enter then with(text: "#{text}\n")
         when :backspace then with(text: text[0...-1])
@@ -305,11 +308,40 @@ module Wf
         end
       end
 
+      # A key while a start form's input field has the focus: typing edits
+      # that field, enter and down go to the next one (the request after the
+      # last), up to the one before. The rest is as in the request.
+      def field_key(event)
+        name = form.fields[form.field]
+        case event
+        when String then with(form: form.type(name, form.values[name].to_s + event))
+        when :backspace then with(form: form.type(name, form.values[name].to_s[0...-1]))
+        when :enter, :down then with(form: form.move(1))
+        when :up then with(form: form.move(-1))
+        else with(form: form.with(field: form.fields.size)).send(:form_key, event).then { |a| refocus(a, name) }
+        end
+      end
+
+      # field_key lends other keys to the request; the focus stays put
+      # unless the key changed the workflow (pick resets it).
+      def refocus(app, name)
+        return app unless app.form && app.form.exit == form.exit
+
+        app.with(form: app.form.with(field: form.fields.index(name)))
+      end
+
       def start_submit
         return with(form: form.with(message: form.message || "workflow.rb declares no workflow")) if form.exits.empty?
+
+        blank = form.fields.select { |n| form.values[n].to_s.strip.empty? }
+        unless blank.empty?
+          said = blank.size == 1 ? "#{blank.first} is required" : "#{blank[0...-1].join(", ")} and #{blank.last} are required"
+          return with(form: form.with(message: said))
+        end
         return with(form: form.with(message: "the request is empty")) if text.strip.empty?
 
-        with(submit: App::Submit.new(run: nil, exit: form.exit, text: text, kind: :start))
+        lines = form.fields.map { |n| "#{RunInputs::FLAG} #{n}=#{form.values[n].strip}\n" }.join
+        with(submit: App::Submit.new(run: nil, exit: form.exit, text: lines + text, kind: :start))
       end
 
       def answered(result)
@@ -382,12 +414,20 @@ module Wf
     # The answer form's fixed part; the text being typed is App#text. from:
     # the mode Esc and an Ok go back to.
     # kind: :answer (an owner step, with exits) or :reply (a question, none).
-    App::Form = Data.define(:run, :step, :question, :exits, :choice, :message, :from, :kind, :role, :reason) do
+    # A start form's inputs: workflow name => the inputs it declares, each
+    # a field (values: name => text, kept by name across workflows) above the
+    # request. field: the focused one; fields.size is the request.
+    App::Form = Data.define(:run, :step, :question, :exits, :choice, :message, :from, :kind, :role, :reason,
+                            :inputs, :values, :field) do
       def initialize(run:, step:, question:, exits:, choice: 0, message: nil, from: :inbox, kind: :answer, role: nil,
-                     reason: nil) = super
+                     reason: nil, inputs: {}, values: {}, field: 0) = super
 
       def exit = exits[choice]
-      def pick(by) = exits.empty? ? self : with(choice: (choice + by) % exits.size)
+      def pick(by) = exits.empty? ? self : with(choice: (choice + by) % exits.size, field: 0)
+      def fields = inputs.fetch(exit, [])
+      def in_field? = field < fields.size
+      def move(by) = with(field: (field + by).clamp(0, fields.size))
+      def type(name, value) = with(values: values.merge(name => value))
     end
 
     # A blob in the pager. top: the first visible line of the text wrapped at
@@ -442,8 +482,9 @@ module Wf
     # n asks for the workflows (App#workflows); the loop loads workflow.rb
     # as `wf run` does and answers Workflows: the names in file order,
     # untrusted, or a load error.
-    App::Workflows = Data.define(:names, :error, :untrusted) do
-      def initialize(names:, error:, untrusted: false) = super
+    # inputs: workflow name => the inputs it declares (workflow inputs:).
+    App::Workflows = Data.define(:names, :error, :untrusted, :inputs) do
+      def initialize(names:, error:, untrusted: false, inputs: {}) = super
     end
     # g asks to Focus an agent's tab; the loop answers Focused, with why not
     # (its tab is closed, or herdr's error) or nil.

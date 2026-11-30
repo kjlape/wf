@@ -55,7 +55,7 @@ module Wf
       FORM = bar("tab exit", "enter newline", "ctrl-o read all", "ctrl-s submit", "esc cancel")
       REPLY = bar("enter newline", "ctrl-o read all", "ctrl-s submit", "esc cancel")
       DISMISS = bar("enter newline", "ctrl-o read all", "ctrl-s dismiss", "esc cancel")
-      START = bar("tab workflow", "enter newline", "ctrl-s start", "esc cancel")
+      START = bar("tab workflow", "up down field", "enter newline", "ctrl-s start", "esc cancel")
       RUNS = bar("up", "down", "enter view", "c clean", "n new run", "esc back", "q quit")
       RUN = bar("up", "down", "enter result", "a answer", "g tab", "c clean", "esc back", "q quit")
       RUN_STALE = bar("up", "down", "enter result", "r resume", "g tab", "c clean", "esc back", "q quit")

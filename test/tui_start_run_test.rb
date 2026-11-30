@@ -86,6 +86,57 @@ class TuiStartRunTest < Minitest::Test
     assert_equal "herdr is not running", no.form.message
   end
 
+  # Declared inputs (workflow :update, inputs: [:pr]): a field each.
+
+  def needs_form
+    app.update("n").update(Wf::Tui::App::Workflows.new(names: %w[update fix], error: nil,
+                                                       inputs: { "update" => %w[pr why] }))
+  end
+
+  def test_a_workflows_declared_inputs_are_fields_above_the_request_the_first_one_focused
+    f = type(needs_form, "918")
+    assert_equal({ "pr" => "918" }, f.form.values)
+    assert_equal "", f.text
+    lines = frame(f, height: 16)
+    assert_includes lines, "pr:   918_"
+    assert_includes lines, "why:"
+  end
+
+  def test_enter_and_down_go_to_the_next_field_up_goes_back_and_the_request_takes_newlines
+    f = type(type(needs_form, "91").update(:enter), "stale").update(:down)
+    f = type(f, "bring it").update(:enter)
+    f = type(f, "up to date").update(:up)
+    f = type(f.update(:backspace), "s")
+    assert_equal({ "pr" => "91", "why" => "stals" }, f.form.values)
+    assert_equal "bring it\nup to date", f.text
+    assert_includes frame(f, height: 16), "why:  stals_"
+  end
+
+  def test_ctrl_s_puts_the_fields_first_as_input_lines
+    f = type(type(needs_form, "918").update(:enter), "stale").update(:enter)
+    a = type(f, "bring #918 up to date").update(:submit)
+    assert_equal Wf::Tui::App::Submit.new(run: nil, exit: "update",
+                                          text: "--input pr=918\n--input why=stale\nbring #918 up to date", kind: :start),
+                 a.submit
+  end
+
+  def test_a_blank_field_stays_on_the_form_and_says_which
+    a = type(type(needs_form, " ").update(:down).update(:down), "req").update(:submit)
+    assert_nil a.submit
+    assert_equal "pr and why are required", a.form.message
+  end
+
+  def test_tab_to_a_workflow_with_no_inputs_drops_the_fields_and_types_into_the_request
+    f = type(needs_form, "918").update(:tab)
+    f = type(f, "fix it")
+    assert_equal "fix it", f.text
+    refute(frame(f, height: 16).any? { |l| l.start_with?("pr:") })
+    a = f.update(:submit)
+    assert_equal "fix it", a.submit.text
+    back = type(f.update(:tab), "1")
+    assert_equal({ "pr" => "9181" }, back.form.values)
+  end
+
   def test_help_lines_say_n_new_run
     assert_includes Wf::Tui::Frame::HELP, "n new run"
     assert_includes Wf::Tui::Frame::BLOCKED_HELP, "n new run"
@@ -114,6 +165,19 @@ class TuiStartRunTest < Minitest::Test
       refute_nil w.error
       File.delete(path)
       assert_match(/workflow.rb not found/, Wf::Tui::StartRun.workflows(path, trust).error)
+    end
+  end
+
+  def test_workflows_say_which_inputs_each_declares
+    with_tmp do |dir|
+      source = "agent :dev, launch: 'claude'\nworkflow(:fix) {}\nworkflow(:update, inputs: [:pr]) {}\n"
+      path = File.join(dir, "workflow.rb")
+      File.write(path, source)
+      trust = Wf::Trust.new(File.join(dir, "trust"))
+      trust.trust!(Wf::Trust.digest(source))
+      w = Wf::Tui::StartRun.workflows(path, trust)
+      assert_equal %w[fix update], w.names
+      assert_equal({ "fix" => [], "update" => %w[pr] }, w.inputs)
     end
   end
 
