@@ -3,6 +3,7 @@
 require_relative "definition"
 require_relative "duration"
 require_relative "bundle"
+require_relative "run_inputs"
 
 module Wf
   # Evaluates a workflow file's top-level declarations into a frozen
@@ -148,13 +149,18 @@ module Wf
         nil
       end
 
-      def workflow(name, &block)
+      # `workflow :update, inputs: [:pr] do ... end`: inputs: names the run
+      # inputs the workflow needs; `wf run` and the TUI's start form ask for
+      # each one and start no run without it.
+      def workflow(name, **opts, &block)
         loc = location
         name = check_name!("workflow", name, loc)
+        check_options!("workflow :#{name}", opts, %i[inputs], loc)
         raise Error, "#{loc}: workflow :#{name} needs a block" unless block
         raise Error, "#{loc}: workflow :#{name} is declared twice" if @workflows.key?(name)
 
-        @workflows[name] = Workflow.new(name: name, block: block, location: loc)
+        inputs = check_inputs!("workflow :#{name}", opts.fetch(:inputs, []), loc)
+        @workflows[name] = Workflow.new(name: name, block: block, inputs: inputs, location: loc)
         nil
       end
 
@@ -206,6 +212,19 @@ module Wf
           next if @collaborators[c.fallback]&.kind == :agent
 
           raise Error, "#{c.location}: script :#{c.name}: fallback: :#{c.fallback} is not a declared agent"
+        end
+      end
+
+      def check_inputs!(what, inputs, loc)
+        raise Error, "#{loc}: #{what}: inputs: must be a list of names, got #{inputs.inspect}" unless inputs.is_a?(Array)
+
+        inputs.each_with_object([]) do |i, seen|
+          unless (i.is_a?(Symbol) || i.is_a?(String)) && i.to_s.match?(RunInputs::NAME)
+            raise Error, "#{loc}: #{what}: inputs: #{i.inspect} is not a lower-case name"
+          end
+          raise Error, "#{loc}: #{what}: inputs: #{i} is declared twice" if seen.include?(i.to_s)
+
+          seen << i.to_s
         end
       end
 

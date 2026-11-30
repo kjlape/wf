@@ -61,8 +61,13 @@ module Wf
     def hash = [Result, step, exit, text].hash
   end
 
-  # The block is kept unevaluated; the runner runs it.
-  Workflow = Struct.new(:name, :block, :location, keyword_init: true)
+  # The block is kept unevaluated; the runner runs it. inputs: the names of
+  # the run inputs it needs (strings, in declared order).
+  Workflow = Struct.new(:name, :block, :inputs, :location, keyword_init: true) do
+    # The declared inputs that given (name => value, as RunInputs parses
+    # them) leaves out or blank.
+    def missing_inputs(given) = inputs.select { |i| given[i].to_s.strip.empty? }
+  end
 
   Mux = Struct.new(:kind, :options, :location, keyword_init: true)
 

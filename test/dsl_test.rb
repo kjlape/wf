@@ -36,6 +36,19 @@ class DslTest < Minitest::Test
     assert d.workflow(:fix)
   end
 
+  def test_a_workflow_declares_the_inputs_it_needs
+    d = load(%(workflow(:update, inputs: [:pr, "base_ref"]) {}\nworkflow(:fix) {}))
+    assert_equal %w[pr base_ref], d.workflow(:update).inputs
+    assert_equal [], d.workflow(:fix).inputs
+  end
+
+  def test_declared_inputs_are_checked_at_load
+    assert_error(%(workflow(:f, inputs: :pr) {}), /\Aworkflow\.rb:1: workflow :f: inputs: must be a list of names/)
+    assert_error(%(workflow(:f, inputs: [:PR]) {}), /\Aworkflow\.rb:1: workflow :f: inputs: :PR is not a lower-case name/)
+    assert_error(%(workflow(:f, inputs: [:pr, "pr"]) {}), /\Aworkflow\.rb:1: workflow :f: inputs: pr is declared twice/)
+    assert_error(%(workflow(:f, input: [:pr]) {}), /\Aworkflow\.rb:1: workflow :f: unknown option :input/)
+  end
+
   def test_workflow_needs_a_block_and_a_unique_name
     assert_error(%(agent :dev, launch: "c"\nworkflow :f), /\Aworkflow\.rb:2: workflow :f needs a block/)
     assert_error(%(workflow(:f) {}\nworkflow(:f) {}), /\Aworkflow\.rb:2: workflow :f is declared twice/)

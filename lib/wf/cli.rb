@@ -155,6 +155,11 @@ module Wf
         @err.puts "wf: no workflow :#{name} in workflow.rb (declared: #{definition.workflows.keys.join(", ")})"
         return 1
       end
+      unless (missing = workflow.missing_inputs(inputs)).empty?
+        @err.puts "wf: workflow :#{name} needs #{missing.map { |i| "#{RunInputs::FLAG} #{i}=<value>" }.join(" ")}\n" \
+                  "usage: wf run <workflow> [--input name=value]... <request>"
+        return 64
+      end
 
       st = store
       Projects.new(@env).note(project)

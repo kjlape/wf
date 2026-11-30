@@ -104,6 +104,31 @@ class RunInputsTest < Minitest::Test
     end
   end
 
+  NEEDS = <<~RUBY
+    script :look, run: "cat"
+
+    workflow :update, inputs: [:pr, :why] do
+      step :look, by: :look, input: inputs
+    end
+  RUBY
+
+  def test_a_declared_input_left_out_refuses_the_run_before_it_starts
+    project(NEEDS) do |dir, env, store|
+      code, _out, err = wf(dir, env, "run", "update", "--input", "why=stale", "bring it up to date")
+      assert_equal 64, code
+      assert_match(/wf: workflow :update needs --input pr=<value>/, err)
+      code, _out, err = wf(dir, env, "run", "update", "--input", "pr=", "--input", "why=x", "req")
+      assert_equal 64, code
+      assert_match(/needs --input pr=<value>/, err)
+      code, _out, err = wf(dir, env, "run", "update", "req")
+      assert_match(/needs --input pr=<value> --input why=<value>/, err)
+      assert_empty store.runs
+      code, _out, err = wf(dir, env, "run", "update", "--input", "pr=918", "--input", "why=x", "req")
+      assert_equal 0, code, err
+      assert_equal({ "pr" => "918", "why" => "x" }, JSON.parse(reported(store, "look"))["input"])
+    end
+  end
+
   BASED = <<~RUBY
     worktree base: ->(run) { run.inputs.fetch(:branch) }
     script :where, run: "git log -1 --format=%s"
