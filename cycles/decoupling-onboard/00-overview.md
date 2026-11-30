@@ -48,6 +48,22 @@ Seen in at least two of wf's own, grove's and FaithBI's workflows:
 - **Setup and teardown around a run**: a per-run environment started by the first step and stopped after delivery and before every halt. `stop = ->(why) { step :teardown ...; halt why }` is the pattern.
 - **A per-run base from an input** (`feedback`'s PR head), with fetching in the base callable.
 
+## Found in FaithBI's first real runs (2026-11-30)
+
+Run r-8a71 (`fix`, #3550) built, reviewed and verified, then delivery refused it. Fixed in client-workflows, not core:
+- setup's `db:migrate` re-dumps `db/schema.rb` from the cluster's postgres 16.2, which writes check constraints differently from the committed file, so the worktree was dirty at delivery. Setup now puts back each schema file the migrate changed (7e8b773).
+- a dirty worktree at delivery halted the run; it now goes back to build as `uncommitted:` (b8289d2).
+- deliver-pr pushed whatever branch the worktree was on, and `main` has no branch protection: it now pushes only `wf/$WF_RUN`; push-pr refuses a PR headed by main, master, the default branch or its own base (6ab0d4d).
+- open: deliver-pr's PR body has an empty "Local verify" block and its steps table is off by two columns, since `wf show`'s step lines now end `at <sha>`.
+
+The halted run's work was delivered by hand as PR #4479 (`bin/deliver-pr` fed the run's request); the review feedback then went through `wf run feedback --input pr=4479`.
+
+**The owner's note: the commands are too verbose.** They work when an LLM types them out, but they are not a good UX for managing runs by hand. Seen in these runs:
+- `wf trust <64 hex digest>` (`wf where` prints it; the TUI's `t` is the short way).
+- `wf run feedback --input pr=4479 "<a paragraph>"`: an input that is the workflow's whole point is a flag, and the request carries scope that could default.
+- delivering a halted run's finished work: `cd <state>/worktrees/r-8a71 && git checkout -- db/schema.rb && wf show r-8a71 <request ref> | jq -Rs '{request: .}' | WF_RUN=r-8a71 WF_BASE_BRANCH=main <workflows repo>/.../bin/deliver-pr`. Only stale runs resume; an ended run has no "retry from this step".
+- every command needs the project's directory, and runs are named by generated ids.
+
 ## Gaps found (not fixed in core: no workflow was blocked)
 
 - A run that ends any other way than a halt the workflow wrote (killed, crashed, `agent_unseen`) leaves its FaithBI cluster up. `wf clean` removes the worktree, but runs no workflow script, so the cluster outlives it; `docker compose -p fbi-wf--<run> down -v` by hand. The pitch named this as the likeliest core change; a workflow-declared clean-up script is the candidate.
