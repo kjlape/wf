@@ -303,7 +303,7 @@ class DaemonBackgroundTest < Minitest::Test
     done, = background("ticket", "--input", "id=1", "--background", "x")
     wait_for { state(done).state == :done && registry.all.size == 1 }
     answer = resume_op(done)
-    assert_equal [false, "run #{done} ended done; only a stale run can be resumed"], answer.values_at("ok", "error")
+    assert_equal [false, "run #{done} ended done; only a stale or paused run can be resumed"], answer.values_at("ok", "error")
     assert_equal stale, registry.all
   end
 end
