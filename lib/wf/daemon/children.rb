@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "set"
 require "time"
 
 module Wf
@@ -15,11 +16,12 @@ module Wf
 
       attr_reader :registry
 
-      def initialize(daemon)
+      def initialize(daemon, spawner: nil)
         @daemon = daemon
         @registry = Registry.new(daemon.paths.held_dir)
-        @spawner = Spawner.new(env: daemon.env, wf_argv: daemon.wf_argv)
+        @spawner = spawner || Spawner.new(env: daemon.env, wf_argv: daemon.wf_argv)
         @pids = {} # pid => registry key, for the children this daemon spawned
+        @launching = Set.new # registry keys a launch is under way for
         @mutex = Mutex.new
       end
 
@@ -57,25 +59,40 @@ module Wf
       # Writes entry, spawns `<wf> <argv_tail>` for it with env (the request's
       # subset plus the op's own), and waits until the run's log has more
       # run.started events than before. A child that exits first leaves the
-      # registry as it was before (previous, or no entry) and is answered with
-      # the line of its own output that says why (#refusal), "refused" true.
-      def launch(entry, argv_tail, env:, previous: nil)
+      # registry as it was before (with keep_previous, the entry already
+      # there; otherwise no entry) and is answered with the line of its own
+      # output that says why (#refusal), "refused" true. A run another launch
+      # is under way for, or a child of this daemon holds, is refused before
+      # anything is written or spawned: the check and the spawn share the
+      # Mutex, so two resumes of one run never both spawn.
+      def launch(entry, argv_tail, env:, keep_previous: false)
         st = store(entry["root"])
         run = entry["run"]
+        key = @registry.key(entry["root"], run)
         before = started(st, run)
         offset = File.size?(entry["log"]).to_i
-        key, pid = @mutex.synchronize do
-          key = @registry.put(entry)
+        previous = nil
+        pid = @mutex.synchronize do
+          if (busy = busy(key, run))
+            return busy
+          end
+
+          previous = @registry.get(key)&.except("key") if keep_previous
+          @launching << key
+          @registry.put(entry)
           pid = @spawner.spawn(argv_tail, dir: entry["dir"], env: env, root: entry["root"], log: entry["log"])
           @registry.update(key, pid: pid)
           @pids[pid] = key
-          [key, pid]
+          pid
         rescue SystemCallError => e
-          previous ? @registry.put(previous) : @registry.delete(@registry.key(entry["root"], run))
+          @launching.delete(key)
+          restore(key, previous, nil)
           raise Error, "wf: could not start #{@spawner.wf_argv.first}: #{e.message}"
         end
-        wait_started(st, run, before, pid, entry["log"], offset) do
-          @mutex.synchronize { previous ? @registry.put(previous) : @registry.delete(key) }
+        begin
+          wait_started(st, run, before, pid, entry["log"], offset) { @mutex.synchronize { restore(key, previous, pid) } }
+        ensure
+          @mutex.synchronize { @launching.delete(key) }
         end
       end
 
@@ -94,7 +111,7 @@ module Wf
           @pids.keys.each do |pid|
             next unless exited?(pid)
 
-            settle(@pids.delete(pid), own: true)
+            settle(@pids.delete(pid), own: pid)
           end
           @registry.all.each { |e| settle(e["key"], own: false) unless e["pid"].nil? || @pids.key?(e["pid"]) }
         end
@@ -113,9 +130,13 @@ module Wf
       # D2: an entry goes once its run is no longer running (ended, paused)
       # or some other process holds it; a running run nobody holds stays
       # (a crash: recovery reads it). An earlier daemon's child that still
-      # holds its run is left to finish.
+      # holds its run is left to finish. own is the pid of the child of this
+      # daemon that exited, or false; an entry some other child wrote since
+      # is not that child's to settle.
       def settle(key, own:)
         e = @registry.get(key) or return
+        return if own && e["pid"] != own
+
         st = store(e["root"])
         if st.live?(e["run"])
           @registry.delete(key) if own || lock_pid(st, e["run"]) != e["pid"]
@@ -124,6 +145,25 @@ module Wf
         end
       rescue Store::Error
         nil # an unreadable log: keep the entry rather than guess
+      end
+
+      # The answer to a launch for key, while another is under way or a child
+      # of this daemon holds it; nil when it may go ahead.
+      def busy(key, run)
+        return { "ok" => false, "error" => "wf: run #{run} is already being resumed by the daemon" } if @launching.include?(key)
+
+        pid = @pids.key(key) or return nil
+        { "ok" => false, "error" => "wf: run #{run} is already held by the daemon (pid #{pid})" }
+      end
+
+      # Puts back the entry from before a launch (previous, or none), unless
+      # the entry there now is not the one this launch wrote (pid, nil
+      # before its spawn).
+      def restore(key, previous, pid)
+        current = @registry.get(key)
+        return if current && current["pid"] != pid
+
+        previous ? @registry.put(previous) : @registry.delete(key)
       end
 
       def lock_pid(st, run) = File.read(st.run_lock_path(run)).to_i
