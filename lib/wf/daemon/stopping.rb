@@ -77,11 +77,17 @@ module Wf
         watch(runs, timeout)
         await_daemon
         out.puts summary(runs)
+        @finished = true
         @killed.empty? && (@daemon.nil? || @daemon["ok"]) ? 0 : 1
       rescue Interrupt
         out.puts "wf: left the rest to finish; they pause as their steps end"
         1
       end
+
+      # Whether a start may follow (11): #wait ran to its end (no ctrl-c),
+      # the daemon took the stop or none was running, and it is down. Kills
+      # do not forbid it: the runs the daemon held are recovered by the start.
+      def startable? = @finished == true && (@daemon.nil? || @daemon["ok"]) && !@up
 
       private
 
