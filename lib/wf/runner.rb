@@ -158,7 +158,9 @@ module Wf
     # the log, and the run goes on live from the step that was open. A step
     # the Ruby asks for that the log did not record that way ends the run
     # blocked, `diverged`: there is never a second history.
-    def resume(run:)
+    # recover: true when the daemon's recovery started it (cycle daemon 08):
+    # run.recovered then records the step the log has open.
+    def resume(run:, recover: false)
       conclude do
         refuse_while_stopping!
         events = store.events(run)
@@ -172,6 +174,7 @@ module Wf
           append("run.resumed", by: "owner", paused_seq: paused[:seq])
           say "run #{run} resumed after its pause#{" (#{paused[:why]})" if paused[:why]}"
         end
+        append("run.recovered", by: "daemon", **@replay.recovered, last_event_at: events.last["ts"]) if recover
         append("run.started", host: Socket.gethostname, pid: Process.pid, cause: "resume", runner_version: VERSION,
                               request_ref: store.put_blob(@request))
         say "run #{run} resumed: workflow #{workflow.name}, #{@replay.left} steps from the log" \
