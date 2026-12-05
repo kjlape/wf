@@ -89,7 +89,8 @@ class DaemonRecoveryTest < Minitest::Test
 
   def fake_script(script) = File.write(@env["WF_TEST_FAKE_SCRIPT"], script.to_yaml)
 
-  def start_daemon
+  # wait: until the daemon answers (false when the test may stop it first).
+  def start_daemon(wait: true)
     probe = lambda do |_env|
       @probes += 1
       raise Wf::Adapter::Error, "herdr: herdr not found on PATH" if @up == :missing
@@ -99,7 +100,7 @@ class DaemonRecoveryTest < Minitest::Test
     @daemon = Wf::Daemon.new(env: @env, out: @out, signals: [], wf_argv: [RbConfig.ruby, CHILD],
                              herdr_up: probe, herdr_poll: 0.01)
     @thread = Thread.new { @daemon.run }
-    wait_for { Wf::Daemon::Client.running?(@env) }
+    wait_for { Wf::Daemon::Client.running?(@env) } if wait
   end
 
   def status = Wf::Daemon::Client.request(@env, { "op" => "status" })
@@ -208,6 +209,7 @@ class DaemonRecoveryTest < Minitest::Test
     assert_equal 1, @probes
     assert_equal "unknown", status["herdr"]
   end
+
   # Done when: a daemon's child killed mid-script, and a new daemon recovers
   # it from the entry the first daemon wrote.
   def test_a_child_killed_mid_script_is_recovered_by_the_next_daemon
@@ -250,6 +252,7 @@ class DaemonRecoveryTest < Minitest::Test
     assert_equal ["slow", "script", true], rec["payload"].values_at("step", "kind", "rerun")
     assert_equal 2, st.events(run).count { |e| e["type"] == "script.started" }
   end
+
   def test_a_run_whose_directory_is_gone_is_recorded_by_the_daemon
     at = stale("a", SCRIPT_WF, { "type" => "script.started" })
     key = registry.all.first["key"]
@@ -261,5 +264,71 @@ class DaemonRecoveryTest < Minitest::Test
     assert_match(/could not start .*No such file or directory/, reasons.first)
     assert_match(/not recovered #{RUN}@a: could not start/, @out.string)
     assert_equal [key], registry.all.map { |e| e["key"] }
+  end
+
+  # Slices 08 and 09 together: recovery resumes through the resume op
+  # directly, not Server#answer, so a graceful stop's refusal doesn't reach
+  # it; it checks the stop itself before each candidate.
+
+  # Wraps the resume op for this test: before (or after) each call, block.
+  def around_resume(before: nil, after: nil)
+    original = Wf::Daemon::Server::OPS["resume"]
+    Wf::Daemon::Server::OPS["resume"] = lambda do |daemon, request|
+      before&.call(request)
+      original.call(daemon, request).tap { after&.call(request) }
+    end
+    yield
+  ensure
+    Wf::Daemon::Server::OPS["resume"] = original
+  end
+
+  # As `wf daemon stop` does: the stop request, then the stop op.
+  def request_stop(why: "kernel update")
+    id = Wf::Daemon::StopFlag.new(@env).write!(why: why)[:id]
+    @daemon.request_stop(id: id, why: why)
+  end
+
+  def test_a_stop_during_recovery_starts_no_further_resume_and_leaves_the_rest_in_the_registry
+    a = stale("a", SCRIPT_WF, { "type" => "script.started" })
+    b = stale("b", SCRIPT_WF, { "type" => "script.started" })
+    around_resume(after: ->(_) { request_stop }) do
+      start_daemon(wait: false)
+      assert_equal 0, @thread.join(15)&.value, @out.string
+    end
+    resumed, left = [a, b].partition { |at| of_type(at, "run.recovered").any? }
+    assert_equal 1, resumed.size, @out.string
+    assert_empty of_type(left.first, "run.not_resumed")
+    assert_equal [left.first.store.root], registry.all.map { |e| e["root"] }, "left for the next start"
+    assert_equal 1, @out.string.scan("recovering ").size
+  end
+
+  def test_a_stop_while_a_recovery_resume_is_under_way_waits_for_it
+    at = stale("a", SCRIPT_WF, { "type" => "script.started" })
+    alive = nil
+    pause = lambda do |_|
+      @daemon.request_stop(id: "s-0001", why: nil)
+      sleep Wf::Daemon::Server::TICK * 1.5 # the loop ticks with no child yet
+      alive = @thread.alive?
+    end
+    around_resume(before: pause) do
+      start_daemon(wait: false)
+      assert_equal 0, @thread.join(15)&.value, @out.string
+    end
+    assert alive, "the daemon exited while recovery was starting a run"
+    assert_equal :done, state(at).state
+    assert_empty registry.all
+  end
+
+  def test_a_stop_while_recovery_waits_for_herdr_ends_the_wait_and_keeps_the_entry
+    at = stale("a", SCRIPT_WF, { "type" => "script.started" })
+    entry = registry.all.first
+    @up = false
+    start_daemon
+    wait_for { @probes >= 3 }
+    assert_equal true, Wf::Daemon::Client.request(@env, { "op" => "stop", "id" => "s-0001", "why" => nil })["ok"]
+    assert_equal 0, @thread.join(5)&.value, @out.string
+    assert_equal [entry], registry.all
+    assert_empty of_type(at, "run.recovered")
+    assert_empty of_type(at, "run.not_resumed")
   end
 end

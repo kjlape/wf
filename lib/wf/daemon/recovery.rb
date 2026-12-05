@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require_relative "stop_flag"
+
 module Wf
   class Daemon
     # Recovery (cycle daemon 08, D4, D7): at start, the daemon carries on the
@@ -11,7 +13,9 @@ module Wf
     # (so status answers meanwhile): wait for herdr's server, and resume each
     # candidate with `wf resume <run> --recover` through the resume op, one
     # failure not stopping the others. Nothing outside the registry is
-    # recovered.
+    # recovered. A graceful stop (09) ends the wait and starts no further
+    # resume; the resume op is called directly, past Server#answer's
+    # refusal, so recovery checks for the stop itself.
     class Recovery
       attr_reader :herdr
 
@@ -81,7 +85,7 @@ module Wf
 
         wait_for_herdr(@daemon.env.merge(candidates.first["env"] || {}))
         candidates.each do |e|
-          break if @daemon.stopping?
+          break if halted?
 
           recover(e)
         end
@@ -96,13 +100,21 @@ module Wf
       def wait_for_herdr(env)
         until @herdr_up.call(env)
           @herdr = "waiting"
-          return if @daemon.stopping?
+          return if halted?
 
           sleep @poll
         end
         @herdr = "up"
       rescue Adapter::Error
         @herdr = "unknown"
+      end
+
+      # The daemon is going down, or a graceful stop is asked for (the stop
+      # op, or the stop request a child would refuse to start under, D5):
+      # no further resume starts. The candidates left keep their entries,
+      # so the next start recovers them.
+      def halted?
+        @daemon.stopping? || !@daemon.stop_request.nil? || !StopFlag.new(@daemon.env).request.nil?
       end
 
       def recover(entry)

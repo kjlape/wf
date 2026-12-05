@@ -23,6 +23,7 @@ class DaemonStopHeldRunsTest < Minitest::Test
     script :gate, run: "until [ -e ../gate ]; do sleep 0.01; done"
     script :finish, run: "true"
     script :slow, run: "echo $$ > slow.pid; exec sleep 30"
+    script :once, run: "test -f once && exit 0; touch once; echo $$ > slow.pid; exec sleep 30"
 
     workflow :gated do
       step :gate, by: :gate
@@ -31,6 +32,10 @@ class DaemonStopHeldRunsTest < Minitest::Test
 
     workflow :slow do
       step :slow, by: :slow
+    end
+
+    workflow :once do
+      step :once, by: :once
     end
   RUBY
 
@@ -44,6 +49,7 @@ class DaemonStopHeldRunsTest < Minitest::Test
     @pids = []
     @threads = []
     @daemons = []
+    @probes = 0
   end
 
   def teardown
@@ -88,9 +94,16 @@ class DaemonStopHeldRunsTest < Minitest::Test
     out
   end
 
-  # A daemon in a thread of this process; returns its thread.
+  # A daemon in a thread of this process; returns its thread. herdr is a
+  # stub that is up, counting its probes (recovery, 08).
   def start_daemon
-    daemon = Wf::Daemon.new(env: @env, out: StringIO.new, signals: [], wf_argv: [RbConfig.ruby, CHILD])
+    @out = StringIO.new
+    probe = lambda do |_env|
+      @probes += 1
+      true
+    end
+    daemon = Wf::Daemon.new(env: @env, out: @out, signals: [], wf_argv: [RbConfig.ruby, CHILD],
+                            herdr_up: probe, herdr_poll: 0.01)
     thread = Thread.new { daemon.run }
     @daemons << [daemon, thread]
     wait_for { Wf::Daemon::Client.running?(@env) }
@@ -138,6 +151,23 @@ class DaemonStopHeldRunsTest < Minitest::Test
     run = out[/\Awf: (r-\h+) started in the daemon/, 1] or flunk("no run id in #{out.inspect}")
     @pids << registry.all.find { |e| e["run"] == run }&.fetch("pid")
     run
+  end
+
+  # `wf daemon start` through the user unit, whose systemctl starts a
+  # daemon in this process; [code, out, err].
+  def daemon_start
+    unit = File.join(@env["XDG_CONFIG_HOME"], "systemd", "user", "wf-daemon.service")
+    FileUtils.mkdir_p(File.dirname(unit))
+    File.write(unit, "[Service]\n")
+    systemctl = lambda do |*_argv|
+      start_daemon
+      ["", "", Status.new(true)]
+    end
+    out = StringIO.new
+    err = StringIO.new
+    code = Wf::Daemon::Command.new(env: @env, cwd: @tmp, out: out, err: err, clock: Wf::Clock.new,
+                                   bin_dir: Wf::CLI::BIN_DIR, run: systemctl).call(["start"])
+    [code, out.string, err.string]
   end
 
   # Waits for the stop to reach the daemon (status says stopping).
@@ -215,20 +245,10 @@ class DaemonStopHeldRunsTest < Minitest::Test
     assert_equal 0, first.join(5)&.value
     assert_equal :paused, state(run).state
 
-    unit = File.join(@env["XDG_CONFIG_HOME"], "systemd", "user", "wf-daemon.service")
-    FileUtils.mkdir_p(File.dirname(unit))
-    File.write(unit, "[Service]\n")
-    systemctl = lambda do |*_argv|
-      start_daemon
-      ["", "", Status.new(true)]
-    end
-    out = StringIO.new
-    err = StringIO.new
-    code = Wf::Daemon::Command.new(env: @env, cwd: @tmp, out: out, err: err, clock: Wf::Clock.new,
-                                   bin_dir: Wf::CLI::BIN_DIR, run: systemctl).call(["start"])
-    assert_equal 0, code, err.string
+    code, out, err = daemon_start
+    assert_equal 0, code, err
     assert_equal "wf: the daemon is running (wf #{Wf::VERSION}, pid #{Process.pid}); " \
-                 "1 run is paused (wf daemon resume --all, or wf tui)\n", out.string
+                 "1 run is paused (wf daemon resume --all, or wf tui)\n", out
     refute flag.request
 
     code, out, err = wf("daemon", "resume", "--all")
@@ -237,5 +257,51 @@ class DaemonStopHeldRunsTest < Minitest::Test
     wait_for { state(run).state == :done }
     assert_includes types(run), "run.resumed"
     wait_for { registry.all.empty? }
+  end
+
+  # Slices 08 and 09 together: after a graceful stop the next start has
+  # nothing to recover; the paused run's entry went when its child was
+  # reaped, and the run waits for the owner (pitch section 5).
+  def test_a_start_after_a_graceful_stop_recovers_nothing_and_the_run_stays_paused
+    first = start_daemon
+    run = background("gated")
+    wait_for { types(run).include?("script.started") }
+    stop = stop_in_thread
+    await_stopping
+    FileUtils.touch(File.join(@tmp, "gate"))
+    assert_equal 0, stop.value.first
+    assert_equal 0, first.join(5)&.value
+    assert_empty registry.all
+    events = store.events(run).size
+
+    code, _, err = daemon_start
+    assert_equal 0, code, err
+    wait_for { @daemons.last.first.recovery&.done? }
+    assert_equal :paused, state(run).state
+    assert_equal events, store.events(run).size
+    assert_equal 0, @probes, "no candidate: herdr is not waited for"
+    refute_includes @out.string, "recovering"
+    assert_empty registry.all
+  end
+
+  # Done check 4 (D6): a daemon child killed by --now keeps its entry, and
+  # the next start recovers it, rerunning the script step it was cut in.
+  def test_a_run_killed_by_now_is_recovered_by_the_next_start
+    first = start_daemon
+    run = background("once")
+    wait_for { File.exist?(File.join(@notes, "slow.pid")) }
+    code, = wf("daemon", "stop", "--now")
+    assert_equal 1, code
+    assert_equal 0, first.join(5)&.value
+    assert_equal [run], registry.all.map { |e| e["run"] }
+
+    code, _, err = daemon_start
+    assert_equal 0, code, err
+    wait_for { state(run).state == :done && registry.all.empty? }
+    rec = store.events(run).find { |e| e["type"] == "run.recovered" } or flunk("no run.recovered")
+    assert_equal ["once", "script", true], rec["payload"].values_at("step", "kind", "rerun")
+    assert_equal 2, types(run).count("script.started")
+    assert_equal 1, @probes
+    assert_includes @out.string, "recovered #{run}@notes (script once)"
   end
 end

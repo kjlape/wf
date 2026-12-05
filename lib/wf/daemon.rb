@@ -90,9 +90,11 @@ module Wf
       @wake_w.write_nonblock(".", exception: false)
     end
 
-    # A graceful stop was asked for and no child is left (each tick reaps
-    # the children that exited). SIGTERM (#stop) does not wait for them (D9).
-    def drained? = !@stop_request.nil? && @children.count.zero?
+    # A graceful stop was asked for, no child is left (each tick reaps the
+    # children that exited) and recovery (08) has settled: it starts no
+    # resume once a stop is asked for, but one under way is let finish, so
+    # its child is counted. SIGTERM (#stop) does not wait for them (D9).
+    def drained? = !@stop_request.nil? && @children.count.zero? && (@recovery.nil? || @recovery.done?)
 
     # What start and resume answer while stopping.
     def stopping_error
