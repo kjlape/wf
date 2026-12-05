@@ -61,6 +61,7 @@ The daemon holds runs (overview D1, D2, D3). Nothing about how a run executes ch
 - **`--background` for `wf run`** is read anywhere among the leading `--input` flags; after the first request word it is part of the request. For `wf resume` it may come before or after the run. USAGE shows both.
 - **`wf daemon status`** is unchanged: it lists a held run without `in a terminal`; the pid is in the `status` op's `held` entries (`{run, root, project, dir, pid, since}`), which the test checks.
 - **Tests:** `test/daemon_registry_test.rb` (registry, child env, spawn) is new besides the two the slice names. The resume CLI tests use a stand-in daemon (a held lock and a socket that records requests); `daemon_background_test.rb` also resumes a SIGKILLed background run through the daemon to `done`.
+- **Addendum (code review): `WF_DAEMON_RUN` stops at the run that claims it.** The child's whole env carries it, and scripts and agents inherit the child's env, so a script step's nested `wf run` claimed the parent's id and failed as taken. `Runner#script_env` and `agent_env` now unset it (`nil`), as `script_env` already does `WF_ROLE`; the runner stays pure and ENV is untouched.
 
 ## Deployment
 

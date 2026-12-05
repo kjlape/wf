@@ -118,7 +118,7 @@ class DaemonBackgroundTest < Minitest::Test
 
   def registry = Wf::Daemon::Registry.new(Wf::Daemon::Paths.new(@env).held_dir)
   def store(dir = @repo) = Wf::Store.new(Wf::Project.resolve(cwd: dir, env: @env).state_root, clock: Wf::Clock.new)
-  def state(run) = Wf::Signatures.project(store.events(run))
+  def state(run, dir = @repo) = Wf::Signatures.project(store(dir).events(run))
 
   # Exited and reaped (a zombie still answers signal 0).
   def gone?(pid)
@@ -237,6 +237,32 @@ class DaemonBackgroundTest < Minitest::Test
     assert_equal ["r-beef"], store.runs
 
     assert_equal [1, "wf: run id r-beef is already taken\n"], run_here.call
+  end
+
+  # Review: the id the daemon handed a run is that run's alone; a `wf run` a
+  # script step starts (in the same project) claims its own.
+  def test_a_nested_wf_run_from_a_script_step_does_not_claim_the_daemon_run_id
+    dir = repo("nested", <<~RUBY)
+      script :inner, run: "true"
+      script :spawn, run: %(#{RbConfig.ruby} #{CHILD} run inner y)
+
+      workflow :outer do
+        step :spawn, by: :spawn
+      end
+
+      workflow :inner do
+        step :inner, by: :inner
+      end
+    RUBY
+    out, err, st = Open3.capture3(@env.merge("WF_DAEMON_RUN" => "r-beef"), RbConfig.ruby, CHILD, "run", "outer", "x",
+                                  chdir: dir, unsetenv_others: true)
+    assert st.success?, out + err
+    runs = store(dir).runs
+    assert_includes runs, "r-beef"
+    assert_equal 2, runs.size, out + err
+    nested = (runs - ["r-beef"]).first
+    assert_equal :done, state(nested, dir).state
+    assert_equal :done, state("r-beef", dir).state
   end
 
   def test_a_crashed_background_run_resumes_in_the_daemon_and_delivers
