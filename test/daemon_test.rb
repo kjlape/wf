@@ -114,6 +114,27 @@ class DaemonTest < Minitest::Test
     end
   end
 
+  # A probe (lock_held?, as `wf daemon start` and `wf daemon status` poll)
+  # holds a shared lock for a moment; a daemon starting then waits it out.
+  def test_a_probe_of_the_lock_does_not_keep_the_daemon_from_starting
+    with_env do |env|
+      paths = Wf::Daemon::Paths.new(env).prepare!
+      probe = File.open(paths.lock, File::RDWR | File::CREAT, 0o600)
+      probe.flock(File::LOCK_SH)
+      out = StringIO.new
+      daemon = Wf::Daemon.new(env: env, out: out, signals: [])
+      thread = Thread.new { daemon.run }
+      sleep 0.1
+      probe.close
+      wait_for { Wf::Daemon::Client.running?(env) || !thread.alive? }
+      assert Wf::Daemon::Client.running?(env), out.string
+    ensure
+      probe&.close unless probe&.closed?
+      daemon&.stop
+      thread&.join(5)
+    end
+  end
+
   def test_stopping_removes_the_socket_and_json_and_frees_the_lock
     with_env do |env|
       paths = Wf::Daemon::Paths.new(env)

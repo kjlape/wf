@@ -113,6 +113,26 @@ class StoreTest < Minitest::Test
     end
   end
 
+  # A reader's live? check holds a shared lock for a moment; a resume taking
+  # the run then waits it out, and is refused only by a holder.
+  def test_hold_run_waits_out_a_live_check_but_not_a_holder
+    with_tmp do |dir|
+      s = store(dir)
+      FileUtils.mkdir_p(File.dirname(s.run_lock_path("r-1")))
+      probe = File.open(s.run_lock_path("r-1"), File::RDWR | File::CREAT)
+      probe.flock(File::LOCK_SH)
+      Thread.new { sleep 0.1; probe.close }
+      held = false
+      s.hold_run("r-1") { held = true }
+      assert held
+      s.hold_run("r-1") do
+        assert_raises(Wf::Store::Locked) { store(dir).hold_run("r-1") { flunk } }
+      end
+    ensure
+      probe&.close unless probe&.closed?
+    end
+  end
+
   def test_two_claims_on_one_root_both_hold_their_own_run
     with_tmp do |dir|
       a = store(dir)

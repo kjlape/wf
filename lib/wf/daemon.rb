@@ -5,6 +5,7 @@ require "socket"
 require "fileutils"
 require "securerandom"
 require "time"
+require_relative "store"
 
 module Wf
   # The wf daemon (cycle daemon): one per user, found by its lock, answering
@@ -59,7 +60,7 @@ module Wf
     def run
       @paths.prepare!
       File.open(@paths.lock, File::RDWR | File::CREAT, 0o600) do |lock|
-        unless lock.flock(File::LOCK_EX | File::LOCK_NB)
+        unless Store.take_lock(lock)
           @out.puts "wf: the daemon is already running (pid #{File.read(@paths.lock).to_i})"
           return 1
         end

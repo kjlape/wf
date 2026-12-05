@@ -181,9 +181,31 @@ module Wf
       File.write(ignore, "*\n") unless File.exist?(ignore)
     end
 
+    # How long a lock taker waits out the shared locks of liveness checks.
+    PROBE_PATIENCE = 2
+
+    # Takes an exclusive flock on f without waiting for a holder: true once
+    # taken, false when some process holds it exclusively. A liveness check
+    # (#held?, Daemon.lock_held?) holds a shared lock for a moment, and is
+    # waited out rather than taken for a holder, for up to PROBE_PATIENCE
+    # seconds of back-to-back checks.
+    def self.take_lock(f)
+      deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + PROBE_PATIENCE
+      loop do
+        return true if f.flock(File::LOCK_EX | File::LOCK_NB)
+        # Only shared locks are there when a shared one can be had: checks.
+        return false unless f.flock(File::LOCK_SH | File::LOCK_NB)
+
+        f.flock(File::LOCK_UN)
+        return false if Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
+
+        sleep 0.005
+      end
+    end
+
     def hold(run, wait:)
       File.open(run_lock_path(run), File::RDWR | File::CREAT, 0o644) do |f|
-        got = f.flock(wait ? File::LOCK_EX : File::LOCK_EX | File::LOCK_NB)
+        got = wait ? f.flock(File::LOCK_EX) : Store.take_lock(f)
         raise Locked, "wf: run #{run} is already live" unless got
 
         f.truncate(0)
