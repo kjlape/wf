@@ -56,12 +56,13 @@ module Wf
     App = Data.define(:owner_key_id, :state_dir, :entries, :selected_run, :now, :mode, :text, :quit, :error,
                       :form, :submit, :notice, :viewing, :view, :row, :run_from, :runs, :runs_selected, :load,
                       :pager, :height, :width, :live, :outdated, :restart, :clean, :untrusted,
-                      :review, :trust, :workflows, :focus, :confirm, :resume, :hushed, :behind) do
+                      :review, :trust, :workflows, :focus, :confirm, :resume, :hushed, :behind, :machine, :stop) do
       def initialize(owner_key_id:, state_dir:, entries: [], selected_run: nil, now: nil, mode: :inbox, text: "",
                      quit: false, error: nil, form: nil, submit: nil, notice: nil, viewing: nil, view: nil, row: 0,
                      run_from: :inbox, runs: nil, runs_selected: nil, load: nil, pager: nil, height: 24, width: 80,
                      live: 0, outdated: false, restart: false, clean: nil, untrusted: nil, review: nil,
-                     trust: nil, workflows: false, focus: nil, confirm: nil, resume: nil, hushed: nil, behind: nil)
+                     trust: nil, workflows: false, focus: nil, confirm: nil, resume: nil, hushed: nil, behind: nil,
+                     machine: nil, stop: nil)
         super
       end
 
@@ -83,6 +84,7 @@ module Wf
         when App::Workflows then start_form(event)
         when App::Focused then with(focus: nil, notice: event.text)
         when App::Resumed then with(resume: nil, notice: event.text)
+        when App::Stopped then with(stop: nil, notice: event.text)
         when App::Trusted
           said = event.refused || "trusted workflow.rb (#{event.digest[0, 12]})"
           with(trust: nil, untrusted: event.refused ? untrusted : nil, mode: :inbox, pager: nil, notice: said)
@@ -117,6 +119,7 @@ module Wf
         when "r" then with(mode: :runs, runs: nil)
         when "t" then untrusted ? with(review: App::Review.new(digest: untrusted)) : self
         when "n" then with(workflows: true)
+        when "S" then stop_form
         else self
         end
       end
@@ -195,6 +198,8 @@ module Wf
         when :waiting, :asked then answer_form(e, from: :inbox)
         when :blocked then blocked_pager(e)
         when :stale then confirm_resume(e.run, e.step, e.last_event_at)
+        when :paused then with(confirm: App::ConfirmResume.new(run: e.run, step: e.step, age: nil, paused_at: e.paused_at,
+                                                               why: e.why))
         else self
         end
       end
@@ -209,7 +214,7 @@ module Wf
 
       def confirm_key(event)
         case event
-        when "y" then with(resume: App::Resume.new(run: confirm.run), confirm: nil)
+        when "y" then with(resume: App::Resume.new(run: confirm.run, paused: confirm.paused?), confirm: nil)
         when "n", :escape then with(confirm: nil)
         else self
         end
@@ -270,6 +275,20 @@ module Wf
                                  kind: :start, message: event.error, inputs: event.inputs))
       end
 
+      # S: the stop form, one line (the why); enter stops every run on the
+      # machine. While a stop is under way it says so instead.
+      def stop_form
+        return with(notice: "already stopping#{" (#{machine.why})" if machine.why}") if machine&.stopping
+
+        with(mode: :form, text: "", form: App::Form.new(run: nil, step: nil, question: "", exits: [], from: :inbox,
+                                                        kind: :stop))
+      end
+
+      def stop_submit
+        why = text.strip
+        with(stop: App::Stop.new(why: why.empty? ? nil : why), mode: form.from, form: nil, text: "")
+      end
+
       # The dismiss form: the blocked text as its question, no exits, and a
       # note that may be empty.
       def dismiss_form(e, from:)
@@ -299,11 +318,12 @@ module Wf
         when :left then with(form: form.pick(-1))
         when :up then with(form: form.move(-1))
         when App::Choose then with(form: form.with(choice: event.index.clamp(0, [form.exits.size - 1, 0].max)))
-        when :enter then with(text: "#{text}\n")
+        when :enter then form.kind == :stop ? stop_submit : with(text: "#{text}\n")
         when :backspace then with(text: text[0...-1])
         when :open then form_pager
         when :submit
           return start_submit if form.kind == :start
+          return stop_submit if form.kind == :stop
 
           with(submit: App::Submit.new(run: form.run, exit: form.exit, text: text, kind: form.kind))
         when String then with(text: text + event)
@@ -381,6 +401,7 @@ module Wf
         app = app.with(hushed: nil) unless event.error
         app = app.with(untrusted: event.untrusted) unless app.untrusted == event.untrusted
         app = app.with(behind: event.behind) unless app.behind == event.behind
+        app = app.with(machine: event.machine) unless app.machine == event.machine
         if event.view && event.view.header.run == viewing
           app = app.with(view: event.view, row: row.clamp(0, [event.view.steps.size - 1, 0].max))
         end
@@ -413,9 +434,19 @@ module Wf
     # outdated: the code on disk is newer than the code running.
     # untrusted: workflow.rb's digest when it is not trusted.
     # behind: workflow.rb's wf_version when wf migrate has steps past it.
-    App::Poll = Data.define(:entries, :now, :error, :view, :runs, :live, :outdated, :untrusted, :behind) do
+    # machine: what the daemon and the stop request say (App::Machine), nil
+    # when the loop has no way to ask.
+    App::Poll = Data.define(:entries, :now, :error, :view, :runs, :live, :outdated, :untrusted, :behind, :machine) do
       def initialize(entries:, now:, error: nil, view: nil, runs: nil, live: 0, outdated: false, untrusted: nil,
-                     behind: nil) = super
+                     behind: nil, machine: nil) = super
+    end
+
+    # The machine's daemon, for the top line (cycle daemon 13). stopping: a
+    # stop request is set (why: its why, or nil); to_pause: the live runs on
+    # the machine still to pause; version: the daemon's wf when it is not
+    # this one's, else nil.
+    App::Machine = Data.define(:stopping, :why, :to_pause, :version) do
+      def initialize(stopping: false, why: nil, to_pause: 0, version: nil) = super
     end
 
     # The answer form's fixed part; the text being typed is App#text. from:
@@ -500,9 +531,20 @@ module Wf
     # Enter on a stale run asks to resume it (y/n). y sets App::Resume; the
     # loop starts `wf resume <run>` in its own tab and answers Resumed with
     # the notice (the tab, or why not).
-    App::ConfirmResume = Data.define(:run, :step, :age)
-    App::Resume = Data.define(:run)
+    # A paused run's (paused_at set) asks with when and why it paused, and
+    # its y resumes it in the daemon (paused: true).
+    App::ConfirmResume = Data.define(:run, :step, :age, :paused_at, :why) do
+      def initialize(run:, step:, age:, paused_at: nil, why: nil) = super
+      def paused? = !paused_at.nil?
+    end
+    App::Resume = Data.define(:run, :paused) do
+      def initialize(run:, paused: false) = super
+    end
     App::Resumed = Data.define(:text)
+    # S's form submitted asks the loop to Stop every run (no wait, no kill);
+    # the loop answers Stopped with the notice.
+    App::Stop = Data.define(:why)
+    App::Stopped = Data.define(:text)
     App::Review = Data.define(:digest)
     App::Reviewed = Data.define(:digest, :text, :note, :notice) do
       def initialize(digest:, text:, note:, notice: nil) = super

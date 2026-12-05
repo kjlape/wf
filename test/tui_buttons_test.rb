@@ -20,7 +20,7 @@ class TuiButtonsTest < Minitest::Test
   def col_of(line, text) = line.index(text) + 1
 
   def test_the_inbox_footer_is_buttons
-    assert_equal "[up] [down] [enter answer] [v run] [r runs] [n new run] [q quit]", F::HELP
+    assert_equal "[up] [down] [enter answer] [v run] [r runs] [n new run] [S stop] [q quit]", F::HELP
   end
 
   def test_tapping_a_button_sends_its_key
@@ -42,9 +42,10 @@ class TuiButtonsTest < Minitest::Test
 
   def test_a_narrow_screen_wraps_the_bar_and_the_body_gives_way
     lines = F.build(app, width: 30, height: 10)
-    assert_equal ["[up] [down] [enter answer]", "[v run] [r runs] [n new run]", "[q quit]"], lines.last(3).map(&:rstrip)
+    assert_equal ["[up] [down] [enter answer]", "[v run] [r runs] [n new run]", "[S stop] [q quit]"], lines.last(3).map(&:rstrip)
     assert_equal 10, lines.size
-    assert_equal "q", tap(app, 9, 2, width: 30)
+    assert_equal "q", tap(app, 9, 11, width: 30)
+    assert_equal "S", tap(app, 9, 2, width: 30)
     assert_equal "r", tap(app, 8, 10, width: 30)
   end
 
