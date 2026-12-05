@@ -1,6 +1,6 @@
 # 02: paused runs show in the inbox
 
-Status: not started.
+Status: done (branch `daemon-02`).
 
 - **Depends on:** none. **Parallel with:** 01, 03, 04 (wave 0).
 - **Size:** S, est ~110 LOC (bottom-up ~75 × 1.5). **Axis:** data variant (new event types, read side only).
@@ -33,6 +33,17 @@ The read side of overview D4, before anything writes the events, so the writers 
 ## Done when
 
 A hand-written log ending in `run.paused{by: owner, why: "maintenance"}` appears in `wf inbox` as `paused ... by the owner (maintenance); wf daemon resume <run>`, in `wf show` with state `paused`, and nowhere as stale; and `rake test` passes.
+
+## Decisions (made while building)
+
+- **Times are local.** `Views::Inbox.paused_text(at, why, waiting)` prints `ts` as local `%Y-%m-%d %H:%M`, formatted at render time; the inbox, the run view's header and the TUI's detail all use it. Without `why` the parenthesis is left out; with any `waiting` (`"owner"` or `"question"`) it adds `(waiting on the owner)`, as D4 says.
+- **Entry fields.** A paused `Inbox::Entry` reuses `waiting` for the payload's `"owner"`/`"question"`/nil (a waiting entry's seconds are a different kind's); new fields `paused_at`, `why`, `not_resumed` (the reason string). `wf inbox` puts `not resumed: <reason>` on its own indented line; the TUI's one-row entry appends `; not resumed: <reason>` to its detail.
+- **`recovered` and `resumed` rows.** The run view lists `run.started` only in its event tail, so `run.resumed` and `run.recovered` show there as they are (`run.resumed  runner  by=owner paused_seq=7`, `run.recovered  runner  by=daemon step=... rerun=...`); no new step rows. The header's `resumed: N×` still counts `run.started{cause: resume}`.
+- **`not resumed:`** sits right under the `state:` line of the run view's header, for any run whose projection has `not_resumed` (it is cleared by the next `run.started`).
+- **A step paused in place stays `open`** in the run view's step rows (the outcome rule was `running?` only). A boundary pause leaves the finished step's exit as its outcome, as before.
+- **`wf status`** prints `state: paused` only (no when/why): `cli.rb` is unchanged, as the slice says; D4's `state: paused <when> ...` holds for `wf show`.
+- **Tests:** the frame tests are in `test/tui_frame_test.rb` (where the inbox frame is tested), not `test/tui_app_test.rb`. `in_utc` was added to `WfTestHelpers` in `test/test_helper.rb` for fixed expectations.
+- Small choices are recorded here rather than in DECISIONS, to keep the wave's parallel branches from colliding there.
 
 ## Deployment
 
