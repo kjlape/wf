@@ -323,4 +323,21 @@ class DaemonStopTest < Minitest::Test
       assert_equal 64, daemon_wf(env, "stop", "--why").first
     end
   end
+
+  def test_a_run_that_cannot_be_killed_is_named_and_not_waited_on
+    with_env do |env, dir|
+      repo = project(env, dir)
+      store = store_for(env, repo)
+      Wf::Projects.new(env).note(Wf::Project.resolve(cwd: repo, env: env))
+      store.hold_run("r-0001") do
+        store.append("r-0001", type: "workflow.bound", author: "runner", payload: { "workflow" => "long" })
+        store.append("r-0001", type: "run.started", author: "runner", payload: {})
+        request = Wf::Daemon::StopFlag.new(env).write!(why: nil)
+        stop = Wf::Daemon::Stopping.new(env, request: request, daemon: nil, clock: fast_clock, kill: ->(*) {})
+        out = StringIO.new
+        assert_equal 1, stop.wait(timeout: 0, out: out)
+        assert_includes out.string, "  r-0001@acme/storefront   long   not stopped: its lock names no runner wf can signal\n"
+      end
+    end
+  end
 end

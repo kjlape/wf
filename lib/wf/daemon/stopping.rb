@@ -89,7 +89,7 @@ module Wf
             introduce(run)
           end
           runs.each { |run| report(run) }
-          live = runs.select { |run| @stores.live?(run) }
+          live = runs.select { |run| @stores.live?(run) } - @killed
           break if live.empty?
 
           if timeout && @clock.now - started >= timeout
@@ -140,11 +140,14 @@ module Wf
         events = @stores.events(run)
         s = Signatures.project(events)
         store, local = @stores.route(run)
-        @kill.call(store, local)
-        @clock.sleep(0.05) while store.live?(local)
         @killed << run
-        doing = Views::Daemon.doing(s, events, @clock.now)
-        @out.puts "  #{[run, s.workflow, cut(run, doing)].join(Views::Daemon::SEP)}"
+        said = if @kill.call(store, local)
+                 @clock.sleep(0.05) while store.live?(local)
+                 cut(run, Views::Daemon.doing(s, events, @clock.now))
+               else
+                 "not stopped: its lock names no runner wf can signal"
+               end
+        @out.puts "  #{[run, s.workflow, said].join(Views::Daemon::SEP)}"
       end
 
       def cut(run, doing)
