@@ -22,6 +22,9 @@ class AcceptanceRun
   # What both runners read for a stop request (Daemon::StopFlag); nil, the
   # default, never stops (cycle daemon 06).
   attr_accessor :stop_check
+  # true resumes as the daemon's recovery does (Runner#resume(recover: true),
+  # cycle daemon 08).
+  attr_accessor :recover
 
   # Raised after the event script.yml's stop_after: names is in the log. It is
   # not a StandardError, so the runner cannot rescue it: the run is left with
@@ -162,7 +165,7 @@ class AcceptanceRun
                             wf_bin_dir: Wf::CLI::BIN_DIR, env: { "PATH" => ENV.fetch("PATH") }, log: log,
                             owner_key: owner_key, stop_check: stop_check)
     @resumed = runner
-    plain.hold_run(RUN) { runner.resume(run: RUN) }
+    plain.hold_run(RUN) { runner.resume(run: RUN, recover: recover == true) }
   end
 
   def normalized_events

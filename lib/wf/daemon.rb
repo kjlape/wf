@@ -13,7 +13,7 @@ module Wf
   class Daemon
     class Error < StandardError; end
 
-    attr_reader :env, :clock, :paths, :pid, :started_at, :wf_argv, :children
+    attr_reader :env, :clock, :paths, :pid, :started_at, :wf_argv, :children, :recovery
 
     # The wf a child runs (D1): the installed shim's directory, else this
     # checkout's exe/ (as CLI#bin_dir).
@@ -36,8 +36,11 @@ module Wf
     end
 
     # out: where the daemon's own lines go. signals: the ones that stop it
-    # (none in tests, which call #stop).
-    def initialize(env:, clock: Clock.new, out: $stderr, wf_argv: nil, signals: %w[TERM INT])
+    # (none in tests, which call #stop). herdr_up: ->(env) { bool }, whether
+    # herdr's server answers (recovery waits for it, polling each herdr_poll
+    # seconds).
+    def initialize(env:, clock: Clock.new, out: $stderr, wf_argv: nil, signals: %w[TERM INT], herdr_up: nil,
+                   herdr_poll: 1)
       @env = env
       @clock = clock
       @out = out
@@ -45,6 +48,8 @@ module Wf
       @signals = signals
       @paths = Paths.new(env)
       @children = Children.new(self)
+      @herdr_up = herdr_up || ->(e) { Adapters::Herdr.new(env: e, invocation_dir: Dir.pwd).server_up? }
+      @herdr_poll = herdr_poll
       @wake_r, @wake_w = IO.pipe
       @stopping = false
     end
@@ -95,6 +100,10 @@ module Wf
       why.to_s.empty? ? "the daemon is stopping" : "the daemon is stopping (#{why})"
     end
 
+    # herdr as recovery last saw it: "up", "waiting", or "unknown" (not
+    # asked, or not there).
+    def herdr = @recovery ? @recovery.herdr : "unknown"
+
     private
 
     # Under the lock: announce, bind, boot, serve; on the way out remove the
@@ -109,14 +118,19 @@ module Wf
       Server.new(self, socket, @wake_r).serve
       0
     ensure
+      @recovery&.stop
       previous&.each { |sig, handler| Signal.trap(sig, handler || "DEFAULT") }
       socket&.close
       [@paths.socket, @paths.json].each { |f| FileUtils.rm_f(f) }
     end
 
     # What the daemon does before it serves. Slices add a line each:
-    # 08 recovers the runs it held (after waiting for herdr).
-    def boot; end
+    # 08 recovers the runs it held: the registry is swept here, and the wait
+    # for herdr and the resumes run in a thread, so status answers meanwhile.
+    def boot
+      @recovery = Recovery.new(self, herdr_up: @herdr_up, poll: @herdr_poll, out: @out)
+      @recovery.start
+    end
 
     def write_json
       body = JSON.generate("pid" => @pid, "version" => VERSION, "version_line" => Wf.version_line,
@@ -151,3 +165,4 @@ require_relative "daemon/children"
 require_relative "daemon/ops/start"
 require_relative "daemon/ops/resume"
 require_relative "daemon/ops/stop"
+require_relative "daemon/recovery"

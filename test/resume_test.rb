@@ -399,4 +399,60 @@ class ResumeTest < Minitest::Test
     assert_equal 1, events.count { |e| e["type"] == "turn.started" && e["payload"]["role"] == "dev" && e["payload"]["turn"] == 1 }
     assert_equal "done", events.last["payload"]["cause"]
   end
+  # Cycle daemon 08: a resume the daemon's recovery started records what it
+  # found before run.started{cause: resume}.
+  def recovered(events) = events.select { |e| e["type"] == "run.recovered" }
+
+  def assert_recovered(events, step:, kind:, rerun:)
+    rec = recovered(events)
+    assert_equal 1, rec.size, types(events).join(" ")
+    i = events.index(rec.first)
+    assert_equal ["run.started", "resume"], [events[i + 1]["type"], events[i + 1]["payload"]["cause"]]
+    assert_equal({ "by" => "daemon", "step" => step, "kind" => kind, "rerun" => rerun, "last_event_at" => events[i - 1]["ts"] },
+                 rec.first["payload"])
+  end
+
+  def recovering = ->(a) { a.recover = true }
+
+  def test_a_recovered_open_script_step_that_was_running_is_rerun
+    at, events = custom(SCRIPT_WF, { "stop_after" => { "type" => "script.started" }, "roles" => roles(dev: [turn("done", "built")]) },
+                        files: { "bin/test" => OK_TEST }, &recovering)
+    assert_equal 0, at.rc
+    assert_recovered(events, step: "verify", kind: "script", rerun: true)
+    assert_equal 2, events.count { |e| e["type"] == "script.started" }
+  end
+
+  def test_a_recovered_script_step_that_ended_without_its_report_is_not_a_rerun
+    _at, events = custom(SCRIPT_WF, { "stop_after" => { "type" => "script.ended" }, "roles" => roles(dev: [turn("done", "built")]) },
+                         files: { "bin/test" => OK_TEST }, &recovering)
+    assert_recovered(events, step: "verify", kind: "script", rerun: false)
+  end
+
+  def test_a_recovered_agent_turn
+    roles = roles(dev: [turn("done", "never"), turn("done", "built")])
+    at, events = custom(WORKFLOW, { "stop_after" => BUSY_DEV, "roles" => roles }, &recovering)
+    assert_equal 0, at.rc
+    assert_recovered(events, step: "build", kind: "agent", rerun: false)
+  end
+
+  def test_a_recovered_owner_step
+    owner = { "on_turn" => [[{ "wait" => 1 }, { "post" => { "as" => "owner", "exit" => "approve", "text" => "Ship it." } }]] }
+    at, events = custom(OWNER_WF, { "stop_after" => { "type" => "turn.started", "role" => "owner" },
+                                    "roles" => roles(dev: [turn("done", "built")]), "owner" => owner }, &recovering)
+    assert_equal 0, at.rc
+    assert_recovered(events, step: "approve", kind: "owner", rerun: false)
+  end
+
+  def test_a_run_recovered_before_its_first_step_names_no_step
+    at, events = custom(WORKFLOW, { "stop_after" => { "type" => "run.started" }, "roles" => roles(dev: [turn("done", "built")]) },
+                        &recovering)
+    assert_equal 0, at.rc
+    assert_recovered(events, step: nil, kind: nil, rerun: false)
+  end
+
+  def test_an_ordinary_resume_records_no_recovery
+    _at, events = custom(SCRIPT_WF, { "stop_after" => { "type" => "script.started" }, "roles" => roles(dev: [turn("done", "built")]) },
+                         files: { "bin/test" => OK_TEST })
+    assert_empty recovered(events)
+  end
 end

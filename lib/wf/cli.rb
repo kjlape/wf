@@ -312,7 +312,8 @@ module Wf
     # (Resume.prepare) comes before the lock and writes no event.
     def resume(args)
       background = args.include?("--background")
-      args -= ["--background"]
+      recover = args.include?("--recover") # the daemon's recovery (cycle daemon 08); not in USAGE
+      args -= ["--background", "--recover"]
       run = args.first
       if args.size != 1 || run.to_s.empty?
         @err.puts "usage: wf resume <run> [--background]"
@@ -329,9 +330,10 @@ module Wf
                           adapter: @adapter || adapter_for(plan.definition.mux), clock: @clock, invocation_dir: @cwd,
                           wf_bin_dir: bin_dir, env: @env, log: @err, owner_key: plan.owner_key,
                           stop_check: Daemon::StopFlag.new(@env))
-      st.hold_run(run) { runner.resume(run: run) }
+      st.hold_run(run) { runner.resume(run: run, recover: recover) }
     rescue Resume::Refused, Store::Error, Loader::Untrusted, DSL::Error, Adapter::Error, Runner::Error, Git::Error,
            OwnerKey::Error, NotImplementedError => e
+      Daemon::Recovery.not_resumed!(st, run, e.message) if recover && st
       @err.puts e.message
       1
     end

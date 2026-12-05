@@ -359,4 +359,63 @@ class ResumeCLITest < Minitest::Test
       assert_match(/the daemon is not running/, err)
     end
   end
+  # Cycle daemon 08: `wf resume <run> --recover`, the daemon's recovery.
+  def not_resumed(at) = at.events.select { |e| e["type"] == "run.not_resumed" }
+
+  def test_recover_resumes_and_records_run_recovered
+    stale do |at, env, work|
+      code, _out, err = resume(at, env, work, AcceptanceRun::RUN, "--recover")
+      assert_equal 0, code, err
+      rec = at.events.find { |e| e["type"] == "run.recovered" } or flunk("no run.recovered")
+      assert_equal %w[daemon build agent], rec["payload"].values_at("by", "step", "kind")
+      assert_equal "done", Wf::Signatures.project(at.events).state.to_s
+    end
+  end
+
+  def test_recover_records_a_refusal_as_run_not_resumed_and_leaves_the_run_stale
+    stale do |at, env, work, digest|
+      File.delete(File.join(Wf::Trust.from_env(env).dir, digest))
+      code, _out, err = resume(at, env, work, AcceptanceRun::RUN, "--recover")
+      assert_equal 1, code
+      assert_includes err, "wf trust #{digest}"
+      nr = not_resumed(at)
+      assert_equal 1, nr.size
+      assert_equal "runner", nr.first["author"]
+      assert_equal({ "by" => "daemon", "cause" => "recover", "reason" => err.lines.first.chomp.delete_prefix("wf: ") },
+                   nr.first["payload"])
+      state = Wf::Signatures.project(at.events)
+      assert state.running?
+      refute at.store.live?(AcceptanceRun::RUN)
+      assert_equal "recover", state.not_resumed[:cause]
+    end
+  end
+
+  def test_recover_records_nothing_for_a_live_or_ended_run
+    stale do |at, env, work|
+      code, = at.store.hold_run(AcceptanceRun::RUN) { resume(at, env, work, AcceptanceRun::RUN, "--recover") }
+      assert_equal 1, code
+      at.store.append(AcceptanceRun::RUN, type: "run.ended", author: "runner",
+                                          payload: { "cause" => "blocked", "reason" => "no_result", "rc" => 1 })
+      code, = resume(at, env, work, AcceptanceRun::RUN, "--recover")
+      assert_equal 1, code
+      assert_empty not_resumed(at)
+      code, = resume(at, env, work, "r-nope", "--recover")
+      assert_equal 1, code
+      refute Dir.exist?(File.join(at.store.root, "runs", "r-nope"))
+    end
+  end
+
+  def test_recover_records_an_adapter_error_at_bind
+    stale do |at, env, work|
+      adapter = Wf::Adapters::Fake.new({ "unreachable" => true }, clock: at.clock, post: ->(*) { 0 })
+      def adapter.bind! = raise(Wf::Adapter::Error, "herdr: herdr not found on PATH")
+      err = StringIO.new
+      code = Wf::CLI.start(["resume", AcceptanceRun::RUN, "--recover"], env: env, cwd: work, out: StringIO.new, err: err,
+                                                                         clock: at.clock, adapter: adapter)
+      assert_equal 1, code
+      assert_equal "herdr: herdr not found on PATH\n", err.string
+      assert_equal ["herdr: herdr not found on PATH"], not_resumed(at).map { |e| e["payload"]["reason"] }
+      refute at.store.live?(AcceptanceRun::RUN)
+    end
+  end
 end

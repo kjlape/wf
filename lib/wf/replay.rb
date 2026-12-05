@@ -52,6 +52,25 @@ module Wf
       { exit: p["trigger"], cause_ref: p["cause_ref"], turn: p["turn"], text_ref: report&.dig("payload", "text_ref") }
     end
 
+    # What a recovery found (cycle daemon 08): the open step, its kind as the
+    # log shows it ("script", "agent", "owner"; nil when nothing in it shows
+    # who works on it, or no step is open) and whether an open script step is
+    # run again (its last script.started has no script.ended).
+    def recovered
+      return { step: nil, kind: nil, rerun: false } unless @open
+
+      p = @open["payload"]
+      after = @events.select { |e| e["seq"] > @open["seq"] }
+      kind = if p["script"] == true && after.none? { |e| e["type"] == "step.escalated" }
+               "script"
+             elsif (role = after.reverse.find { |e| %w[turn.started session.opened].include?(e["type"]) }&.dig("payload", "role"))
+               role == Projection::OWNER ? "owner" : "agent"
+             end
+      started = after.select { |e| e["type"] == "script.started" }.last
+      rerun = kind == "script" && !started.nil? && after.none? { |e| e["type"] == "script.ended" && e["seq"] > started["seq"] }
+      { step: p["to"], kind: kind, rerun: rerun }
+    end
+
     # The tab-lost marker a resume writes on the turn it abandons.
     LOST = "tab lost while no runner ran"
 

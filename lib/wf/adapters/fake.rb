@@ -20,6 +20,8 @@ module Wf
     #       - { commit: "message" }        # git add -A and commit in the launch cwd
     #       - { status: idle }
     #   open_tabs: [t1, t2]            # tabs some earlier run left open (wf clean)
+    #   open_tabs:                     # one an earlier process launched, its agent still at work
+    #     - { tab: fake-tab-1, pane: fake-pane-1, status: busy, env: { WF_RUN: ... }, queue: [ ...actions ] }
     #   unreachable: true              # tab_exists? and close raise, like a stopped herdr
     #   roles:                         # per-role scripts, keyed by WF_ROLE
     #     reviewer:
@@ -52,8 +54,11 @@ module Wf
         @roles = (script["roles"] || {}).to_h do |role, s|
           [role.to_s, { "status_after_launch" => s["status_after_launch"], "on_prompt" => entries(s["on_prompt"]) }]
         end
-        @tabs = Array(script["open_tabs"]).map do |id|
-          Tab.new(handle: Handle.new(id, id.sub(/\At/, "p")), status: :idle, alive: true, queue: [])
+        @tabs = Array(script["open_tabs"]).map do |t|
+          next Tab.new(handle: Handle.new(t, t.sub(/\At/, "p")), status: :idle, alive: true, queue: []) if t.is_a?(String)
+
+          Tab.new(handle: Handle.new(t["tab"], t["pane"]), status: t.fetch("status", "idle").to_sym, alive: true,
+                  env: t["env"], queue: Array(t["queue"]))
         end
         @prompts = []
         @notifications = []
