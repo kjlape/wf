@@ -164,6 +164,17 @@ class TuiDaemonTest < Minitest::Test
     assert_empty adapter.launches
   end
 
+  # The form asks for declared inputs, but StartRun.via_daemon sends what it
+  # is given (a form loaded before workflow.rb gained an input): the child
+  # refuses, and the rejection names the input, not wf run's usage line.
+  def test_a_start_missing_an_input_is_rejected_with_the_line_that_names_it
+    start_daemon
+    r = start("ticket", "x")
+    assert_instance_of Wf::Tui::StartRun::Rejected, r
+    assert_equal "wf: workflow :ticket needs --input id=<value>", r.message
+    assert_empty registry.all
+  end
+
   # Resuming
 
   def test_y_resumes_a_stale_run_in_the_daemon_when_it_runs

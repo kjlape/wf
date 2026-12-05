@@ -167,8 +167,47 @@ class DaemonRecoveryTest < Minitest::Test
                              err: StringIO.new, clock: Wf::Clock.new)
     assert_match(/stale/, out.string)
     assert_match(/not resumed: run #{RUN}'s worktree .* is gone/, out.string)
-    # The recovered run's entry goes once its child is reaped; the other's stays for the next start.
-    wait_for { registry.all.map { |e| e["root"] } == [gone.store.root] }
+    # The recovered run's entry goes once its child is reaped; the refused
+    # one's goes at once: it is the owner's to resume or clean.
+    wait_for { registry.all.empty? }
+
+    # The next start has nothing to retry: the refusal is recorded once.
+    @daemon.stop
+    @thread.join(5)
+    start_daemon
+    wait_for { @daemon.recovery.done? }
+    assert_equal 1, of_type(gone, "run.not_resumed").size
+    refute_match(/recovering #{RUN}@a\n.*recovering #{RUN}@a\n/m, @out.string)
+  end
+
+  # herdr not reachable is the machine's trouble, not the run's: a refusal
+  # then keeps the entry, so a start with herdr back recovers the run.
+  def test_a_refusal_while_herdr_is_not_reachable_keeps_the_entry
+    gone = stale("a", "worktree\n#{SCRIPT_WF}", { "type" => "script.started" })
+    FileUtils.rm_rf(gone.events.find { |e| e["type"] == "worktree.created" }["payload"]["path"])
+    entry = registry.all.first
+    @up = :missing
+    start_daemon
+    wait_for { @daemon.recovery.done? }
+    assert_equal 1, of_type(gone, "run.not_resumed").size
+    assert_equal [entry["key"]], registry.all.map { |e| e["key"] }
+  end
+
+  # No answer in time is not a refusal (the child may yet start): the entry stays.
+  def test_a_resume_that_does_not_start_in_time_keeps_the_entry
+    at = stale("a", SCRIPT_WF, { "type" => "script.started" })
+    entry = registry.all.first
+    slow = lambda do |_daemon, _request|
+      { "ok" => false, "error" => "wf: run #{RUN} did not start within 30 s; see x.log" }
+    end
+    original = Wf::Daemon::Server::OPS["resume"]
+    Wf::Daemon::Server::OPS["resume"] = slow
+    start_daemon
+    wait_for { @daemon.recovery.done? }
+    assert_equal [entry["key"]], registry.all.map { |e| e["key"] }
+    assert_empty of_type(at, "run.not_resumed")
+  ensure
+    Wf::Daemon::Server::OPS["resume"] = original if original
   end
 
   def test_paused_and_ended_entries_are_dropped_and_a_stale_run_it_did_not_hold_is_left_alone
@@ -263,7 +302,7 @@ class DaemonRecoveryTest < Minitest::Test
     assert_equal 1, reasons.size
     assert_match(/could not start .*No such file or directory/, reasons.first)
     assert_match(/not recovered #{RUN}@a: could not start/, @out.string)
-    assert_equal [key], registry.all.map { |e| e["key"] }
+    assert_empty registry.all, "dropped: the owner's to resume or clean"
   end
 
   # Slices 08 and 09 together: recovery resumes through the resume op

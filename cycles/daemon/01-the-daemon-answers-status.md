@@ -1,6 +1,6 @@
 # 01: the daemon answers status
 
-Status: done (2026-12-05). Choices made while building are in DECISIONS, "Cycle daemon 01": notably `run_line` also takes the run's events (`run_line(run, state, events, now:, held:)`), and the status block's daemon line names the pid.
+Status: done (2026-12-05). Choices made while building are in DECISIONS, "Cycle daemon" (its slice 01 part): notably `run_line` also takes the run's events (`run_line(run, state, events, now:, held:)`), and the status block's daemon line names the pid.
 
 - **Depends on:** none. **Parallel with:** 02, 03, 04 (wave 0).
 - **Size:** M, est ~170 LOC (bottom-up ~115 × 1.5; analogue: none, team norm not established). **Axis:** none (walking skeleton).
