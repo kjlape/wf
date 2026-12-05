@@ -1,6 +1,6 @@
 # 05: a run starts in the background
 
-Status: not started.
+Status: done.
 
 - **Depends on:** 01. **Parallel with:** 06, 07 (wave 1).
 - **Size:** M, est ~190 LOC (bottom-up ~125 × 1.5). **Axis:** entry method (`--background`).
@@ -46,6 +46,21 @@ The daemon holds runs (overview D1, D2, D3). Nothing about how a run executes ch
 ## Done when
 
 `wf run fix --background "..."` returns at once with the run id, the daemon's child holds the run's lock, the owner's answer through the TUI's action is taken, the run ends `done` and leaves the registry, and `rake test` passes.
+
+## Decisions (made while building)
+
+- **Reaping waits by pid, not `wait2(-1)`.** The daemon waits only for the pids it spawned (`Process.wait2(pid, WNOHANG)` for each), because a wait for any child would take ones other threads wait for: `Open3` (git, called from the ops' threads) and, in tests, the test process's own children.
+- **`Daemon::Children`** (new `lib/wf/daemon/children.rb`, outside the slice's file list) holds the registry, the pid table and their one Mutex, and the shared `launch` (put the entry, spawn, record the pid, wait for a new `run.started`) and `reap`; `Daemon#children` exposes it to the ops and to `Server#tick`. Kept out of `daemon.rb` and `server.rb`, which 08 and 09 also edit.
+- **Settling an entry (D2):** a child that exited leaves its entry when the run is no longer `running` (ended, or paused once 06 lands) or some other process holds its lock; a `running` run nobody holds keeps it (08 recovers it). An entry whose pid is not this daemon's child (an earlier daemon's) is checked each tick by `Store#live?`: kept while its lock file names that pid, dropped when another process holds the run or the run is no longer running. An unreadable log keeps the entry.
+- **A launch whose child exits before `run.started`** puts the registry back as it was: no entry for a start, and for a resume the entry from before (a crashed run's stays for recovery). The answer is the child's last non-empty log line. After 30 s without `run.started` the answer is `wf: run <run> did not start within 30 s; see <log>`; the child and its entry are left alone.
+- **`resume` refuses a run whose entry's pid is still the daemon's child** (`wf: run <run> is already held by the daemon (pid <n>)`) before spawning; any other refusal is the child's own (`wf resume`'s checks run again in the child).
+- **`Spawner#spawn(argv_tail, dir:, env:, root:, log:)`** takes `root` for `WF_STATE_DIR`. The child's env is exactly the computed one (`unsetenv_others`); `WF_DAEMON_RUN` is dropped from the daemon's own env with the agent-only variables. stdin is `/dev/null`; out and err go to `logs/<key>.log` (0600), appended.
+- **The project name** in the registry and the `start` answer is `Project.resolve(cwd: dir, env: <the child's env>).name`, else the directory's basename; the request carries no name.
+- **`WF_DAEMON_RUN`:** a taken id fails the child with `wf: run id <id> is already taken` (a `Store::Error`, exit 1) rather than `SequenceIds`' bare exhaustion error.
+- **Output:** both `wf run --background` lines go to stdout (the run id is the command's result); refusals go to stderr. `wf resume <run>@<project> --background` prints the name as given. A `Client::Down` other than "not running" (the daemon held its lock but did not answer) prints its own message.
+- **`--background` for `wf run`** is read anywhere among the leading `--input` flags; after the first request word it is part of the request. For `wf resume` it may come before or after the run. USAGE shows both.
+- **`wf daemon status`** is unchanged: it lists a held run without `in a terminal`; the pid is in the `status` op's `held` entries (`{run, root, project, dir, pid, since}`), which the test checks.
+- **Tests:** `test/daemon_registry_test.rb` (registry, child env, spawn) is new besides the two the slice names. The resume CLI tests use a stand-in daemon (a held lock and a socket that records requests); `daemon_background_test.rb` also resumes a SIGKILLed background run through the daemon to `done`.
 
 ## Deployment
 

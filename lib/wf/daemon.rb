@@ -13,7 +13,7 @@ module Wf
   class Daemon
     class Error < StandardError; end
 
-    attr_reader :env, :clock, :paths, :pid, :started_at, :wf_argv
+    attr_reader :env, :clock, :paths, :pid, :started_at, :wf_argv, :children
 
     # The wf a child runs (D1): the installed shim's directory, else this
     # checkout's exe/ (as CLI#bin_dir).
@@ -44,6 +44,7 @@ module Wf
       @wf_argv = wf_argv || Daemon.default_wf_argv(env)
       @signals = signals
       @paths = Paths.new(env)
+      @children = Children.new(self)
       @wake_r, @wake_w = IO.pipe
       @stopping = false
     end
@@ -122,3 +123,8 @@ require_relative "daemon/client"
 require_relative "daemon/systemd"
 require_relative "daemon/command"
 require_relative "daemon/ops/status"
+require_relative "daemon/registry"
+require_relative "daemon/spawner"
+require_relative "daemon/children"
+require_relative "daemon/ops/start"
+require_relative "daemon/ops/resume"
