@@ -31,10 +31,11 @@ wf clean --force <run> # drop one ended run's worktree and branch anyway; prints
 ```sh
 bin/install          # from this checkout: wf at ~/.local/bin/wf, with its own Ruby and gems
 wf --version         # wf 0.3.0 (<commit>, installed <time>)
+wf self-update       # the latest release, beside this one (--to <version> to go back)
 wf migrate           # after an upgrade: the steps from the workflow's wf_version to this wf, as a skill
 ```
 
-`bin/install` builds the gem and installs it, with its dependencies, into `~/.local/share/wf/versions/<version>-<commit>/` (`WF_PREFIX`), and writes a shim that runs it with the Ruby that ran `bin/install`, clearing any Bundler or `RUBYOPT` environment around it. So `wf` works the same in a project with no Ruby and in one that pins another. Agents and scripts get the installed `wf` first on their `PATH` (`WF_BIN_DIR`). `--local` installs the dependencies from that Ruby's gem cache, offline. `bin/install-gem <wf.gem> [--build <label>] [--local]` does the same from an already-built gem with no git or checkout (what a release installs from); the build is labelled `release` unless told otherwise. Both go through `Wf::Install` (`lib/wf/install.rb`).
+`bin/install` builds the gem and installs it, with its dependencies, into `~/.local/share/wf/versions/<version>-<commit>/` (`WF_PREFIX`), and writes a shim that runs it with the Ruby that ran `bin/install`, clearing any Bundler or `RUBYOPT` environment around it. So `wf` works the same in a project with no Ruby and in one that pins another. Agents and scripts get the installed `wf` first on their `PATH` (`WF_BIN_DIR`). `--local` installs the dependencies from that Ruby's gem cache, offline. `bin/install-gem <wf.gem> [--build <label>] [--local]` does the same from an already-built gem with no git or checkout (what a release installs from); the build is labelled `release` unless told otherwise. Both go through `Wf::Install` (`lib/wf/install.rb`). An installed wf updates itself with `wf self-update`: the latest release's `wf.gem`, checked against its `wf.gem.sha256`, from `$WF_RELEASES` (default `https://github.com/kjlape/wf/releases`, at `latest/download/` or `download/v<version>/`), installed beside the running one (offline from its gem cache when the dependencies have not changed). Older versions stay, so `wf self-update --to <version>` goes back. A checkout is updated with `git pull` and `bin/install`.
 
 wf works on the git repository it is run in, its *project*:
 

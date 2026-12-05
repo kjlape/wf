@@ -36,6 +36,8 @@ module Wf
                                                     step's recorded results (exit 1 on a disagreement)
         wf clean [--dry-run] | wf clean --force <run>
                                                     remove ended runs' worktrees, branches and tabs
+        wf self-update [--to <version>]             install the latest (or a named) release of wf
+                                                    beside this one ($WF_RELEASES: where releases are)
     TEXT
 
     BIN_DIR = File.expand_path("../../exe", __dir__)
@@ -78,6 +80,7 @@ module Wf
       when "events" then events(args)
       when "clean" then clean(args)
       when "agree" then agree(args)
+      when "self-update" then self_update(args)
       when "version", "--version", "-v" then @out.puts(Wf.version_line) || 0
       when nil, "help", "-h", "--help" then @out.puts(USAGE) || 0
       else
@@ -116,6 +119,22 @@ module Wf
         @err.puts "usage: wf skill [install]"
         64
       end
+    end
+
+    # `wf self-update [--to <version>]` (SelfUpdate).
+    def self_update(args)
+      to = case args
+           in [] then nil
+           in ["--to", /\A\d+(\.\d+)*\z/ => v] then v
+           else
+             @err.puts "usage: wf self-update [--to <version>]"
+             return 64
+           end
+      @out.puts SelfUpdate.for_running(@env).call(to: to)
+      0
+    rescue SelfUpdate::Error, Install::Failed => e
+      @err.puts e.message
+      1
     end
 
     MIGRATE_USAGE = "usage: wf migrate [<from> [<to>]]  (from: the workflow's wf_version; to: wf #{VERSION})"

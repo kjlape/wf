@@ -17,12 +17,17 @@ module Wf
   class Install
     Failed = Class.new(StandardError)
 
-    def initialize(gem:, build:, prefix:, link_dir:, local: false, ruby: RbConfig.ruby, from: nil)
+    # local: resolve dependencies only from .gem files in `caches` (default
+    # this Ruby's gem cache), offline.
+    # link_dir: nil leaves the wf link alone (an update: it already points at
+    # the shim, which is rewritten in place).
+    def initialize(gem:, build:, prefix:, link_dir: nil, local: false, caches: nil, ruby: RbConfig.ruby, from: nil)
       @gem = File.expand_path(gem)
       @build = build
       @prefix = File.expand_path(prefix)
-      @link_dir = File.expand_path(link_dir)
+      @link_dir = link_dir && File.expand_path(link_dir)
       @local = local
+      @caches = caches || [File.join(Gem.dir, "cache")]
       @ruby = ruby
       @from = from || @gem
     end
@@ -33,7 +38,8 @@ module Wf
     end
 
     def gem_home = File.join(@prefix, "versions", "#{version}-#{@build}")
-    def link = File.join(@link_dir, "wf")
+    def shim = File.join(@prefix, "bin", "wf")
+    def link = @link_dir ? File.join(@link_dir, "wf") : shim
 
     # Installs, and returns what to tell the owner, one line each.
     def call
@@ -63,7 +69,7 @@ module Wf
         args = %w[install --no-document --install-dir] + [gem_home]
         if @local
           # Every cached .gem beside wf's, so --local resolves its dependencies.
-          Dir.glob(File.join(Gem.dir, "cache", "*.gem")).each { |g| FileUtils.cp(g, tmp) }
+          @caches.each { |c| Dir.glob(File.join(c, "*.gem")).each { |g| FileUtils.cp(g, tmp) } }
           args << "--local"
         end
         FileUtils.rm_rf(gem_home)
@@ -73,9 +79,8 @@ module Wf
     end
 
     def write_shim(gem_dir)
-      bin = File.join(@prefix, "bin")
+      bin = File.dirname(shim)
       FileUtils.mkdir_p(bin)
-      shim = File.join(bin, "wf")
       vars = Wf::SHIM_VARS.join(" ")
       File.write("#{shim}.tmp", <<~SH)
         #!/bin/sh
@@ -96,6 +101,7 @@ module Wf
       SH
       File.chmod(0o755, "#{shim}.tmp")
       File.rename("#{shim}.tmp", shim)
+      return unless @link_dir
 
       FileUtils.mkdir_p(@link_dir)
       FileUtils.rm_f(link)
@@ -104,6 +110,8 @@ module Wf
 
     def report
       lines = ["installed wf #{version} (#{@build}) at #{link}", "  ruby #{@ruby}", "  gems #{gem_home}"]
+      return lines unless @link_dir
+
       on_path = ENV["PATH"].to_s.split(File::PATH_SEPARATOR).map { |d| File.expand_path(d) }.include?(@link_dir)
       lines << "  #{@link_dir} is not on your PATH; add it" unless on_path
       lines

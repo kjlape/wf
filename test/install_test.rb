@@ -2,6 +2,7 @@
 
 require "test_helper"
 require "open3"
+require "digest"
 
 # Decoupling 08: bin/install puts wf on the PATH with its own Ruby, so it
 # runs the same in a project with no Ruby and in one that pins another.
@@ -140,6 +141,44 @@ class InstallTest < Minitest::Test
                                     unsetenv_others: true, chdir: tmp)
       assert st.success?, err
       assert_match(/\Awf #{Regexp.escape(Wf::VERSION)} \(v9, installed /, out)
+    end
+  end
+
+  # An installed wf updates itself from a releases page laid out as GitHub's
+  # (latest/download/wf.gem and its .sha256), here file://, offline from
+  # its own gem cache, and the older version stays to go back to.
+  def test_an_installed_wf_updates_itself_to_the_latest_release
+    with_tmp do |tmp|
+      install(tmp)
+      src = File.join(tmp, "src")
+      FileUtils.mkdir_p(src)
+      %w[lib exe skill wf.gemspec].each { |f| FileUtils.cp_r(File.join(ROOT, f), src) }
+      wf_rb = File.join(src, "lib", "wf.rb")
+      File.write(wf_rb, File.read(wf_rb).sub(/VERSION = "[^"]+"/, 'VERSION = "9.9.9"'))
+      latest = File.join(tmp, "releases", "latest", "download")
+      FileUtils.mkdir_p(latest)
+      gem = File.join(latest, "wf.gem")
+      _, err, st = Open3.capture3(RbConfig.ruby, File.join(RbConfig::CONFIG["bindir"], "gem"), "build", "wf.gemspec",
+                                  "--output", gem, chdir: src)
+      assert st.success?, err
+      File.write("#{gem}.sha256", "#{Digest::SHA256.file(gem).hexdigest}  wf.gem\n")
+
+      env = hostile(tmp).merge("WF_RELEASES" => "file://#{File.join(tmp, "releases")}")
+      out, err, st = Open3.capture3(env, File.join(tmp, "bin", "wf"), "self-update", unsetenv_others: true, chdir: tmp)
+      assert st.success?, "#{out}\n#{err}"
+      assert_match(/installed wf 9\.9\.9 \(release\)/, out)
+      assert_includes out, "was wf #{Wf::VERSION}"
+
+      out, err, st = Open3.capture3(hostile(tmp), File.join(tmp, "bin", "wf"), "--version",
+                                    unsetenv_others: true, chdir: tmp)
+      assert st.success?, err
+      assert_match(/\Awf 9\.9\.9 \(release, installed /, out)
+      versions = Dir.children(File.join(tmp, "share", "wf", "versions"))
+      assert_equal 2, versions.size, versions.inspect
+
+      out, _, st = Open3.capture3(env, File.join(tmp, "bin", "wf"), "self-update", unsetenv_others: true, chdir: tmp)
+      assert st.success?
+      assert_equal "wf 9.9.9 is the latest release; nothing to do\n", out
     end
   end
 
