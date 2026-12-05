@@ -1,6 +1,6 @@
 # 06: a run pauses at a step boundary
 
-Status: not started.
+Status: done.
 
 - **Depends on:** 02 (the projection knows `run.paused`). **Parallel with:** 05, 07 (wave 1).
 - **Size:** M, est ~150 LOC (bottom-up ~100 × 1.5). **Axis:** workflow step (the runner's step loop).
@@ -41,6 +41,19 @@ The step boundary is the unit of pause (pitch, Rabbit Holes). This is the part e
 ## Done when
 
 With a stop requested, a terminal `wf run` finishes its running step, appends `run.paused`, prints the paused line and exits 75 with its lock free; `wf resume` on it appends `run.resumed` and goes on from the next step to `done`; an owner step pauses in place and resumes waiting; and `rake test` passes.
+
+## Decisions (made while building)
+
+- **The stop file's path is spelled in `Daemon::StopFlag` for now.** `StopFlag.new(env, dir: nil, boot_id: nil, clock: Clock.new)`: `dir` defaults to `Project.state_home(env)/daemon`, D2's `<d>`, so `#path` is `<d>/stop.json`. Slice 01's `Daemon::Paths` was not merged when this was built; at merge, the default should come from `Paths`. `boot_id:` and `clock:` are injectable for tests.
+- **`#request` returns a symbol-keyed hash** `{id:, why:, at:, by:, boot_id:}`. A file that isn't JSON, isn't a JSON object, or can't be read is no request, as is another boot's. `at` is ISO 8601 UTC. `write!` creates `<d>` with mode 0700 and writes through a temp file and a rename.
+- **The interface a runner reads is just `#request`.** `Runner.new(stop_check:)` takes anything that answers it. `Runner#pause_if_stopping!(waiting: nil)` is public so the executors can call it. `Runner::PAUSED_RC` is 75.
+- **Without a `why`, the lines leave the parenthesis out:** `run r-x paused; wf daemon resume r-x`, `wf is stopping; nothing new starts ...`, `resumed after its pause`.
+- **A refused `wf run` leaves an empty claimed run dir.** `Runner#start` refuses before any event, but `CLI#run` claims the run (`Store#claim_run` makes `runs/<id>/` and its lock) before it calls `start`. The refusal leaves only that dir and its lock, as any other refusal in `start` (`bind`) does today; no log exists, so no view shows it. Checking before the claim would have meant changing `CLI#run` beyond its `Runner.new` call. The test for "no run dir" calls `Runner#start` directly.
+- **`Runner#resume`'s order:** the stop check, then the projection: a run that is `running?` (stale) or `:paused` is taken, and anything else is refused as before. For a paused run it appends `run.resumed{by, paused_seq}` and says `resumed after its pause (<why>)`, then `run.started{cause: resume}` and the usual `resumed: workflow ...` line.
+- **In place, the stop check comes after the step's own checks.** In `Executors::Human`, it runs after each poll that found no report. In `Executors::Agent#watch_turn`, it runs only while the open question has no `answer_ref`, after the report and alive checks, so a report or an exited harness wins over the pause.
+- **`enter(DONE)` is not a boundary.** A request set during the last step lets the run end `done` (tested).
+- **Where the tests are:** the `Resume.prepare` tests are in `test/resume_cli_test.rb`, where the existing refusal test is, rather than `test/resume_test.rb`. They cover a paused run resumed through `wf resume`, a stop request refusing the resume, and the new refusal text. `test/project_cli_test.rb` checks that `CLI#run` reads the flag under `XDG_STATE_HOME`. `AcceptanceRun` (`test/support/acceptance.rb`) gains `stop_check` (nil by default, passed to both runners), `log` (the runners' lines) and `resume_again`. Its block now runs just before the runner is built, rather than just after, so it can set `stop_check`. The ATs are unchanged and pass.
+- **CLI tests and the owner's state:** every test that drives `wf run` or `wf resume` through the CLI sets `XDG_STATE_HOME` (or `HOME`) to a temp dir. `test/herdr_smoke_test.rb` (`rake smoke`, skipped without herdr) runs the real `exe/wf` with the owner's env, as it already does for trust. It only reads the flag.
 
 ## Deployment
 
