@@ -10,6 +10,8 @@ module Wf
     # `OPS["<op>"] = ->(daemon, request) { answer_hash }`.
     class Server
       OPS = {}
+      # Ops refused while a graceful stop is under way (09).
+      REFUSED_WHILE_STOPPING = %w[start resume].freeze
       # How long the loop waits for a connection before its per-tick work.
       TICK = 1
       MAX_REQUEST = 1024 * 1024
@@ -20,16 +22,20 @@ module Wf
         @wake = wake
       end
 
-      # Until the daemon stops: accept, and once a TICK do the per-tick work.
+      # Until the daemon stops, or a graceful stop has no child left: accept,
+      # and once a TICK do the per-tick work. Answers being written are let
+      # finish (the stop op's own among them).
       def serve
-        until @daemon.stopping?
+        threads = []
+        until @daemon.stopping? || @daemon.drained?
           ready, = IO.select([@socket, @wake], nil, nil, TICK)
           tick
           next unless ready&.include?(@socket)
 
           conn = @socket.accept_nonblock(exception: false)
-          Thread.new(conn) { |c| handle(c) } unless conn == :wait_readable
+          threads = threads.select(&:alive?) << Thread.new(conn) { |c| handle(c) } unless conn == :wait_readable
         end
+        threads.each { |t| t.join(2) }
       end
 
       # Per-tick work: settle the children that exited (05).
@@ -49,6 +55,7 @@ module Wf
         request = JSON.parse(line.to_s)
         raise JSON::ParserError unless request.is_a?(Hash)
 
+        return refuse(@daemon.stopping_error) if @daemon.stop_request && REFUSED_WHILE_STOPPING.include?(request["op"])
         op = OPS[request["op"]] or return refuse("unknown op #{request["op"]}")
         op.call(@daemon, request)
       rescue JSON::ParserError

@@ -34,12 +34,17 @@ module Wf
 
         def print(answer)
           now = @ctx.clock.now
-          @ctx.out.puts "daemon    running since #{since(answer["started_at"], now)} " \
-                        "(wf #{answer["version"]}, pid #{answer["pid"]})"
+          @ctx.out.puts "daemon    #{state(answer, now)} (wf #{answer["version"]}, pid #{answer["pid"]})"
           @ctx.out.puts "herdr     #{answer["herdr"]}"
           live, paused = runs(answer["held"] || [], now)
           @ctx.out.puts "runs      #{live.size} live, #{paused.size} paused"
           (live + paused).each { |line| @ctx.out.puts "  #{line}" }
+        end
+
+        # "running since <when>", or "stopping (<why>)" during a stop (09).
+        def state(answer, now)
+          stop = answer["stopping"] or return "running since #{since(answer["started_at"], now)}"
+          stop["why"].to_s.empty? ? "stopping" : "stopping (#{stop["why"]})"
         end
 
         def since(started_at, now)

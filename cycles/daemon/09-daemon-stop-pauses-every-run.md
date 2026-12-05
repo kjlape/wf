@@ -1,6 +1,6 @@
 # 09: daemon stop pauses every run
 
-Status: not started.
+Status: done.
 
 - **Depends on:** 01, 03 (`stop_timeout`, `Config.duration`), 06 (runners pause on a request). **Parallel with:** 08, 10, 12 (wave 2).
 - **Size:** M, est ~190 LOC (bottom-up ~125 × 1.5). **Axis:** operation (stop).
@@ -43,6 +43,18 @@ Pitch section 4 and overview D5, D6, D12. The runners do the pausing (06); this 
 ## Done when
 
 `wf daemon stop --why "kernel update"` waits for a running script step and an agent turn to finish, pauses a daemon run and a terminal run with that reason, stops the daemon and exits 0; `--timeout`/`--now` kill a longer step so that the run is stale and its registry entry kept; and `rake test` passes.
+
+## Decisions (made while building)
+
+- **`Stopping.begin(env, why:, clock:)` returns a `Stopping`**, whose `#request` is the stop request and `#daemon` the daemon's answer to the stop op (nil when none was running). It reads the daemon's `status` first, while it still answers, so it knows which runs the daemon holds (`held`, `[root, run]`); then it writes the flag, then sends `stop`. `Stopping.new(env, request:, daemon:, held: [], clock:, kill: Kill.method(:run))` is public, for 11 and for tests.
+- **`#wait(timeout:, out:)` returns the exit code** (0, or 1 when it killed, was interrupted, or the daemon refused the stop). `--now` is `timeout: 0`, one path. Ctrl-C is handled inside `wait` (`Interrupt`), so restart gets it too. The runs it watches are the machine's live runs at the start plus any that turn live while it waits (a run that passed its start check just before the flag); the daemon's children are among them, since they hold their runs' locks, so the stop needs nothing from 05's registry but `status`'s `held` for wording.
+- **Lines.** Counts are pluralized (`1 run`, `2 runs`, `1 step`). A run's line is reprinted only when its outcome changes, as `<run>@<project>   <workflow>   <outcome>`: `paused (after <step>)`, `paused (waiting on the owner)`, `ended <state>`, or `stale: its runner exited without pausing` (a runner from before 06, or a crash). The waiting line is printed when the number of live runs changes, not every second. With kills the summary says `wf: <n> runs paused, <k> stopped mid-step; ...`; without a daemon, `the daemon was not running`; a daemon that refused the op (one from before 09), `the daemon did not stop (<error>)`, exit 1. `<what was running>` is `Views::Daemon.doing` (with its age).
+- **The poll is `clock.sleep(1)`** through the context's clock, so tests drive it with a `FakeClock` whose tick sleeps briefly and the timeout runs on fake seconds.
+- **`Kill.run` sends SIGSTOP to the runner first**, so it can't start a script between the read of its children and its SIGKILL. It does nothing (nil) when nobody holds the run's lock (the pid there may be anyone's by now), or when the lock names this process. It waits for the script groups after SIGTERM by polling (`kill 0`) and SIGKILLs only those still there after 5 s, so a stop with several runs doesn't wait 5 s each. Injectable: `kill:`, `proc_dir:`, `grace:`, `clock:`. A run whose kill returns nil is named `not stopped: its lock names no runner wf can signal` and not waited on.
+- **The daemon side** is `Daemon#request_stop(id:, why:)`, `#stop_request` (`{"id", "why"}`, what `status` answers as `stopping`), `#children` (0 here: 05 counts its children), `#drained?` and `#stopping_error`. `Server#answer` refuses `start` and `resume` while stopping before it looks the op up (`Server::REFUSED_WHILE_STOPPING`), so 05's ops need no check of their own. `Server#serve` ends on `stopping? || drained?` and joins the connection threads (up to 2 s each) so the stop op's own answer is written before the daemon exits.
+- **`wf daemon status`** prints `daemon    stopping (<why>) (wf <v>, pid <n>)` during a stop, in place of `running since`.
+- **`--timeout`** is parsed before anything is written; a bad one exits 64 with `wf: --timeout <rule>`. A bad config file exits 1 with its own message.
+- **Tests.** The terminal runs are real `wf run` processes (`test/fixtures/wf-terminal-run`: the CLI with the real clock and the fake adapter, over script-only and owner-step workflows), so the stop can kill them; the test's teardown stops each runner, then kills its script groups and its group. Without 05 there is no daemon child or registry: the daemon-held wording is tested by `Stopping.new(held:)`, the daemon's children by stubbing `Daemon#children`, and `wf run --background` refused by sending `start`/`resume` ops to a stopping daemon. When 05 merges, its tests should add: a daemon child paused by the stop, its registry entry gone; one killed by `--now`, its entry kept.
 
 ## Deployment
 
