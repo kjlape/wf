@@ -98,14 +98,55 @@ class InstallTest < Minitest::Test
       src = File.join(tmp, "src")
       _, err, st = Open3.capture3("git", "clone", "--quiet", ROOT, src)
       assert st.success?, err
-      # This checkout's bin/install, committed or not (bin/ is not packaged).
+      # This checkout's installer, committed or not: bin/ is not packaged, and
+      # lib/wf/install.rb, the same as the clone's once committed, adds nothing dirty.
       FileUtils.cp(File.join(ROOT, "bin", "install"), File.join(src, "bin", "install"))
+      FileUtils.cp(File.join(ROOT, "lib", "wf", "install.rb"), File.join(src, "lib", "wf", "install.rb"))
       skill = Dir[File.join(src, "skill", "**", "*.md")].first
       File.write(skill, "\nlocal change\n", mode: "a")
 
       install(tmp, root: src)
       assert_match(/\A#!\/bin\/sh\n# wf \S+ \([0-9a-f]{7,}\+dirty\)/, File.read(File.join(tmp, "bin", "wf")))
     end
+  end
+
+  # A release is a built wf.gem and the source it came from, with no .git
+  # and maybe no git at all: bin/install-gem installs the gem as it is and
+  # labels the build as it is told.
+  def test_installs_a_built_gem_without_git
+    with_tmp do |tmp|
+      src = File.join(tmp, "src")
+      FileUtils.mkdir_p(src)
+      %w[lib exe skill bin wf.gemspec].each { |f| FileUtils.cp_r(File.join(ROOT, f), src) }
+      _, err, st = Open3.capture3(RbConfig.ruby, File.join(RbConfig::CONFIG["bindir"], "gem"), "build", "wf.gemspec",
+                                  "--output", File.join(tmp, "wf.gem"), chdir: src)
+      assert st.success?, err
+      # A git that fails, ahead of the real one.
+      nogit = File.join(tmp, "nogit")
+      FileUtils.mkdir_p(nogit)
+      File.write(File.join(nogit, "git"), "#!/bin/sh\necho 'git was run' >&2\nexit 1\n")
+      File.chmod(0o755, File.join(nogit, "git"))
+      env = { "PATH" => "#{nogit}:#{ENV.fetch("PATH")}", "HOME" => tmp, "WF_PREFIX" => File.join(tmp, "share", "wf"),
+              "WF_LINK_DIR" => File.join(tmp, "bin") }
+
+      said, err, st = Open3.capture3(env, RbConfig.ruby, File.join(src, "bin", "install-gem"),
+                                     File.join(tmp, "wf.gem"), "--build", "v9", "--local",
+                                     unsetenv_others: true, chdir: tmp)
+      assert st.success?, "#{said}\n#{err}"
+      assert_match(/installed wf #{Regexp.escape(Wf::VERSION)} \(v9\)/, said)
+      assert File.directory?(File.join(tmp, "share", "wf", "versions", "#{Wf::VERSION}-v9")), said
+
+      out, err, st = Open3.capture3(hostile(tmp), File.join(tmp, "bin", "wf"), "--version",
+                                    unsetenv_others: true, chdir: tmp)
+      assert st.success?, err
+      assert_match(/\Awf #{Regexp.escape(Wf::VERSION)} \(v9, installed /, out)
+    end
+  end
+
+  def test_install_gem_says_how_to_use_it
+    _, err, st = Open3.capture3(RbConfig.ruby, File.join(ROOT, "bin", "install-gem"))
+    assert_equal 64, st.exitstatus
+    assert_includes err, "usage: bin/install-gem <wf.gem>"
   end
 
   def test_the_version_from_a_checkout_says_so

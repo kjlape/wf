@@ -34,7 +34,7 @@ wf --version         # wf 0.3.0 (<commit>, installed <time>)
 wf migrate           # after an upgrade: the steps from the workflow's wf_version to this wf, as a skill
 ```
 
-`bin/install` builds the gem and installs it, with its dependencies, into `~/.local/share/wf/versions/<version>-<commit>/` (`WF_PREFIX`), and writes a shim that runs it with the Ruby that ran `bin/install`, clearing any Bundler or `RUBYOPT` environment around it. So `wf` works the same in a project with no Ruby and in one that pins another. Agents and scripts get the installed `wf` first on their `PATH` (`WF_BIN_DIR`). `--local` installs the dependencies from that Ruby's gem cache, offline.
+`bin/install` builds the gem and installs it, with its dependencies, into `~/.local/share/wf/versions/<version>-<commit>/` (`WF_PREFIX`), and writes a shim that runs it with the Ruby that ran `bin/install`, clearing any Bundler or `RUBYOPT` environment around it. So `wf` works the same in a project with no Ruby and in one that pins another. Agents and scripts get the installed `wf` first on their `PATH` (`WF_BIN_DIR`). `--local` installs the dependencies from that Ruby's gem cache, offline. `bin/install-gem <wf.gem> [--build <label>] [--local]` does the same from an already-built gem with no git or checkout (what a release installs from); the build is labelled `release` unless told otherwise. Both go through `Wf::Install` (`lib/wf/install.rb`).
 
 wf works on the git repository it is run in, its *project*:
 

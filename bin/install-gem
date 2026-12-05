@@ -1,0 +1,44 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+# Installs a built wf.gem onto the owner's PATH, with its own Ruby, the way
+# bin/install does from a checkout, but with no git: what a release installs
+# from (the gem and the source it was built from).
+#
+#   bin/install-gem wf-0.3.0.gem                 # build labelled "release"
+#   bin/install-gem wf-0.3.0.gem --build v0.3.0  # labelled as told
+#   bin/install-gem wf-0.3.0.gem --local         # dependencies only from this Ruby's gem cache
+#
+#   WF_PREFIX    where versions and the shim go (default ~/.local/share/wf)
+#   WF_LINK_DIR  where the wf link goes (default ~/.local/bin)
+
+ROOT = File.expand_path("..", __dir__)
+require File.join(ROOT, "lib", "wf")
+require File.join(ROOT, "lib", "wf", "install")
+
+USAGE = "usage: bin/install-gem <wf.gem> [--build <label>] [--local]"
+args = ARGV.dup
+local = args.delete("--local")
+build = "release"
+if (i = args.index("--build"))
+  build = args.delete_at(i + 1)
+  args.delete_at(i)
+end
+gem = args.shift
+unless gem && args.empty? && build.to_s.match?(/\A[\w.+-]+\z/)
+  warn USAGE
+  exit 64
+end
+abort "bin/install-gem: no such file: #{gem}" unless File.file?(gem)
+
+home = ENV.fetch("HOME")
+install = Wf::Install.new(
+  gem: gem, build: build, local: local,
+  prefix: ENV["WF_PREFIX"] || File.join(home, ".local", "share", "wf"),
+  link_dir: ENV["WF_LINK_DIR"] || File.join(home, ".local", "bin")
+)
+begin
+  puts install.call
+rescue Wf::Install::Failed => e
+  abort "bin/install-gem: #{e.message}"
+end
