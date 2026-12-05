@@ -65,7 +65,9 @@ When the daemon starts, it finds every run it held that was live when it went do
 - it keeps an open owner step or open question waiting, with nothing to redo;
 - it picks up an open agent turn in the agent's own session, which herdr persists across the restart, so for herdr's agents this is seamless.
 
-Before it adopts any agent session, the daemon waits until herdr is up and has restored its sessions. `wf daemon status` shows `herdr: waiting` meanwhile. Only when a session can't be restored does the turn reopen in a new tab, with the agent told what the log holds so far, as resume does today.
+Before it adopts any agent session, the daemon waits until herdr is up and has restored its sessions. `wf daemon status` shows `herdr: waiting` meanwhile. herdr answers before its agents are back, with the status it saved, so the daemon doesn't trust herdr's status. A recorded tab counts as back once the agent the log launched is running in it again, and as lost only if it hasn't come back after a start-up grace. Only a lost tab reopens in a new one, with the agent told what the log holds so far, as resume does today. That's the case for a tab herdr hadn't saved yet when the power went (spike: `SPIKES.md`, "Reboot simulation").
+
+An agent herdr restores keeps its session and model but not the rest of its launch command: a permission mode set on the command line falls back to the agent's default. When that default asks before it acts, herdr reports the agent blocked, and the run waits for the owner, as it does today.
 
 Each run's log records that it was recovered, when, and what was rerun. A run the daemon can't carry on is left `stale`, with the reason in the inbox and `wf show`, for the owner to resume or clean. Examples are a workflow no longer trusted, a worktree gone, or a log that diverges from the workflow. One run failing to recover doesn't stop the others.
 
@@ -127,14 +129,19 @@ wf: resumed 4 runs (r-91c0@example/game, r-20d4@wf, r-7a2e@acme/storefront, r-c4
 ### Done when
 
 1. A run started with `--background` returns the shell at once and delivers, with the owner answering from the TUI, without any terminal staying open.
-2. After the machine is power-cycled mid-run, the daemon comes back at boot. It carries on a run that was in an agent turn (in the same herdr session) and a run that was in a script step (rerun), and both deliver with no owner action beyond their normal steps.
+2. After the machine is power-cycled mid-run (in the simulation), the daemon comes back at boot. It carries on a run that was in an agent turn (in the same herdr session) and a run that was in a script step (rerun), and both deliver with no owner action beyond their normal steps.
 3. `wf daemon stop` before a planned reboot waits for a running script step and an agent turn to finish, pauses all runs (one of them a terminal run), and survives the reboot paused. `wf daemon resume --all` carries every run on from the step after its pause.
 4. `wf daemon stop --timeout 1m` against a step that runs longer stops it, and the daemon recovers it on the next start.
 5. `wf daemon restart` after `wf self-update` puts the daemon on the new version and resumes what it paused.
+6. Checks 2 to 4 pass in the reboot simulation (`spikes/reboot-sim/`, power-cycle and planned reboot) as a repeatable end-to-end test with real agents.
+7. One end-to-end test on a real machine reboot, on a real machine the owner can reach over SSH, after the simulation passes: a run mid-agent-turn survives the reboot and delivers.
 
 ## Rabbit Holes
 
-- **Herdr after a reboot.** The owner has checked that herdr brings claude's and pi's sessions back after a reboot (2026-12-05). What's left is knowing when herdr has finished, so the daemon doesn't race it and open a new tab for a session that was about to come back. Settle that first. For any other agent herdr can't restore, the fallback (a new tab told what the log holds) is the design, not a bug to chase. If herdr needs its own server started at boot, the daemon waits for it rather than managing it.
+- **Herdr after a reboot.** Settled by the owner's check and the reboot-simulation spike (`SPIKES.md`, 2026-12-05). herdr brings claude and pi back into their sessions, after a power loss and after a planned reboot. Its server runs headless as a user service at boot. A turn cut off mid-tool comes back idle. Don't chase three tempting extras:
+  - Restoring the launch flags herdr drops. That's herdr's job, or the workflow's, through the agent's own settings.
+  - Rescuing a tab herdr never saved. The fallback is the design for it, and for agents herdr can't restore.
+  - Managing herdr's server. The daemon starts after herdr's service, stops before it, and otherwise waits for it.
 - **Making the daemon a second runner.** It's tempting to give the daemon its own way of executing workflows. A run in the daemon has to behave exactly like a run in a terminal: the same log, the same lock, the same resume. Hold runs the way a terminal does, and keep one runner.
 - **Recovering every stale run.** The daemon could sweep every stale run on the machine at start. Some of those are runs the owner abandoned weeks ago, and resuming them unasked would spend agent turns on dead work. It recovers only runs it held. A stale terminal run comes to it through `wf resume --background`.
 - **Pausing in the middle of a step.** Stopping an agent mid-turn or a script mid-run and continuing later from the same spot means snapshotting processes. The step boundary is the unit: let it finish, or rerun it.

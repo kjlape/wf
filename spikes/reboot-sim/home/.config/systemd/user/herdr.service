@@ -1,0 +1,9 @@
+[Unit]
+Description=herdr server (headless), started at boot through lingering
+
+[Service]
+ExecStart=/usr/local/bin/herdr server
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

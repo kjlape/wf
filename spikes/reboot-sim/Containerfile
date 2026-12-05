@@ -1,0 +1,33 @@
+# A "machine" for reboot simulation: systemd as PID 1, one user with
+# lingering (so its user services start at boot with no login), and the
+# tools herdr's agents need. herdr, claude and pi are not in the image: the
+# host's binaries are mounted read-only at run time (see sim), and the
+# agents' credentials are copied into the container's home, never the image.
+FROM docker.io/library/archlinux:latest
+
+# systemd-userdbd's lookups fail with ENOPKG in a rootless podman container, so
+# logind could not find the lingering user; masked, lookups go straight to NSS.
+# The image's pacman.conf skips files under /usr/share that dbus and systemd
+# need, so reinstall them whole. dbus-broker exits "Package not installed" in
+# a rootless podman container; the classic dbus-daemon works, and logind and
+# the user manager (user@1000, for lingering) need a system bus.
+RUN sed -i '/^NoExtract/d' /etc/pacman.conf \
+ && pacman -Syu --noconfirm --needed git ripgrep procps-ng which less python \
+ && pacman -S --noconfirm systemd dbus \
+ && pacman -Rdd --noconfirm dbus-broker-units \
+ && pacman -S --noconfirm dbus-daemon-units \
+ && pacman -Scc --noconfirm
+
+RUN useradd -m -u 1000 -s /bin/bash wf \
+ && mkdir -p /var/lib/systemd/linger && touch /var/lib/systemd/linger/wf \
+ && systemctl mask systemd-firstboot.service systemd-networkd-wait-online.service systemd-homed.service systemd-resolved.service \
+    systemd-userdbd.service systemd-userdbd.socket
+
+RUN ln -s /opt/host/herdr/herdr /usr/local/bin/herdr \
+ && ln -s /opt/host/claude/claude /usr/local/bin/claude \
+ && ln -s /opt/host/pi/pi /usr/local/bin/pi
+
+COPY --chown=wf:wf home/ /home/wf/
+
+STOPSIGNAL SIGRTMIN+3
+CMD ["/sbin/init"]

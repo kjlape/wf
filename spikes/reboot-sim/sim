@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# Reboot simulation for herdr agents (spike, see SPIKES.md).
+#
+#   sim build          build the image
+#   sim up             create and boot the machine (wfsim), copy credentials in
+#   sim sh             a login shell as the user wf
+#   sim as-wf "<cmd>"  run a command as wf, with its user services in reach
+#   sim power-cycle    power loss: SIGKILL every process, then boot again
+#   sim reboot         planned reboot: systemd shuts down in order, then boot
+#   sim down           remove the machine (its disk goes with it)
+#
+# The container's filesystem persists across power-cycle and reboot, as a
+# disk does, while every process dies. herdr, claude and pi are the host's
+# binaries, mounted read-only. Agent credentials are copied into the
+# container's home only (never the image), and stay on this machine.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+name=${WF_SIM_NAME:-wfsim}
+image=wf-reboot-sim
+mise_installs=${MISE_DATA_DIR:-$HOME/.local/share/mise}/installs
+
+wait_booted() {
+  for _ in $(seq 1 60); do
+    state=$(podman exec "$name" systemctl is-system-running 2>/dev/null || true)
+    case "$state" in running|degraded) echo "booted ($state)"; return 0 ;; esac
+    sleep 1
+  done
+  echo "sim: $name did not finish booting" >&2; return 1
+}
+
+as_wf() { podman exec -u wf -w /home/wf -e XDG_RUNTIME_DIR=/run/user/1000 "$name" bash -lc "$1"; }
+
+case "${1:-}" in
+  build) podman build -t "$image" -f "$here/Containerfile" "$here" ;;
+  up)
+    podman run -d --name "$name" --hostname "$name" --systemd=always \
+      -v "$mise_installs/herdr/0.9.5:/opt/host/herdr:ro" \
+      -v "$(readlink -f "$mise_installs/claude/latest"):/opt/host/claude:ro" \
+      -v "$(readlink -f "$mise_installs/pi/latest")/pi:/opt/host/pi:ro" \
+      "$image" >/dev/null
+    wait_booted
+    podman exec "$name" mkdir -p /home/wf/.claude /home/wf/.pi/agent
+    podman cp "$HOME/.claude/.credentials.json" "$name:/home/wf/.claude/.credentials.json"
+    for f in auth.json settings.json models.json; do
+      podman cp "$HOME/.pi/agent/$f" "$name:/home/wf/.pi/agent/$f"
+    done
+    # claude's first-run screens: onboarding done, the project folder trusted.
+    python3 -I - "$HOME/.claude.json" > "${TMPDIR:-/tmp}/wfsim-claude.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+keep = {k: d[k] for k in ("hasCompletedOnboarding", "lastOnboardingVersion", "installMethod",
+                          "migrationVersion", "lastReleaseNotesSeen") if k in d}
+keep["autoUpdates"] = False
+keep["projects"] = {"/home/wf/proj": {"hasTrustDialogAccepted": True, "hasCompletedProjectOnboarding": True}}
+print(json.dumps(keep))
+PY
+    podman cp "${TMPDIR:-/tmp}/wfsim-claude.json" "$name:/home/wf/.claude.json"
+    rm -f "${TMPDIR:-/tmp}/wfsim-claude.json"
+    podman exec "$name" chown -R wf:wf /home/wf
+    as_wf 'mkdir -p proj && git -C proj init -q; herdr integration install claude >/dev/null; herdr integration install pi >/dev/null; herdr integration status | grep -E "^(claude|pi):"'
+    ;;
+  sh) podman exec -it -u wf -w /home/wf -e XDG_RUNTIME_DIR=/run/user/1000 "$name" bash -l ;;
+  as-wf) as_wf "$2" ;;
+  power-cycle) podman kill -s KILL "$name" >/dev/null; podman start "$name" >/dev/null; wait_booted ;;
+  reboot) podman stop -t 60 "$name" >/dev/null; podman start "$name" >/dev/null; wait_booted ;;
+  down) podman rm -f "$name" >/dev/null ;;
+  *) sed -n '2,15p' "$0"; exit 64 ;;
+esac

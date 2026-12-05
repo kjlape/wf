@@ -111,3 +111,30 @@ Rough edge seen: `ratatui_ruby` raised `RangeError: can't convert negative integ
 **`ratatui_ruby` (1.5.2).** It is the only candidate that renders to a headless buffer you can inject keys into and read back, which is exactly what iteration 08 needs. It also gives flicker-free cell diffing for free.
 
 The runner-up is the tty-\* trio. It is the pick if the owner weighs dependency weight (no native code, no Rust, MIT) above testing the real rendered screen.
+
+## Reboot simulation (herdr 0.9.5, claude 2.1.337, pi 1.8.0, 2026-12-05)
+
+For the daemon pitch (`pitches/daemon.md`): do herdr's agents come back after a reboot, and how does wf know when they have? Simulated in a podman container (`spikes/reboot-sim/`: `sim up`, `sim power-cycle`, `sim reboot`). systemd is PID 1, the user `wf` lingers, and herdr's server is a user service enabled at boot. The container's disk survives a restart and every process dies. herdr, claude and pi are the host's binaries, mounted read-only. Credentials are copied into the container's home, never the image.
+
+**The machine.** Two fixes were needed for systemd in rootless podman on Arch. `systemd-userdbd`'s lookups fail with `ENOPKG`, so logind ignored the lingering user ("Couldn't add lingering user wf ... No such process"); masking userdbd makes lookups go straight to NSS. dbus-broker failed with the same "Package not installed" (ENOPKG), so the image uses the classic dbus-daemon units instead. `herdr server` runs headless as a plain `ExecStart=`, so a `herdr.service` user unit (`WantedBy=default.target`) starts it at boot with no terminal and no login.
+
+**Results.**
+- **Power loss** (`podman kill -s KILL`, then start), nine times: herdr was up within about 0.2 s of boot. It restored the workspace with the same tab and pane ids (`w1:p1`, `w1:p2`) and relaunched each agent into its own session: `pi --session <same file>` and `claude --resume <same id>`. Both kept their context: asked afterwards, pi said PELICAN and claude EGRET, the words from their interrupted turns. A turn cut off mid-tool is not resumed. The agent comes back idle, with the tool call shown as interrupted, so wf's resume sees an idle agent with no result and reminds it, as it already does.
+- **Planned reboot** (`podman stop`: systemd shuts down in order): herdr hung up its panes, exited, and restored both agents in their sessions at boot.
+- **The launch flags are not restored.** claude came back as `claude --resume <id>`, without `--model haiku --permission-mode bypassPermissions`. The model stayed haiku, apparently kept with the session, but the permission mode fell back to the default (auto). A workflow that launches agents with a permission mode gets the user's default after a restore. In a default mode that asks, herdr reports `blocked`, and wf waits for the owner.
+- **A tab newer than herdr's last save is lost.** herdr saves `session.json` a few seconds after a change. A tab with pi created and power-cut within about a second was gone after boot, and its pi session was left on disk, unlinked. That is the daemon's fallback case: the recorded tab no longer exists, so the turn reopens in a new tab.
+
+**When herdr is done restoring: the race is real, and short.** Polled as fast as `herdr` CLI calls allow after power-on, three times, with the same shape each time:
+
+| after boot | herdr says | the pane really has |
+|---|---|---|
+| ~0.2 s | each agent `idle`, `state_change_seq` 0: the status from the snapshot | no agent process yet |
+| ~1.0 s | unchanged | pi in its pane (once `bash` first, for one poll); claude a poll later |
+| ~1.6 s | claude `unknown`/1 | claude starting |
+| ~4.9 s | claude `idle`/2 | claude ready. pi never re-reports while idle and stays `idle`/0 |
+
+So herdr's status alone can't say a pane is back: it answers with the saved status before the process exists. And wf's adopt check would lose that race: an adopted pane gets no start-up grace, so a pane showing only its shell is "not alive", and wf would open a second tab for an agent about to come back. **The rule for the daemon:** wait until herdr's server answers, then for each pane the log recorded, until its foreground process is the agent the log launched (not the shell), with a start-up grace of some seconds before calling the pane lost. Ignore `agent_status` until then. A pane missing from herdr's tab list after the grace is lost (the save-lag case). `state_change_seq > 0` is not a usable signal, since pi never re-reports while idle.
+
+**For the daemon's service.** It should start after herdr's user service, and stop before it, so a graceful stop finishes its steps while herdr's panes are still up.
+
+**Not covered by the simulation:** a real kernel and hardware reboot (network timing, `/tmp`), and agents other than claude and pi. That's the job of the single real-machine e2e test (on a real machine, over SSH).
