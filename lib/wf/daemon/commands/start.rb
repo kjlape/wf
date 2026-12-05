@@ -15,7 +15,7 @@ module Wf
             @ctx.err.puts "usage: wf daemon start"
             return 64
           end
-          if (answer = status)
+          if (answer = @ctx.status)
             @ctx.out.puts "wf: the daemon is already running (wf #{answer["version"]}, pid #{answer["pid"]})"
             return 0
           end
@@ -30,19 +30,13 @@ module Wf
           else
             detach
           end
-          wait
+          return 1 unless (answer = @ctx.await_status)
+
+          @ctx.out.puts "wf: the daemon is running (wf #{answer["version"]}, pid #{answer["pid"]})"
+          0
         end
 
         private
-
-        def status
-          return nil unless Daemon.lock_held?(@ctx.paths.lock)
-
-          answer = Client.request(@ctx.env, { "op" => "status" }, timeout: 2)
-          answer if answer["ok"]
-        rescue Client::Down
-          nil
-        end
 
         # `wf daemon run` in its own process group, its output to daemon.log.
         def detach
@@ -52,23 +46,6 @@ module Wf
                                                                            in: File::NULL, out: log, err: log)
             Process.detach(pid)
           end
-        end
-
-        def wait
-          deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + @ctx.wait
-          until (answer = status)
-            if Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
-              @ctx.err.puts "wf: the daemon did not answer within #{@ctx.wait} s; see #{log_hint}"
-              return 1
-            end
-            sleep 0.1
-          end
-          @ctx.out.puts "wf: the daemon is running (wf #{answer["version"]}, pid #{answer["pid"]})"
-          0
-        end
-
-        def log_hint
-          @ctx.systemd.installed? ? "journalctl --user -u #{Systemd::UNIT}" : @ctx.paths.log
         end
       end
     end
