@@ -1,0 +1,72 @@
+# frozen_string_literal: true
+
+require "time"
+
+module Wf
+  class Daemon
+    module Commands
+      # `wf daemon status`: the daemon, herdr, and every live and paused run
+      # on the machine. Exit 3 when the daemon is not running.
+      class Status
+        NOT_RUNNING = "daemon    not running (wf daemon start; wf daemon install to start it at boot)"
+
+        def initialize(ctx)
+          @ctx = ctx
+        end
+
+        def call(args)
+          unless args.empty?
+            @ctx.err.puts "usage: wf daemon status"
+            return 64
+          end
+
+          answer = begin
+            Client.request(@ctx.env, { "op" => "status" }, timeout: 2)
+          rescue Client::Down
+            @ctx.out.puts NOT_RUNNING
+            return 3
+          end
+          print(answer)
+          0
+        end
+
+        private
+
+        def print(answer)
+          now = @ctx.clock.now
+          @ctx.out.puts "daemon    running since #{since(answer["started_at"], now)} " \
+                        "(wf #{answer["version"]}, pid #{answer["pid"]})"
+          @ctx.out.puts "herdr     #{answer["herdr"]}"
+          live, paused = runs(answer["held"] || [], now)
+          @ctx.out.puts "runs      #{live.size} live, #{paused.size} paused"
+          (live + paused).each { |line| @ctx.out.puts "  #{line}" }
+        end
+
+        def since(started_at, now)
+          t = Time.iso8601(started_at).localtime
+          t.strftime(t.to_date == now.localtime.to_date ? "%H:%M" : "%Y-%m-%d %H:%M")
+        end
+
+        # [live lines, paused lines], newest run first.
+        def runs(held, now)
+          stores = Stores.machine(env: @ctx.env, clock: @ctx.clock)
+          held = held.to_set { |h| [h["root"], h["run"]] }
+          rows = stores.runs.filter_map do |run|
+            events = stores.events(run)
+            s = Signatures.project(events)
+            live = s.running? && stores.live?(run)
+            next unless live || s.state == :paused
+
+            store, local = stores.route(run)
+            [events.first&.fetch("ts", "").to_s, s.state == :paused,
+             Views::Daemon.run_line(run, s, events, now: now, held: held.include?([store.root, local]))]
+          rescue Store::Error
+            nil # one unreadable log does not hide the other runs
+          end
+          rows = rows.sort_by { |ts, _, line| [ts, line] }.reverse
+          rows.partition { |_, paused, _| !paused }.map { |part| part.map(&:last) }
+        end
+      end
+    end
+  end
+end

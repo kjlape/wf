@@ -6,7 +6,7 @@ require "fileutils"
 module Wf
   # `wf <command>`. Each command returns a process exit code.
   class CLI
-    USAGE = <<~TEXT
+    USAGE = (<<~TEXT + Daemon::Command::USAGE.gsub(/^/, "  ")).freeze
       usage:
         wf run <workflow> [--input k=v]... <request>
                                                     run a workflow from the project's workflow.rb
@@ -81,6 +81,7 @@ module Wf
       when "clean" then clean(args)
       when "agree" then agree(args)
       when "self-update" then self_update(args)
+      when "daemon" then Daemon::Command.new(env: @env, cwd: @cwd, out: @out, err: @err, clock: @clock, bin_dir: bin_dir).call(args)
       when "version", "--version", "-v" then @out.puts(Wf.version_line) || 0
       when nil, "help", "-h", "--help" then @out.puts(USAGE) || 0
       else

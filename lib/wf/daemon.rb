@@ -119,4 +119,6 @@ end
 require_relative "daemon/paths"
 require_relative "daemon/server"
 require_relative "daemon/client"
+require_relative "daemon/systemd"
+require_relative "daemon/command"
 require_relative "daemon/ops/status"
