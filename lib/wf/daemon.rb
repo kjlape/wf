@@ -1,0 +1,124 @@
+# frozen_string_literal: true
+
+require "json"
+require "socket"
+require "fileutils"
+require "securerandom"
+require "time"
+
+module Wf
+  # The wf daemon (cycle daemon): one per user, found by its lock, answering
+  # requests on its socket (D2, D3). It never runs a workflow itself; it holds
+  # runs as `wf run` / `wf resume` children (D1, from slice 05).
+  class Daemon
+    class Error < StandardError; end
+
+    attr_reader :env, :clock, :paths, :pid, :started_at, :wf_argv
+
+    # The wf a child runs (D1): the installed shim's directory, else this
+    # checkout's exe/ (as CLI#bin_dir).
+    def self.default_wf_argv(env)
+      bin = env["WF_BIN_DIR"].to_s.empty? ? File.expand_path("../../exe", __dir__) : env["WF_BIN_DIR"]
+      [File.join(bin, "wf")]
+    end
+
+    # True while some process holds an exclusive flock on path (as a run's
+    # lock: flock locks belong to the open file description, so this works
+    # from inside the holder's process too).
+    def self.lock_held?(path)
+      File.open(path, File::RDONLY) do |f|
+        got = f.flock(File::LOCK_SH | File::LOCK_NB)
+        f.flock(File::LOCK_UN) if got
+        !got
+      end
+    rescue Errno::ENOENT
+      false
+    end
+
+    # out: where the daemon's own lines go. signals: the ones that stop it
+    # (none in tests, which call #stop).
+    def initialize(env:, clock: Clock.new, out: $stderr, wf_argv: nil, signals: %w[TERM INT])
+      @env = env
+      @clock = clock
+      @out = out
+      @wf_argv = wf_argv || Daemon.default_wf_argv(env)
+      @signals = signals
+      @paths = Paths.new(env)
+      @wake_r, @wake_w = IO.pipe
+      @stopping = false
+    end
+
+    # The daemon's life: 0 once stopped, 1 when another daemon has the lock
+    # or the daemon's directory is unusable.
+    def run
+      @paths.prepare!
+      File.open(@paths.lock, File::RDWR | File::CREAT, 0o600) do |lock|
+        unless lock.flock(File::LOCK_EX | File::LOCK_NB)
+          @out.puts "wf: the daemon is already running (pid #{File.read(@paths.lock).to_i})"
+          return 1
+        end
+        lock.truncate(0)
+        lock.write("#{Process.pid}\n")
+        lock.flush
+        hold
+      end
+    rescue Error => e
+      @out.puts e.message
+      1
+    end
+
+    def stop
+      @stopping = true
+      @wake_w.write_nonblock(".", exception: false)
+    end
+
+    def stopping? = @stopping
+
+    private
+
+    # Under the lock: announce, bind, boot, serve; on the way out remove the
+    # socket and daemon.json (the lock is released by its caller).
+    def hold
+      @pid = Process.pid
+      @started_at = @clock.now.utc.iso8601
+      write_json
+      socket = bind
+      previous = @signals.to_h { |sig| [sig, Signal.trap(sig) { stop }] }
+      boot
+      Server.new(self, socket, @wake_r).serve
+      0
+    ensure
+      previous&.each { |sig, handler| Signal.trap(sig, handler || "DEFAULT") }
+      socket&.close
+      [@paths.socket, @paths.json].each { |f| FileUtils.rm_f(f) }
+    end
+
+    # What the daemon does before it serves. Slices add a line each:
+    # 08 recovers the runs it held (after waiting for herdr).
+    def boot; end
+
+    def write_json
+      body = JSON.generate("pid" => @pid, "version" => VERSION, "version_line" => Wf.version_line,
+                           "started_at" => @started_at, "bin" => @wf_argv.first)
+      tmp = "#{@paths.json}.tmp-#{SecureRandom.hex(4)}"
+      File.write(tmp, "#{body}\n")
+      File.rename(tmp, @paths.json)
+    end
+
+    # A socket file left by a daemon that died is removed first: the lock
+    # says no daemon is using it.
+    def bind
+      FileUtils.rm_f(@paths.socket)
+      socket = UNIXServer.new(@paths.socket)
+      File.chmod(0o600, @paths.socket)
+      socket
+    end
+  end
+end
+
+require_relative "daemon/paths"
+require_relative "daemon/server"
+require_relative "daemon/client"
+require_relative "daemon/systemd"
+require_relative "daemon/command"
+require_relative "daemon/ops/status"

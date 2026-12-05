@@ -1,0 +1,149 @@
+# frozen_string_literal: true
+
+require "test_helper"
+
+# Cycle daemon 01: one daemon per user, found by its lock, answering one JSON
+# request per connection on its socket (D2, D3).
+class DaemonTest < Minitest::Test
+  include WfTestHelpers
+
+  # A short prefix: a unix socket path is limited to 107 bytes.
+  def with_env
+    Dir.mktmpdir("wfd") do |dir|
+      yield({ "XDG_STATE_HOME" => File.realpath(dir), "HOME" => File.realpath(dir) })
+    end
+  end
+
+  # Runs a daemon in a thread until the block returns, then stops it.
+  def with_daemon(env)
+    out = StringIO.new
+    daemon = Wf::Daemon.new(env: env, out: out, signals: [])
+    thread = Thread.new { daemon.run }
+    wait_for { Wf::Daemon::Client.running?(env) }
+    yield daemon, out
+  ensure
+    daemon&.stop
+    thread&.join(5)
+  end
+
+  def wait_for(seconds = 5)
+    deadline = Time.now + seconds
+    until yield
+      raise "timed out" if Time.now > deadline
+
+      sleep 0.02
+    end
+  end
+
+  def lock_held?(path)
+    File.open(path, File::RDONLY) do |f|
+      got = f.flock(File::LOCK_SH | File::LOCK_NB)
+      f.flock(File::LOCK_UN) if got
+      !got
+    end
+  end
+
+  def test_paths_live_under_the_state_home_in_a_private_dir
+    with_env do |env|
+      paths = Wf::Daemon::Paths.new(env)
+      d = File.join(env["XDG_STATE_HOME"], "wf", "daemon")
+      assert_equal d, paths.dir
+      assert_equal File.join(d, "daemon.lock"), paths.lock
+      assert_equal File.join(d, "daemon.json"), paths.json
+      assert_equal File.join(d, "daemon.sock"), paths.socket
+      assert_equal File.join(d, "daemon.log"), paths.log
+      assert_equal File.join(d, "held"), paths.held_dir
+      assert_equal File.join(d, "logs"), paths.logs_dir
+      assert_equal File.join(d, "stop.json"), paths.stop
+      paths.prepare!
+      assert_equal 0o700, File.stat(d).mode & 0o777
+    end
+  end
+
+  def test_a_socket_path_over_107_bytes_is_refused_by_name
+    with_env do |env|
+      deep = File.join(env["XDG_STATE_HOME"], "x" * 120)
+      paths = Wf::Daemon::Paths.new(env.merge("XDG_STATE_HOME" => deep))
+      e = assert_raises(Wf::Daemon::Error) { paths.prepare! }
+      assert_includes e.message, paths.socket
+      assert_equal 1, Wf::Daemon.new(env: env.merge("XDG_STATE_HOME" => deep), out: StringIO.new, signals: []).run
+    end
+  end
+
+  def test_the_daemon_holds_its_lock_writes_its_json_and_answers_status
+    with_env do |env|
+      paths = Wf::Daemon::Paths.new(env)
+      with_daemon(env) do
+        assert lock_held?(paths.lock)
+        info = JSON.parse(File.read(paths.json))
+        assert_equal Process.pid, info["pid"]
+        assert_equal Wf::VERSION, info["version"]
+        assert_equal Wf.version_line, info["version_line"]
+        assert info["started_at"]
+        assert_equal 0o600, File.stat(paths.socket).mode & 0o777
+
+        answer = Wf::Daemon::Client.request(env, { "op" => "status" })
+        assert_equal true, answer["ok"]
+        assert_equal Process.pid, answer["pid"]
+        assert_equal Wf::VERSION, answer["version"]
+        assert_equal info["started_at"], answer["started_at"]
+        assert_equal "unknown", answer["herdr"]
+        assert_nil answer["stopping"]
+        assert_equal [], answer["held"]
+      end
+    end
+  end
+
+  def test_a_second_daemon_exits_1_naming_the_first
+    with_env do |env|
+      with_daemon(env) do
+        out = StringIO.new
+        assert_equal 1, Wf::Daemon.new(env: env, out: out, signals: []).run
+        assert_equal "wf: the daemon is already running (pid #{Process.pid})\n", out.string
+        assert Wf::Daemon::Client.running?(env), "the first daemon is untouched"
+      end
+    end
+  end
+
+  def test_stopping_removes_the_socket_and_json_and_frees_the_lock
+    with_env do |env|
+      paths = Wf::Daemon::Paths.new(env)
+      with_daemon(env) { nil }
+      refute File.exist?(paths.socket)
+      refute File.exist?(paths.json)
+      refute lock_held?(paths.lock)
+      refute Wf::Daemon::Client.running?(env)
+    end
+  end
+
+  def test_a_stale_socket_is_replaced
+    with_env do |env|
+      paths = Wf::Daemon::Paths.new(env)
+      paths.prepare!
+      File.write(paths.socket, "")
+      with_daemon(env) { assert_equal true, Wf::Daemon::Client.request(env, { "op" => "status" })["ok"] }
+    end
+  end
+
+  def test_an_unknown_op_and_bad_json_are_refused
+    with_env do |env|
+      with_daemon(env) do
+        assert_equal({ "ok" => false, "error" => "unknown op frob" }, Wf::Daemon::Client.request(env, { "op" => "frob" }))
+        sock = UNIXSocket.new(Wf::Daemon::Paths.new(env).socket)
+        sock.write("not json\n")
+        answer = JSON.parse(sock.gets)
+        assert_equal false, answer["ok"]
+        assert_match(/bad request/, answer["error"])
+      ensure
+        sock&.close
+      end
+    end
+  end
+
+  def test_the_client_says_down_when_there_is_no_daemon
+    with_env do |env|
+      refute Wf::Daemon::Client.running?(env)
+      assert_raises(Wf::Daemon::Client::Down) { Wf::Daemon::Client.request(env, { "op" => "status" }) }
+    end
+  end
+end

@@ -27,6 +27,15 @@ module Wf
       new([home, *others])
     end
 
+    # Every noted root on the machine, none of them home, so every run id is
+    # <run>@<project>: what the `wf daemon` commands read, from any directory
+    # (cycle daemon D10).
+    def self.machine(env:, clock:)
+      new(Projects.new(env).all.map do |p|
+        Root.new(name: p.name, store: Store.new(p.root, clock: clock), checkout: p.checkout, home: false)
+      end)
+    end
+
     # [store, run] for a run id as the inbox prints it: a plain id (or nil) is
     # the project's own, found without reading the other roots.
     def self.locate(project, run, env:, clock:)
