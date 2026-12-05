@@ -502,7 +502,8 @@ module Wf
     end
 
     # y on a stale run: the refusals `wf resume` would give come back at once as
-    # the notice; otherwise `wf resume <run>` starts in its own tab.
+    # the notice; otherwise the daemon resumes it while it runs (cycle daemon
+    # 12), else `wf resume <run>` starts in its own tab.
     # The tab resumes from the directory the run started in (Resume.target),
     # with WF_STATE_DIR naming the root that holds it, whatever the TUI's own.
     def tui_resume(stores, qrun)
@@ -511,9 +512,24 @@ module Wf
       Resume.prepare(store: t.store, run: t.run, trust: trust_store, cwd: t.dir,
                      project: Project.resolve(cwd: t.dir, env: env).info,
                      load_key: -> { OwnerKey.load(OwnerKey.dir(@env)) })
+      if Daemon::Client.running?(@env)
+        return Tui::StartRun.resume_via_daemon(run: t.run, root: t.store.root, cwd: t.dir, env: @env)
+      end
+
       Tui::StartRun.resume(run: t.run, cwd: t.dir, env: env, adapter: tui_adapter, bin: bin_dir)
     rescue Resume::Refused, Store::Error, Loader::Untrusted, DSL::Error, Git::Error, OwnerKey::Error => e
       Tui::StartRun::Rejected.new(message: e.message)
+    end
+
+    # The TUI's n: in the daemon while it runs (cycle daemon 12), else in a
+    # herdr tab as before.
+    def tui_start(workflow, request)
+      if Daemon::Client.running?(@env)
+        return Tui::StartRun.via_daemon(workflow: workflow, request: request, cwd: @cwd, env: @env,
+                                        root: project.state_root)
+      end
+
+      Tui::StartRun.call(workflow: workflow, request: request, cwd: @cwd, env: @env, adapter: tui_adapter, bin: bin_dir)
     end
 
     # The workflow file `wf run` would load here (a path that does not exist
@@ -573,10 +589,8 @@ module Wf
                 env: @env, clean: ->(run) { tui_clean(st, run) }, trust: trust_store,
                 workflow: tui_workflow,
                 workflows: -> { Tui::StartRun.workflows(tui_workflow, trust_store, project: project.info) },
-                start: lambda { |workflow, request|
-                  Tui::StartRun.call(workflow: workflow, request: request, cwd: @cwd, env: @env, adapter: tui_adapter,
-                                     bin: bin_dir)
-                }, adapter: tui_adapter, resume: ->(run) { tui_resume(st, run) })
+                start: ->(workflow, request) { tui_start(workflow, request) },
+                adapter: tui_adapter, resume: ->(run) { tui_resume(st, run) })
     rescue OwnerKey::Error => e
       @err.puts e.message
       1

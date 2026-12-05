@@ -352,7 +352,8 @@ module Wf
           notice = case submit&.kind
                    when :reply then "replied #{submit.run}"
                    when :dismiss then "dismissed #{submit.run}"
-                   when :start then "started wf run #{result.workflow} in tab #{result.tab}"
+                   when :start
+                     result.run ? "#{result.run} started in the daemon" : "started wf run #{result.workflow} in tab #{result.tab}"
                    else "answered #{submit&.run}: #{submit&.exit}"
                    end
           with(mode: form&.from || :inbox, notice: notice, form: nil, submit: nil, text: "")
