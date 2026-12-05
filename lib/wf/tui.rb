@@ -31,7 +31,7 @@ module Wf
     # clean: run -> the one line a one-run clean printed (Clean.line).
     def start(store:, owner_key_id:, stdin:, out:, clock:, key: nil, stamp: -> { CodeStamp.of },
               exec: Kernel.method(:exec), argv: own_argv, env: ENV.to_h, clean: nil, trust: nil, workflow: nil,
-              workflows: nil, start: nil, adapter: nil, resume: nil)
+              workflows: nil, start: nil, adapter: nil, resume: nil, paused: nil, stop: nil, daemon: nil)
       painter = Painter.new(out)
       restart = lambda do
         stdin.cooked! if stdin.tty?
@@ -40,7 +40,7 @@ module Wf
       go = lambda do
         run(store: store, owner_key_id: owner_key_id, key: key, input: Input.new(stdin), painter: painter, clock: clock,
             stamp: stamp, restart: restart, clean: clean, trust: trust, workflow: workflow, workflows: workflows,
-            start: start, adapter: adapter, resume: resume)
+            start: start, adapter: adapter, resume: resume, paused: paused, stop: stop, daemon: daemon)
       end
       stdin.tty? ? stdin.raw { go.call } : go.call
     rescue Interrupt
@@ -64,10 +64,16 @@ module Wf
     # StartRun::Ok or Rejected, for its ctrl-s (StartRun.via_daemon while the
     # daemon runs, else StartRun.call, in a herdr tab).
     # resume: run -> StartRun::ResumeOk or Rejected, for y on a stale run.
+    # paused: run -> StartRun::ResumeOk or Rejected, for y on a paused run
+    # (in the daemon, cycle daemon 13).
+    # stop: why -> the notice, for S: starts a stop of every run on the
+    # machine and returns at once (never waits, never kills).
+    # daemon: -> App::Machine, asked on every poll for the top line.
     # adapter: the mux, for notifications of new inbox entries (with :notify)
     # and g's focus.
     def run(store:, owner_key_id:, input:, painter:, clock:, interval: 1, key: nil, stamp: nil, restart: nil,
-            clean: nil, trust: nil, workflow: nil, workflows: nil, start: nil, adapter: nil, resume: nil)
+            clean: nil, trust: nil, workflow: nil, workflows: nil, start: nil, adapter: nil, resume: nil, paused: nil,
+            stop: nil, daemon: nil)
       app = App.new(owner_key_id: owner_key_id, state_dir: store.root)
       painter.open
       closed = false
@@ -80,7 +86,7 @@ module Wf
           untrusted = WorkflowTrust.untrusted(workflow, trust) if trust && workflow
           behind = WorkflowTrust.behind(workflow) if workflow
           app = app.update(poll(store, owner_key_id, clock.now, app, outdated: outdated, untrusted: untrusted,
-                                                                      behind: behind))
+                                                                      behind: behind, machine: daemon&.call))
           notifier.poll(app.entries) unless app.error
           polled = clock.now
         end
@@ -107,7 +113,10 @@ module Wf
           run = app.clean.run
           app = app.update(App::Cleaned.new(text: clean ? clean.call(run) : "#{run}: wf clean is not available here"))
         end
-        app = app.update(App::Resumed.new(text: resume_notice(resume, app.resume.run))) if app.resume
+        if app.resume
+          app = app.update(App::Resumed.new(text: resume_notice(app.resume.paused ? paused : resume, app.resume.run)))
+        end
+        app = app.update(App::Stopped.new(text: stop ? stop.call(app.stop.why) : "wf: cannot stop runs here")) if app.stop
         next unless app.submit
 
         app = app.update(App::Answered.new(submit(store, app.submit, key, start: start)))
@@ -118,7 +127,7 @@ module Wf
       painter.close unless closed
     end
 
-    # y on a stale run: the notice for what resume (run -> StartRun::ResumeOk
+    # y on a stale or paused run: the notice for what resume (run -> StartRun::ResumeOk
     # or Rejected) did.
     def resume_notice(resume, run)
       result = resume ? resume.call(run) : StartRun::Rejected.new(message: "wf: cannot resume runs here")
@@ -216,13 +225,14 @@ module Wf
 
     # The inbox always (a from the run view needs its entry), plus the run
     # view or the runs list when the App shows one.
-    def poll(store, owner_key_id, now, app = nil, outdated: false, untrusted: nil, behind: nil)
+    def poll(store, owner_key_id, now, app = nil, outdated: false, untrusted: nil, behind: nil, machine: nil)
       App::Poll.new(entries: Views::Inbox.build(store, owner_key_id: owner_key_id, now: now), now: now,
                     view: app&.viewing && Views::Run.build(store, run: app.viewing, now: now),
                     runs: (Views::Runs.build(store, now: now) if app&.mode == :runs), live: store.live_runs.size,
-                    outdated: outdated, untrusted: untrusted, behind: behind)
+                    outdated: outdated, untrusted: untrusted, behind: behind, machine: machine)
     rescue Store::Error => e
-      App::Poll.new(entries: nil, now: now, error: e.message, outdated: outdated, untrusted: untrusted, behind: behind)
+      App::Poll.new(entries: nil, now: now, error: e.message, outdated: outdated, untrusted: untrusted, behind: behind,
+                    machine: machine)
     end
 
     def load(store, request)

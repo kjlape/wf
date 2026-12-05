@@ -14,6 +14,8 @@ module Wf
     module Frame
       HELP = Buttons.text(Buttons::INBOX)
       STALE_HELP = Buttons.text(Buttons::STALE)
+      PAUSED_HELP = Buttons.text(Buttons::PAUSED)
+      STOP_HELP = Buttons.text(Buttons::STOP)
       FORM_HELP = Buttons.text(Buttons::FORM)
       REPLY_HELP = Buttons.text(Buttons::REPLY)
       BLOCKED_HELP = Buttons.text(Buttons::BLOCKED)
@@ -27,7 +29,7 @@ module Wf
       UNTRUSTED = "workflow.rb not trusted; t reviews"
       TRUST_HELP = Buttons.text(Buttons::TRUST)
       FORM_BARS = { answer: Buttons::FORM, reply: Buttons::REPLY, dismiss: Buttons::DISMISS,
-                    start: Buttons::START }.freeze
+                    start: Buttons::START, stop: Buttons::STOP }.freeze
       BARS = { inbox: Buttons::INBOX, form: Buttons::FORM, runs: Buttons::RUNS, run: Buttons::RUN,
                pager: Buttons::PAGER }.freeze
       # What a tap on a notice or an error sends: the App drops the notice
@@ -110,6 +112,7 @@ module Wf
       def bar(app)
         if app.mode == :inbox && app.selected_entry&.kind == :blocked then Buttons::BLOCKED
         elsif app.mode == :inbox && app.selected_entry&.kind == :stale then Buttons::STALE
+        elsif app.mode == :inbox && app.selected_entry&.kind == :paused then Buttons::PAUSED
         elsif app.mode == :run && app.view&.header&.state == :stale then Buttons::RUN_STALE
         elsif app.mode == :pager && app.pager&.trust then Buttons::TRUST
         else BARS.fetch(app.mode)
@@ -118,16 +121,25 @@ module Wf
 
       def plain(text) = Buttons::Row.new(text: text, hits: [])
 
-      def confirm_line(c) = "resume #{c.run}? (#{c.step}, last event #{Views.age(c.age)} ago)"
+      def confirm_line(c)
+        return "resume #{c.run}? (#{c.step}, last event #{Views.age(c.age)} ago)" unless c.paused?
 
-      # The owner key and the state directory, then live <n>. When outdated,
-      # untrusted or behind, the line ends with OUTDATED, UNTRUSTED, then the
-      # pin note: the start is cut to make room for them, and live <n>
-      # follows only when it fits.
+        stamp = Time.iso8601(c.paused_at).getlocal.strftime("%Y-%m-%d %H:%M")
+        "resume #{c.run}? (paused #{stamp} by the owner#{", #{c.why}" if c.why})"
+      end
+
+      # The owner key and the state directory, then live <n>. When stopping,
+      # outdated, the daemon runs another wf, untrusted or behind, the line
+      # ends with the stop note, OUTDATED, the daemon note, UNTRUSTED, then
+      # the pin note: the start is cut to make room for them, and live <n>
+      # follows only when it fits. While stopping, live <n> is left out (the
+      # stop note counts the runs).
       def header(app, width)
         base = "wf  owner #{app.owner_key_id}  #{app.state_dir}"
-        live = app.live.positive? ? "  live #{app.live}" : ""
-        notes = [(OUTDATED if app.outdated), (UNTRUSTED if app.untrusted), (behind(app.behind) if app.behind)].compact
+        m = app.machine
+        live = app.live.positive? && !m&.stopping ? "  live #{app.live}" : ""
+        notes = [(stopping(m) if m&.stopping), (OUTDATED if app.outdated), (daemon(m.version) if m&.version),
+                 (UNTRUSTED if app.untrusted), (behind(app.behind) if app.behind)].compact
         return base + live if notes.empty?
 
         tail = notes.map { |n| "  #{n}" }.join
@@ -138,6 +150,8 @@ module Wf
       end
 
       def behind(pin) = "workflow.rb pinned to wf #{pin}; wf migrate"
+      def stopping(m) = "stopping#{" (#{m.why})" if m.why}: #{m.to_pause} to pause"
+      def daemon(version) = "daemon wf #{version}: wf daemon restart"
 
       def narrow?(width) = width < NARROW
 
@@ -236,6 +250,7 @@ module Wf
                 when :reply then "reply  #{f.run}  #{f.step}  #{f.role}"
                 when :dismiss then "dismiss #{f.run}  #{f.step}  #{f.reason}"
                 when :start then "new run"
+                when :stop then "stop: pause every run; why?"
                 else "answer  #{f.run}  #{f.step}"
                 end
         lines = [title, *question, *rest].first(room)
