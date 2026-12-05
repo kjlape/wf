@@ -296,6 +296,7 @@ module Wf
             .compact.join("  ")
         when :blocked then "blocked  #{e.run}  #{e.step}  #{e.reason}"
         when :stale then "stale    #{e.run}  #{e.step}"
+        when :paused then "paused   #{e.run}  #{e.step}"
         end
       end
 
@@ -306,12 +307,18 @@ module Wf
       end
 
       def detail_text(e, now)
+        text = kind_text(e, now)
+        e.not_resumed ? "#{text}; not resumed: #{e.not_resumed}" : text
+      end
+
+      def kind_text(e, now)
         case e.kind
         when :waiting, :asked then Views::Inbox.first_line(e.question)
         when :blocked then Views::Inbox.first_line(e.text)
         when :stale
           ago = now ? [(now - Time.iso8601(e.last_event_at)).to_i, 0].max : 0
           "last event #{Views.age(ago)} ago (no runner; wf resume #{e.run})"
+        when :paused then Views::Inbox.paused_text(e.paused_at, e.why, e.waiting)
         end
       end
 

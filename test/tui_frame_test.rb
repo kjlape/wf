@@ -5,6 +5,8 @@ require "wf/tui"
 
 # Wf::Tui::Frame.build: the screen as exactly height lines of width chars.
 class TuiFrameTest < Minitest::Test
+  include WfTestHelpers
+
   E = Wf::Views::Inbox::Entry
   NOW = Time.utc(2026, 11, 17, 12, 0, 0)
 
@@ -84,5 +86,29 @@ class TuiFrameTest < Minitest::Test
     lines = frame(a, height: 6).map(&:rstrip)
     assert_shape frame(a, height: 6), 80, 6
     assert(lines.any? { |l| l.start_with?("> blocked  r-10") })
+  end
+  # Cycle daemon 02: a paused entry (D4) draws as a stale one does.
+  def paused(run, not_resumed: nil)
+    E.new(kind: :paused, run: run, step: "review", paused_at: "2026-12-04T08:58:00Z", why: "maintenance",
+          not_resumed: not_resumed)
+  end
+
+  def test_a_paused_entry_says_when_and_why_at_80_and_40_columns
+    in_utc do
+      lines = frame(app([paused("r-5be1")])).map(&:rstrip)
+      assert_includes lines, "> paused   r-5be1  review  2026-12-04 08:58 by the owner (maintenance)"
+      narrow = frame(app([paused("r-5be1")]), width: 40, height: 7)
+      assert_shape narrow, 40, 7
+      assert_equal "> paused   r-5be1  review", narrow[2].rstrip
+      assert narrow[3].start_with?("    2026-12-04 08:58 by the owner"), narrow[3]
+    end
+  end
+
+  def test_a_paused_entry_not_resumed_says_why
+    in_utc do
+      lines = frame(app([paused("r-5be1", not_resumed: "the workflow changed")]), width: 120).map(&:rstrip)
+      assert_includes lines,
+                      "> paused   r-5be1  review  2026-12-04 08:58 by the owner (maintenance); not resumed: the workflow changed"
+    end
   end
 end
