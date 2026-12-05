@@ -182,6 +182,42 @@ class InstallTest < Minitest::Test
     end
   end
 
+  # What the Homebrew formula does: the dependencies from the gems it
+  # fetched (--cache), the Ruby it names (--ruby), labelled homebrew; and
+  # that wf then leaves updates to brew.
+  def test_installs_as_the_homebrew_formula_does
+    with_tmp do |tmp|
+      gem = File.join(tmp, "wf.gem")
+      _, err, st = Open3.capture3(RbConfig.ruby, File.join(RbConfig::CONFIG["bindir"], "gem"), "build", "wf.gemspec",
+                                  "--output", gem, chdir: ROOT)
+      assert st.success?, err
+      gems = File.join(tmp, "vendor")
+      FileUtils.mkdir_p(gems)
+      cache = File.join(Gem.dir, "cache")
+      %w[tty-cursor tty-reader tty-screen wisper].each do |name|
+        FileUtils.cp(Dir[File.join(cache, "#{name}-[0-9]*.gem")].max, gems)
+      end
+      env = { "WF_PREFIX" => File.join(tmp, "libexec"), "WF_LINK_DIR" => File.join(tmp, "bin"), "HOME" => tmp }
+
+      said, err, st = Open3.capture3(env, RbConfig.ruby, File.join(ROOT, "bin", "install-gem"), gem,
+                                     "--build", "homebrew", "--local", "--cache", gems, "--ruby", RbConfig.ruby,
+                                     chdir: tmp)
+      assert st.success?, "#{said}\n#{err}"
+      shim = File.read(File.join(tmp, "libexec", "bin", "wf"))
+      assert_includes shim, "exec #{RbConfig.ruby} "
+
+      out, err, st = Open3.capture3(hostile(tmp), File.join(tmp, "bin", "wf"), "--version",
+                                    unsetenv_others: true, chdir: tmp)
+      assert st.success?, err
+      assert_match(/\Awf #{Regexp.escape(Wf::VERSION)} \(homebrew, installed /, out)
+
+      _, err, st = Open3.capture3(hostile(tmp), File.join(tmp, "bin", "wf"), "self-update",
+                                  unsetenv_others: true, chdir: tmp)
+      assert_equal 1, st.exitstatus
+      assert_includes err, "brew upgrade wf"
+    end
+  end
+
   def test_install_gem_says_how_to_use_it
     _, err, st = Open3.capture3(RbConfig.ruby, File.join(ROOT, "bin", "install-gem"))
     assert_equal 64, st.exitstatus

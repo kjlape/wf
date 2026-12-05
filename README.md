@@ -29,6 +29,7 @@ wf clean --force <run> # drop one ended run's worktree and branch anyway; prints
 ## Install, and wf on any project
 
 ```sh
+brew install kjlape/tap/wf   # macOS or Linux, with Homebrew; brew upgrade wf to update
 bin/install          # from this checkout: wf at ~/.local/bin/wf, with its own Ruby and gems
 wf --version         # wf 0.3.0 (<commit>, installed <time>)
 wf self-update       # the latest release, beside this one (--to <version> to go back)
@@ -284,7 +285,7 @@ Bump `VERSION` in `lib/wf.rb` (and add `skill/wf-migrate/<version>.md` if workfl
 git tag v0.4.0 && git push origin v0.4.0
 ```
 
-`.github/workflows/release.yml` runs the tests, then `bin/release-assets <tag> dist` (which refuses a tag that is not `v` + `VERSION`) builds `wf.gem` and `wf.gem.sha256`, and both go on the tag's GitHub release, where `wf self-update` finds them.
+`.github/workflows/release.yml` runs the tests, then `bin/release-assets <tag> dist` (which refuses a tag that is not `v` + `VERSION`) builds `wf.gem` and `wf.gem.sha256`, and both go on the tag's GitHub release, where `wf self-update` finds them. Then, when the repository has a `HOMEBREW_TAP_TOKEN` secret (a token that can push to the tap), `bin/homebrew-formula` writes the tap's `Formula/wf.rb` for the tag and the workflow pushes it. The tap is the `HOMEBREW_TAP` variable, default `kjlape/homebrew-tap`, which `brew` knows as `kjlape/tap`. The formula installs the tag's source with its own `bin/install-gem`, the dependencies from resources pinned to `Gemfile.lock`'s CHECKSUMS and brew's `opt/ruby`, labelled `homebrew`; `wf self-update` leaves such a wf to `brew upgrade`.
 
 ## Tests
 

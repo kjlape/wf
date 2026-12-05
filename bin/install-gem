@@ -8,24 +8,38 @@
 #   bin/install-gem wf-0.3.0.gem                 # build labelled "release"
 #   bin/install-gem wf-0.3.0.gem --build v0.3.0  # labelled as told
 #   bin/install-gem wf-0.3.0.gem --local         # dependencies only from this Ruby's gem cache
+#   bin/install-gem wf.gem --local --cache vendor --ruby /opt/ruby/bin/ruby
+#                         # dependencies only from the .gem files in vendor/ (each --cache), and the
+#                         # shim runs that Ruby (the Homebrew formula: its resources, opt/ruby)
 #
 #   WF_PREFIX    where versions and the shim go (default ~/.local/share/wf)
 #   WF_LINK_DIR  where the wf link goes (default ~/.local/bin)
+
+require "rbconfig"
 
 ROOT = File.expand_path("..", __dir__)
 require File.join(ROOT, "lib", "wf")
 require File.join(ROOT, "lib", "wf", "install")
 
-USAGE = "usage: bin/install-gem <wf.gem> [--build <label>] [--local]"
+USAGE = "usage: bin/install-gem <wf.gem> [--build <label>] [--local [--cache <dir>]...] [--ruby <ruby>]"
 args = ARGV.dup
 local = args.delete("--local")
 build = "release"
-if (i = args.index("--build"))
-  build = args.delete_at(i + 1)
-  args.delete_at(i)
+ruby = RbConfig.ruby
+caches = []
+bad = false
+while (i = args.index { |a| %w[--build --cache --ruby].include?(a) })
+  flag = args.delete_at(i)
+  value = args.delete_at(i)
+  bad ||= value.nil?
+  case flag
+  when "--build" then build = value
+  when "--cache" then caches << File.expand_path(value.to_s)
+  when "--ruby" then ruby = value
+  end
 end
 gem = args.shift
-unless gem && args.empty? && build.to_s.match?(/\A[\w.+-]+\z/)
+unless !bad && gem && args.empty? && build.to_s.match?(/\A[\w.+-]+\z/) && (caches.empty? || local)
   warn USAGE
   exit 64
 end
@@ -33,7 +47,7 @@ abort "bin/install-gem: no such file: #{gem}" unless File.file?(gem)
 
 home = ENV.fetch("HOME")
 install = Wf::Install.new(
-  gem: gem, build: build, local: local,
+  gem: gem, build: build, local: local, caches: (caches unless caches.empty?), ruby: ruby,
   prefix: ENV["WF_PREFIX"] || File.join(home, ".local", "share", "wf"),
   link_dir: ENV["WF_LINK_DIR"] || File.join(home, ".local", "bin")
 )

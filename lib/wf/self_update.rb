@@ -23,7 +23,9 @@ module Wf
     # gem is at <prefix>/versions/<v>-<build>/gems/wf-<v>.
     def self.for_running(env)
       root = Wf::ROOT
-      installed = File.file?(File.join(root, "BUILD"))
+      build_file = File.join(root, "BUILD")
+      installed = File.file?(build_file)
+      build = installed ? File.read(build_file).split.first : nil
       gem_home = File.expand_path("../..", root)
       prefix = File.expand_path("../..", gem_home)
       install = lambda do |gem:, local:|
@@ -31,13 +33,15 @@ module Wf
                     caches: [File.join(gem_home, "cache")]).call
       end
       base = env["WF_RELEASES"].to_s.empty? ? RELEASES : env["WF_RELEASES"]
-      new(base: base, current: VERSION, installed: installed, install: install)
+      new(base: base, current: VERSION, installed: installed, build: build, install: install)
     end
 
-    def initialize(base:, current:, installed:, install:, fetch: method(:fetch))
+    # build: the label the running wf was installed with (BUILD).
+    def initialize(base:, current:, installed:, install:, build: nil, fetch: method(:fetch))
       @base = base.chomp("/")
       @current = Gem::Version.new(current)
       @installed = installed
+      @build = build
       @install = install
       @fetch = fetch
     end
@@ -45,6 +49,7 @@ module Wf
     # Returns what to tell the owner, one line each.
     def call(to: nil)
       raise Error, "wf: this wf runs from a checkout (#{Wf::ROOT}); update it with git pull and bin/install" unless @installed
+      raise Error, "wf: this wf was installed by Homebrew; update it with brew upgrade wf" if @build == "homebrew"
 
       url = to ? "#{@base}/download/v#{to}/wf.gem" : "#{@base}/latest/download/wf.gem"
       bytes = @fetch.call(url)

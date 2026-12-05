@@ -26,7 +26,7 @@ class SelfUpdateTest < Minitest::Test
   end
 
   # Serves files by URL; records what was asked for and what was installed.
-  def updater(files, current: "0.3.0", installed: true, failing_local: false)
+  def updater(files, current: "0.3.0", installed: true, failing_local: false, build: "release")
     @fetched = []
     @installs = []
     fetch = lambda do |url|
@@ -39,7 +39,8 @@ class SelfUpdateTest < Minitest::Test
 
       ["installed wf #{@installs.last[:version]} (release) at /x/bin/wf"]
     end
-    Wf::SelfUpdate.new(base: BASE, current: current, installed: installed, fetch: fetch, install: install)
+    Wf::SelfUpdate.new(base: BASE, current: current, installed: installed, build: build, fetch: fetch,
+                       install: install)
   end
 
   def release(version, at: "#{BASE}/latest/download")
@@ -105,6 +106,13 @@ class SelfUpdateTest < Minitest::Test
   def test_a_checkout_is_not_updated
     err = assert_raises(Wf::SelfUpdate::Error) { updater(release("0.4.0"), installed: false).call }
     assert_match(/runs from a checkout/, err.message)
+    assert_empty @fetched
+  end
+
+  # Homebrew owns its install: brew upgrades it, not wf.
+  def test_a_homebrew_install_is_left_to_brew
+    err = assert_raises(Wf::SelfUpdate::Error) { updater(release("0.4.0"), build: "homebrew").call }
+    assert_match(/installed by Homebrew; update it with brew upgrade wf/, err.message)
     assert_empty @fetched
   end
 

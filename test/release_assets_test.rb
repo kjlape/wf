@@ -50,6 +50,17 @@ class ReleaseAssetsTest < Minitest::Test
     assert_includes runs, "gh release create \"$TAG\" dist/wf.gem dist/wf.gem.sha256"
   end
 
+  # Then the tap's formula, from the tarball GitHub serves for the tag; only
+  # when the tap's token is there, so a release works before a tap does.
+  def test_the_release_workflow_updates_the_homebrew_tap
+    flow = YAML.safe_load_file(File.join(ROOT, ".github", "workflows", "release.yml"))
+    step = flow.dig("jobs", "release", "steps").find { |s| s["name"] == "Update the Homebrew tap" }
+    assert step
+    assert_equal "env.HOMEBREW_TAP_TOKEN != ''", step["if"]
+    assert_includes step["run"], 'bin/homebrew-formula "$TAG" "$sha" --repo "$GITHUB_REPOSITORY" > tap/Formula/wf.rb'
+    assert_includes step["run"], "archive/refs/tags/$TAG.tar.gz"
+  end
+
   def test_says_how_to_use_it
     _, err, st = release
     assert_equal 64, st.exitstatus

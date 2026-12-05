@@ -1,6 +1,9 @@
 # A release: on a v* tag naming lib/wf.rb's VERSION, the tests, then wf.gem
 # and wf.gem.sha256 (bin/release-assets) on the tag's GitHub release, where
-# `wf self-update` finds them (latest/download/ and download/<tag>/).
+# `wf self-update` finds them (latest/download/ and download/<tag>/); then,
+# given a HOMEBREW_TAP_TOKEN secret (contents: write on the tap), the tap's
+# Formula/wf.rb (bin/homebrew-formula) for `brew install <tap>/wf`. The tap
+# is the HOMEBREW_TAP variable, default kjlape/homebrew-tap.
 name: release
 
 on:
@@ -15,6 +18,8 @@ jobs:
     runs-on: ubuntu-latest
     env:
       TAG: ${{ github.ref_name }}
+      HOMEBREW_TAP: ${{ vars.HOMEBREW_TAP || 'kjlape/homebrew-tap' }}
+      HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
     steps:
       - uses: actions/checkout@v7
 
@@ -34,3 +39,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release create "$TAG" dist/wf.gem dist/wf.gem.sha256 --verify-tag --generate-notes --title "wf ${TAG#v}"
+
+      - name: Update the Homebrew tap
+        if: env.HOMEBREW_TAP_TOKEN != ''
+        run: |
+          sha=$(curl -fsSL "https://github.com/$GITHUB_REPOSITORY/archive/refs/tags/$TAG.tar.gz" | sha256sum | cut -d' ' -f1)
+          git clone --depth 1 "https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/${HOMEBREW_TAP}.git" tap
+          mkdir -p tap/Formula
+          bin/homebrew-formula "$TAG" "$sha" --repo "$GITHUB_REPOSITORY" > tap/Formula/wf.rb
+          git -C tap add Formula/wf.rb
+          git -C tap commit -m "wf ${TAG#v}"
+          git -C tap push

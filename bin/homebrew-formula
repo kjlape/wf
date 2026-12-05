@@ -1,0 +1,107 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+# Prints the Homebrew tap's Formula/wf.rb for a release: the tag's source
+# tarball (its sha256 given, as GitHub serves it) and wf's runtime gems as
+# resources, each at Gemfile.lock's version and checksum. brew installs it
+# with the release's own bin/install-gem, offline from those resources and
+# with brew's opt/ruby, so a brew install is the same wf as any other; it
+# is labelled homebrew, and `wf self-update` leaves it to `brew upgrade`.
+# The release workflow runs it on a v* tag and pushes the result to the tap.
+#
+#   bin/homebrew-formula v0.3.0 <sha256 of the tag's tarball> [--repo kjlape/wf]
+
+ROOT = File.expand_path("..", __dir__)
+require File.join(ROOT, "lib", "wf")
+
+USAGE = "usage: bin/homebrew-formula <tag> <sha256> [--repo <owner/name>]"
+args = ARGV.dup
+repo = "kjlape/wf"
+if (i = args.index("--repo"))
+  args.delete_at(i)
+  repo = args.delete_at(i)
+end
+tag, sha = args
+unless args.size == 2 && sha.match?(/\A\h{64}\z/) && repo.to_s.match?(%r{\A[\w.-]+/[\w.-]+\z})
+  warn USAGE
+  exit 64
+end
+abort "bin/homebrew-formula: tag #{tag} is not wf #{Wf::VERSION} (lib/wf.rb)" unless tag == "v#{Wf::VERSION}"
+
+# Gemfile.lock: each gem's dependencies (the specs sections, wf's own under
+# PATH) and checksums (CHECKSUMS; a gem with no platform suffix).
+lock = File.read(File.join(ROOT, "Gemfile.lock"))
+deps = Hash.new { |h, k| h[k] = [] }
+current = nil
+lock.each_line do |line|
+  case line
+  when /\A    (\S+) \(([^)]+)\)\n\z/ then current = Regexp.last_match(1)
+  when /\A      (\S+)/ then deps[current] << Regexp.last_match(1) if current
+  when /\A\S/ then current = nil
+  end
+end
+checksums = lock.scan(/^  (\S+) \(([^)-]+)\) sha256=(\h{64})$/).to_h { |name, version, sum| [name, [version, sum]] }
+
+runtime = []
+queue = deps.fetch("wf").dup
+while (name = queue.shift)
+  next if runtime.include?(name)
+
+  runtime << name
+  queue.concat(deps[name])
+end
+runtime.sort!
+missing = runtime - checksums.keys
+abort "bin/homebrew-formula: Gemfile.lock has no checksum for #{missing.join(", ")}; run bundle lock --add-checksums" unless missing.empty?
+
+resources = runtime.map do |name|
+  version, sum = checksums.fetch(name)
+  <<~RB.gsub(/^/, "  ")
+    resource "#{name}" do
+      url "https://rubygems.org/downloads/#{name}-#{version}.gem"
+      sha256 "#{sum}"
+    end
+  RB
+end.join("\n")
+
+puts <<~RB
+  # frozen_string_literal: true
+
+  # Written by wf's bin/homebrew-formula for #{tag}; the next release overwrites it.
+  class Wf < Formula
+    desc "Run workflows of AI coding agents in terminal tabs, recorded as an append-only event log"
+    homepage "https://github.com/#{repo}"
+    url "https://github.com/#{repo}/archive/refs/tags/#{tag}.tar.gz"
+    sha256 "#{sha}"
+    license "MIT"
+
+    depends_on "ruby"
+
+  #{resources}
+    def install
+      # opt/ruby, not the Cellar's: the shim keeps working across brew upgrade ruby.
+      ruby = (Formula["ruby"].opt_bin/"ruby").to_s
+      gems = buildpath/"vendor"
+      gems.mkpath
+      resources.each do |r|
+        r.fetch
+        cp r.cached_download, gems/"\#{r.name}.gem"
+      end
+      system ruby, (Formula["ruby"].opt_bin/"gem").to_s, "build", "wf.gemspec", "--output", "wf.gem"
+      with_env(WF_PREFIX: libexec.to_s, WF_LINK_DIR: bin.to_s) do
+        system ruby, "bin/install-gem", "wf.gem", "--build", "homebrew", "--local", "--cache", gems.to_s,
+               "--ruby", ruby
+      end
+    end
+
+    def caveats
+      <<~EOS
+        wf runs its agents in herdr tabs; install herdr: https://github.com/herdrdev/herdr
+      EOS
+    end
+
+    test do
+      assert_match "wf \#{version} (homebrew", shell_output("\#{bin}/wf --version")
+    end
+  end
+RB
