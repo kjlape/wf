@@ -1,6 +1,6 @@
 # 10: paused runs resume in the daemon
 
-Status: not started.
+Status: done.
 
 - **Depends on:** 05 (the `resume` op), 06 (paused runs, `StopFlag#clear!`). **Parallel with:** 08, 09, 12 (wave 2).
 - **Size:** S, est ~90 LOC (bottom-up ~60 × 1.5). **Axis:** operation (resume after a stop).
@@ -36,3 +36,11 @@ After 06's pause, `wf daemon start` says how many runs are paused and `wf daemon
 ## Deployment
 
 Not applicable: new commands; nothing resumes unless the owner asks.
+
+## Decisions (made while building)
+
+- **The entry points are class methods of `Daemon::Commands::Resume`** (in `commands/resume.rb`, so no file outside the slice's list): `Resume.paused(stores) { |paused| ... }` lists paused runs, oldest pause first, as `[qrun, paused]` pairs, keeping those the block is true for (`paused` is the projection's `{at:, by:, why:, stop:, waiting:, seq:}`); `Resume.ready!(env)` refuses while a stop is requested or no daemon runs; `Resume.resume(stores, run, env:)` resumes one paused run and returns its qualified id, or raises `Resume::Refused` with the owner's line. `Resume.new(ctx).resume_paused { |p| p[:stop] == id }` is `--all` with a filter: it prints and returns the exit code. Restart (11) calls the last; the TUI (13) calls `ready!` and `resume`. Another file reaches them with `require_relative "resume"` (as `start.rb` does).
+- **Order of refusals:** the stop request, then the daemon, then the run (unknown, ambiguous plain id, not paused), then `Resume.prepare`'s checks, then the daemon's own answer. Each refusal is one line; `--all` checks the first two once and prints a refused run as `wf: <run>@<project> not resumed: <reason>`, carrying on with the others.
+- **A run that is not paused** is named by its state: `live`, `stale` (running, nobody holds it), or its end (`done`, ...); every such refusal carries the hint `(a stale one: wf resume --background)`, as the slice words it.
+- **`--all` with nothing paused** says `wf: no runs are paused` and exits 0.
+- **`wf daemon start` clears the request before anything else**, also when the daemon is already running, and both its lines get the paused count (`; 1 run is paused` / `; <n> runs are paused (wf daemon resume --all, or wf tui)`), kept after the existing `(wf <v>, pid <n>)`.
