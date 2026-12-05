@@ -25,7 +25,11 @@ module Wf
       events = store.events(run)
       state = Signatures.project(events)
       raise Refused, "run #{run} is live: its runner is still running" if store.live?(run)
-      raise Refused, "run #{run} ended #{state.state || "before it started"}; only a stale run can be resumed" unless state.running?
+      # A paused run is never stale (no runner holds it, but it is not running);
+      # it is resumed as one is (cycle daemon 06).
+      unless state.running? || state.state == :paused
+        raise Refused, "run #{run} ended #{state.state || "before it started"}; only a stale or paused run can be resumed"
+      end
 
       definition, workflow = bound(store, events, trust, project)
       check_worktree!(definition, events, cwd, run)

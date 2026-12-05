@@ -78,6 +78,18 @@ class ProjectCLITest < Minitest::Test
     end
   end
 
+  # Cycle daemon 06: wf run reads the stop request under XDG_STATE_HOME.
+  def test_a_stop_request_refuses_a_new_run
+    client do |dir, env, _tmp|
+      Wf::Daemon::StopFlag.new(env).write!(why: "kernel update")
+      code, _out, err = wf(dir, env, "run", "fix", "say hi")
+      assert_equal 1, code
+      assert_equal "wf: wf is stopping (kernel update); nothing new starts until wf daemon start\n", err
+      store = Wf::Store.new(root(dir, env), clock: Wf::FakeClock.new)
+      assert(store.runs.none? { |r| File.exist?(store.events_path(r)) })
+    end
+  end
+
   def test_the_project_is_noted_for_the_inbox
     client do |dir, env, tmp|
       wf(dir, env, "run", "fix", "say hi")

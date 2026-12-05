@@ -141,7 +141,9 @@ module Wf
 
       # While the agent's question (cycle ask-the-owner 01) is open and not yet
       # delivered, an idle agent is waiting, not done, and the turn timeout
-      # does not run; it starts again from the delivery.
+      # does not run; it starts again from the delivery. A stop request pauses
+      # the run in place while the question is unanswered; an answer not yet
+      # delivered is delivered first (cycle daemon 06).
       def watch_turn(session, step, turn)
         started_at = @r.clock.now
         timeout = @r.turn_timeout_for(step)
@@ -164,6 +166,8 @@ module Wf
               started_at = @r.clock.now
             elsif edge == :idle && (report = accepted_report(step, turn))
               return [:reported, report]
+            elsif !question[:answer_ref]
+              @r.pause_if_stopping!(waiting: "question")
             end
             next
           end

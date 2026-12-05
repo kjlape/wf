@@ -13,6 +13,7 @@ require_relative "executors/agent"
 require_relative "executors/script"
 require_relative "executors/fallback"
 require_relative "executors/human"
+require_relative "daemon/stop_flag"
 
 module Wf
   # The `wf run` process: binds a workflow, runs its block, performs each
@@ -40,6 +41,23 @@ module Wf
         super(ended.reason.to_s)
       end
     end
+
+    # Unwinds the workflow block when a stop is requested (cycle daemon 06):
+    # at a step boundary (waiting nil), or in place while the open step waits
+    # on the owner ("owner": an owner step; "question": an agent's open,
+    # unanswered question). Not a StandardError, like Halt.
+    class Pause < Exception # rubocop:disable Lint/InheritException
+      attr_reader :request, :waiting
+
+      def initialize(request, waiting: nil)
+        @request = request
+        @waiting = waiting
+        super(request[:why].to_s)
+      end
+    end
+
+    # The exit code of a run that paused (D12).
+    PAUSED_RC = 75
 
     # The files a script's string `run:` names by relative path, hashed from
     # dir: what pin_scripts records, and what Resume uses to tell whether a
@@ -73,7 +91,7 @@ module Wf
                 :workspace, :pins, :scripts, :inputs
 
     def initialize(store:, definition:, workflow:, adapter:, clock:, invocation_dir:, wf_bin_dir:,
-                   env: ENV.to_h, log: $stderr, poll_interval: 1, scripts: ScriptRunner.new, owner_key: nil)
+                   env: ENV.to_h, log: $stderr, poll_interval: 1, scripts: ScriptRunner.new, owner_key: nil, stop_check: nil)
       @store = store
       @definition = definition
       @workflow = workflow
@@ -89,6 +107,9 @@ module Wf
       @sessions = {}
       @scripts = scripts
       @owner_key = owner_key
+      # Answers #request with the stop request or nil (Daemon::StopFlag);
+      # nil never stops.
+      @stop_check = stop_check
       @pins = {}
       @inputs = {}.freeze
     end
@@ -99,6 +120,7 @@ module Wf
     # only when there are any.
     def start(request, run:, inputs: {})
       conclude do
+        refuse_while_stopping!
         @request = request
         @inputs = symbolize(inputs)
         repo = @repo_root = bind
@@ -138,12 +160,18 @@ module Wf
     # blocked, `diverged`: there is never a second history.
     def resume(run:)
       conclude do
+        refuse_while_stopping!
         events = store.events(run)
-        raise Error, "run #{run} is not stale: it ended" unless Signatures.project(events).running?
+        state = Signatures.project(events)
+        raise Error, "run #{run} is not stale: it ended" unless state.running? || state.state == :paused
 
         rebuild(events, run)
         @run = run
         @resumed = true
+        if (paused = state.paused)
+          append("run.resumed", by: "owner", paused_seq: paused[:seq])
+          say "run #{run} resumed after its pause#{" (#{paused[:why]})" if paused[:why]}"
+        end
         append("run.started", host: Socket.gethostname, pid: Process.pid, cause: "resume", runner_version: VERSION,
                               request_ref: store.put_blob(@request))
         say "run #{run} resumed: workflow #{workflow.name}, #{@replay.left} steps from the log" \
@@ -215,6 +243,7 @@ module Wf
     end
 
     def perform_live(step)
+      pause_if_stopping!
       cap!(step.name)
       enter(step.name, exits: (step.exits unless step.kind == :script), script: step.runner_reports?,
                        fallback: (definition.script(step.by).fallback if step.kind == :fallback))
@@ -258,6 +287,14 @@ module Wf
 
       raise Halt, Ended.new(cause: "blocked", reason: "step_limit", rc: 1,
                             message: "step #{name} would be entered a #{ordinal(cap + 1)} time (max_step_entries #{cap})")
+    end
+
+    # Raises Pause when a stop is requested: at a step boundary, or (with
+    # waiting:) in place, from an executor whose step waits on the owner.
+    def pause_if_stopping!(waiting: nil)
+      request = @stop_check&.request or return
+
+      raise Pause.new(request, waiting: waiting)
     end
 
     def ordinal(n)
@@ -409,6 +446,8 @@ module Wf
       yield
     rescue Halt => h
       finish(h.ended)
+    rescue Pause => p
+      paused(p)
     rescue Interrupt
       finish(Ended.new(cause: "error", reason: "interrupted", rc: 130))
     rescue StandardError, ScriptError => e
@@ -606,6 +645,22 @@ module Wf
 
       loc = e.backtrace_locations&.find { |l| definition.files.include?(l.path) }
       loc ? "#{loc.path}:#{loc.lineno}: #{text}" : text
+    end
+
+    # Nothing new starts while a stop is requested: before any event, so the
+    # refusal ends nothing.
+    def refuse_while_stopping!
+      request = @stop_check&.request or return
+
+      raise Error, "wf: wf is stopping#{" (#{request[:why]})" if request[:why]}; nothing new starts until wf daemon start"
+    end
+
+    # No run.ended: the run waits, paused, for wf resume.
+    def paused(pause)
+      why = pause.request[:why]
+      append("run.paused", by: "owner", why: why, stop: pause.request[:id], waiting: pause.waiting)
+      say "run #{run} paused#{" (#{why})" if why}; wf daemon resume #{run}"
+      PAUSED_RC
     end
 
     def finish(ended)

@@ -226,7 +226,8 @@ module Wf
       runner = Runner.new(store: st, definition: definition, workflow: workflow,
                           adapter: @adapter || adapter_for(definition.mux),
                           clock: @clock, invocation_dir: @cwd, wf_bin_dir: bin_dir, env: @env, log: @err,
-                          owner_key: definition.human? ? OwnerKey.load(OwnerKey.dir(@env)) : nil)
+                          owner_key: definition.human? ? OwnerKey.load(OwnerKey.dir(@env)) : nil,
+                          stop_check: Daemon::StopFlag.new(@env))
       # Claimed before the run's first event; the run holds its lock until it ends.
       st.claim_run(RunIds.new) { |id| runner.start(request, run: id, inputs: inputs) }
     rescue RunInputs::Error => e
@@ -254,7 +255,8 @@ module Wf
                             load_key: -> { OwnerKey.load(OwnerKey.dir(@env)) })
       runner = Runner.new(store: st, definition: plan.definition, workflow: plan.workflow,
                           adapter: @adapter || adapter_for(plan.definition.mux), clock: @clock, invocation_dir: @cwd,
-                          wf_bin_dir: bin_dir, env: @env, log: @err, owner_key: plan.owner_key)
+                          wf_bin_dir: bin_dir, env: @env, log: @err, owner_key: plan.owner_key,
+                          stop_check: Daemon::StopFlag.new(@env))
       st.hold_run(run) { runner.resume(run: run) }
     rescue Resume::Refused, Store::Error, Loader::Untrusted, DSL::Error, Adapter::Error, Runner::Error, Git::Error,
            OwnerKey::Error, NotImplementedError => e

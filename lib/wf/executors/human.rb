@@ -4,7 +4,8 @@ module Wf
   module Executors
     # Executes a step performed by a human: no tab. The runner opens a turn
     # whose prompt is the question, then waits for an accepted, signed owner
-    # step.reported. There is no timeout: the owner decides.
+    # step.reported. There is no timeout: the owner decides. A stop request
+    # pauses the run in place, the turn left open (cycle daemon 06).
     class Human
       TURN = 1
 
@@ -26,7 +27,10 @@ module Wf
         loop do
           @r.clock.sleep(@r.poll_interval)
           report = @r.projection.report
-          next unless report && report["step"] == step.name && report["turn"] == TURN
+          unless report && report["step"] == step.name && report["turn"] == TURN
+            @r.pause_if_stopping!(waiting: "owner")
+            next
+          end
 
           @r.append("turn.ended", role: role, turn: TURN, outcome: "reported")
           return Runner::Reported.new(exit: report["exit"], cause_ref: report["id"], turn: TURN,

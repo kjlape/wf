@@ -100,7 +100,40 @@ class ResumeCLITest < Minitest::Test
       before = at.events.size
       code, _out, err = resume(at, env, work, AcceptanceRun::RUN)
       assert_equal 1, code
-      assert_equal "run r-0001 ended blocked; only a stale run can be resumed\n", err
+      assert_equal "run r-0001 ended blocked; only a stale or paused run can be resumed\n", err
+      assert_equal before, at.events.size
+    end
+  end
+
+  # Cycle daemon 06: a paused run is resumed as a stale one is, after its
+  # run.resumed; while a stop is requested, nothing is resumed.
+  def pause!(at)
+    at.store.append(AcceptanceRun::RUN, type: "run.paused", author: "runner",
+                                        payload: { "by" => "owner", "why" => "kernel update", "stop" => "s-0001",
+                                                   "waiting" => nil })
+  end
+
+  def test_resumes_a_paused_run
+    stale do |at, env, work|
+      paused_seq = pause!(at)["seq"]
+      before = at.events.size
+      code, _out, err = resume(at, env, work, AcceptanceRun::RUN)
+      assert_equal 0, code, err
+      assert_match(/run r-0001 resumed after its pause \(kernel update\)/, err)
+      assert_equal({ "by" => "owner", "paused_seq" => paused_seq }, at.events[before]["payload"])
+      assert_equal "resume", at.events[before + 1]["payload"]["cause"]
+      assert_equal "done", Wf::Signatures.project(at.events).state.to_s
+    end
+  end
+
+  def test_a_stop_request_refuses_the_resume
+    stale do |at, env, work|
+      pause!(at)
+      Wf::Daemon::StopFlag.new(env).write!(why: "kernel update")
+      before = at.events.size
+      code, _out, err = resume(at, env, work, AcceptanceRun::RUN)
+      assert_equal 1, code
+      assert_equal "wf: wf is stopping (kernel update); nothing new starts until wf daemon start\n", err
       assert_equal before, at.events.size
     end
   end
