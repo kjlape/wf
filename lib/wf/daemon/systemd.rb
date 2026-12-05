@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require "etc"
+require "fileutils"
 require "open3"
 require_relative "../config"
 
@@ -7,10 +9,16 @@ module Wf
   class Daemon
     # The systemd user unit (D9). Every systemctl call goes through run:
     # ->(*argv) { [out, err, status] }, so tests pass a recorder and never
-    # touch systemd. 07 adds install!, uninstall! and the unit's text.
+    # touch systemd. A command that fails raises Failed, one line naming the
+    # command and its stderr.
     class Systemd
       UNIT = "wf-daemon.service"
       RUN = ->(*argv) { Open3.capture3(*argv) }
+
+      class Failed < StandardError; end
+
+      # The user loginctl's linger is for: $USER, else the process's.
+      def self.user(env) = env["USER"].to_s.empty? ? Etc.getpwuid(Process.uid).name : env["USER"]
 
       def initialize(env:, run: RUN)
         @env = env
@@ -28,9 +36,78 @@ module Wf
       # [out, err, status] of `systemctl --user start wf-daemon.service`.
       def start = systemctl("start", UNIT)
 
+      # D9's unit. A word with a space is quoted and % is doubled, as systemd
+      # reads them.
+      def unit_text(bin_dir:, path:)
+        <<~INI
+          [Unit]
+          Description=wf daemon: holds wf runs
+          After=herdr.service
+
+          [Service]
+          Type=simple
+          ExecStart=#{word(File.join(bin_dir, "wf"))} daemon run
+          Restart=on-failure
+          RestartSec=2
+          KillMode=control-group
+          Environment=#{word("PATH=#{path}")}
+
+          [Install]
+          WantedBy=default.target
+        INI
+      end
+
+      # Writes the unit, reloads systemd, enables the service (and starts it
+      # when start), and turns on linger for user unless it is on. A running
+      # service is not restarted. Whether the unit file changed (false when it
+      # is new).
+      def install!(bin_dir:, path:, user:, start: true)
+        text = unit_text(bin_dir: bin_dir, path: path)
+        before = File.file?(unit_path) ? File.read(unit_path) : nil
+        FileUtils.mkdir_p(File.dirname(unit_path))
+        File.write(unit_path, text)
+        check!("systemctl", "--user", "daemon-reload")
+        check!("systemctl", "--user", "enable", *("--now" if start), UNIT)
+        check!("loginctl", "enable-linger", user) unless linger?(user)
+        !before.nil? && before != text
+      end
+
+      # Disables and stops the service, removes the unit, reloads systemd.
+      # Linger is left as it is: other user services may need it.
+      def uninstall!
+        check!("systemctl", "--user", "disable", "--now", UNIT)
+        FileUtils.rm_f(unit_path)
+        check!("systemctl", "--user", "daemon-reload")
+      end
+
+      # Off too when loginctl can't say: a user with no session and no linger
+      # is not known to logind.
+      def linger?(user)
+        check!("loginctl", "show-user", user, "--property=Linger").strip == "Linger=yes"
+      rescue Failed
+        false
+      end
+
       private
 
       def systemctl(*args) = @run.call("systemctl", "--user", *args)
+
+      # The command's stdout, or Failed.
+      def check!(*argv)
+        out, err, status = begin
+          @run.call(*argv)
+        rescue SystemCallError => e
+          ["", e.message, nil]
+        end
+        raise Failed, "#{argv.join(" ")} failed: #{err.strip}" unless status&.success?
+
+        out
+      end
+
+      def word(text)
+        text = text.gsub("%", "%%")
+        text.include?(" ") ? "\"#{text.gsub(/["\\]/) { "\\#{_1}" }}\"" : text
+      end
     end
   end
 end
