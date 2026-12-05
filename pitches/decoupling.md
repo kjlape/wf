@@ -9,7 +9,7 @@ slices: ~
 
 # Decoupling: wf on projects that aren't wf
 
-Roadmap cycle 2, and the MVP's end state. The same installed wf delivers real work on this repository, on a mature client Rails repository and on a new Qt app in `~/Work`, without editing wf's own code for any of them.
+Roadmap cycle 2, and the MVP's end state. The same installed wf delivers real work on this repository, on a mature client Rails repository and on a new, small Qt app, without editing wf's own code for any of them.
 
 wf's core stays small. What differs between projects (how they verify, how they ship, how a worktree is set up, which agents run) lives in each project's workflow and its scripts, not in wf. Reusable blocks come later, as plugins drawn from what the real workflows written here turn out to share. The overlap between them is the evidence for those plugins, so it is expected.
 
@@ -23,7 +23,7 @@ wf has delivered dozens of runs, all on itself. The owner can't point it at anyt
 
 **wf writes into the project.** Run state goes in a `.wf/` directory in the checkout. That's fine for the owner's projects. It is not acceptable in a client's repository, where nothing from wf should land.
 
-**Writing a workflow for a new project starts from a blank page.** The only real workflow is this repository's, and it's full of this repository's specifics: `master`, `bin/deliver`, `bin/test`, the gate on its own files. Writing one for a Qt app with no tests, or for a Rails app that ships through PRs behind slow CI and whose worktrees need gems, credentials and a database, means knowing wf's workflow language and contracts well. Today only the owner does. That's the adoption barrier for every new project, and there are many new projects: the owner and the owner's kids start one most weeks.
+**Writing a workflow for a new project starts from a blank page.** The only real workflow is this repository's, and it's full of this repository's specifics: `master`, `bin/deliver`, `bin/test`, the gate on its own files. Writing one for a Qt app with no tests, or for a Rails app that ships through PRs behind slow CI and whose worktrees need gems, credentials and a database, means knowing wf's workflow language and contracts well. Today only the owner does. That's the adoption barrier for every new project, and there are many new projects: a new one starts most weeks.
 
 **Trust doesn't cover enough.** Trust is the digest of `workflow.rb` alone. Once several client workflows share Ruby helpers kept beside them, a trusted workflow can load a file nobody reviewed.
 
@@ -42,12 +42,12 @@ Two cycles, bet on separately. Part 1 is the core changes. Part 2 onboards the t
 **Installed once.** wf installs as a tool on the owner's `PATH`, with its own Ruby, so it works the same in a project with no Ruby and in one that pins another version. `wf --version` says which version is running.
 
 **A project's workflow is found in one of two places.**
-- *In the repository*, as today. This is where the owner's and the kids' projects keep theirs, and it is the best case for adoption.
+- *In the repository*, as today. This is where personal projects keep theirs, and it is the best case for adoption.
 - *In an external workflows repository* the owner keeps under version control, with one directory per project holding that project's workflow and the scripts it runs. The owner names these repositories once, in a user-level config:
 
 ```toml
 # ~/.config/wf/config.toml
-workflow_repos = ["~/dev/kjlape/client-workflows"]
+workflow_repos = ["~/dev/client-workflows"]
 ```
 
 A project is matched by its origin remote's owner and name, or by its directory name when it has no remote. When both places have a workflow, the repository's own wins: that's the upgrade path for a client who later adopts wf. A project with neither gets a refusal that names both places wf looked and points at `wf skill`.
@@ -58,17 +58,17 @@ A project is matched by its origin remote's owner and name, or by its directory 
 $ cd ~/clients/acme/storefront
 $ wf where
 project   acme/storefront           (from origin, git@github.com:acme/storefront.git)
-workflow  ~/dev/kjlape/client-workflows/acme/storefront/workflow.rb   (external, trusted)
+workflow  ~/dev/client-workflows/acme/storefront/workflow.rb   (external, trusted)
 state     ~/.local/state/wf/acme/storefront
 base      main                      (origin's default branch)
 ```
 
 ```
-$ cd ~/Work/lush
+$ cd ~/src/tiny-app
 $ wf where
-project   lush                      (no remote: named after its directory)
+project   tiny-app                  (no remote: named after its directory)
 workflow  ./workflow.rb             (in the repository, not trusted: wf trust 9c1f…)
-state     ~/.local/state/wf/lush
+state     ~/.local/state/wf/tiny-app
 base      master                    (the checked-out branch; no remote)
 ```
 
@@ -112,7 +112,7 @@ Everything project-specific stays in what the skill writes. The skill is text, s
 
 The owner onboards each target project by asking an agent to use the skill, then sends one real request through the workflow it wrote. Each workflow and its scripts live in that project's chosen place.
 
-- **A new Qt app in `~/Work`**, its workflow in its own repository. Verify builds from clean, then launches the binary offscreen and checks it stays up without crashing until it's closed. Delivery fast-forwards the base branch. The reviewer is an agent other than `claude`.
+- **A new, small Qt app**, its workflow in its own repository. Verify builds from clean, then launches the binary offscreen and checks it stays up without crashing until it's closed. Delivery fast-forwards the base branch. The reviewer is an agent other than `claude`.
 - **A mature client Rails repository**, its workflow in the external workflows repository. The workflow's first step is a setup script that installs gems, links credentials and prepares a database for the worktree. Local verify runs a focused subset of the suite. Delivery pushes the branch and opens a PR whose description says what wf did (the run, each review's verdict and who decided it, what verify ran). It counts as delivered when the PR's checks pass, and failing checks go back to build. wf's review decides whether to open the PR. The client's own reviewers and rules decide the merge.
 - **Review feedback on that client's pull requests comes back through wf.** The owner starts a follow-up run by hand, naming the PR, from the CLI or the TUI. It works for any PR on the project, including ones people opened. The project's follow-up workflow fetches the PR's review comments into the build's prompt, builds on a fresh branch from the PR's head, reviews and verifies as usual, and pushes onto the PR's branch, so the PR updates in place and its checks run again. The run changes code only. The owner replies to reviewers and resolves threads.
 - **This repository**, from the installed wf, with its own workflow unchanged.
@@ -122,7 +122,7 @@ The owner onboards each target project by asking an agent to use the skill, then
 ### Done when
 
 1. **Part 1:** the installed wf runs this repository's `fix` from outside this checkout. `wf where` resolves a client repository (external workflow) and a Qt app (in-repo workflow) correctly. The inbox shows waiting runs from two projects. A changed helper file makes a workflow untrusted. A run started with an input builds on a base its workflow worked out from that input, and the run view shows the input and the base commit. A non-`claude` agent completes a turn. `wf skill` prints the skill and `wf skill install` installs it.
-2. **Part 2:** a new Qt app in `~/Work` and a mature client Rails repository, each onboarded by an agent using the skill, each deliver a real change: by fast-forward with a non-`claude` reviewer, and by a PR with passing CI and nothing from wf committed to the client's repository. A follow-up run on that PR addresses real review feedback and pushes onto the same PR, whose checks pass again. This repository's runs work unchanged from the installed wf. DECISIONS lists every core change Part 2 needed and the workflow that needed it, and the cycle leaves a list of what the workflows share.
+2. **Part 2:** a new, small Qt app and a mature client Rails repository, each onboarded by an agent using the skill, each deliver a real change: by fast-forward with a non-`claude` reviewer, and by a PR with passing CI and nothing from wf committed to the client's repository. A follow-up run on that PR addresses real review feedback and pushes onto the same PR, whose checks pass again. This repository's runs work unchanged from the installed wf. DECISIONS lists every core change Part 2 needed and the workflow that needed it, and the cycle leaves a list of what the workflows share.
 
 ## Rabbit Holes
 
@@ -144,7 +144,7 @@ The owner onboards each target project by asking an agent to use the skill, then
 - Doesn't detect project types or generate workflows itself; only the skill, run by an agent, writes them.
 - Doesn't merge a client's pull request, reply to the client's reviewers, or resolve their threads.
 - Doesn't watch pull requests or start follow-up runs on its own.
-- Doesn't give the kids or anyone else their own keys; the owner answers and approves every run.
+- Doesn't give anyone else their own keys; the owner answers and approves every run.
 - Doesn't send any run data off the machine, or sync between machines.
 - Doesn't run agents in containers or limit what they do in their worktree.
 - Doesn't work outside a git repository.

@@ -40,9 +40,9 @@ daemon    running since 09:12 (wf 0.4.0)
 herdr     up, sessions restored
 runs      3 live, 1 paused
   r-7a2e@acme/storefront   feedback   build_1   agent turn (dev)
-  r-91c0@kjlape/grove      fix        approve   waiting on the owner
+  r-91c0@example/game      fix        approve   waiting on the owner
   r-20d4@wf                cycle      verify_3  script (bin/test)
-  r-5be1@kjlape/shapenote  fix        paused 2026-12-04 08:58 by the owner (maintenance)
+  r-5be1@example/notes  fix        paused 2026-12-04 08:58 by the owner (maintenance)
 ```
 
 ### 2. `--background`: hand a run to the daemon
@@ -51,8 +51,8 @@ runs      3 live, 1 paused
 
 ```
 $ wf run fix --background "fix the off-by-one in the scrubber"
-wf: r-c41a started in the daemon (kjlape/shapenote, fix)
-wf: follow it with: wf show r-c41a@kjlape/shapenote, or wf tui
+wf: r-c41a started in the daemon (example/notes, fix)
+wf: follow it with: wf show r-c41a@example/notes, or wf tui
 ```
 
 Nothing else changes for a run in the daemon. Agents work in herdr tabs. The owner answers from `wf answer`, `wf reply` or the TUI, and agents post with `wf post`. The inbox and `wf show` show the run as they show any other. Owner steps still notify through herdr. A run is live while the daemon holds it, so nothing new treats it as stale.
@@ -69,7 +69,7 @@ Before it adopts any agent session, the daemon waits until herdr is up and has r
 
 Each run's log records that it was recovered, when, and what was rerun. A run the daemon can't carry on is left `stale`, with the reason in the inbox and `wf show`, for the owner to resume or clean. Examples are a workflow no longer trusted, a worktree gone, or a log that diverges from the workflow. One run failing to recover doesn't stop the others.
 
-The workflow's own environment comes back through the workflow. A run whose workflow set something up for itself, such as FaithBI's per-run cluster, gets it back the way the workflow decides. Most likely its setup step runs again when the recovered run's next step needs it.
+The workflow's own environment comes back through the workflow. A run whose workflow set something up for itself, such as a client app's per-run cluster, gets it back the way the workflow decides. Most likely its setup step runs again when the recovered run's next step needs it.
 
 ### 4. A graceful stop for maintenance
 
@@ -85,10 +85,10 @@ While it waits, it says what it's waiting on:
 ```
 $ wf daemon stop --why "kernel update"
 wf: pausing 4 runs; no new steps will start
-  r-91c0@kjlape/grove      paused (waiting on the owner)
+  r-91c0@example/game      paused (waiting on the owner)
   r-20d4@wf                verify_3  bin/test running (4m)
   r-7a2e@acme/storefront   build_1   agent turn (dev)
-  r-c41a@kjlape/shapenote  paused (after review)
+  r-c41a@example/notes  paused (after review)
 wf: waiting on 2 steps; ctrl-c leaves the rest to finish, wf daemon stop --now stops them
 ```
 
@@ -115,7 +115,7 @@ $ wf daemon start
 wf: the daemon is running; 4 runs are paused (wf daemon resume --all, or wf tui)
 
 $ wf daemon resume --all
-wf: resumed 4 runs (r-91c0@kjlape/grove, r-20d4@wf, r-7a2e@acme/storefront, r-c41a@kjlape/shapenote)
+wf: resumed 4 runs (r-91c0@example/game, r-20d4@wf, r-7a2e@acme/storefront, r-c41a@example/notes)
 ```
 
 `wf daemon resume <run>` resumes one run. The TUI's inbox lists paused runs, with when and why, and Enter on one offers to resume it. A resumed run goes on from the step after the pause, in the daemon, wherever it ran before. The resume is recorded as the owner's too.
