@@ -16,6 +16,10 @@ module Wf
     class Stopping
       NEXT = "wf daemon start, then wf daemon resume --all"
       POLL = 1
+      # How long the daemon is waited for once a run it may hold could not be
+      # killed: its loop reaps what did stop within a tick or two, but it
+      # never exits while it holds that run.
+      UNSTOPPED_GRACE = 5
 
       # The stop request ({id:, why:, at:, by:, boot_id:}).
       attr_reader :request
@@ -66,17 +70,24 @@ module Wf
         @stores = Stores.machine(env: @env, clock: @clock)
         @said = {}
         @killed = []
+        @unstopped = []
         runs = @stores.live_runs
         out.puts "wf: pausing #{count(runs.size, "run")}; no new steps will start"
         runs.each { |run| introduce(run) }
         watch(runs, timeout)
         await_daemon
         out.puts summary(runs)
+        @finished = true
         @killed.empty? && (@daemon.nil? || @daemon["ok"]) ? 0 : 1
       rescue Interrupt
         out.puts "wf: left the rest to finish; they pause as their steps end"
         1
       end
+
+      # Whether a start may follow (11): #wait ran to its end (no ctrl-c),
+      # the daemon took the stop or none was running, and it is down. Kills
+      # do not forbid it: the runs the daemon held are recovered by the start.
+      def startable? = @finished == true && (@daemon.nil? || @daemon["ok"]) && !@up
 
       private
 
@@ -149,6 +160,7 @@ module Wf
                  @clock.sleep(0.05) while store.live?(local)
                  cut(run, Views::Daemon.doing(s, events, @clock.now))
                else
+                 @unstopped << run
                  "not stopped: its lock names no runner wf can signal"
                end
         @out.puts "  #{[run, s.workflow, said].join(Views::Daemon::SEP)}"
@@ -162,11 +174,18 @@ module Wf
         end
       end
 
-      # Until the daemon's lock frees, when it took the stop.
+      # Until the daemon's lock frees, when it took the stop; for no more
+      # than UNSTOPPED_GRACE when a run was not stopped, since the daemon
+      # waits on that run's runner. @up: whether it is still running then.
       def await_daemon
         return unless @daemon && @daemon["ok"]
 
-        @clock.sleep(POLL) while Daemon.lock_held?(Paths.new(@env).lock)
+        deadline = @clock.now + UNSTOPPED_GRACE unless @unstopped.empty?
+        while (@up = Daemon.lock_held?(Paths.new(@env).lock))
+          break if deadline && @clock.now >= deadline
+
+          @clock.sleep(POLL)
+        end
       end
 
       def summary(runs)
@@ -176,9 +195,22 @@ module Wf
         rescue Store::Error
           false
         end
+        stopped = @killed.size - @unstopped.size
         done = count(paused, "run") + " paused"
-        done += ", #{@killed.size} stopped mid-step" unless @killed.empty?
+        done += ", #{stopped} stopped mid-step" if stopped.positive?
+        done += ", #{@unstopped.size} not stopped" unless @unstopped.empty?
+        return "wf: #{done}; #{still_up}" if @up
+
         "wf: #{done}; #{daemon_said}. #{NEXT}"
+      end
+
+      # The daemon did not exit: it still holds a run that was not stopped.
+      def still_up
+        holding = @unstopped.select { |run| held?(run) }
+        return "the daemon is still up: wf daemon status says what it holds" if holding.empty?
+
+        runners = holding.size == 1 ? "its runner has" : "their runners have"
+        "the daemon is still up, holding #{holding.join(", ")}: once #{runners} exited, the daemon stops"
       end
 
       def daemon_said

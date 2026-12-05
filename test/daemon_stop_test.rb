@@ -193,6 +193,44 @@ class DaemonStopTest < Minitest::Test
     end
   end
 
+  # A stop's wake byte is read, so the loop goes on ticking once a TICK
+  # rather than at once on every pass while a child finishes its step.
+  def test_while_stopping_the_loop_ticks_at_its_normal_rate
+    with_env do |env|
+      daemon, thread = start_daemon(env, children: 1)
+      ticks = 0
+      daemon.children.define_singleton_method(:reap) { ticks += 1 }
+      daemon.request_stop(id: "s-0001", why: "kernel update")
+      started = ticks
+      sleep 0.5
+      assert_operator ticks - started, :<=, 3, "the loop spun: #{ticks - started} ticks in 0.5 s"
+    ensure
+      stop_daemon(daemon, thread)
+    end
+  end
+
+  # A start during a stop leaves the request, so the runs still see it and
+  # the stop can end; it says why it starts nothing.
+  def test_start_while_the_daemon_is_stopping_refuses_and_leaves_the_request
+    with_env do |env|
+      children = 1
+      daemon, thread = start_daemon(env, children: -> { children })
+      stop = Wf::Daemon::Stopping.begin(env, why: "kernel update", clock: fast_clock)
+      assert stop.daemon["ok"]
+
+      code, out, err = daemon_wf(env, "start")
+      assert_equal [1, ""], [code, out]
+      assert_equal "wf: the daemon is stopping (kernel update); wait for wf daemon stop to finish, " \
+                   "or wf daemon stop --now\n", err
+      assert_equal stop.request[:id], Wf::Daemon::StopFlag.new(env).request&.fetch(:id)
+
+      children = 0
+      assert_equal 0, thread.join(5)&.value
+    ensure
+      stop_daemon(daemon, thread)
+    end
+  end
+
   # --- wf daemon stop ---
 
   def test_stop_pauses_a_script_run_and_an_owner_run_then_the_daemon_stops
@@ -371,6 +409,39 @@ class DaemonStopTest < Minitest::Test
       Wf::Stores.define_singleton_method(:machine, machine) if machine
       release&.push(true)
       runner&.join
+    end
+  end
+
+  # The daemon still holds a run wf could not kill, so it will not exit:
+  # the stop says so and ends rather than wait for it.
+  def test_a_daemon_left_holding_a_run_that_was_not_stopped_is_not_waited_on
+    with_env do |env, dir|
+      repo = project(env, dir)
+      store = store_for(env, repo)
+      Wf::Projects.new(env).note(Wf::Project.resolve(cwd: repo, env: env))
+      children = 1
+      daemon, thread = start_daemon(env, children: -> { children })
+      store.hold_run("r-0001") do
+        store.append("r-0001", type: "workflow.bound", author: "runner", payload: { "workflow" => "long" })
+        store.append("r-0001", type: "run.started", author: "runner", payload: {})
+        request = Wf::Daemon::StopFlag.new(env).write!(why: nil)
+        answer = request(env, { "op" => "stop", "id" => request[:id], "why" => nil })
+        stop = Wf::Daemon::Stopping.new(env, request: request, daemon: answer, held: [[store.root, "r-0001"]],
+                                             clock: fast_clock, kill: ->(*) {})
+        out = StringIO.new
+        waiter = Thread.new { stop.wait(timeout: 0, out: out) }
+        assert waiter.join(10), "the stop waited on a daemon that cannot exit"
+        assert_equal 1, waiter.value
+        assert_includes out.string, "  r-0001@acme/storefront   long   not stopped: its lock names no runner wf can signal\n"
+        assert_equal "wf: 0 runs paused, 1 not stopped; the daemon is still up, holding r-0001@acme/storefront: " \
+                     "once its runner has exited, the daemon stops\n", out.string.lines.last
+      ensure
+        waiter&.kill
+      end
+      children = 0
+      assert_equal 0, thread.join(5)&.value
+    ensure
+      stop_daemon(daemon, thread)
     end
   end
 

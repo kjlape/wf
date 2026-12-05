@@ -29,6 +29,7 @@ module Wf
         threads = []
         until @daemon.stopping? || @daemon.drained?
           ready, = IO.select([@socket, @wake], nil, nil, TICK)
+          drain_wake if ready&.include?(@wake)
           tick
           next unless ready&.include?(@socket)
 
@@ -36,6 +37,12 @@ module Wf
           threads = threads.select(&:alive?) << Thread.new(conn) { |c| handle(c) } unless conn == :wait_readable
         end
         threads.each { |t| t.join(2) }
+      end
+
+      # Reads the wake bytes (#stop, #request_stop) so the next select waits
+      # again: left unread, they make it return at once on every pass.
+      def drain_wake
+        loop { break unless @wake.read_nonblock(64, exception: false).is_a?(String) }
       end
 
       # Per-tick work: settle the children that exited (05).

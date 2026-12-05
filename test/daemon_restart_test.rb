@@ -19,13 +19,20 @@ class DaemonRestartTest < Minitest::Test
   NoRepo = Struct.new(:name, :state_root, :checkout)
 
   # :gated's first step waits until the test creates <tmp>/gate, so the
-  # restart's stop is under way while it runs.
+  # restart's stop is under way while it runs; :held's until <tmp>/release,
+  # so a stop's timeout kills it.
   WORKFLOW = <<~RUBY
     script :gate, run: "until [ -e ../gate ]; do sleep 0.01; done"
+    script :hold, run: "until [ -e ../release ]; do sleep 0.01; done"
     script :finish, run: "true"
 
     workflow :gated do
       step :gate, by: :gate
+      step :finish, by: :finish
+    end
+
+    workflow :held do
+      step :hold, by: :hold
       step :finish, by: :finish
     end
   RUBY
@@ -44,7 +51,7 @@ class DaemonRestartTest < Minitest::Test
   end
 
   def teardown
-    FileUtils.touch(File.join(@tmp, "gate")) # frees any gated script
+    %w[gate release].each { |f| FileUtils.touch(File.join(@tmp, f)) } # frees any waiting script
     @threads.each { |t| t.join(20) }
     pids = @daemons + registry.all.filter_map { |e| e["pid"] }
     pids << daemon_pid
@@ -117,10 +124,10 @@ class DaemonRestartTest < Minitest::Test
   def fast_clock = Wf::FakeClock.new.tap { |c| c.on_tick { sleep 0.02 } }
 
   # `wf daemon <args>` as this wf (Wf::VERSION), installed at @bin.
-  def daemon(*args)
+  def daemon(*args, clock: fast_clock)
     out = StringIO.new
     err = StringIO.new
-    code = Wf::Daemon::Command.new(env: @env, cwd: @tmp, out: out, err: err, clock: fast_clock, bin_dir: @bin,
+    code = Wf::Daemon::Command.new(env: @env, cwd: @tmp, out: out, err: err, clock: clock, bin_dir: @bin,
                                    run: ->(*) { raise "no systemctl in tests" }, wait: 20).call(args)
     @daemons << daemon_pid
     [code, out.string, err.string]
@@ -170,8 +177,8 @@ class DaemonRestartTest < Minitest::Test
   end
 
   # wf daemon restart in a thread; the gate opens once its stop is written.
-  def restart(*args)
-    thread = Thread.new { daemon("restart", *args) }
+  def restart(*args, clock: fast_clock)
+    thread = Thread.new { daemon("restart", *args, clock: clock) }
     wait_for { flag.request || !thread.alive? }
     FileUtils.touch(File.join(@tmp, "gate"))
     thread.value
@@ -275,16 +282,45 @@ class DaemonRestartTest < Minitest::Test
     refute_includes types(run), "run.resumed"
   end
 
-  def test_a_restart_that_had_to_kill_exits_1_before_starting
+  # The stop's timeout kills the run that outlasts it, which the new daemon
+  # recovers ("recovered at the next start"); the run that paused is
+  # resumed. Exit 1: it had to kill.
+  def test_a_restart_that_had_to_kill_starts_the_daemon_and_resumes_what_it_paused
+    start_old_daemon
+    paused = background("gated")
+    killed = background("held")
+    wait_for { [paused, killed].all? { |r| types(r).include?("script.started") } }
+    shim
+    # Each poll waits for the gated run to pause, so the 1 s timeout kills
+    # only the held one.
+    clock = Wf::FakeClock.new.tap { |c| c.on_tick { wait_for { state(paused).state == :paused } } }
+
+    code, out, err = restart("--timeout", "1s", clock: clock)
+    assert_equal 1, code, out + err
+    assert_match(/^  #{killed}@notes   held   stopped mid-step.*; recovered at the next start$/, out)
+    assert_equal "wf: the daemon is on wf #{Wf::VERSION}; resumed 1 run (#{paused}@notes)\n", out.lines.last
+    assert_nil Wf::Daemon::Version.other(@env)
+    refute flag.request
+
+    wait_for { state(paused).state == :done }
+    FileUtils.touch(File.join(@tmp, "release"))
+    wait_for { state(killed).state == :done }
+    assert_includes types(killed), "run.recovered"
+  end
+
+  def test_a_restart_whose_stop_was_interrupted_starts_nothing
     start_old_daemon
     run = background("gated")
     wait_for { types(run).include?("script.started") }
     shim
 
-    code, out, = daemon("restart", "--timeout", "1s")
+    code, out, = daemon("restart", clock: Wf::FakeClock.new.tap { |c| c.on_tick { raise Interrupt } })
     assert_equal 1, code
-    assert_match(/stopped mid-step/, out)
-    refute Wf::Daemon.lock_held?(paths.lock), "no daemon was started"
+    assert_match(/left the rest to finish/, out)
+    FileUtils.touch(File.join(@tmp, "gate"))
+    wait_for { !Wf::Daemon.lock_held?(paths.lock) }
+    assert flag.request, "the stop request is left"
+    assert_equal :paused, state(run).state
   end
 
   def test_restart_refuses_unknown_arguments

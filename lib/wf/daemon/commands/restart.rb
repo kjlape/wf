@@ -12,7 +12,10 @@ module Wf
       # graceful stop (09), a start (10: the unit's ExecStart, or this wf's
       # bin dir, is the new shim), then the runs that stop paused are resumed
       # in the new daemon, except one the new wf can't carry on: it stays
-      # paused, with run.not_resumed{cause: "restart"} saying why (D4).
+      # paused, with run.not_resumed{cause: "restart"} saying why (D4). A
+      # stop that had to kill still starts (the daemon recovers the runs it
+      # held) but exits 1; ctrl-c, a refused stop or a daemon still up start
+      # nothing.
       class Restart
         USAGE = "usage: wf daemon restart [--why <text>] [--timeout <dur>]"
 
@@ -24,14 +27,16 @@ module Wf
           opts = parse(args) or return usage
           timeout = timeout(opts[:timeout])
           stop = Stopping.begin(@ctx.env, why: opts.fetch(:why, "restart"), clock: @ctx.clock)
-          return 1 unless stop.wait(timeout: timeout, out: @ctx.out).zero?
+          stopped = stop.wait(timeout: timeout, out: @ctx.out)
+          return 1 unless stopped.zero? || stop.startable?
 
           answer = start or return 1
           unless answer["version"] == VERSION
             @ctx.err.puts "wf: the daemon came back on wf #{answer["version"]}, not #{VERSION}"
             return 1
           end
-          resume(stop.request[:id])
+          resumed = resume(stop.request[:id])
+          stopped.zero? ? resumed : 1
         rescue Config::Error => e
           @ctx.err.puts e.message
           opts[:timeout] ? 64 : 1
