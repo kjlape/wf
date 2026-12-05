@@ -123,18 +123,40 @@ module Wf
         say "recovering #{name}"
         answer = Server::OPS["resume"].call(@daemon, { "root" => entry["root"], "dir" => entry["dir"], "run" => run,
                                                        "env" => entry["env"] || {}, "recover" => true })
-        return say("not recovered #{name}: #{answer["error"]}") unless answer["ok"]
+        unless answer["ok"]
+          say "not recovered #{name}: #{answer["error"]}"
+          return refused(entry, answer["error"]) if answer["refused"]
+
+          return
+        end
 
         rec = @daemon.children.store(entry["root"]).events(run).reverse.find { |e| e["type"] == "run.recovered" }
         what = rec && rec["payload"].values_at("kind", "step").compact.join(" ")
         say "recovered #{name}#{" (#{what})" unless what.to_s.empty?}"
       rescue Daemon::Error => e
         # The child could not be spawned (its directory is gone): no wf
-        # resume ran to record why, so the daemon does.
-        Recovery.not_resumed!(@daemon.children.store(entry["root"]), run, e.message)
+        # resume ran to record why, so refused records it.
         say "not recovered #{name}: #{e.message.delete_prefix("wf: ")}"
+        refused(entry, e.message)
       rescue StandardError => e
         say "not recovered #{name}: #{e.message}"
+      end
+
+      # The run's resume was refused: the refusal is recorded once (the
+      # child's `wf resume --recover` records its own; the daemon records one
+      # when none is there) and the entry is dropped, so no later start tries
+      # again; the run stays stale for the owner to resume or clean. Kept
+      # instead, for the next start: while a stop is asked for (the refusal
+      # may be the stop's), and while herdr is not reachable (the machine's
+      # trouble, not the run's).
+      def refused(entry, message)
+        return if halted? || @herdr == "unknown"
+
+        children = @daemon.children
+        st = children.store(entry["root"])
+        last = st.events(entry["run"]).last
+        Recovery.not_resumed!(st, entry["run"], message) unless last && last["type"] == "run.not_resumed"
+        children.release(entry["key"])
       end
 
       def say(line) = @out.puts("wf: #{line}")

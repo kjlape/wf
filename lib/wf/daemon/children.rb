@@ -58,7 +58,7 @@ module Wf
       # subset plus the op's own), and waits until the run's log has more
       # run.started events than before. A child that exits first leaves the
       # registry as it was before (previous, or no entry) and is answered with
-      # the line of its own output that says why (#refusal).
+      # the line of its own output that says why (#refusal), "refused" true.
       def launch(entry, argv_tail, env:, previous: nil)
         st = store(entry["root"])
         run = entry["run"]
@@ -76,6 +76,14 @@ module Wf
         end
         wait_started(st, run, before, pid, entry["log"], offset) do
           @mutex.synchronize { previous ? @registry.put(previous) : @registry.delete(key) }
+        end
+      end
+
+      # Deletes key's entry, unless a child of this daemon holds it by now.
+      def release(key)
+        @mutex.synchronize do
+          e = @registry.get(key)
+          @registry.delete(key) if e && !@pids.key?(e["pid"])
         end
       end
 
@@ -131,7 +139,8 @@ module Wf
             return { "ok" => true, "run" => run } if started(st, run) > before
 
             yield
-            return { "ok" => false, "error" => refusal(log, offset) || "wf: the run's process exited before it started" }
+            return { "ok" => false, "refused" => true,
+                     "error" => refusal(log, offset) || "wf: the run's process exited before it started" }
           end
           if Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
             return { "ok" => false, "error" => "wf: run #{run} did not start within #{WAIT} s; see #{log}" }
