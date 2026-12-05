@@ -2,8 +2,8 @@
 # frozen_string_literal: true
 
 # The daemon's child in tests (cycle daemon D1): `wf` itself, with the fake
-# adapter (its script from the YAML file $WF_TEST_FAKE_SCRIPT names, if any)
-# and a clock whose sleeps last 10 ms, so a waiting runner polls quickly.
+# adapter (its script from the YAML file $WF_TEST_FAKE_SCRIPT names, if any;
+# an agent's post goes through wf's write path) and a clock whose sleeps last 10 ms, so a waiting runner polls quickly.
 $LOAD_PATH.unshift File.expand_path("../../lib", __dir__)
 require "wf"
 require "yaml"
@@ -28,5 +28,9 @@ end
 clock = FastClock.new
 path = ENV.fetch("WF_TEST_FAKE_SCRIPT", "")
 script = path.empty? ? {} : YAML.safe_load_file(path)
-adapter = Wf::Adapters::Fake.new(script, clock: clock, post: ->(*) { 0 })
+# An agent's post goes through the real write path, with its tab's env.
+post = lambda do |env, exit_name, text|
+  Wf::WritePath.new(env: env, clock: clock).call(["step.reported", "exit=#{exit_name}", text], out: $stderr, err: $stderr)
+end
+adapter = Wf::Adapters::Fake.new(script, clock: clock, post: post)
 exit Wf::CLI.start(ARGV, adapter: adapter, clock: clock)

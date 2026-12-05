@@ -4,7 +4,30 @@ module Wf
   class Daemon
     # Recovery (cycle daemon 08, D4, D7): at start, the daemon carries on the
     # runs it held that were live when it went down.
+    #
+    # #start, from Daemon#boot before the daemon serves: every registry entry
+    # whose run ended or paused is dropped; one some process holds is left to
+    # the reaper; a running run nobody holds is a candidate. Then, in a thread
+    # (so status answers meanwhile): wait for herdr's server, and resume each
+    # candidate with `wf resume <run> --recover` through the resume op, one
+    # failure not stopping the others. Nothing outside the registry is
+    # recovered.
     class Recovery
+      attr_reader :herdr
+
+      # herdr_up: ->(env) { true | false }, raising Adapter::Error when herdr
+      # is not there; poll: seconds between its calls while herdr is down.
+      def initialize(daemon, herdr_up:, poll:, out:)
+        @daemon = daemon
+        @herdr_up = herdr_up
+        @poll = poll
+        @out = out
+        @herdr = "unknown"
+        @done = false
+      end
+
+      def done? = @done
+
       # `wf resume <run> --recover` was refused before it took the run: the
       # refusal's first line is recorded as run.not_resumed, holding the run's
       # lock just for it, so the inbox shows why the run stays stale. Nothing
@@ -22,6 +45,85 @@ module Wf
       rescue Store::Error
         nil # someone else holds it: not ours to record
       end
+
+      def start
+        candidates = sweep
+        @thread = Thread.new { recover_all(candidates) }
+      end
+
+      # The daemon is going down: recovery stops where it is, as the daemon's
+      # children are left where they are.
+      def stop
+        @thread&.kill
+        @thread&.join(5)
+      end
+
+      # The registry's running runs nobody holds; ended and paused ones are
+      # dropped. An entry whose log can't be read is kept and not recovered.
+      def sweep
+        children = @daemon.children
+        children.registry.all.select do |e|
+          st = children.store(e["root"])
+          next false if st.live?(e["run"])
+          next true if Signatures.project(st.events(e["run"])).running?
+
+          children.synchronize { children.registry.delete(e["key"]) }
+          false
+        rescue Store::Error
+          false
+        end
+      end
+
+      private
+
+      def recover_all(candidates)
+        return if candidates.empty?
+
+        wait_for_herdr(@daemon.env.merge(candidates.first["env"] || {}))
+        candidates.each do |e|
+          break if @daemon.stopping?
+
+          recover(e)
+        end
+      ensure
+        @done = true
+      end
+
+      # D7: each poll until herdr's server answers, with no limit; without
+      # herdr, recovery goes on (such runs fail at bind, recorded).
+      def wait_for_herdr(env)
+        until @herdr_up.call(env)
+          @herdr = "waiting"
+          return if @daemon.stopping?
+
+          sleep @poll
+        end
+        @herdr = "up"
+      rescue Adapter::Error
+        @herdr = "unknown"
+      end
+
+      def recover(entry)
+        run = entry["run"]
+        name = "#{run}@#{entry["project"]}"
+        say "recovering #{name}"
+        answer = Server::OPS["resume"].call(@daemon, { "root" => entry["root"], "dir" => entry["dir"], "run" => run,
+                                                       "env" => entry["env"] || {}, "recover" => true })
+        return say("not recovered #{name}: #{answer["error"]}") unless answer["ok"]
+
+        rec = @daemon.children.store(entry["root"]).events(run).reverse.find { |e| e["type"] == "run.recovered" }
+        what = rec && rec["payload"].values_at("kind", "step").compact.join(" ")
+        say "recovered #{name}#{" (#{what})" unless what.to_s.empty?}"
+      rescue Daemon::Error => e
+        # The child could not be spawned (its directory is gone): no wf
+        # resume ran to record why, so the daemon does.
+        Recovery.not_resumed!(@daemon.children.store(entry["root"]), run, e.message)
+        say "not recovered #{name}: #{e.message.delete_prefix("wf: ")}"
+      rescue StandardError => e
+        say "not recovered #{name}: #{e.message}"
+      end
+
+      def say(line) = @out.puts("wf: #{line}")
     end
   end
 end

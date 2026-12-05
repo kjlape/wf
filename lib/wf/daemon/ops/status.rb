@@ -7,7 +7,7 @@ module Wf
     # until 09.
     Server::OPS["status"] = lambda do |daemon, _request|
       { "ok" => true, "pid" => daemon.pid, "version" => VERSION, "started_at" => daemon.started_at,
-        "herdr" => "unknown", "stopping" => nil, "held" => daemon.children.registry.all.map { |e| e.slice("run", "root", "project", "dir", "pid", "since") } }
+        "herdr" => daemon.herdr, "stopping" => nil, "held" => daemon.children.registry.all.map { |e| e.slice("run", "root", "project", "dir", "pid", "since") } }
     end
   end
 end
