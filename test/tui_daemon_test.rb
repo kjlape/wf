@@ -156,9 +156,11 @@ class TuiDaemonTest < Minitest::Test
 
   def test_the_daemons_refusal_is_the_rejection
     start_daemon
-    r = start("ticket", "x")
+    digest = Wf::Loader.digest(WORKFLOW)
+    File.delete(File.join(Wf::Trust.from_env(@env).dir, digest))
+    r = start("fix", "x")
     assert_instance_of Wf::Tui::StartRun::Rejected, r
-    assert_match(/ticket needs --input id=<value>/, r.message)
+    assert_match(/not trusted.*wf trust #{digest}/, r.message)
     assert_empty adapter.launches
   end
 

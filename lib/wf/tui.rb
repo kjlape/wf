@@ -61,7 +61,8 @@ module Wf
     # trust store on every poll; a review and a trust the App asks for go
     # through WorkflowTrust.
     # workflows: -> App::Workflows, for n; start: (workflow, request) ->
-    # StartRun::Ok or Rejected, for its ctrl-s (StartRun.call, in a herdr tab).
+    # StartRun::Ok or Rejected, for its ctrl-s (StartRun.via_daemon while the
+    # daemon runs, else StartRun.call, in a herdr tab).
     # resume: run -> StartRun::ResumeOk or Rejected, for y on a stale run.
     # adapter: the mux, for notifications of new inbox entries (with :notify)
     # and g's focus.
@@ -121,7 +122,9 @@ module Wf
     # or Rejected) did.
     def resume_notice(resume, run)
       result = resume ? resume.call(run) : StartRun::Rejected.new(message: "wf: cannot resume runs here")
-      result.is_a?(StartRun::ResumeOk) ? "resuming #{run} in tab #{result.tab}" : result.message
+      return result.message unless result.is_a?(StartRun::ResumeOk)
+
+      result.tab ? "resuming #{run} in tab #{result.tab}" : "resuming #{run} in the daemon"
     end
 
     # nil once focused, else why not.

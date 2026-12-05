@@ -11,7 +11,11 @@ module Wf
     # `<bin>/wf run <workflow> <request>`. The TUI does not wait for it; the
     # run outlives the TUI, and its tab stays open after the command exits.
     module StartRun
-      Ok = Data.define(:workflow, :tab)
+      # tab: the herdr tab it runs in, or nil with run: the run the daemon
+      # started (cycle daemon 12).
+      Ok = Data.define(:workflow, :tab, :run) do
+        def initialize(workflow:, tab:, run: nil) = super
+      end
       Rejected = Data.define(:message)
       # What the launched run needs to find the same state, trust and owner
       # key as the TUI. The agent-only WF_* variables are never passed.
@@ -54,6 +58,35 @@ module Wf
         Ok.new(workflow: workflow, tab: handle.tab_id)
       rescue Adapter::Error => e
         Rejected.new(message: "wf: #{e.message}\nwf: no run was started.")
+      end
+
+      # The daemon's `start` (cycle daemon 12), for n while the daemon runs:
+      # leading `--input` lines are named inputs, as in command. The daemon's
+      # refusal (a stopping one's too) is the rejection; nothing falls back
+      # to a tab.
+      def via_daemon(workflow:, request:, cwd:, env:, root:)
+        inputs, text = RunInputs.parse_text(request)
+        answer = daemon(env, "op" => "start", "root" => root, "dir" => cwd, "workflow" => workflow,
+                             "inputs" => inputs, "request" => text)
+        answer.is_a?(Rejected) ? answer : Ok.new(workflow: workflow, tab: nil, run: answer["run"])
+      rescue RunInputs::Error => e
+        Rejected.new(message: "#{e.message}\nwf: no run was started.")
+      end
+
+      # The daemon's `resume`, for y on a stale run while the daemon runs,
+      # after CLI#tui_resume's checks. tab: nil says it is the daemon's.
+      def resume_via_daemon(run:, root:, cwd:, env:)
+        answer = daemon(env, "op" => "resume", "root" => root, "dir" => cwd, "run" => run)
+        answer.is_a?(Rejected) ? answer : ResumeOk.new(run: run, tab: nil)
+      end
+
+      # The ok answer, or Rejected with the daemon's error. A daemon that
+      # stops answering is a rejection too: it may have started the run.
+      def daemon(env, request)
+        answer = Daemon::Client.request(env, request.merge("env" => env.slice(*Daemon::ENV_KEYS)))
+        answer["ok"] ? answer : Rejected.new(message: answer["error"].to_s)
+      rescue Daemon::Client::Down => e
+        Rejected.new(message: e.message)
       end
 
       ResumeOk = Data.define(:run, :tab)
