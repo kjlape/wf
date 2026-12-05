@@ -368,7 +368,7 @@ module Wf
       @sessions[agent.name] ||= adopt_session(agent) || launch_session(agent, step)
     end
 
-    # Reads adapter status    # How an agent runs wf: plain `wf` in a tab wf opened, whose env carries
+    # How an agent runs wf: plain `wf` in a tab wf opened, whose env carries
     # the run; an adopted tab may be one herdr restored after a reboot, which
     # starts the agent again without that env, so its commands spell the
     # contract and the wf to run.
