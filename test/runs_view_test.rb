@@ -61,4 +61,9 @@ class RunsViewTest < Minitest::Test
   def test_no_runs
     assert_equal [], Wf::Views::Runs.build(@store, now: @clock.now)
   end
+  def test_a_paused_run_is_paused_not_stale
+    started("r-1")
+    append("r-1", "run.paused", { "by" => "owner", "why" => nil, "stop" => "s-1a2b", "waiting" => nil })
+    assert_equal [:paused], Wf::Views::Runs.build(@store, now: @clock.now).map(&:state)
+  end
 end

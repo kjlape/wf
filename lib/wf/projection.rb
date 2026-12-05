@@ -29,7 +29,7 @@ module Wf
     State = Struct.new(:run, :workflow, :state, :step, :turns, :result, :blocked_reason, :sessions, :anomalies,
                        :turn, :turn_open, :report, :worktree, :group, :completed, :turn_role, :exits,
                      :principals, :script_step, :halt_message, :entered, :dismissed, :question, :closed_question,
-                     :last_turn, keyword_init: true) do
+                     :last_turn, :paused, :not_resumed, keyword_init: true) do
       # worktree appears only for runs that have one, so the iteration-1 shape
       # is unchanged for runs without it.
       def to_h
@@ -236,6 +236,16 @@ module Wf
         s.workflow = p["workflow"]
       when "run.started"
         s.state = :running
+        s.paused = nil
+        s.not_resumed = nil
+      when "run.paused"
+        # Cycle daemon D4: the runner stopped for the owner. The open turn
+        # (and an open question) stays: a step paused in place waits again on
+        # resume.
+        s.state = :paused
+        s.paused = { at: e["ts"], by: p["by"], why: p["why"], stop: p["stop"], waiting: p["waiting"], seq: e["seq"] }
+      when "run.not_resumed"
+        s.not_resumed = { cause: p["cause"], reason: p["reason"], at: e["ts"] }
       when "step.entered"
         # The step being left is complete when it had an accepted report; the
         # runner transitions only on one, so this is the run's step history.
@@ -315,7 +325,7 @@ module Wf
           s.anomalies << anomaly(e, "question #{id} is not the run's open question; ignored")
         end
       when "script.pinned", "script.ended", "script.refused", "request.rejected", "step.commit",
-           "step.escalated"
+           "step.escalated", "run.resumed", "run.recovered"
         nil
       else
         s.anomalies << anomaly(e, "unknown event type #{e["type"]}")

@@ -316,4 +316,45 @@ class ProjectionTest < Minitest::Test
     s = fold(started + [report("maybe"), report, leave("build", "review")])
     assert_equal 1, s.unseen_by("reviewer").size
   end
+  # Cycle daemon 02: the read side of the D4 events (hand-written logs).
+  def paused(why: "maintenance", waiting: nil)
+    ev("run.paused", { "by" => "owner", "why" => why, "stop" => "s-1a2b", "waiting" => waiting }).merge("ts" => "2026-12-04T08:58:00Z")
+  end
+
+  def test_a_log_ending_run_paused_folds_to_paused_with_its_payload
+    s = fold(started + [paused])
+    assert_equal :paused, s.state
+    assert_equal({ at: "2026-12-04T08:58:00Z", by: "owner", why: "maintenance", stop: "s-1a2b", waiting: nil, seq: 7 },
+                 s.paused)
+    refute s.running?
+    assert s.turn_open, "the open turn stays as it is"
+    assert_empty s.anomalies
+    assert_equal fold(started).to_h.keys, s.to_h.keys
+  end
+
+  def test_a_resume_after_a_pause_is_running_with_paused_cleared
+    s = fold(started + [paused, ev("run.resumed", "by" => "owner", "paused_seq" => 7),
+                        ev("run.started", "cause" => "resume")])
+    assert_equal :running, s.state
+    assert_nil s.paused
+    assert_empty s.anomalies
+  end
+
+  def test_recovered_and_not_resumed_are_not_anomalies
+    s = fold(started + [ev("run.recovered", "by" => "daemon", "step" => "build", "kind" => "agent", "rerun" => false,
+                           "last_event_at" => "2026-12-04T08:00:00Z")])
+    assert_equal :running, s.state
+    not_resumed = ev("run.not_resumed", "by" => "daemon", "cause" => "recover", "reason" => "herdr is not running")
+    s = fold(started + [not_resumed.merge("ts" => "2026-12-04T09:00:00Z")])
+    assert_equal :running, s.state
+    assert_equal({ cause: "recover", reason: "herdr is not running", at: "2026-12-04T09:00:00Z" }, s.not_resumed)
+    assert_empty s.anomalies
+    assert_nil fold(started + [not_resumed, ev("run.started", "cause" => "resume")]).not_resumed
+  end
+
+  def test_a_log_without_the_new_events_has_no_paused_or_not_resumed
+    s = fold(started)
+    assert_nil s.paused
+    assert_nil s.not_resumed
+  end
 end

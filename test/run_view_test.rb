@@ -5,6 +5,8 @@ require "support/acceptance"
 
 # Wf::Views::Run.build: one run's projection, step history and event tail.
 class RunViewTest < Minitest::Test
+  include WfTestHelpers
+
   AT7 = File.expand_path("../acceptance/007-owner-sends-it-back", __dir__)
 
   def at7
@@ -172,6 +174,55 @@ class RunViewTest < Minitest::Test
       30.times { |i| store.append("r-1", type: "agent.signaled", author: "runner", payload: { "role" => "dev", "signal" => i.even? ? "busy" : "idle" }) }
       view = Wf::Views::Run.build(store, run: "r-1", now: clock.now)
       assert_equal (17..36).to_a, view.tail.map(&:seq)
+    end
+  end
+  # Cycle daemon 02: a paused run (D4), from a hand-written log.
+  def pause(store, run, waiting: nil)
+    store.append(run, type: "run.paused", author: "runner",
+                      payload: { "by" => "owner", "why" => "maintenance", "stop" => "s-1a2b", "waiting" => waiting })
+  end
+
+  def test_a_paused_run_says_when_and_why_in_the_header_and_is_not_stale
+    with_store do |store, clock|
+      running(store, "r-1")
+      pause(store, "r-1")
+      view = Wf::Views::Run.build(store, run: "r-1", now: clock.now)
+      assert_equal :paused, view.header.state
+      assert_equal "open", view.steps.last.outcome
+      in_utc do
+        assert_includes Wf::Views::Run.header_lines(view.header),
+                        "state:    paused 2026-11-16 22:00 by the owner (maintenance)"
+      end
+    end
+  end
+
+  def test_a_run_the_daemon_did_not_resume_says_why_under_the_header
+    with_store do |store, clock|
+      running(store, "r-1")
+      store.append("r-1", type: "run.not_resumed", author: "runner",
+                          payload: { "by" => "daemon", "cause" => "recover", "reason" => "herdr is not running" })
+      lines = Wf::Views::Run.header_lines(Wf::Views::Run.build(store, run: "r-1", now: clock.now).header)
+      assert_includes lines, "state:    stale (no runner holds this run)"
+      assert_includes lines, "not resumed: herdr is not running"
+    end
+  end
+
+  # The event tail, where run.started already shows, tells who resumed or
+  # recovered the run and when.
+  def test_resumed_and_recovered_show_in_the_event_tail
+    with_store do |store, clock|
+      running(store, "r-1")
+      pause(store, "r-1")
+      store.append("r-1", type: "run.resumed", author: "runner", payload: { "by" => "owner", "paused_seq" => 7 })
+      store.append("r-1", type: "run.started", author: "runner", payload: { "cause" => "resume" })
+      store.append("r-1", type: "run.recovered", author: "runner",
+                          payload: { "by" => "daemon", "step" => "verify", "kind" => "script", "rerun" => true,
+                                     "last_event_at" => clock.now.utc.iso8601 })
+      view = Wf::Views::Run.build(store, run: "r-1", now: clock.now)
+      assert_equal [], view.anomalies
+      assert_equal [%w[run.resumed by=owner], %w[run.recovered by=daemon]],
+                   view.tail.select { |e| %w[run.resumed run.recovered].include?(e.type) }
+                       .map { |e| [e.type, e.summary.split.first] }
     end
   end
 end
