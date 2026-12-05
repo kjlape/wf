@@ -12,6 +12,7 @@ module Wf
     # matched.
     class Herdr < Adapter
       POLL = 0.5 # seconds between process-info polls while an agent restores
+      SHELLS = %w[sh bash dash zsh fish ksh mksh tcsh csh nu login].freeze
 
       STATUS = { "working" => :busy, "blocked" => :busy, "idle" => :idle, "done" => :idle }.freeze
 
@@ -176,20 +177,27 @@ module Wf
       # After a reboot herdr answers with its saved agent status before the
       # agent's process exists, and the pane shows its shell meanwhile. So a
       # resumed tab is back only once the launched agent holds the foreground;
-      # agent_status is not read. A tab herdr did not restore is lost at once;
-      # a restored tab's pane is pane_not_found until herdr respawns it (about
-      # 1.5 s after its server answers), so that is waited out like the shell.
+      # agent_status is not read. The agent is the launched program by name, or,
+      # for one started through a launcher (npx, uv run, a wrapper script), a
+      # foreground group that is not the shell, holds a process that is not a
+      # shell, and is the same group on two polls in a row. A tab herdr did not
+      # restore is lost at once; a restored tab's pane is pane_not_found until
+      # herdr respawns it (about 1.5 s after its server answers), so that is
+      # waited out like the shell.
       def await_agent(handle, command:, grace:)
         return :lost unless tab_exists?(handle.tab_id)
 
         name = self.class.agent_name(command)
         deadline = @now.call + grace
+        held = nil
         loop do
           info = process_info(handle)
-          if info && agent_running?(info, name)
+          group = info && launched_group(info)
+          if info && agent_running?(info, name) || (group && group == held)
             @seen_running[handle.pane_id] = true
             return :back
           end
+          held = group
           return :lost if @now.call >= deadline
 
           @sleep.call(POLL)
@@ -262,6 +270,16 @@ module Wf
         Array(info["foreground_processes"]).any? do |pr|
           pr["name"] == name || pr["name"] == name[0, 15] || File.basename(Array(pr["argv"]).first.to_s) == name
         end
+      end
+
+      # The foreground group, when it is not the shell's and holds something
+      # other than a shell; nil otherwise.
+      def launched_group(info)
+        fg = info["foreground_process_group_id"]
+        return if fg.nil? || fg == info["shell_pid"]
+        return if Array(info["foreground_processes"]).all? { |pr| SHELLS.include?(pr["name"]) }
+
+        fg
       end
 
       # Inside a herdr pane, use the caller's workspace. Outside, use the

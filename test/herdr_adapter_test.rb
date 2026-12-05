@@ -240,6 +240,45 @@ class HerdrAdapterTest < Minitest::Test
     assert_equal :back, waiting_adapter(restoring_shell([info])).await_agent(h, command: "pi", grace: 15)
   end
 
+  # Review: an agent launched through a launcher never shows the command's own
+  # name. A non-shell foreground held over two polls is the agent.
+  def launched_via(*procs)
+    procs = procs.map.with_index { |(name, *argv), i| { "name" => name, "argv" => argv, "pid" => 20 + i } }
+    { "result" => { "process_info" => { "foreground_process_group_id" => 20, "foreground_processes" => procs,
+                                        "shell_pid" => 10 } } }
+  end
+
+  def test_await_agent_takes_a_launcher_held_agent_once_it_holds_the_foreground_for_two_polls
+    h = Wf::Adapter::Handle.new("w1:t1", "w1:p1")
+    {
+      "npx some-agent" => launched_via(["node", "node", "/usr/lib/node_modules/npm/bin/npx-cli.js", "some-agent"]),
+      "./bin/wrapper --flag" => launched_via(%w[claude claude --resume x]),
+      "uv run agent" => launched_via(%w[python3 python3 /venv/bin/agent]) # uv has exec'd the interpreter
+    }.each do |command, info|
+      time = FakeTime.new
+      shell = restoring_shell([foreground, info, info, *Array.new(100) { info }])
+      assert_equal :back, waiting_adapter(shell, time).await_agent(h, command: command, grace: 15), command
+      assert_equal [0.5, 0.5], time.slept, "#{command}: back on the second poll that shows it"
+    end
+  end
+
+  def test_await_agent_does_not_take_a_launcher_foreground_seen_only_once
+    a = launched_via(%w[node node a.js])
+    b = launched_via(%w[uv uv run agent])
+    b["result"]["process_info"]["foreground_process_group_id"] = 21
+    shell = restoring_shell([foreground, a, foreground, b, foreground, a, b, *Array.new(100) { foreground }])
+    h = Wf::Adapter::Handle.new("w1:t1", "w1:p1")
+    assert_equal :lost, waiting_adapter(shell).await_agent(h, command: "npx some-agent", grace: 15)
+  end
+
+  def test_await_agent_still_loses_a_restored_pane_that_shows_only_its_shell
+    time = FakeTime.new
+    shell = restoring_shell([foreground, foreground("bash"), foreground("bash"), *Array.new(100) { foreground }])
+    h = Wf::Adapter::Handle.new("w1:t1", "w1:p1")
+    assert_equal :lost, waiting_adapter(shell, time).await_agent(h, command: "npx some-agent", grace: 15)
+    assert_in_delta 15, time.slept.sum, 0.5
+  end
+
   def test_await_agent_loses_a_missing_tab_without_polling
     shell = ScriptedShell.new { |args| args.first(2) == %w[tab get] ? err("tab_not_found") : flunk("polled #{args}") }
     h = Wf::Adapter::Handle.new("w1:t1", "w1:p1")
