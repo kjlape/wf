@@ -199,6 +199,7 @@ module Wf
 
     def run(args)
       name, *rest = args
+      background, rest = background_flag(rest)
       inputs, words = RunInputs.parse_args(rest)
       request = words.join(" ")
       if name.nil? || request.strip.empty?
@@ -221,6 +222,8 @@ module Wf
         return 64
       end
 
+      return run_in_daemon(workflow.name.to_s, inputs, request) if background
+
       st = store
       Projects.new(@env).note(project)
       runner = Runner.new(store: st, definition: definition, workflow: workflow,
@@ -228,7 +231,7 @@ module Wf
                           clock: @clock, invocation_dir: @cwd, wf_bin_dir: bin_dir, env: @env, log: @err,
                           owner_key: definition.human? ? OwnerKey.load(OwnerKey.dir(@env)) : nil)
       # Claimed before the run's first event; the run holds its lock until it ends.
-      st.claim_run(RunIds.new) { |id| runner.start(request, run: id, inputs: inputs) }
+      st.claim_run(run_ids) { |id| runner.start(request, run: id, inputs: inputs) }
     rescue RunInputs::Error => e
       @err.puts "#{e.message}\nusage: wf run <workflow> [--input name=value]... <request>"
       64
@@ -236,6 +239,71 @@ module Wf
            Project::NoWorkflow, Config::Error, NotImplementedError => e
       @err.puts e.message
       1
+    end
+
+    # [--background given?, the rest]: the flag may come anywhere among the
+    # leading --input flags, before the request's words.
+    def background_flag(args)
+      rest = args.dup
+      found = false
+      i = 0
+      while i < rest.size
+        if rest[i] == "--background"
+          rest.delete_at(i)
+          found = true
+        elsif rest[i] == RunInputs::FLAG
+          i += 2
+        elsif rest[i].start_with?("#{RunInputs::FLAG}=")
+          i += 1
+        else
+          break
+        end
+      end
+      [found, rest]
+    end
+
+    # The ids a new run is claimed from: exactly WF_DAEMON_RUN when the daemon
+    # picked it (cycle daemon D1), else random ones.
+    def run_ids
+      id = @env["WF_DAEMON_RUN"].to_s
+      return RunIds.new if id.empty?
+
+      given = false
+      Object.new.tap do |ids|
+        ids.define_singleton_method(:next) do
+          raise Store::Error, "wf: run id #{id} is already taken" if given
+
+          given = true
+          id
+        end
+      end
+    end
+
+    DAEMON_DOWN = "wf: the daemon is not running; wf daemon start (or wf daemon install), or run without --background"
+
+    # `wf run --background`: after wf run's own checks, the daemon starts it.
+    def run_in_daemon(workflow, inputs, request)
+      answer = daemon_request("op" => "start", "root" => project.state_root, "dir" => @cwd, "workflow" => workflow,
+                              "inputs" => inputs, "request" => request, "env" => @env.slice(*Daemon::ENV_KEYS))
+      return 1 unless answer
+
+      Projects.new(@env).note(project)
+      run = answer["run"]
+      @out.puts "wf: #{run} started in the daemon (#{answer["project"]}, #{workflow})"
+      @out.puts "wf: follow it with: wf show #{run}#{Stores::SEP}#{answer["project"]}, or wf tui"
+      0
+    end
+
+    # The daemon's answer when it is ok; else says why and returns nil.
+    def daemon_request(request)
+      return @err.puts(DAEMON_DOWN) unless Daemon.lock_held?(Daemon::Paths.new(@env).lock)
+
+      answer = Daemon::Client.request(@env, request)
+      return answer if answer["ok"]
+
+      @err.puts answer["error"]
+    rescue Daemon::Client::Down => e
+      @err.puts e.message
     end
 
     # Takes a stale run's lock and carries it on from its log. Every refusal

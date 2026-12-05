@@ -32,8 +32,10 @@ module Wf
         end
       end
 
-      # Per-tick work: none yet (05 reaps its children here).
-      def tick; end
+      # Per-tick work: settle the children that exited (05).
+      def tick
+        @daemon.children.reap
+      end
 
       def handle(conn)
         conn.write("#{JSON.generate(answer(conn.gets("\n", MAX_REQUEST)))}\n")

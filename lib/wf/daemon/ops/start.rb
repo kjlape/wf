@@ -1,0 +1,23 @@
+# frozen_string_literal: true
+
+module Wf
+  class Daemon
+    # {"op": "start", "root", "dir", "workflow", "inputs", "request", "env"}
+    # (D3): the daemon picks the run's id, writes its registry entry, and
+    # spawns `wf run <workflow> [--input k=v]... <request>` with
+    # WF_DAEMON_RUN=<id>; answers once the child's run.started is in the log.
+    Server::OPS["start"] = lambda do |daemon, request|
+      root, dir, workflow, text = request.values_at("root", "dir", "workflow", "request")
+      unless [root, dir, workflow, text].all? { |v| v.is_a?(String) && !v.empty? }
+        next { "ok" => false, "error" => "start: root, dir, workflow and request are required" }
+      end
+
+      env = (request["env"] || {}).slice(*ENV_KEYS)
+      inputs = request["inputs"] || {}
+      entry = daemon.children.reserve(root: root, dir: dir, workflow: workflow, env: env)
+      argv = ["run", workflow, *RunInputs.to_args(inputs), text]
+      answer = daemon.children.launch(entry, argv, env: env.merge("WF_DAEMON_RUN" => entry["run"]))
+      answer["ok"] ? answer.merge("project" => entry["project"]) : answer
+    end
+  end
+end

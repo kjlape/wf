@@ -14,6 +14,8 @@ module Wf
     # Spawns the daemon's children (D1): `<wf_argv> <argv_tail>` in the run's
     # directory, leading its own process group, its output appended to log.
     class Spawner
+      attr_reader :wf_argv
+
       def initialize(env:, wf_argv:)
         @env = env
         @wf_argv = wf_argv

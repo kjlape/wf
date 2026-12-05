@@ -1,0 +1,155 @@
+# frozen_string_literal: true
+
+require "time"
+
+module Wf
+  class Daemon
+    # The runs the daemon holds and the children holding them (D1, D2): the
+    # registry and the pid table, under one Mutex. #launch starts a child and
+    # waits for its run.started; #reap (each server tick) settles the
+    # children that exited.
+    class Children
+      # How long a launch waits for the child's run.started, and how often it looks.
+      WAIT = 30
+      POLL = 0.1
+
+      attr_reader :registry
+
+      def initialize(daemon)
+        @daemon = daemon
+        @registry = Registry.new(daemon.paths.held_dir)
+        @spawner = Spawner.new(env: daemon.env, wf_argv: daemon.wf_argv)
+        @pids = {} # pid => registry key, for the children this daemon spawned
+        @mutex = Mutex.new
+      end
+
+      def synchronize(&) = @mutex.synchronize(&)
+      def child?(pid) = @mutex.synchronize { @pids.key?(pid) }
+      def store(root) = Store.new(root, clock: @daemon.clock)
+
+      # An id unused in root, written to the registry as an entry (pid nil)
+      # before any child claims it; returns the entry.
+      def reserve(root:, dir:, workflow:, env:)
+        st = store(root)
+        @mutex.synchronize do
+          10.times do
+            run = RunIds.new.next
+            next if Dir.exist?(File.dirname(st.events_path(run))) || @registry.get(@registry.key(root, run))
+
+            e = entry(run: run, root: root, dir: dir, workflow: workflow, env: env)
+            @registry.put(e)
+            return e
+          end
+          raise Error, "wf: could not pick an unused run id in #{root}"
+        end
+      end
+
+      # A registry entry for run (D2).
+      def entry(run:, root:, dir:, workflow:, env:)
+        key = @registry.key(root, run)
+        { "run" => run, "root" => root, "dir" => dir, "project" => project_name(root, dir, env),
+          "workflow" => workflow, "env" => env, "since" => @daemon.clock.now.utc.iso8601, "pid" => nil,
+          "log" => File.join(@daemon.paths.logs_dir, "#{key}.log") }
+      end
+
+      # Writes entry, spawns `<wf> <argv_tail>` for it with env (the request's
+      # subset plus the op's own), and waits until the run's log has more
+      # run.started events than before. A child that exits first leaves the
+      # registry as it was before (previous, or no entry) and is answered with
+      # its last line.
+      def launch(entry, argv_tail, env:, previous: nil)
+        st = store(entry["root"])
+        run = entry["run"]
+        before = started(st, run)
+        key, pid = @mutex.synchronize do
+          key = @registry.put(entry)
+          pid = @spawner.spawn(argv_tail, dir: entry["dir"], env: env, root: entry["root"], log: entry["log"])
+          @registry.update(key, pid: pid)
+          @pids[pid] = key
+          [key, pid]
+        rescue SystemCallError => e
+          previous ? @registry.put(previous) : @registry.delete(key)
+          raise Error, "wf: could not start #{@spawner.wf_argv.first}: #{e.message}"
+        end
+        wait_started(st, run, before, pid, entry["log"]) do
+          @mutex.synchronize { previous ? @registry.put(previous) : @registry.delete(key) }
+        end
+      end
+
+      # Each exited child is waited for and its entry settled; so is every
+      # entry whose pid is not this daemon's child (an earlier daemon's).
+      def reap
+        @mutex.synchronize do
+          @pids.keys.each do |pid|
+            next unless exited?(pid)
+
+            settle(@pids.delete(pid), own: true)
+          end
+          @registry.all.each { |e| settle(e["key"], own: false) unless e["pid"].nil? || @pids.key?(e["pid"]) }
+        end
+      end
+
+      private
+
+      # Only the daemon's own children are waited for, by pid: a wait for any
+      # child would take ones that other threads (Open3, git) wait for.
+      def exited?(pid)
+        !Process.wait2(pid, Process::WNOHANG).nil?
+      rescue Errno::ECHILD
+        true
+      end
+
+      # D2: an entry goes once its run is no longer running (ended, paused)
+      # or some other process holds it; a running run nobody holds stays
+      # (a crash: recovery reads it). An earlier daemon's child that still
+      # holds its run is left to finish.
+      def settle(key, own:)
+        e = @registry.get(key) or return
+        st = store(e["root"])
+        if st.live?(e["run"])
+          @registry.delete(key) if own || lock_pid(st, e["run"]) != e["pid"]
+        elsif !Signatures.project(st.events(e["run"])).running?
+          @registry.delete(key)
+        end
+      rescue Store::Error
+        nil # an unreadable log: keep the entry rather than guess
+      end
+
+      def lock_pid(st, run) = File.read(st.run_lock_path(run)).to_i
+      def started(st, run) = st.events(run).count { |e| e["type"] == "run.started" }
+
+      def wait_started(st, run, before, pid, log)
+        deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + WAIT
+        loop do
+          return { "ok" => true, "run" => run } if started(st, run) > before
+
+          reap
+          unless child?(pid)
+            return { "ok" => true, "run" => run } if started(st, run) > before
+
+            yield
+            return { "ok" => false, "error" => last_line(log) || "wf: the run's process exited before it started" }
+          end
+          if Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
+            return { "ok" => false, "error" => "wf: run #{run} did not start within #{WAIT} s; see #{log}" }
+          end
+
+          sleep POLL
+        end
+      end
+
+      def last_line(log)
+        File.readlines(log, chomp: true).reverse.find { |l| !l.strip.empty? }
+      rescue SystemCallError
+        nil
+      end
+
+      # The project's name as `wf run` there would name it.
+      def project_name(root, dir, env)
+        Project.resolve(cwd: dir, env: @spawner.child_env(env, root: root)).name
+      rescue StandardError
+        File.basename(dir)
+      end
+    end
+  end
+end
