@@ -74,6 +74,28 @@ module Wf
 
     def stopping? = @stopping
 
+    # The graceful stop under way ({"id", "why"}, the stop op, D3), or nil.
+    # From then on start and resume are refused, and the loop ends once no
+    # child is left.
+    attr_reader :stop_request
+
+    def request_stop(id:, why:)
+      @stop_request = { "id" => id, "why" => why }
+      @wake_w.write_nonblock(".", exception: false)
+    end
+
+    # How many runs the daemon's children still hold: none until 05.
+    def children = 0
+
+    # A graceful stop was asked for and no child is left.
+    def drained? = !@stop_request.nil? && children.zero?
+
+    # What start and resume answer while stopping.
+    def stopping_error
+      why = @stop_request && @stop_request["why"]
+      why.to_s.empty? ? "the daemon is stopping" : "the daemon is stopping (#{why})"
+    end
+
     private
 
     # Under the lock: announce, bind, boot, serve; on the way out remove the
@@ -123,3 +145,4 @@ require_relative "daemon/systemd"
 require_relative "daemon/command"
 require_relative "daemon/kill"
 require_relative "daemon/ops/status"
+require_relative "daemon/ops/stop"
