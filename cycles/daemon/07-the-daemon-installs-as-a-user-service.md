@@ -1,6 +1,6 @@
 # 07: the daemon installs as a user service
 
-Status: not started.
+Status: done (2026-12-05). `rake test`: 902 runs, 0 failures.
 
 - **Depends on:** 01. **Parallel with:** 05, 06 (wave 1).
 - **Size:** M, est ~130 LOC (bottom-up ~85 × 1.5). **Axis:** operation (install and uninstall).
@@ -39,3 +39,15 @@ Overview D9: systemd user service with linger, and nothing else (pitch, Rabbit H
 - **Order:** after 01 (the unit runs `wf daemon run`). Useful alone: the daemon holds nothing until 05, but it starts at boot.
 - **Rollback:** `wf daemon uninstall`, or by hand `systemctl --user disable --now wf-daemon.service` and remove the unit.
 - **Post-deploy verification:** on the owner's machine, `systemctl --user is-enabled wf-daemon.service` → `enabled`; `loginctl show-user $USER -p Linger` → `Linger=yes`; `wf daemon status` → running. (Real use is checked in 14 and 15.)
+
+## Decisions
+
+- Start's status wait moved to `Command::Context` (`#status`, `#await_status`), shared by `start` and `install`. `await_status` prints the "did not answer within <n> s; see <log>" line itself and returns nil.
+- `Systemd#install!(bin_dir:, path:, user:, start: true)` writes the unit and runs every command; it returns whether an existing unit's text changed. A failing command raises `Systemd::Failed` with `<argv> failed: <stderr>`; the commands print it as `wf: <message>`, exit 1. A command that can't be spawned (`SystemCallError`) fails the same way.
+- "The unit changed" is said only when the daemon was already running before install: `enable --now` starts a stopped service with the new unit, so there is nothing to pick up. Install never restarts.
+- A daemon running with no unit installed was started without systemd (`wf daemon start` detached). Install then runs `enable` without `--now`, so systemd doesn't start a second daemon that fails on the lock and restart-loops, and says `wf: the daemon was started without systemd; wf daemon restart moves it under systemd`.
+- Linger: `loginctl show-user <user> --property=Linger` failing (logind doesn't know a user with no session and no linger) counts as off, so `enable-linger` runs. `<user>` is `$USER`, else the process's user (`Systemd.user(env)`).
+- "systemctl on PATH" is a search of the env's PATH for an executable `systemctl`; tests put a stand-in there that is never run.
+- The unit quotes `ExecStart`'s program and the `Environment=` assignment when they contain a space, and doubles `%`, as systemd reads them.
+- The checkout note goes to stderr; install goes on.
+- uninstall counts the status answer's `held` (empty until 05); with the daemon down it counts 0. Not installed: `wf: wf-daemon.service is not installed; nothing to remove`, exit 0. A failing `disable --now` leaves the unit file in place.

@@ -1,0 +1,301 @@
+# frozen_string_literal: true
+
+require "test_helper"
+
+# Cycle daemon 07: `wf daemon install` and `uninstall` (D9). systemctl and
+# loginctl are a recorder: nothing here touches systemd or the real
+# ~/.config/systemd. PATH names a directory holding a stand-in `systemctl`
+# that is never run, so the "on PATH" check passes on any machine.
+class DaemonInstallTest < Minitest::Test
+  Status = Struct.new(:success?)
+  OK = Status.new(true)
+
+  def with_env
+    Dir.mktmpdir("wfd") do |dir|
+      dir = File.realpath(dir)
+      bin = File.join(dir, "bin")
+      FileUtils.mkdir_p(bin)
+      File.write(File.join(bin, "systemctl"), "#!/bin/sh\nexit 1\n")
+      File.chmod(0o755, File.join(bin, "systemctl"))
+      env = { "XDG_STATE_HOME" => File.join(dir, "s"), "XDG_CONFIG_HOME" => File.join(dir, "c"), "HOME" => dir,
+              "PATH" => "#{bin}:/usr/bin", "USER" => "owner", "WF_BIN_DIR" => "/opt/wf/bin" }
+      yield env, dir
+    end
+  end
+
+  def unit_path(env) = File.join(env["XDG_CONFIG_HOME"], "systemd", "user", "wf-daemon.service")
+
+  def wf(env, *args, run:, wait: 10)
+    out = StringIO.new
+    err = StringIO.new
+    bin_dir = env["WF_BIN_DIR"].to_s.empty? ? Wf::CLI::BIN_DIR : env["WF_BIN_DIR"]
+    code = Wf::Daemon::Command.new(env: env, cwd: Dir.tmpdir, out: out, err: err, clock: Wf::Clock.new,
+                                   bin_dir: bin_dir, run: run, wait: wait).call(args)
+    [code, out.string, err.string]
+  end
+
+  def start_daemon(env)
+    daemon = Wf::Daemon.new(env: env, out: StringIO.new, signals: [])
+    thread = Thread.new { daemon.run }
+    deadline = Time.now + 10
+    sleep 0.05 until Wf::Daemon::Client.running?(env) || Time.now > deadline
+    [daemon, thread]
+  end
+
+  # A recording runner: `enable --now` starts a daemon in a thread, as
+  # systemd would; `answers` maps an argv to [out, err, status].
+  class Recorder
+    attr_reader :calls, :started
+
+    def initialize(env, test, answers = {})
+      @env = env
+      @test = test
+      @answers = answers
+      @calls = []
+    end
+
+    def call(*argv)
+      @calls << argv
+      return @answers[argv] if @answers.key?(argv)
+
+      @started ||= @test.start_daemon(@env) if argv.include?("enable") && argv.include?("--now")
+      ["", "", OK]
+    end
+
+    def to_proc = method(:call).to_proc
+
+    def stop
+      @started&.first&.stop
+      @started&.last&.join(5)
+    end
+  end
+
+  def recorder(env, answers = {})
+    rec = Recorder.new(env, self, answers)
+    yield rec
+  ensure
+    rec.stop
+  end
+
+  UNIT = <<~INI
+    [Unit]
+    Description=wf daemon: holds wf runs
+    After=herdr.service
+
+    [Service]
+    Type=simple
+    ExecStart=/opt/wf/bin/wf daemon run
+    Restart=on-failure
+    RestartSec=2
+    KillMode=control-group
+    Environment=PATH=%<path>s
+
+    [Install]
+    WantedBy=default.target
+  INI
+
+  def test_install_writes_the_unit_enables_it_turns_on_linger_and_waits_for_the_daemon
+    with_env do |env|
+      recorder(env) do |rec|
+        code, out, err = wf(env, "install", run: rec.to_proc)
+        assert_equal 0, code, err
+        assert_equal format(UNIT, path: env["PATH"]), File.read(unit_path(env))
+        assert_equal [%w[systemctl --user daemon-reload],
+                      %w[systemctl --user enable --now wf-daemon.service],
+                      %w[loginctl show-user owner --property=Linger],
+                      %w[loginctl enable-linger owner]], rec.calls
+        assert_equal "wf: the daemon starts at boot and is running (wf #{Wf::VERSION}, pid #{Process.pid})\n", out
+        assert_equal "", err
+      end
+    end
+  end
+
+  def test_install_leaves_linger_alone_when_it_is_already_on
+    with_env do |env|
+      recorder(env, { %w[loginctl show-user owner --property=Linger] => ["Linger=yes\n", "", OK] }) do |rec|
+        code, _, err = wf(env, "install", run: rec.to_proc)
+        assert_equal 0, code, err
+        refute_includes rec.calls, %w[loginctl enable-linger owner]
+      end
+    end
+  end
+
+  def test_install_turns_on_linger_when_loginctl_does_not_know_the_user
+    with_env do |env|
+      unknown = ["", "Failed to get user: User owner is not logged in or lingering\n", Status.new(false)]
+      recorder(env, { %w[loginctl show-user owner --property=Linger] => unknown }) do |rec|
+        code, _, err = wf(env, "install", run: rec.to_proc)
+        assert_equal 0, code, err
+        assert_equal %w[loginctl enable-linger owner], rec.calls.last
+      end
+    end
+  end
+
+  def test_install_without_systemctl_on_path_is_refused_and_writes_nothing
+    with_env do |env, dir|
+      env["PATH"] = File.join(dir, "empty")
+      recorder(env) do |rec|
+        code, out, err = wf(env, "install", run: rec.to_proc)
+        assert_equal 1, code
+        assert_equal "", out
+        assert_equal "wf daemon install needs systemd's user manager (systemctl --user); " \
+                     "wf works without the daemon\n", err
+        assert_empty rec.calls
+        refute File.exist?(unit_path(env))
+      end
+    end
+  end
+
+  def test_a_failing_enable_is_one_line_naming_the_command_and_its_stderr
+    with_env do |env|
+      failed = ["", "Failed to connect to bus: No medium found\n", Status.new(false)]
+      recorder(env, { %w[systemctl --user enable --now wf-daemon.service] => failed }) do |rec|
+        code, out, err = wf(env, "install", run: rec.to_proc)
+        assert_equal 1, code
+        assert_equal "", out
+        assert_equal "wf: systemctl --user enable --now wf-daemon.service failed: " \
+                     "Failed to connect to bus: No medium found\n", err
+        refute_includes rec.calls.map(&:first), "loginctl"
+      end
+    end
+  end
+
+  def test_install_from_a_checkout_says_so_and_goes_on
+    with_env do |env|
+      env.delete("WF_BIN_DIR")
+      recorder(env) do |rec|
+        code, _, err = wf(env, "install", run: rec.to_proc)
+        assert_equal 0, code, err
+        assert_equal "wf: installed from a checkout (#{Wf::CLI::BIN_DIR}); bin/install puts wf on PATH first\n", err
+        assert_includes File.read(unit_path(env)), "ExecStart=#{Wf::CLI::BIN_DIR}/wf daemon run\n"
+      end
+    end
+  end
+
+  def test_install_again_with_a_changed_path_rewrites_the_unit_and_restarts_nothing
+    with_env do |env|
+      recorder(env) do |rec|
+        assert_equal 0, wf(env, "install", run: rec.to_proc).first
+        pid = rec.started.first.pid
+
+        env["PATH"] = "#{env["PATH"]}:/opt/agents/bin"
+        code, out, err = wf(env, "install", run: rec.to_proc)
+        assert_equal 0, code, err
+        assert_includes File.read(unit_path(env)), "Environment=PATH=#{env["PATH"]}\n"
+        assert_equal "wf: the unit changed; wf daemon restart picks it up\n" \
+                     "wf: the daemon starts at boot and is running (wf #{Wf::VERSION}, pid #{pid})\n", out
+        refute(rec.calls.any? { |argv| argv.include?("restart") })
+      end
+    end
+  end
+
+  def test_install_again_unchanged_says_nothing_about_the_unit
+    with_env do |env|
+      recorder(env) do |rec|
+        assert_equal 0, wf(env, "install", run: rec.to_proc).first
+        code, out, = wf(env, "install", run: rec.to_proc)
+        assert_equal 0, code
+        refute_includes out, "unit changed"
+      end
+    end
+  end
+
+  def test_install_beside_a_daemon_started_without_systemd_enables_without_starting
+    with_env do |env|
+      daemon, thread = start_daemon(env)
+      calls = []
+      code, out, err = wf(env, "install", run: ->(*argv) { calls << argv && ["", "", OK] })
+      assert_equal 0, code, err
+      assert_includes calls, %w[systemctl --user enable wf-daemon.service]
+      refute(calls.any? { |argv| argv.include?("--now") })
+      assert_equal "wf: the daemon was started without systemd; wf daemon restart moves it under systemd\n" \
+                   "wf: the daemon starts at boot and is running (wf #{Wf::VERSION}, pid #{Process.pid})\n", out
+    ensure
+      daemon&.stop
+      thread&.join(5)
+    end
+  end
+
+  def test_install_reports_a_daemon_that_does_not_answer
+    with_env do |env|
+      run = ->(*_argv) { ["", "", OK] }
+      code, out, err = wf(env, "install", run: run, wait: 0.2)
+      assert_equal 1, code
+      assert_equal "", out
+      assert_equal "wf: the daemon did not answer within 0.2 s; see journalctl --user -u wf-daemon.service\n", err
+    end
+  end
+
+  def test_the_unit_quotes_paths_with_spaces_and_escapes_percent
+    systemd = Wf::Daemon::Systemd.new(env: {})
+    text = systemd.unit_text(bin_dir: "/opt/my wf/bin", path: "/a b:/c%d")
+    assert_includes text, "ExecStart=\"/opt/my wf/bin/wf\" daemon run\n"
+    assert_includes text, "Environment=\"PATH=/a b:/c%%d\"\n"
+  end
+
+  def test_uninstall_refuses_while_the_daemon_holds_a_live_run
+    with_env do |env|
+      FileUtils.mkdir_p(File.dirname(unit_path(env)))
+      File.write(unit_path(env), "[Service]\n")
+      status = Wf::Daemon::Server::OPS["status"]
+      Wf::Daemon::Server::OPS["status"] = lambda do |daemon, request|
+        status.call(daemon, request).merge("held" => [{ "root" => "/r/.wf", "run" => "fix-1", "pid" => 1 }])
+      end
+      daemon, thread = start_daemon(env)
+      calls = []
+      code, out, err = wf(env, "uninstall", run: ->(*argv) { calls << argv && ["", "", OK] })
+      assert_equal 1, code
+      assert_equal "", out
+      assert_equal "wf: the daemon holds 1 live runs; wf daemon stop first\n", err
+      assert_empty calls
+      assert File.exist?(unit_path(env))
+    ensure
+      Wf::Daemon::Server::OPS["status"] = status
+      daemon&.stop
+      thread&.join(5)
+    end
+  end
+
+  def test_uninstall_disables_removes_the_unit_and_reloads
+    with_env do |env|
+      FileUtils.mkdir_p(File.dirname(unit_path(env)))
+      File.write(unit_path(env), "[Service]\n")
+      calls = []
+      code, out, err = wf(env, "uninstall", run: ->(*argv) { calls << argv && ["", "", OK] })
+      assert_equal 0, code, err
+      assert_equal [%w[systemctl --user disable --now wf-daemon.service], %w[systemctl --user daemon-reload]], calls
+      refute File.exist?(unit_path(env))
+      assert_equal "wf: removed; linger is left on (loginctl disable-linger owner turns it off)\n", out
+    end
+  end
+
+  def test_uninstall_when_not_installed_says_so
+    with_env do |env|
+      calls = []
+      code, out, = wf(env, "uninstall", run: ->(*argv) { calls << argv && ["", "", OK] })
+      assert_equal 0, code
+      assert_equal "wf: wf-daemon.service is not installed; nothing to remove\n", out
+      assert_empty calls
+    end
+  end
+
+  def test_a_failing_disable_keeps_the_unit
+    with_env do |env|
+      FileUtils.mkdir_p(File.dirname(unit_path(env)))
+      File.write(unit_path(env), "[Service]\n")
+      run = ->(*_argv) { ["", "Access denied\n", Status.new(false)] }
+      code, _, err = wf(env, "uninstall", run: run)
+      assert_equal 1, code
+      assert_equal "wf: systemctl --user disable --now wf-daemon.service failed: Access denied\n", err
+      assert File.exist?(unit_path(env))
+    end
+  end
+
+  def test_install_and_uninstall_take_no_arguments
+    with_env do |env|
+      run = ->(*argv) { flunk "ran #{argv}" }
+      assert_equal [64, "", "usage: wf daemon install\n"], wf(env, "install", "x", run: run)
+      assert_equal [64, "", "usage: wf daemon uninstall\n"], wf(env, "uninstall", "x", run: run)
+    end
+  end
+end

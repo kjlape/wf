@@ -25,6 +25,31 @@ module Wf
         def paths = Paths.new(env)
         def systemd = Systemd.new(env: env, run: run)
         def wf_argv = [File.join(bin_dir, "wf")]
+
+        # The daemon's status answer, or nil when it is not running.
+        def status
+          return nil unless Daemon.lock_held?(paths.lock)
+
+          answer = Client.request(env, { "op" => "status" }, timeout: 2)
+          answer if answer["ok"]
+        rescue Client::Down
+          nil
+        end
+
+        # Polls status for up to `wait` seconds: the answer, or nil after
+        # saying on err where to look.
+        def await_status
+          deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + wait
+          until (answer = status)
+            if Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
+              log = systemd.installed? ? "journalctl --user -u #{Systemd::UNIT}" : paths.log
+              err.puts "wf: the daemon did not answer within #{wait} s; see #{log}"
+              return nil
+            end
+            sleep 0.1
+          end
+          answer
+        end
       end
 
       def initialize(env:, cwd:, out:, err:, clock:, bin_dir:, run: Systemd::RUN, wait: 10)
