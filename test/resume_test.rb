@@ -236,6 +236,31 @@ class ResumeTest < Minitest::Test
     end
   end
 
+  # daemon 04: after a reboot herdr shows the tab's shell for a few seconds
+  # before the agent is back. The resume waits for it instead of opening a
+  # second tab, and replaces a tab whose agent never comes back.
+  def restoring(polls) = ->(a) { a.adapter.restoring("fake-tab-1", polls) }
+
+  def test_a_tab_whose_agent_is_being_restored_is_adopted_once_it_is_back
+    roles = roles(dev: [turn("done", "never"), turn("done", "built")])
+    resumed_with(BUSY_DEV, roles: roles, before: restoring(3)) do |at, events|
+      assert_equal 0, at.rc
+      sessions = events.select { |e| e["type"] == "session.opened" && e["payload"]["role"] == "dev" }
+      assert_equal [["fake-tab-1", false], ["fake-tab-1", true]], sessions.map { |e| e["payload"].values_at("tab_id", "adopted") }
+      assert_equal 1, at.adapter.launches.count { |l| l[:env]["WF_ROLE"] == "dev" }, "one dev launch in all"
+      assert_equal "done", events.last["payload"]["cause"]
+    end
+  end
+
+  def test_a_tab_whose_agent_never_comes_back_is_replaced_after_the_grace
+    roles = roles(dev: [turn("done", "never"), turn("done", "built")])
+    resumed_with(BUSY_DEV, roles: roles, before: restoring(1000)) do |at, events|
+      assert_equal 0, at.rc
+      sessions = events.select { |e| e["type"] == "session.opened" && e["payload"]["role"] == "dev" }
+      assert_equal [["fake-tab-1", false], ["fake-tab-2", false]], sessions.map { |e| e["payload"].values_at("tab_id", "adopted") }
+    end
+  end
+
   def test_a_gone_tab_does_not_count_against_no_result_retries
     kill = ->(a) { a.adapter.close(Wf::Adapter::Handle.new("fake-tab-1", "fake-pane-1")) }
     wf = WORKFLOW.sub("workflow :fix do\n", "workflow :fix do\n  limits no_result_retries: 0\n")

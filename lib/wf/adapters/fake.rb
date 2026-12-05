@@ -34,7 +34,9 @@ module Wf
       COMMIT_ENV = { "GIT_AUTHOR_NAME" => "wf-fake", "GIT_AUTHOR_EMAIL" => "wf-fake@example.invalid",
                      "GIT_COMMITTER_NAME" => "wf-fake", "GIT_COMMITTER_EMAIL" => "wf-fake@example.invalid" }.freeze
 
-      Tab = Struct.new(:handle, :role, :env, :cwd, :status, :alive, :queue, keyword_init: true)
+      Tab = Struct.new(:handle, :role, :env, :cwd, :status, :alive, :queue, :restoring, keyword_init: true)
+
+      RESTORE_POLL = 0.5
 
       attr_reader :post_results, :ask_results, :prompts, :launches, :notifications, :focused
 
@@ -104,6 +106,27 @@ module Wf
       def tab_exists?(tab_id)
         unreachable!
         @tabs.any? { |t| t.handle.tab_id == tab_id && t.alive }
+      end
+
+      # Plays a reboot: herdr has the tab, its agent's process comes back
+      # after polls polls of #await_agent, idle and with its turn cut off.
+      def restoring(tab_id, polls)
+        tab = @tabs.find { |t| t.handle.tab_id == tab_id } or raise Error, "fake adapter: unknown tab #{tab_id}"
+        tab.alive = false
+        tab.status = :idle
+        tab.queue.clear
+        tab.restoring = polls
+      end
+
+      # A restoring tab is :back when its polls fit in grace (one poll each
+      # Herdr::POLL seconds), :lost otherwise; no clock tick passes meanwhile.
+      def await_agent(handle, command:, grace:) # rubocop:disable Lint/UnusedMethodArgument
+        tab = @tabs.find { |t| t.handle == handle } or return :lost
+        if tab.restoring && tab.restoring <= grace / RESTORE_POLL
+          tab.restoring = nil
+          tab.alive = true
+        end
+        tab.alive ? :back : :lost
       end
 
       def unplayed
