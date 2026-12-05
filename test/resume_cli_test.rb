@@ -253,4 +253,77 @@ class ResumeCLITest < Minitest::Test
     err = setup_stopped(wf, { "type" => "run.started" }, files: { "bin/test" => "#!/bin/sh\nexit 0\n" })
     assert_match(/died while pinning scripts \(tests unpinned\)/, err)
   end
+
+  # A stand-in daemon: holds the daemon's lock and answers each request with
+  # answer, recording what it was sent.
+  def fake_daemon(env, answer)
+    paths = Wf::Daemon::Paths.new(env).prepare!
+    requests = []
+    File.open(paths.lock, File::RDWR | File::CREAT, 0o600) do |lock|
+      lock.flock(File::LOCK_EX)
+      server = UNIXServer.new(paths.socket)
+      thread = Thread.new do
+        loop do
+          conn = server.accept
+          requests << JSON.parse(conn.gets)
+          conn.puts JSON.generate(answer)
+          conn.close
+        end
+      end
+      yield requests
+    ensure
+      thread&.kill
+      server&.close
+      FileUtils.rm_f(paths.socket)
+    end
+  end
+
+  def test_background_sends_resume_with_the_runs_recorded_dir_and_root
+    stale do |at, env, work|
+      before = at.events.size
+      fake_daemon(env, { "ok" => true, "run" => AcceptanceRun::RUN }) do |requests|
+        code, out, err = resume(at, env.merge("HERDR_ENV" => "1", "WF_ROLE" => "dev"), File.dirname(work),
+                                AcceptanceRun::RUN, "--background")
+        assert_equal 0, code, err
+        assert_equal "wf: #{AcceptanceRun::RUN} resumed in the daemon\n", out
+        assert_equal 1, requests.size
+        r = requests.first
+        assert_equal ["resume", at.store.root, work, AcceptanceRun::RUN],
+                     r.values_at("op", "root", "dir", "run")
+        assert_equal({ "HERDR_ENV" => "1", "PATH" => env["PATH"], "WF_STATE_DIR" => env["WF_STATE_DIR"],
+                       "XDG_STATE_HOME" => env["XDG_STATE_HOME"] }, r["env"])
+        refute r["recover"]
+      end
+      assert_equal before, at.events.size
+    end
+  end
+
+  def test_background_refuses_a_live_run_before_any_request
+    stale do |at, env, work|
+      fake_daemon(env, { "ok" => true }) do |requests|
+        code, _out, err = at.store.hold_run(AcceptanceRun::RUN) do
+          resume(at, env, work, "--background", AcceptanceRun::RUN)
+        end
+        assert_equal 1, code
+        assert_match(/run r-0001 is live/, err)
+        assert_empty requests
+      end
+    end
+  end
+
+  def test_background_says_the_daemons_refusal
+    stale do |at, env, work|
+      fake_daemon(env, { "ok" => false, "error" => "wf: no" }) do
+        assert_equal [1, "", "wf: no\n"], resume(at, env, work, AcceptanceRun::RUN, "--background")
+      end
+    end
+  end
+
+  def test_background_without_a_daemon_is_refused
+    stale do |at, env, work|
+      code, _out, err = resume(at, env, work, AcceptanceRun::RUN, "--background")
+      assert_equal 1, code
+      assert_match(/the daemon is not running/, err)
+    end
+  end
 end

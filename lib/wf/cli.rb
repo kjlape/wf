@@ -309,11 +309,14 @@ module Wf
     # Takes a stale run's lock and carries it on from its log. Every refusal
     # (Resume.prepare) comes before the lock and writes no event.
     def resume(args)
+      background = args.include?("--background")
+      args -= ["--background"]
       run = args.first
       if args.size != 1 || run.to_s.empty?
-        @err.puts "usage: wf resume <run>"
+        @err.puts "usage: wf resume <run> [--background]"
         return 64
       end
+      return resume_in_daemon(run) if background
       return resume_there(run) if run.include?(Stores::SEP)
 
       st = store
@@ -337,6 +340,27 @@ module Wf
       CLI.new(env: @env.merge("WF_STATE_DIR" => t.store.root), cwd: t.dir, stdin: @stdin, out: @out, err: @err,
               clock: @clock, adapter: @adapter).call(["resume", t.run])
     rescue Resume::Refused, Store::Error => e
+      @err.puts e.message
+      1
+    end
+
+    # `wf resume <run> --background`: wf resume's checks, as the TUI makes
+    # them (tui_resume), then the daemon resumes it from the directory the
+    # run started in, on the root that holds it.
+    def resume_in_daemon(qrun)
+      ss = stores
+      t = Resume.target(ss, qrun, fallback: ss.root_for(qrun).home ? @cwd : nil)
+      env = @env.merge("WF_STATE_DIR" => t.store.root)
+      Resume.prepare(store: t.store, run: t.run, trust: trust_store, cwd: t.dir,
+                     project: Project.resolve(cwd: t.dir, env: env).info,
+                     load_key: -> { OwnerKey.load(OwnerKey.dir(@env)) })
+      return 1 unless daemon_request("op" => "resume", "root" => t.store.root, "dir" => t.dir, "run" => t.run,
+                                     "env" => @env.slice(*Daemon::ENV_KEYS), "recover" => false)
+
+      @out.puts "wf: #{qrun} resumed in the daemon"
+      0
+    rescue Resume::Refused, Store::Error, Loader::Untrusted, DSL::Error, Git::Error, OwnerKey::Error,
+           Project::NoWorkflow, Config::Error => e
       @err.puts e.message
       1
     end

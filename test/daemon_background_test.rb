@@ -238,4 +238,72 @@ class DaemonBackgroundTest < Minitest::Test
 
     assert_equal [1, "wf: run id r-beef is already taken\n"], run_here.call
   end
+
+  def test_a_crashed_background_run_resumes_in_the_daemon_and_delivers
+    start_daemon
+    run, = background("fix", "--background", "x")
+    first = registry.all.first["pid"]
+    wait_for { state(run).turn_open && state(run).turn_role == "owner" }
+    Process.kill("KILL", first)
+    wait_for { gone?(first) && !store.live?(run) }
+
+    code, out, err = wf("resume", "#{run}@notes", "--background", cwd: @tmp)
+    assert_equal 0, code, err
+    assert_equal "wf: #{run}@notes resumed in the daemon\n", out
+    entry = registry.all.first
+    @pids << entry["pid"]
+    refute_equal first, entry["pid"]
+    assert_equal [run, store.root, @repo], entry.values_at("run", "root", "dir")
+    assert_equal "#{entry["pid"]} #{run}", File.read(store.run_lock_path(run)).strip
+    assert_equal 2, store.events(run).count { |e| e["type"] == "run.started" }
+
+    code, _out, err = wf("resume", run, "--background")
+    assert_equal 1, code
+    assert_match(/is live/, err)
+
+    wait_for { state(run).turn_open && state(run).turn_role == "owner" }
+    assert_instance_of Wf::Actions::Answer::Ok,
+                       Wf::Actions::Answer.call(store: store, run: run, exit: "done", text: "ok", key: @key)
+    wait_for { state(run).state == :done }
+    wait_for { registry.all.empty? }
+  end
+
+  def resume_op(run) = Wf::Daemon::Client.request(@env, { "op" => "resume", "root" => store.root, "dir" => @repo,
+                                                           "run" => run, "env" => {} })
+
+  def test_the_resume_op_refuses_a_run_its_child_holds
+    start_daemon
+    run, = background("slow", "--background", "x")
+    before = registry.all
+    answer = resume_op(run)
+    assert_equal [false, "wf: run #{run} is already held by the daemon (pid #{before.first["pid"]})"],
+                 answer.values_at("ok", "error")
+    assert_equal before, registry.all
+  end
+
+  def test_the_resume_op_answers_the_childs_refusal_and_leaves_the_registry_as_it_was
+    start_daemon
+    run, = background("slow", "--background", "x")
+    pid = registry.all.first["pid"]
+    wait_for { File.exist?(File.join(@repo, "slow.pid")) }
+    Process.kill("KILL", pid)
+    wait_for { gone?(pid) }
+    stale = registry.all
+    assert_equal [run], stale.map { |e| e["run"] }
+
+    # The workflow is no longer trusted: the child's wf resume refuses it.
+    digest = Wf::Loader.digest(WORKFLOW)
+    File.delete(File.join(Wf::Trust.from_env(@env).dir, digest))
+    answer = resume_op(run)
+    assert_equal false, answer["ok"]
+    assert_match(/not trusted.*wf trust #{digest}/, answer["error"])
+    assert_equal stale, registry.all
+    Wf::Trust.from_env(@env).trust!(digest)
+
+    done, = background("ticket", "--input", "id=1", "--background", "x")
+    wait_for { state(done).state == :done && registry.all.size == 1 }
+    answer = resume_op(done)
+    assert_equal [false, "run #{done} ended done; only a stale run can be resumed"], answer.values_at("ok", "error")
+    assert_equal stale, registry.all
+  end
 end
