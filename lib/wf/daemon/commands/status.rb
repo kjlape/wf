@@ -34,7 +34,8 @@ module Wf
 
         def print(answer)
           now = @ctx.clock.now
-          @ctx.out.puts "daemon    #{state(answer, now)} (wf #{answer["version"]}, pid #{answer["pid"]})"
+          note = Version.note(answer["version"])
+          @ctx.out.puts "daemon    #{state(answer, now)} (wf #{answer["version"]}, pid #{answer["pid"]}#{"; #{note}" if note})"
           @ctx.out.puts "herdr     #{answer["herdr"]}"
           live, paused = runs(answer["held"] || [], now)
           @ctx.out.puts "runs      #{live.size} live, #{paused.size} paused"

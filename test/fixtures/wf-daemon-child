@@ -8,6 +8,13 @@ $LOAD_PATH.unshift File.expand_path("../../lib", __dir__)
 require "wf"
 require "yaml"
 
+# Another "install" of wf (cycle daemon 11): WF_TEST_VERSION stands in for
+# Wf::VERSION, which is a constant.
+unless ENV.fetch("WF_TEST_VERSION", "").empty?
+  Wf.send(:remove_const, :VERSION)
+  Wf.const_set(:VERSION, ENV.fetch("WF_TEST_VERSION").dup.freeze)
+end
+
 # Real time; each sleep is 10 ms and then plays the fake adapter's next tick.
 class FastClock < Wf::Clock
   def initialize
