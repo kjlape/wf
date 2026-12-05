@@ -521,6 +521,50 @@ module Wf
       Tui::StartRun::Rejected.new(message: e.message)
     end
 
+    # The TUI's y on a paused run: `wf daemon resume <run>`'s path (cycle
+    # daemon 10), so it resumes only in the daemon. The run is looked up in
+    # its own root alone, so a plain id of this project's is not ambiguous.
+    def tui_resume_paused(stores, run)
+      require_relative "daemon/commands/resume"
+      resume = Daemon::Commands::Resume
+      resume.ready!(@env)
+      root = stores.root_for(run).dup.tap { |r| r.home = false }
+      _, local = stores.route(run)
+      resume.resume(Stores.new([root]), "#{local}#{Stores::SEP}#{root.name}", env: @env)
+      Tui::StartRun::ResumeOk.new(run: run, tab: nil)
+    rescue Daemon::Commands::Resume::Refused, Store::Error => e
+      Tui::StartRun::Rejected.new(message: e.message)
+    end
+
+    # The TUI's S: starts a stop of every run on the machine (cycle daemon
+    # 09's first half) and returns at once; kills stay in the shell.
+    def tui_stop(why)
+      s = Daemon::Stopping.begin(@env, why: why, clock: @clock)
+      return "the daemon did not stop (#{s.daemon["error"]})" if s.daemon && !s.daemon["ok"]
+
+      "stopping#{" (#{why})" if why}: every run pauses at its next step"
+    rescue SystemCallError => e
+      "wf: cannot stop: #{e.message}"
+    end
+
+    # The TUI's top line, asked on every poll: the stop under way (the
+    # daemon's, else the request's) with the machine's live runs still to
+    # pause, and the daemon's wf when it is not this one.
+    def tui_machine
+      status = Daemon::Stopping.daemon_status(@env)
+      stop = status&.dig("stopping") || Daemon::StopFlag.new(@env).request&.transform_keys(&:to_s)
+      version = status&.dig("version")
+      Tui::App::Machine.new(stopping: !stop.nil?, why: stop&.dig("why"),
+                            to_pause: stop ? Stores.machine(env: @env, clock: @clock).live_runs.size : 0,
+                            version: (version if tui_daemon_outdated?(version)))
+    rescue Store::Error
+      nil
+    end
+
+    # Whether the daemon runs another wf than this one (its daemon.json's
+    # version). Slice 11's helper can take its place.
+    def tui_daemon_outdated?(version) = !version.nil? && version != VERSION
+
     # The TUI's n: in the daemon while it runs (cycle daemon 12), else in a
     # herdr tab as before.
     def tui_start(workflow, request)
@@ -590,7 +634,9 @@ module Wf
                 workflow: tui_workflow,
                 workflows: -> { Tui::StartRun.workflows(tui_workflow, trust_store, project: project.info) },
                 start: ->(workflow, request) { tui_start(workflow, request) },
-                adapter: tui_adapter, resume: ->(run) { tui_resume(st, run) })
+                adapter: tui_adapter, resume: ->(run) { tui_resume(st, run) },
+                paused: ->(run) { tui_resume_paused(st, run) }, stop: ->(why) { tui_stop(why) },
+                daemon: -> { tui_machine })
     rescue OwnerKey::Error => e
       @err.puts e.message
       1

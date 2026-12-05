@@ -215,4 +215,84 @@ class TuiDaemonTest < Minitest::Test
     tab = ->(run) { Wf::Tui::StartRun::ResumeOk.new(run: run, tab: "w1:t3") }
     assert_equal "resuming r-3 in tab w1:t3", Wf::Tui.resume_notice(tab, "r-3")
   end
+
+  # Cycle daemon 13: paused runs, S and the top line
+
+  def resume_paused(run) = cli.send(:tui_resume_paused, stores, run)
+  def machine = cli.send(:tui_machine)
+  def flag = Wf::Daemon::StopFlag.new(@env)
+
+  # A run the daemon started, paused waiting on the owner; the flag is
+  # cleared again, so the daemon is still running.
+  def paused_run
+    r = start("fix", "x")
+    held(r.run)
+    wait_for { state(r.run).turn_open && state(r.run).turn_role == "owner" }
+    flag.write!(why: "maintenance")
+    wait_for { state(r.run).state == :paused }
+    wait_for { registry.all.empty? }
+    flag.clear!
+    r.run
+  end
+
+  def test_y_resumes_a_paused_run_in_the_daemon
+    start_daemon
+    run = paused_run
+    assert_equal Wf::Tui::StartRun::ResumeOk.new(run: run, tab: nil), resume_paused(run)
+    held(run)
+    wait_for { state(run).state == :running && store.live?(run) }
+    assert_includes store.events(run).map { |e| e["type"] }, "run.resumed"
+    assert_empty adapter.launches
+  end
+
+  def test_a_paused_run_without_a_daemon_says_start_it
+    start_daemon
+    run = paused_run
+    stop_daemon
+    r = resume_paused(run)
+    assert_equal Wf::Tui::StartRun::Rejected.new(message: "wf: the daemon is not running; wf daemon start"), r
+    assert_equal :paused, state(run).state
+    assert_empty adapter.launches
+  end
+
+  def test_a_paused_run_is_not_resumed_while_stopping
+    start_daemon
+    run = paused_run
+    flag.write!(why: "reboot")
+    assert_instance_of Wf::Tui::StartRun::Rejected, resume_paused(run)
+    assert_equal :paused, state(run).state
+  end
+
+  def test_s_starts_a_stop_and_the_top_line_counts_the_runs_to_pause
+    start_daemon
+    r = start("fix", "x")
+    held(r.run)
+    wait_for { store.live?(r.run) }
+    assert_equal Wf::Tui::App::Machine.new, machine
+    notice = cli.send(:tui_stop, "kernel update")
+    assert_equal "stopping (kernel update): every run pauses at its next step", notice
+    assert_equal "kernel update", flag.request[:why]
+    m = machine
+    assert m.stopping
+    assert_equal "kernel update", m.why
+    assert_includes [0, 1], m.to_pause # 1 until the run pauses
+    wait_for { state(r.run).state == :paused }
+    wait_for { !Wf::Daemon::Client.running?(@env) } # the daemon exits once childless
+    assert_equal Wf::Tui::App::Machine.new(stopping: true, why: "kernel update", to_pause: 0), machine
+  end
+
+  def test_a_stop_without_a_daemon_writes_the_request
+    assert_equal "stopping: every run pauses at its next step", cli.send(:tui_stop, nil)
+    assert_equal Wf::Tui::App::Machine.new(stopping: true), machine
+  end
+
+  def test_the_daemons_version_shows_only_when_it_is_not_this_wf
+    start_daemon
+    assert_nil machine.version
+    c = cli
+    c.define_singleton_method(:tui_daemon_outdated?) { |v| v == Wf::VERSION }
+    assert_equal Wf::VERSION, c.send(:tui_machine).version
+    refute cli.send(:tui_daemon_outdated?, nil)
+    assert cli.send(:tui_daemon_outdated?, "0.0.1")
+  end
 end
