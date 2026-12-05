@@ -1,0 +1,61 @@
+# frozen_string_literal: true
+
+require "json"
+
+module Wf
+  class Daemon
+    # The control channel (cycle daemon D3): one JSON request per
+    # connection, one JSON answer, each connection in its own thread. Ops are
+    # registered in OPS by lib/wf/daemon/ops/*.rb, one file each, as
+    # `OPS["<op>"] = ->(daemon, request) { answer_hash }`.
+    class Server
+      OPS = {}
+      # How long the loop waits for a connection before its per-tick work.
+      TICK = 1
+      MAX_REQUEST = 1024 * 1024
+
+      def initialize(daemon, socket, wake)
+        @daemon = daemon
+        @socket = socket
+        @wake = wake
+      end
+
+      # Until the daemon stops: accept, and once a TICK do the per-tick work.
+      def serve
+        until @daemon.stopping?
+          ready, = IO.select([@socket, @wake], nil, nil, TICK)
+          tick
+          next unless ready&.include?(@socket)
+
+          conn = @socket.accept_nonblock(exception: false)
+          Thread.new(conn) { |c| handle(c) } unless conn == :wait_readable
+        end
+      end
+
+      # Per-tick work: none yet (05 reaps its children here).
+      def tick; end
+
+      def handle(conn)
+        conn.write("#{JSON.generate(answer(conn.gets("\n", MAX_REQUEST)))}\n")
+      rescue IOError, SystemCallError
+        nil # the client went away; nothing to tell it
+      ensure
+        conn.close
+      end
+
+      def answer(line)
+        request = JSON.parse(line.to_s)
+        raise JSON::ParserError unless request.is_a?(Hash)
+
+        op = OPS[request["op"]] or return refuse("unknown op #{request["op"]}")
+        op.call(@daemon, request)
+      rescue JSON::ParserError
+        refuse("bad request: not one JSON object on a line")
+      rescue StandardError => e
+        refuse("#{request["op"]}: #{e.message}")
+      end
+
+      def refuse(why) = { "ok" => false, "error" => why }
+    end
+  end
+end
