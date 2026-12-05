@@ -180,7 +180,7 @@ All in two slices, in order, since both touch `lib/wf/tui/app.rb`, `frame.rb` an
 |---|---|---|---|---|---|
 | 01 | [the daemon answers status](01-the-daemon-answers-status.md) | `wf daemon run/start/status`, daemon lock/json/socket, `Daemon::Client`, op table, `Stores.machine`, `Views::Daemon.run_line`, `Daemon::Systemd#installed?/start` | none | M ~170 | new `lib/wf/daemon.rb`, `lib/wf/daemon/{paths,server,client,command,systemd}.rb`, `lib/wf/daemon/ops/status.rb`, `lib/wf/daemon/commands/{run,start,status}.rb`, `lib/wf/views/daemon.rb`; `lib/wf/cli.rb` (1 dispatch line + USAGE), `lib/wf/stores.rb` (`.machine`), `lib/wf.rb` (requires) |
 | 02 | [paused runs show in the inbox](02-paused-runs-show-in-the-inbox.md) | the four D4 events in the projection; paused entries and `not resumed:` in `wf inbox`, `wf show`, `wf status`, the TUI's lists | none | S ~110 | `lib/wf/projection.rb`, `lib/wf/views/{inbox,run,runs}.rb`, `lib/wf/tui/frame.rb` (entry lines only) |
-| 03 | [config reads a daemon section](03-config-reads-a-daemon-section.md) | `[daemon] stop_timeout`, `Config.duration` | none | S ~50 | `lib/wf/config.rb` |
+| 03 | [config reads a daemon section](03-config-reads-a-daemon-section.md) (done) | `[daemon] stop_timeout`, `Config.duration` | none | S ~50 | `lib/wf/config.rb` |
 | 04 | [a resume waits for a restored agent](04-a-resume-waits-for-a-restored-agent.md) | `Adapter#await_agent`, herdr's foreground-name check with grace, `Herdr#server_up?`, `adopt_session` uses it | none | S ~70 | `lib/wf/adapter.rb`, `lib/wf/adapters/{herdr,fake}.rb`, `lib/wf/runner.rb` (`adopt_session` only) |
 | 05 | [a run starts in the background](05-a-run-starts-in-the-background.md) | `wf run --background`, `wf resume --background`, `start`/`resume` ops, the registry, child spawning and reaping | 01 | M ~190 | new `lib/wf/daemon/{registry,spawner}.rb`, `lib/wf/daemon/ops/{start,resume}.rb`, `test/fixtures/wf-daemon-child`; `lib/wf/daemon/server.rb` (reap tick), `lib/wf/cli.rb` (`run`, `resume`: the flag and `WF_DAEMON_RUN`) |
 | 06 | [a run pauses at a step boundary](06-a-run-pauses-at-a-step-boundary.md) | `Daemon::StopFlag`, `Runner::Pause`, `run.paused` / `run.resumed`, rc 75, nothing new starts, `Resume.prepare` takes paused runs | 02 | M ~150 | new `lib/wf/daemon/stop_flag.rb`; `lib/wf/runner.rb` (`start`, `resume`, `perform_live`, `conclude`), `lib/wf/executors/{human,agent}.rb` (wait loops), `lib/wf/resume.rb` (`prepare`), `lib/wf/cli.rb` (the two `Runner.new` calls pass `stop_check:`) |
@@ -230,7 +230,7 @@ The critical path is 01 → 05 → 08 → 14 → 15. Line A (background, recover
 | herdr's `pane process-info` `foreground_processes[].name` | 04 | none | present in herdr 0.9.5 (checked 2026-12-05) |
 | `systemctl --user`, `loginctl` | 07 (real use only) | none | the owner's machines; tests inject a recorder |
 | podman, systemd in a container | 14 | the spike's image | present (`spikes/reboot-sim/`, SPIKES.md "Reboot simulation") |
-| `[daemon] stop_timeout` config key | 09 | 03 | planned |
+| `[daemon] stop_timeout` config key | 09 | 03 | done (03) |
 
 No new gems.
 
