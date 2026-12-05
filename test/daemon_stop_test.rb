@@ -325,6 +325,55 @@ class DaemonStopTest < Minitest::Test
     end
   end
 
+  # A run that pauses and exits between the stop's read of its log and its
+  # check of the run's lock: the stop still says it paused before it ends.
+  def test_a_run_that_pauses_between_a_poll_and_its_live_check_is_said_to_have_paused
+    with_env do |env, dir|
+      repo = project(env, dir)
+      store = store_for(env, repo)
+      Wf::Projects.new(env).note(Wf::Project.resolve(cwd: repo, env: env))
+      request = Wf::Daemon::StopFlag.new(env).write!(why: nil)
+      held = Queue.new
+      release = Queue.new
+      runner = Thread.new do
+        store.hold_run("r-0001") do
+          store.append("r-0001", type: "workflow.bound", author: "runner", payload: { "workflow" => "owner" })
+          store.append("r-0001", type: "run.started", author: "runner", payload: {})
+          held << true
+          release.pop
+          store.append("r-0001", type: "run.paused", author: "runner",
+                                 payload: { "by" => "owner", "why" => nil, "stop" => request[:id], "waiting" => "owner" })
+        end
+      end
+      held.pop
+      reads = 0
+      machine = Wf::Stores.method(:machine)
+      Wf::Stores.define_singleton_method(:machine) do |**kw|
+        machine.call(**kw).tap do |stores|
+          stores.define_singleton_method(:events) do |run|
+            super(run).tap do
+              # The second read is the poll's: the run pauses and exits right after it.
+              if (reads += 1) == 2
+                release << true
+                runner.join
+              end
+            end
+          end
+        end
+      end
+      out = StringIO.new
+      stop = Wf::Daemon::Stopping.new(env, request: request, daemon: nil, clock: fast_clock)
+      assert_equal 0, stop.wait(timeout: nil, out: out)
+      assert_includes out.string, "  r-0001@acme/storefront   owner   paused (waiting on the owner)\n"
+      assert_equal "wf: 1 run paused; the daemon was not running. wf daemon start, then wf daemon resume --all\n",
+                   out.string.lines.last
+    ensure
+      Wf::Stores.define_singleton_method(:machine, machine) if machine
+      release&.push(true)
+      runner&.join
+    end
+  end
+
   def test_a_run_that_cannot_be_killed_is_named_and_not_waited_on
     with_env do |env, dir|
       repo = project(env, dir)

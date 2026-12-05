@@ -88,8 +88,11 @@ module Wf
             runs << run
             introduce(run)
           end
-          runs.each { |run| report(run) }
+          # Each run's lock is read before its log: a runner appends its
+          # last event before it lets go of the lock, so a run seen not live
+          # here has its outcome in the log read next.
           live = runs.select { |run| @stores.live?(run) } - @killed
+          runs.each { |run| report(run, live.include?(run)) }
           break if live.empty?
 
           if timeout && @clock.now - started >= timeout
@@ -114,11 +117,12 @@ module Wf
       end
 
       # Prints the run's line again when it has paused, ended or gone stale.
-      def report(run)
+      # live: whether its lock was held, read before its log.
+      def report(run, live)
         return if @killed.include?(run)
 
         s = Signatures.project(@stores.events(run))
-        said = outcome(run, s)
+        said = outcome(s, live)
         return if said == @said[run]
 
         @said[run] = said
@@ -127,10 +131,10 @@ module Wf
         nil
       end
 
-      def outcome(run, s)
+      def outcome(s, live)
         case s.state
         when :paused then s.paused[:waiting] ? "paused (waiting on the owner)" : "paused (after #{s.step})"
-        when :running then @stores.live?(run) ? nil : "stale: its runner exited without pausing"
+        when :running then live ? nil : "stale: its runner exited without pausing"
         else "ended #{s.state}"
         end
       end
