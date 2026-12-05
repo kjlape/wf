@@ -26,7 +26,18 @@ class ReleaseAssetsTest < Minitest::Test
       assert_equal Wf::VERSION, Gem::Package.new(gem).spec.version.to_s
       # sha256sum's format, so `sha256sum -c wf.gem.sha256` checks it too.
       assert_equal "#{Digest::SHA256.file(gem).hexdigest}  wf.gem\n", File.read(File.join(tmp, "wf.gem.sha256"))
-      assert_equal %w[wf.gem wf.gem.sha256], Dir.children(tmp).sort
+      assert_equal %w[install.sh wf.gem wf.gem.sha256], Dir.children(tmp).sort
+      # The installer `curl .../latest/download/install.sh | sh` gets.
+      assert_equal File.read(File.join(ROOT, "install.sh")), File.read(File.join(tmp, "install.sh"))
+    end
+  end
+
+  def test_makes_the_directory_however_deep
+    with_tmp do |tmp|
+      dir = File.join(tmp, "releases", "latest", "download")
+      _, err, st = release("v#{Wf::VERSION}", dir)
+      assert st.success?, err
+      assert File.file?(File.join(dir, "wf.gem"))
     end
   end
 
@@ -47,7 +58,7 @@ class ReleaseAssetsTest < Minitest::Test
     runs = flow.dig("jobs", "release", "steps").filter_map { |s| s["run"] }.join("\n")
     assert_includes runs, "rake test"
     assert_includes runs, 'bin/release-assets "$TAG" dist'
-    assert_includes runs, "gh release create \"$TAG\" dist/wf.gem dist/wf.gem.sha256"
+    assert_includes runs, "gh release create \"$TAG\" dist/wf.gem dist/wf.gem.sha256 dist/install.sh"
   end
 
   # Then the tap's formula, from the tarball GitHub serves for the tag; only
