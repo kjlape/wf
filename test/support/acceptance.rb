@@ -19,6 +19,9 @@ class AcceptanceRun
   # Called after the runner dies and before the resume, with the acceptance
   # run: what happens to the agents while no runner listened.
   attr_accessor :before_resume
+  # What both runners read for a stop request (Daemon::StopFlag); nil, the
+  # default, never stops (cycle daemon 06).
+  attr_accessor :stop_check
 
   # Raised after the event script.yml's stop_after: names is in the log. It is
   # not a StandardError, so the runner cannot rescue it: the run is left with
@@ -94,7 +97,7 @@ class AcceptanceRun
     git("init", "--quiet", "--initial-branch=main")
     git("add", "-A")
     git("commit", "--quiet", "-m", "workflow")
-    trust = Wf::Trust.new(File.join(tmp, "trust"))
+    trust = @trust = Wf::Trust.new(File.join(tmp, "trust"))
     trust.trust!(Wf::Bundle.read(File.join(tmp, "workflow.rb")).digest)
     clock = @clock = Wf::FakeClock.new
     stopper = Stopper.new(script["stop_after"])
@@ -123,11 +126,11 @@ class AcceptanceRun
     @owner = @scripted_owner && FakeOwner.new(script["owner"], clock: clock, events: -> { store.events(RUN) },
                                               answer: answer, reply: reply)
     run = script.fetch("run")
+    yield self if block_given?
     runner = Wf::Runner.new(store: store, definition: definition, workflow: definition.workflow(run.fetch("workflow")),
                             adapter: adapter, clock: clock, invocation_dir: tmp,
-                            wf_bin_dir: Wf::CLI::BIN_DIR, env: { "PATH" => ENV.fetch("PATH") }, log: StringIO.new,
-                            owner_key: owner_key)
-    yield self if block_given?
+                            wf_bin_dir: Wf::CLI::BIN_DIR, env: { "PATH" => ENV.fetch("PATH") }, log: log,
+                            owner_key: owner_key, stop_check: stop_check)
     begin
       @rc = store.claim_run(Wf::SequenceIds.new([RUN])) { |id| runner.start(run.fetch("request"), run: id) }
     rescue Stopped
@@ -137,6 +140,13 @@ class AcceptanceRun
   end
 
   def events = store.events(RUN)
+
+  # What the runners said (their `wf: ...` lines), start and resume alike.
+  def log = @log ||= StringIO.new
+
+  # Resumes the run again, as wf resume would (a paused run, after its stop
+  # request is cleared). Returns the resumed runner's exit code.
+  def resume_again = @rc = resume(@trust, script.fetch("run"), owner_key)
 
   # A new runner over the same store, clock and adapter takes the dead
   # runner's run: what `wf resume` does after its checks.
@@ -149,8 +159,8 @@ class AcceptanceRun
     before_resume&.call(self)
     runner = Wf::Runner.new(store: plain, definition: definition, workflow: definition.workflow(run.fetch("workflow")),
                             adapter: adapter, clock: clock, invocation_dir: tmp,
-                            wf_bin_dir: Wf::CLI::BIN_DIR, env: { "PATH" => ENV.fetch("PATH") }, log: StringIO.new,
-                            owner_key: owner_key)
+                            wf_bin_dir: Wf::CLI::BIN_DIR, env: { "PATH" => ENV.fetch("PATH") }, log: log,
+                            owner_key: owner_key, stop_check: stop_check)
     @resumed = runner
     plain.hold_run(RUN) { runner.resume(run: RUN) }
   end
