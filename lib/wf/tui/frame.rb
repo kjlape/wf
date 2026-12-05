@@ -120,13 +120,14 @@ module Wf
 
       def confirm_line(c) = "resume #{c.run}? (#{c.step}, last event #{Views.age(c.age)} ago)"
 
-      # The owner key and the state directory, then live <n>. When outdated or
-      # untrusted, the line ends with OUTDATED, then UNTRUSTED: the start is
-      # cut to make room for them, and live <n> follows only when it fits.
+      # The owner key and the state directory, then live <n>. When outdated,
+      # untrusted or behind, the line ends with OUTDATED, UNTRUSTED, then the
+      # pin note: the start is cut to make room for them, and live <n>
+      # follows only when it fits.
       def header(app, width)
         base = "wf  owner #{app.owner_key_id}  #{app.state_dir}"
         live = app.live.positive? ? "  live #{app.live}" : ""
-        notes = [(OUTDATED if app.outdated), (UNTRUSTED if app.untrusted)].compact
+        notes = [(OUTDATED if app.outdated), (UNTRUSTED if app.untrusted), (behind(app.behind) if app.behind)].compact
         return base + live if notes.empty?
 
         tail = notes.map { |n| "  #{n}" }.join
@@ -135,6 +136,8 @@ module Wf
 
         base[0, [width - tail.length, 0].max] + tail
       end
+
+      def behind(pin) = "workflow.rb pinned to wf #{pin}; wf migrate"
 
       def narrow?(width) = width < NARROW
 

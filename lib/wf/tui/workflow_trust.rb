@@ -3,6 +3,7 @@
 require "open3"
 require_relative "../trust"
 require_relative "../bundle"
+require_relative "../migrate"
 
 module Wf
   module Tui
@@ -16,6 +17,15 @@ module Wf
       def untrusted(path, trust)
         digest = digest_of(path)
         digest unless digest.nil? || trust.trusted?(digest)
+      end
+
+      # workflow.rb's wf_version when wf migrate has steps past it (read
+      # without running it, as wf where does); nil otherwise.
+      def behind(path)
+        pin = Migrate.pin(Bundle.read(path).main)
+        pin if pin && Migrate.behind?(pin)
+      rescue SystemCallError, DSL::Error
+        nil
       end
 
       # The digest `wf run` checks: workflow.rb and every file it loads.

@@ -42,6 +42,9 @@ module Wf
     # keep it hidden; a different error, or the same one after a good poll,
     # shows again.
     #
+    # behind: workflow.rb pins a wf older than this one, with migration steps
+    # since (the pin), shown on the top line until a poll finds it migrated.
+    #
     # outdated: a poll found the code on disk newer than the code running.
     # It stays set (the running code cannot get newer). R, anywhere but the
     # form and only while outdated, asks the loop to restart (restart?).
@@ -53,12 +56,12 @@ module Wf
     App = Data.define(:owner_key_id, :state_dir, :entries, :selected_run, :now, :mode, :text, :quit, :error,
                       :form, :submit, :notice, :viewing, :view, :row, :run_from, :runs, :runs_selected, :load,
                       :pager, :height, :width, :live, :outdated, :restart, :clean, :untrusted,
-                      :review, :trust, :workflows, :focus, :confirm, :resume, :hushed) do
+                      :review, :trust, :workflows, :focus, :confirm, :resume, :hushed, :behind) do
       def initialize(owner_key_id:, state_dir:, entries: [], selected_run: nil, now: nil, mode: :inbox, text: "",
                      quit: false, error: nil, form: nil, submit: nil, notice: nil, viewing: nil, view: nil, row: 0,
                      run_from: :inbox, runs: nil, runs_selected: nil, load: nil, pager: nil, height: 24, width: 80,
                      live: 0, outdated: false, restart: false, clean: nil, untrusted: nil, review: nil,
-                     trust: nil, workflows: false, focus: nil, confirm: nil, resume: nil, hushed: nil)
+                     trust: nil, workflows: false, focus: nil, confirm: nil, resume: nil, hushed: nil, behind: nil)
         super
       end
 
@@ -376,6 +379,7 @@ module Wf
         app = event.outdated && !outdated ? with(outdated: true) : self
         app = app.with(hushed: nil) unless event.error
         app = app.with(untrusted: event.untrusted) unless app.untrusted == event.untrusted
+        app = app.with(behind: event.behind) unless app.behind == event.behind
         if event.view && event.view.header.run == viewing
           app = app.with(view: event.view, row: row.clamp(0, [event.view.steps.size - 1, 0].max))
         end
@@ -407,8 +411,10 @@ module Wf
     # live: how many runs some runner holds.
     # outdated: the code on disk is newer than the code running.
     # untrusted: workflow.rb's digest when it is not trusted.
-    App::Poll = Data.define(:entries, :now, :error, :view, :runs, :live, :outdated, :untrusted) do
-      def initialize(entries:, now:, error: nil, view: nil, runs: nil, live: 0, outdated: false, untrusted: nil) = super
+    # behind: workflow.rb's wf_version when wf migrate has steps past it.
+    App::Poll = Data.define(:entries, :now, :error, :view, :runs, :live, :outdated, :untrusted, :behind) do
+      def initialize(entries:, now:, error: nil, view: nil, runs: nil, live: 0, outdated: false, untrusted: nil,
+                     behind: nil) = super
     end
 
     # The answer form's fixed part; the text being typed is App#text. from:

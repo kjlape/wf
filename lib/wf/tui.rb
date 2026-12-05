@@ -77,7 +77,9 @@ module Wf
         if polled.nil? || app.wants_poll? || clock.now - polled >= interval
           outdated = app.outdated || newer?(stamp, started)
           untrusted = WorkflowTrust.untrusted(workflow, trust) if trust && workflow
-          app = app.update(poll(store, owner_key_id, clock.now, app, outdated: outdated, untrusted: untrusted))
+          behind = WorkflowTrust.behind(workflow) if workflow
+          app = app.update(poll(store, owner_key_id, clock.now, app, outdated: outdated, untrusted: untrusted,
+                                                                      behind: behind))
           notifier.poll(app.entries) unless app.error
           polled = clock.now
         end
@@ -211,13 +213,13 @@ module Wf
 
     # The inbox always (a from the run view needs its entry), plus the run
     # view or the runs list when the App shows one.
-    def poll(store, owner_key_id, now, app = nil, outdated: false, untrusted: nil)
+    def poll(store, owner_key_id, now, app = nil, outdated: false, untrusted: nil, behind: nil)
       App::Poll.new(entries: Views::Inbox.build(store, owner_key_id: owner_key_id, now: now), now: now,
                     view: app&.viewing && Views::Run.build(store, run: app.viewing, now: now),
                     runs: (Views::Runs.build(store, now: now) if app&.mode == :runs), live: store.live_runs.size,
-                    outdated: outdated, untrusted: untrusted)
+                    outdated: outdated, untrusted: untrusted, behind: behind)
     rescue Store::Error => e
-      App::Poll.new(entries: nil, now: now, error: e.message, outdated: outdated, untrusted: untrusted)
+      App::Poll.new(entries: nil, now: now, error: e.message, outdated: outdated, untrusted: untrusted, behind: behind)
     end
 
     def load(store, request)
