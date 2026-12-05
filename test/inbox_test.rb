@@ -203,4 +203,69 @@ class InboxTest < Minitest::Test
   def test_an_empty_state_directory_is_an_empty_inbox
     assert_equal [], build(live: false)
   end
+  # Cycle daemon 02: paused runs (D4), from hand-written logs; nothing writes
+  # these events yet.
+  def paused(run, why: "maintenance", waiting: nil)
+    append(run, "run.paused", { "by" => "owner", "why" => why, "stop" => "s-1a2b", "waiting" => waiting })
+  end
+
+  def render(entries) = Wf::Views::Inbox.render(entries, owner_key_id: @key.key_id, now: @clock.now)
+
+  # The views print local time; UTC here keeps the expectations fixed.
+  def in_utc
+    tz = ENV.fetch("TZ", nil)
+    ENV["TZ"] = "UTC"
+    yield
+  ensure
+    ENV["TZ"] = tz
+  end
+
+  def test_a_paused_run_is_a_paused_entry_with_when_and_why_not_stale
+    agent_turn("r-1")
+    paused("r-1")
+    at = @store.events("r-1").last["ts"]
+    entries = build(live: false)
+    assert_equal [[:paused, "r-1", "build", at, "maintenance", nil]],
+                 entries.map { |e| [e.kind, e.run, e.step, e.paused_at, e.why, e.waiting] }
+    in_utc do
+      assert_equal "paused   r-1  build  2026-11-16 22:00 by the owner (maintenance); wf daemon resume r-1\n",
+                   render(entries)
+    end
+  end
+
+  def test_a_paused_owner_step_says_it_waits_on_the_owner
+    owner_turn("r-1")
+    paused("r-1", why: nil, waiting: "owner")
+    entries = build(live: false)
+    assert_equal [[:paused, "owner"]], entries.map { |e| [e.kind, e.waiting] }
+    in_utc do
+      assert_equal "paused   r-1  approve  2026-11-16 22:00 by the owner (waiting on the owner); wf daemon resume r-1\n",
+                   render(entries)
+    end
+  end
+
+  def test_a_stale_run_the_daemon_did_not_resume_says_why
+    agent_turn("r-1")
+    append("r-1", "run.not_resumed", { "by" => "daemon", "cause" => "recover", "reason" => "herdr is not running" })
+    entry, = build(live: false)
+    assert_equal [:stale, "herdr is not running"], [entry.kind, entry.not_resumed]
+    assert_equal "#{" " * 9}not resumed: herdr is not running\n", render([entry]).lines.last
+  end
+
+  def test_a_paused_run_not_resumed_after_a_restart_says_why
+    agent_turn("r-1")
+    paused("r-1")
+    append("r-1", "run.not_resumed", { "by" => "daemon", "cause" => "restart", "reason" => "the workflow changed" })
+    entry, = build(live: false)
+    assert_equal [:paused, "the workflow changed"], [entry.kind, entry.not_resumed]
+    assert_equal "#{" " * 9}not resumed: the workflow changed\n", render([entry]).lines.last
+  end
+
+  def test_a_resumed_run_is_no_longer_paused
+    agent_turn("r-1")
+    paused("r-1")
+    append("r-1", "run.resumed", { "by" => "owner", "paused_seq" => 5 })
+    append("r-1", "run.started", { "cause" => "resume" })
+    assert_equal [], build
+  end
 end

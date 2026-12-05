@@ -16,9 +16,14 @@ module Wf
     #   asked    an agent in the run asked the owner a question (Views.asked_of_owner)
     #   blocked  the run ended blocked, and the owner has not dismissed it
     #   stale    the projection says running, but no runner holds this run's lock
+    #   paused   the runner stopped for the owner (run.paused, cycle daemon D4);
+    #            waiting is then the step's "owner" or "question", or nil
+    #
+    # not_resumed: why the daemon could not carry a stale or paused run on.
     module Inbox
       Entry = Struct.new(:kind, :run, :workflow, :step, :started_at, :question, :exits, :waiting, :bound_key_id,
-                         :read_only, :reason, :text, :last_event_at, :role, :decided, keyword_init: true)
+                         :read_only, :reason, :text, :last_event_at, :role, :decided, :paused_at, :why,
+                         :not_resumed, keyword_init: true)
 
       module_function
 
@@ -37,7 +42,10 @@ module Wf
       def entry(store, run, events, s, started_at, live, waiting, owner_key_id, now, asked = nil)
         base = { run: run, workflow: s.workflow, step: s.step, started_at: started_at, decided: decided(events, s, now) }
         if s.running? && !live
-          Entry.new(kind: :stale, **base, last_event_at: events.last["ts"])
+          Entry.new(kind: :stale, **base, last_event_at: events.last["ts"], not_resumed: s.not_resumed&.[](:reason))
+        elsif s.state == :paused
+          Entry.new(kind: :paused, **base, paused_at: s.paused[:at], why: s.paused[:why], waiting: s.paused[:waiting],
+                    not_resumed: s.not_resumed&.[](:reason))
         elsif waiting
           bound = waiting.bound_key_id
           Entry.new(kind: :waiting, **base, question: waiting.question, exits: waiting.exits,
@@ -88,9 +96,19 @@ module Wf
               when :stale
                 ago = [(now - Time.iso8601(e.last_event_at)).to_i, 0].max
                 ["stale    #{e.run}  #{e.step}  last event #{age(ago)} ago (no runner holds this run; wf resume #{e.run})"]
+              when :paused
+                ["paused   #{e.run}  #{e.step}  #{paused_text(e.paused_at, e.why, e.waiting)}; wf daemon resume #{e.run}"]
               end
+        out << INDENT + "not resumed: #{e.not_resumed}" if e.not_resumed
         out << INDENT + e.decided if e.decided
         out.map { |l| "#{l.rstrip}\n" }.join
+      end
+
+      # When and why a run was paused, as the inbox, the run view and the TUI
+      # say it: "2026-12-04 08:58 by the owner (maintenance)", in local time.
+      def paused_text(at, why, waiting = nil)
+        when_ = Time.iso8601(at).getlocal.strftime("%Y-%m-%d %H:%M")
+        "#{when_} by the owner#{" (#{why})" if why}#{" (waiting on the owner)" if waiting}"
       end
 
       def answer_line(e, owner_key_id)
