@@ -368,7 +368,19 @@ module Wf
       @sessions[agent.name] ||= adopt_session(agent) || launch_session(agent, step)
     end
 
-    # Reads adapter status    # Reads adapter status and records an agent.signaled event on each edge.
+    # Reads adapter status    # How an agent runs wf: plain `wf` in a tab wf opened, whose env carries
+    # the run; an adopted tab may be one herdr restored after a reboot, which
+    # starts the agent again without that env, so its commands spell the
+    # contract and the wf to run.
+    def agent_wf(session)
+      return "wf" unless session.adopted
+
+      vars = { "WF_STATE_DIR" => store.root, "WF_RUN" => run, "WF_ROLE" => session.role }
+      wf = @wf_bin_dir ? File.join(@wf_bin_dir, "wf") : "wf"
+      "env #{vars.map { |k, v| "#{k}=#{Shellwords.escape(v)}" }.join(" ")} #{Shellwords.escape(wf)}"
+    end
+
+    # Reads adapter status and records an agent.signaled event on each edge.
     # Returns [status, edge] where edge is the new signal or nil.
     def observe(session)
       status = status_capable? ? adapter.status(session.handle) : :unknown

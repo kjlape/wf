@@ -213,6 +213,18 @@ class ResumeTest < Minitest::Test
     end
   end
 
+  # daemon 14: herdr restores an agent after a reboot without the env its tab
+  # was opened with, so wf's commands to an adopted agent spell the run's.
+  def test_the_reminder_to_an_adopted_agent_carries_the_runs_environment
+    resumed_with(BUSY_DEV, stale_ticks: 2, roles: roles(dev: [turn("done", "too late"), turn("done", "built")])) do |at, events|
+      assert_equal 0, at.rc
+      first, reminder = at.adapter.prompts.select { |p| p[:role] == "dev" }.map { |p| p[:text] }
+      run = events.first["run"]
+      assert_match(%r{env WF_STATE_DIR=\S+ WF_RUN=#{run} WF_ROLE=dev \S*wf done "<summary>"}, reminder)
+      refute_includes first, "WF_RUN=", "a tab wf opened itself has the env"
+    end
+  end
+
   def test_a_report_accepted_before_the_stop_is_taken_without_a_new_turn
     resumed({ "type" => "step.reported", "step" => "build" }) do |at, events|
       assert_equal 0, at.rc

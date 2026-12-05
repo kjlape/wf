@@ -1,0 +1,159 @@
+#!/usr/bin/env bash
+# Reboot simulation for wf's daemon with herdr agents (SPIKES.md, "Reboot
+# simulation"; rake e2e:reboot runs it end to end).
+#
+#   sim build          build the image
+#   sim up             create and boot the machine, copy credentials in
+#   sim install-wf     install wf from this checkout as the user wf, the
+#                      project, trust, herdr's integrations, wf daemon install
+#   sim check <name>   run checks/<name>.sh (power-cycle, planned-reboot,
+#                      stop-timeout); it prints "ok <name>" or what failed
+#   sim sh             a login shell as the user wf
+#   sim as-wf "<cmd>"  run a command as wf, with its user services in reach
+#   sim journal [n]    the last n lines of wf's user journal
+#   sim power-cycle    power loss: SIGKILL every process, then boot again
+#   sim reboot         planned reboot: systemd shuts down in order, then boot
+#   sim down           remove the machine (its disk goes with it)
+#   sim rmi            remove the image
+#
+# The container's filesystem persists across power-cycle and reboot, as a
+# disk does, while every process dies. herdr, claude, pi and ruby are the
+# host's, mounted read-only (WF_SIM_HERDR, WF_SIM_CLAUDE, WF_SIM_PI: a binary;
+# WF_SIM_RUBY: a Ruby prefix; each found on PATH by default). Agent
+# credentials are copied into the container's home only (never the image),
+# and go when sim down removes the container.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+repo=$(cd "$here/../.." && pwd)
+name=${WF_SIM_NAME:-wf-e2e}
+image=${WF_SIM_IMAGE:-wf-e2e-reboot-sim}
+uid=1000
+run_dir=/run/user/$uid
+
+# The real file behind a tool on the host's PATH (mise's shims resolved).
+host_tool() {
+  local p
+  p=$( (command -v mise >/dev/null && mise which "$1" 2>/dev/null) || command -v "$1" || true)
+  [ -n "$p" ] || { echo "sim: $1 is not on PATH" >&2; return 1; }
+  readlink -f "$p"
+}
+
+ruby_prefix() {
+  if [ -n "${WF_SIM_RUBY:-}" ]; then echo "$WF_SIM_RUBY"; return; fi
+  (cd "$repo" && ruby -e 'print RbConfig::CONFIG["prefix"]')
+}
+
+wait_booted() {
+  for _ in $(seq 1 90); do
+    state=$(podman exec "$name" systemctl is-system-running 2>/dev/null || true)
+    case "$state" in running|degraded) echo "booted ($state)"; return 0 ;; esac
+    sleep 1
+  done
+  echo "sim: $name did not finish booting" >&2; return 1
+}
+
+as_wf() {
+  podman exec -u wf -w /home/wf -e USER=wf -e HOME=/home/wf -e XDG_RUNTIME_DIR=$run_dir \
+    -e DBUS_SESSION_BUS_ADDRESS=unix:path=$run_dir/bus "$name" bash -lc "$1"
+}
+
+up() {
+  local herdr claude pi ruby
+  herdr=$(readlink -f "${WF_SIM_HERDR:-$(host_tool herdr)}")
+  claude=$(readlink -f "${WF_SIM_CLAUDE:-$(host_tool claude)}")
+  pi=$(readlink -f "${WF_SIM_PI:-$(host_tool pi)}")
+  ruby=$(ruby_prefix)
+  # herdr, claude and pi keep those names in the image's links; the Ruby is
+  # mounted where it was built: its prefix and libruby's rpath
+  # are compiled in.
+  podman run -d --name "$name" --hostname "$name" --systemd=always \
+    -v "$(dirname "$herdr"):/opt/host/herdr:ro" \
+    -v "$(dirname "$claude"):/opt/host/claude:ro" \
+    -v "$(dirname "$pi"):/opt/host/pi:ro" \
+    -v "$ruby:$ruby:ro" \
+    "$image" >/dev/null
+  wait_booted
+  # A Ruby that mise installed runs `mise reshim` after gem install; there is
+  # nothing to reshim here.
+  podman exec "$name" sh -c "ln -sf '$ruby/bin/ruby' /usr/local/bin/ruby && ln -sf '$ruby/bin/gem' /usr/local/bin/gem \
+    && printf '#!/bin/sh\nexit 0\n' > /usr/local/bin/mise && chmod +x /usr/local/bin/mise"
+  podman exec "$name" mkdir -p /home/wf/.claude /home/wf/.pi/agent
+  podman cp "$HOME/.claude/.credentials.json" "$name:/home/wf/.claude/.credentials.json"
+  for f in auth.json settings.json models.json; do
+    if [ -f "$HOME/.pi/agent/$f" ]; then podman cp "$HOME/.pi/agent/$f" "$name:/home/wf/.pi/agent/$f"; fi
+  done
+  local tmp
+  tmp=$(mktemp -d)
+  # claude's first-run screens: onboarding done, the project folder trusted.
+  python3 -I - "$HOME/.claude.json" > "$tmp/claude.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+keep = {k: d[k] for k in ("hasCompletedOnboarding", "lastOnboardingVersion", "installMethod",
+                          "migrationVersion", "lastReleaseNotesSeen") if k in d}
+keep["autoUpdates"] = False
+keep["projects"] = {"/home/wf/proj": {"hasTrustDialogAccepted": True, "hasCompletedProjectOnboarding": True}}
+print(json.dumps(keep))
+PY
+  # The model and permissions live in claude's own settings, which survive a
+  # restore that drops the launch flags (SPIKES.md).
+  cat > "$tmp/settings.json" <<'JSON'
+{"model": "haiku", "permissions": {"allow": ["Bash"], "defaultMode": "auto"}, "autoUpdates": false}
+JSON
+  podman cp "$tmp/claude.json" "$name:/home/wf/.claude.json"
+  podman cp "$tmp/settings.json" "$name:/home/wf/.claude/settings.json"
+  rm -rf "$tmp"
+  podman exec "$name" chown -R wf:wf /home/wf
+}
+
+install_wf() {
+  local tmp label cache
+  tmp=$(mktemp -d)
+  label=$(git -C "$repo" rev-parse --short HEAD)
+  [ -z "$(git -C "$repo" status --porcelain -- lib exe skill wf.gemspec)" ] || label="$label+dirty"
+  (cd "$repo" && gem build wf.gemspec --output "$tmp/wf.gem" >/dev/null 2>&1)
+  mkdir -p "$tmp/gems" "$tmp/src/bin"
+  # wf's dependencies from the host Ruby's gem cache: no network needed.
+  cache=$(cd "$repo" && ruby -e 'print File.join(Gem.dir, "cache")')
+  for g in tty-cursor tty-reader tty-screen wisper; do cp "$cache/$g"-*.gem "$tmp/gems/"; done
+  cp -r "$repo/lib" "$tmp/src/lib"
+  cp "$repo/bin/install-gem" "$tmp/src/bin/"
+  cp -r "$here/project" "$tmp/proj"
+  as_wf 'rm -rf ~/.cache/wf-install ~/proj && mkdir -p ~/.cache'
+  podman cp "$tmp" "$name:/home/wf/.cache/wf-install"
+  rm -rf "$tmp"
+  podman exec "$name" chown -R wf:wf /home/wf/.cache/wf-install
+  as_wf "set -e
+    i=~/.cache/wf-install
+    ruby \$i/src/bin/install-gem \$i/wf.gem --build '$label' --local --cache \$i/gems
+    mv \$i/proj ~/proj && rm -rf \$i
+    cd ~/proj && git init -q && git add -A && git -c user.name=wf -c user.email=wf@localhost commit -qm project
+    wf owner init >/dev/null 2>&1 || true
+    wf trust \$(sha256sum workflow.rb | cut -d' ' -f1)
+    herdr integration install claude >/dev/null && herdr integration install pi >/dev/null
+    # wf finds the run's herdr workspace by its repo root, which herdr
+    # records for a workspace opened as a git worktree.
+    herdr workspace list | grep -q '\"repo_root\":\"/home/wf/proj\"' \
+      || herdr worktree open --cwd ~/proj --path ~/proj --label proj --no-focus >/dev/null
+    wf daemon install
+    test \"\$(systemctl --user is-enabled wf-daemon.service)\" = enabled
+    test \"\$(loginctl show-user wf -p Linger)\" = Linger=yes
+    wf daemon status"
+}
+
+case "${1:-}" in
+  build) podman build -t "$image" -f "$here/Containerfile" "$here" ;;
+  up) up ;;
+  install-wf) install_wf ;;
+  check)
+    [ -x "$here/checks/${2:-}.sh" ] || { echo "sim: no check ${2:-}" >&2; exit 64; }
+    SIM="$0" "$here/checks/$2.sh" ;;
+  sh) podman exec -it -u wf -w /home/wf -e USER=wf -e XDG_RUNTIME_DIR=$run_dir \
+        -e DBUS_SESSION_BUS_ADDRESS=unix:path=$run_dir/bus "$name" bash -l ;;
+  as-wf) as_wf "$2" ;;
+  journal) podman exec "$name" journalctl --no-pager -n "${2:-40}" _UID=$uid ;;
+  power-cycle) podman kill -s KILL "$name" >/dev/null; podman start "$name" >/dev/null; wait_booted ;;
+  reboot) podman stop -t 60 "$name" >/dev/null; podman start "$name" >/dev/null; wait_booted ;;
+  down) podman rm -f --ignore "$name" >/dev/null ;;
+  rmi) podman rmi -f "$image" >/dev/null ;;
+  *) sed -n '2,24p' "$0"; exit 64 ;;
+esac

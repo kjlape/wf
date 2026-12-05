@@ -176,15 +176,17 @@ module Wf
       # After a reboot herdr answers with its saved agent status before the
       # agent's process exists, and the pane shows its shell meanwhile. So a
       # resumed tab is back only once the launched agent holds the foreground;
-      # agent_status is not read. A tab herdr did not restore is lost at once.
+      # agent_status is not read. A tab herdr did not restore is lost at once;
+      # a restored tab's pane is pane_not_found until herdr respawns it (about
+      # 1.5 s after its server answers), so that is waited out like the shell.
       def await_agent(handle, command:, grace:)
         return :lost unless tab_exists?(handle.tab_id)
 
         name = self.class.agent_name(command)
         deadline = @now.call + grace
         loop do
-          info = process_info(handle) or return :lost
-          if agent_running?(info, name)
+          info = process_info(handle)
+          if info && agent_running?(info, name)
             @seen_running[handle.pane_id] = true
             return :back
           end

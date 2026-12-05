@@ -246,10 +246,20 @@ class HerdrAdapterTest < Minitest::Test
     assert_equal :lost, waiting_adapter(shell).await_agent(h, command: "claude", grace: 15)
   end
 
-  def test_await_agent_loses_a_pane_herdr_no_longer_has
-    shell = restoring_shell([foreground, :pane_not_found])
+  # daemon 14: at boot herdr lists a restored tab at once but answers
+  # pane_not_found for its pane until it has respawned it, about 1.5 s later.
+  def test_await_agent_waits_for_a_pane_herdr_has_not_respawned_yet
+    shell = restoring_shell([:pane_not_found, :pane_not_found, foreground, foreground("claude")])
     h = Wf::Adapter::Handle.new("w1:t1", "w1:p1")
-    assert_equal :lost, waiting_adapter(shell).await_agent(h, command: "claude", grace: 15)
+    assert_equal :back, waiting_adapter(shell).await_agent(h, command: "claude", grace: 15)
+  end
+
+  def test_await_agent_loses_a_pane_herdr_still_does_not_have_after_the_grace
+    time = FakeTime.new
+    shell = restoring_shell([foreground, *Array.new(100) { :pane_not_found }])
+    h = Wf::Adapter::Handle.new("w1:t1", "w1:p1")
+    assert_equal :lost, waiting_adapter(shell, time).await_agent(h, command: "claude", grace: 15)
+    assert_in_delta 15, time.slept.sum, 0.5
   end
 
   def test_agent_name_is_the_launched_program

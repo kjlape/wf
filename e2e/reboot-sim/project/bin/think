@@ -1,0 +1,6 @@
+#!/bin/sh
+# The agent's slow command: sleeps the seconds in .e2e/think (default 40).
+cd "$(dirname "$0")/.." || exit 1
+s=$(cat .e2e/think 2>/dev/null || echo 40)
+sleep "$s"
+echo "thought for $s s"
