@@ -1,0 +1,140 @@
+# frozen_string_literal: true
+
+require "stringio"
+require_relative "resume"
+require_relative "start"
+
+module Wf
+  class Daemon
+    module Commands
+      # `wf daemon restart [--why <text>] [--timeout <dur>]`: how the daemon
+      # moves onto the wf `wf self-update` installed (pitch section 6). A
+      # graceful stop (09), a start (10: the unit's ExecStart, or this wf's
+      # bin dir, is the new shim), then the runs that stop paused are resumed
+      # in the new daemon, except one the new wf can't carry on: it stays
+      # paused, with run.not_resumed{cause: "restart"} saying why (D4).
+      class Restart
+        USAGE = "usage: wf daemon restart [--why <text>] [--timeout <dur>]"
+
+        def initialize(ctx)
+          @ctx = ctx
+        end
+
+        def call(args)
+          opts = parse(args) or return usage
+          timeout = timeout(opts[:timeout])
+          stop = Stopping.begin(@ctx.env, why: opts.fetch(:why, "restart"), clock: @ctx.clock)
+          return 1 unless stop.wait(timeout: timeout, out: @ctx.out).zero?
+
+          answer = start or return 1
+          unless answer["version"] == VERSION
+            @ctx.err.puts "wf: the daemon came back on wf #{answer["version"]}, not #{VERSION}"
+            return 1
+          end
+          resume(stop.request[:id])
+        rescue Config::Error => e
+          @ctx.err.puts e.message
+          opts[:timeout] ? 64 : 1
+        end
+
+        private
+
+        def parse(args)
+          opts = {}
+          args = args.dup
+          until args.empty?
+            case args.shift
+            when "--why" then (opts[:why] = args.shift) or return nil
+            when "--timeout" then (opts[:timeout] = args.shift) or return nil
+            else return nil
+            end
+          end
+          opts
+        end
+
+        # --timeout, else [daemon] stop_timeout, else none: as wf daemon stop.
+        def timeout(text)
+          return Config.load(@ctx.env).daemon_stop_timeout unless text
+
+          Config.duration(text)
+        rescue Config::Error => e
+          raise if text.nil?
+
+          raise Config::Error, "wf: --timeout #{e.message}"
+        end
+
+        def usage
+          @ctx.err.puts USAGE
+          64
+        end
+
+        # 10's start, its own line left out (restart says where the daemon
+        # is once it has resumed); the daemon's status answer, or nil.
+        def start
+          quiet = @ctx.dup.tap { |c| c.out = StringIO.new }
+          return nil unless Start.new(quiet).call([]).zero?
+
+          @ctx.status
+        end
+
+        # The runs whose pause is this stop's, oldest first, each through
+        # 10's resume unless the new wf can't carry it on.
+        def resume(id)
+          Resume.ready!(@ctx.env)
+          stores = Stores.machine(env: @ctx.env, clock: @ctx.clock)
+          resumed = []
+          left = Resume.paused(stores) { |p| p[:stop] == id }.map(&:first).select do |qrun|
+            if (reason = blocker(stores, qrun))
+              stay(stores, qrun, reason)
+            else
+              resumed << Resume.resume(stores, qrun, env: @ctx.env)
+              false
+            end
+          rescue Resume::Refused => e
+            @ctx.err.puts "wf: #{qrun} not resumed: #{e.message.delete_prefix("wf: ")}"
+            true
+          end
+          list = " (#{resumed.join(", ")})" unless resumed.empty?
+          @ctx.out.puts "wf: the daemon is on wf #{VERSION}; resumed #{resumed.size} " \
+                        "#{resumed.size == 1 ? "run" : "runs"}#{list}"
+          left.empty? ? 0 : 1
+        rescue Resume::Refused => e
+          @ctx.err.puts e.message
+          1
+        end
+
+        # Why this wf can't carry the run on, or nil: its bound source fails
+        # to load (pinned to a newer wf, a DSL error), or its wf_version pin
+        # is behind migration steps. Any other refusal is left to the resume,
+        # which says it.
+        def blocker(stores, qrun)
+          t = Wf::Resume.target(stores, qrun)
+          project = Project.resolve(cwd: t.dir, env: @ctx.env.merge("WF_STATE_DIR" => t.store.root)).info
+          definition, = Wf::Resume.bound(t.store, t.store.events(t.run), Trust.from_env(@ctx.env), project)
+          pin = definition.wf_version
+          return nil unless pin && Migrate.behind?(pin)
+
+          "workflow.rb is pinned to wf #{pin}; wf migrate prints the steps to #{VERSION}"
+        rescue DSL::Error => e
+          e.message.delete_prefix("wf: ")
+        rescue *Resume::ERRORS
+          nil
+        end
+
+        # Records why the run stays paused, under its lock (D4), and says so.
+        def stay(stores, qrun, reason)
+          store, run = stores.route(qrun)
+          store.hold_run(run) do
+            store.append(run, type: "run.not_resumed", author: "runner",
+                              payload: { "by" => "daemon", "cause" => "restart", "reason" => reason })
+          end
+          @ctx.err.puts "wf: #{qrun} stays paused: #{reason}"
+          true
+        rescue Store::Error => e
+          @ctx.err.puts "wf: #{qrun} stays paused: #{reason} (not recorded: #{e.message.delete_prefix("wf: ")})"
+          true
+        end
+      end
+    end
+  end
+end

@@ -140,7 +140,7 @@ class DaemonRestartTest < Minitest::Test
   end
 
   def background(workflow, cwd: @notes)
-    code, out, err = wf("run", "--background", workflow, "x", cwd: cwd)
+    code, out, err = wf("run", workflow, "--background", "x", cwd: cwd)
     assert_equal 0, code, err
     out[/\Awf: (r-\h+) started in the daemon/, 1] or flunk("no run id in #{out.inspect}")
   end
@@ -198,5 +198,99 @@ class DaemonRestartTest < Minitest::Test
 
   def test_version_other_is_nil_without_a_daemon
     assert_nil Wf::Daemon::Version.other(@env)
+  end
+
+  # --- restart ---
+
+  def after_resume(run, dir = @notes)
+    events = store(dir).events(run)
+    i = events.index { |e| e["type"] == "run.resumed" } or flunk("no run.resumed in #{run}")
+    events[i..]
+  end
+
+  def test_restart_brings_the_daemon_back_on_this_wf_and_resumes_only_what_it_paused
+    game = repo("game")
+    paused_run("alpha", "r-aaaa") # paused by an earlier stop
+    start_old_daemon
+    one = background("gated")
+    two = background("gated")
+    there = terminal("gated", cwd: game)
+    t = wait_for { store(game).runs.first }
+    wait_for { [one, two].all? { |r| types(r).include?("script.started") } && types(t, game).include?("script.started") }
+    shim # wf self-update
+
+    code, out, err = restart("--why", "upgrade")
+    assert_equal 0, code, out + err
+    assert_equal 75, there.value
+    assert_match(/^wf: pausing 3 runs; no new steps will start$/, out)
+    resumed = [one, two].map { |r| "#{r}@notes" } + ["#{t}@game"]
+    line = out.lines.last
+    assert_match(/\Awf: the daemon is on wf #{Regexp.escape(Wf::VERSION)}; resumed 3 runs \((.+)\)\n\z/, line)
+    assert_equal resumed.sort, line[/\((.+)\)/, 1].split(", ").sort
+    assert_nil Wf::Daemon::Version.other(@env)
+    refute flag.request
+
+    [[one, @notes], [two, @notes], [t, game]].each do |run, dir|
+      wait_for { state(run, dir).state == :done }
+      events = after_resume(run, dir)
+      paused = store(dir).events(run).find { |e| e["type"] == "run.paused" }
+      assert_equal "upgrade", paused["payload"]["why"]
+      assert_equal ["run.started", "resume"], [events[1]["type"], events[1]["payload"]["cause"]]
+    end
+    alpha = Wf::Store.new(File.join(@tmp, "alpha", ".wf"), clock: Wf::Clock.new)
+    assert_equal :paused, Wf::Signatures.project(alpha.events("r-aaaa")).state
+  end
+
+  def test_a_run_pinned_behind_migration_steps_stays_paused_with_the_reason
+    pinned = repo("pinned", "wf_version \"#{OLD}\"\n#{WORKFLOW}")
+    start_old_daemon
+    run = background("gated", cwd: pinned)
+    wait_for { types(run, pinned).include?("script.started") }
+    shim
+
+    code, out, err = restart
+    reason = "workflow.rb is pinned to wf #{OLD}; wf migrate prints the steps to #{Wf::VERSION}"
+    assert_equal 1, code, out + err
+    assert_includes err, "wf: #{run}@pinned stays paused: #{reason}\n"
+    assert_equal "wf: the daemon is on wf #{Wf::VERSION}; resumed 0 runs\n", out.lines.last
+    s = state(run, pinned)
+    assert_equal :paused, s.state
+    assert_equal({ cause: "restart", reason: reason }, s.not_resumed.slice(:cause, :reason))
+    last = store(pinned).events(run).last
+    assert_equal ["run.not_resumed", { "by" => "daemon", "cause" => "restart", "reason" => reason }],
+                 [last["type"], last["payload"]]
+    _, inbox, = wf("inbox", cwd: pinned)
+    assert_includes inbox, "not resumed: #{reason}"
+  end
+
+  def test_a_daemon_that_comes_back_on_the_old_wf_fails_and_resumes_nothing
+    start_old_daemon
+    run = background("gated")
+    wait_for { types(run).include?("script.started") }
+
+    code, _out, err = restart # no self-update: the shim is still the old wf
+    assert_equal 1, code
+    assert_equal "wf: the daemon came back on wf #{OLD}, not #{Wf::VERSION}\n", err.lines.last
+    wait_for { state(run).state == :paused }
+    refute_includes types(run), "run.resumed"
+  end
+
+  def test_a_restart_that_had_to_kill_exits_1_before_starting
+    start_old_daemon
+    run = background("gated")
+    wait_for { types(run).include?("script.started") }
+    shim
+
+    code, out, = daemon("restart", "--timeout", "1s")
+    assert_equal 1, code
+    assert_match(/stopped mid-step/, out)
+    refute Wf::Daemon.lock_held?(paths.lock), "no daemon was started"
+  end
+
+  def test_restart_refuses_unknown_arguments
+    assert_equal [64, "", "usage: wf daemon restart [--why <text>] [--timeout <dur>]\n"], daemon("restart", "--now")
+    assert_equal [64, "", %(wf: --timeout must be "none" or a duration like "15m"\n)],
+                 daemon("restart", "--timeout", "5x")
+    refute flag.request, "nothing is stopped"
   end
 end

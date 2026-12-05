@@ -15,7 +15,9 @@ module Wf
         wf daemon stop [--why <text>] [--timeout <dur>] [--now]
                                                     pause every live run at a step boundary, then stop
         wf daemon resume <run> | --all              resume paused runs in the daemon
-        wf daemon restart [--why <text>]            stop, start, and resume what the stop paused
+        wf daemon restart [--why <text>] [--timeout <dur>]
+                                                    stop, start on the installed wf, and resume what
+                                                    the stop paused
         wf daemon install | uninstall               start the daemon at boot (a systemd user unit)
       TEXT
 
