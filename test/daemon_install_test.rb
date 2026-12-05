@@ -233,26 +233,82 @@ class DaemonInstallTest < Minitest::Test
     assert_includes text, "Environment=\"PATH=/a b:/c%%d\"\n"
   end
 
+  # A daemon whose status answers held: the entries given.
+  def with_held(env, held)
+    status = Wf::Daemon::Server::OPS["status"]
+    Wf::Daemon::Server::OPS["status"] = ->(daemon, request) { status.call(daemon, request).merge("held" => held) }
+    daemon, thread = start_daemon(env)
+    yield
+  ensure
+    Wf::Daemon::Server::OPS["status"] = status
+    daemon&.stop
+    thread&.join(5)
+  end
+
+  # A run whose log says it is running, in a state root under dir.
+  def running_run(dir, run)
+    root = File.join(dir, "p", ".wf")
+    store = Wf::Store.new(root, clock: Wf::Clock.new)
+    store.append(run, type: "run.started", author: "runner", payload: {})
+    [store, { "root" => root, "run" => run, "pid" => 1 }]
+  end
+
   def test_uninstall_refuses_while_the_daemon_holds_a_live_run
-    with_env do |env|
+    with_env do |env, dir|
       FileUtils.mkdir_p(File.dirname(unit_path(env)))
       File.write(unit_path(env), "[Service]\n")
-      status = Wf::Daemon::Server::OPS["status"]
-      Wf::Daemon::Server::OPS["status"] = lambda do |daemon, request|
-        status.call(daemon, request).merge("held" => [{ "root" => "/r/.wf", "run" => "fix-1", "pid" => 1 }])
-      end
-      daemon, thread = start_daemon(env)
+      store, live = running_run(dir, "fix-1")
+      _, crashed = running_run(dir, "fix-2")
+      reserved = { "root" => live["root"], "run" => "fix-3", "pid" => nil }
       calls = []
-      code, out, err = wf(env, "uninstall", run: ->(*argv) { calls << argv && ["", "", OK] })
-      assert_equal 1, code
-      assert_equal "", out
-      assert_equal "wf: the daemon holds 1 live runs; wf daemon stop first\n", err
+      store.hold_run("fix-1") do
+        with_held(env, [live, crashed, reserved]) do
+          code, out, err = wf(env, "uninstall", run: ->(*argv) { calls << argv && ["", "", OK] })
+          assert_equal 1, code
+          assert_equal "", out
+          assert_equal "wf: the daemon holds 1 live run; wf daemon stop first\n", err
+        end
+      end
       assert_empty calls
       assert File.exist?(unit_path(env))
-    ensure
-      Wf::Daemon::Server::OPS["status"] = status
-      daemon&.stop
-      thread&.join(5)
+    end
+  end
+
+  def test_uninstall_counts_live_runs_in_the_plural
+    with_env do |env, dir|
+      FileUtils.mkdir_p(File.dirname(unit_path(env)))
+      File.write(unit_path(env), "[Service]\n")
+      store, one = running_run(dir, "fix-1")
+      _, two = running_run(dir, "fix-2")
+      store.hold_run("fix-1") do
+        store.hold_run("fix-2") do
+          with_held(env, [one, two]) do
+            code, _, err = wf(env, "uninstall", run: ->(*argv) { flunk "ran #{argv}" })
+            assert_equal [1, "wf: the daemon holds 2 live runs; wf daemon stop first\n"], [code, err]
+          end
+        end
+      end
+    end
+  end
+
+  # Entries kept for recovery (a crashed run) and reserved ones (pid nil)
+  # hold no live run: uninstall goes on, saying the crashed run is now
+  # recovered only by a daemon start.
+  def test_uninstall_goes_on_past_runs_kept_for_recovery_and_says_so
+    with_env do |env, dir|
+      FileUtils.mkdir_p(File.dirname(unit_path(env)))
+      File.write(unit_path(env), "[Service]\n")
+      _, crashed = running_run(dir, "fix-2")
+      reserved = { "root" => crashed["root"], "run" => "fix-3", "pid" => nil }
+      calls = []
+      with_held(env, [crashed, reserved]) do
+        code, out, err = wf(env, "uninstall", run: ->(*argv) { calls << argv && ["", "", OK] })
+        assert_equal 0, code, err
+        assert_equal "wf: 1 crashed run waits for recovery; without the service, only wf daemon start recovers it\n",
+                     err
+        assert_includes out, "wf: removed;"
+      end
+      assert_equal [%w[systemctl --user disable --now wf-daemon.service], %w[systemctl --user daemon-reload]], calls
     end
   end
 
