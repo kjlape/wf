@@ -33,8 +33,15 @@ module Wf
     #           on the run view of one), or the reply form, with no exits,
     #           for an asked entry, or the dismiss form (d on a blocked entry
     #           or its run view: the blocked text, no exits, a note), or the
-    #           start form (n: the workflows to pick, the request). It copies what it needs, so a poll that
-    #           drops the entry leaves it open.
+    #           start form (n: the workflows to pick, the request), or the stop
+    #           form (S on the inbox: one line, the why; enter asks the loop to
+    #           stop every run). It copies what it needs, so a poll that drops
+    #           the entry leaves it open.
+    # Enter on a stale or a paused entry asks first (confirm), y resumes it:
+    # a stale run as `wf resume` (a tab, or the daemon while it runs), a
+    # paused one in the daemon only.
+    # machine: the last poll's App::Machine (a stop under way, the daemon's
+    # wf), for the top line.
     # Esc goes back one level; q quits everywhere but the form. A Pick (a
     # tap on an entry) selects it, and a second one opens it.
     #

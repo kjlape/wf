@@ -289,10 +289,10 @@ class TuiDaemonTest < Minitest::Test
   def test_the_daemons_version_shows_only_when_it_is_not_this_wf
     start_daemon
     assert_nil machine.version
+    stop_daemon
+    assert_nil machine.version
     c = cli
-    c.define_singleton_method(:tui_daemon_outdated?) { |v| v == Wf::VERSION }
-    assert_equal Wf::VERSION, c.send(:tui_machine).version
-    refute cli.send(:tui_daemon_outdated?, nil)
-    assert cli.send(:tui_daemon_outdated?, "0.0.1")
+    c.define_singleton_method(:tui_daemon_version) { |_status| "0.3.0" }
+    assert_equal "0.3.0", c.send(:tui_machine).version
   end
 end

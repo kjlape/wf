@@ -553,17 +553,22 @@ module Wf
     def tui_machine
       status = Daemon::Stopping.daemon_status(@env)
       stop = status&.dig("stopping") || Daemon::StopFlag.new(@env).request&.transform_keys(&:to_s)
-      version = status&.dig("version")
       Tui::App::Machine.new(stopping: !stop.nil?, why: stop&.dig("why"),
                             to_pause: stop ? Stores.machine(env: @env, clock: @clock).live_runs.size : 0,
-                            version: (version if tui_daemon_outdated?(version)))
+                            version: tui_daemon_version(status))
     rescue Store::Error
       nil
     end
 
-    # Whether the daemon runs another wf than this one (its daemon.json's
-    # version). Slice 11's helper can take its place.
-    def tui_daemon_outdated?(version) = !version.nil? && version != VERSION
+    # The daemon's wf when it is not this one, else nil: slice 11's
+    # Daemon::Version.other (daemon.json) where it is loaded, else the
+    # status answer's version.
+    def tui_daemon_version(status)
+      return Daemon::Version.other(@env) if defined?(Daemon::Version)
+
+      version = status&.dig("version")
+      version if version && version != VERSION
+    end
 
     # The TUI's n: in the daemon while it runs (cycle daemon 12), else in a
     # herdr tab as before.
