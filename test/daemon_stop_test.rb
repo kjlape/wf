@@ -209,6 +209,28 @@ class DaemonStopTest < Minitest::Test
     end
   end
 
+  # A start during a stop leaves the request, so the runs still see it and
+  # the stop can end; it says why it starts nothing.
+  def test_start_while_the_daemon_is_stopping_refuses_and_leaves_the_request
+    with_env do |env|
+      children = 1
+      daemon, thread = start_daemon(env, children: -> { children })
+      stop = Wf::Daemon::Stopping.begin(env, why: "kernel update", clock: fast_clock)
+      assert stop.daemon["ok"]
+
+      code, out, err = daemon_wf(env, "start")
+      assert_equal [1, ""], [code, out]
+      assert_equal "wf: the daemon is stopping (kernel update); wait for wf daemon stop to finish, " \
+                   "or wf daemon stop --now\n", err
+      assert_equal stop.request[:id], Wf::Daemon::StopFlag.new(env).request&.fetch(:id)
+
+      children = 0
+      assert_equal 0, thread.join(5)&.value
+    ensure
+      stop_daemon(daemon, thread)
+    end
+  end
+
   # --- wf daemon stop ---
 
   def test_stop_pauses_a_script_run_and_an_owner_run_then_the_daemon_stops

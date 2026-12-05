@@ -9,6 +9,8 @@ module Wf
       # `wf daemon run` detached; then waits for the daemon to answer. A
       # leftover stop request is cleared first, so runs start again, and the
       # runs still paused are counted: they wait for the owner (slice 10).
+      # A daemon mid-stop is left alone, its request with it: the runs must
+      # still see it for the stop to end.
       class Start
         def initialize(ctx)
           @ctx = ctx
@@ -19,8 +21,11 @@ module Wf
             @ctx.err.puts "usage: wf daemon start"
             return 64
           end
+          answer = @ctx.status
+          return stopping(answer["stopping"]) if answer && answer["stopping"]
+
           StopFlag.new(@ctx.env).clear!
-          if (answer = @ctx.status)
+          if answer
             @ctx.out.puts "wf: the daemon is already running (wf #{answer["version"]}, pid #{answer["pid"]})#{paused}"
             return 0
           end
@@ -42,6 +47,13 @@ module Wf
         end
 
         private
+
+        def stopping(request)
+          why = request["why"].to_s
+          @ctx.err.puts "wf: the daemon is stopping#{" (#{why})" unless why.empty?}; " \
+                        "wait for wf daemon stop to finish, or wf daemon stop --now"
+          1
+        end
 
         def paused
           n = Resume.paused(Stores.machine(env: @ctx.env, clock: @ctx.clock)).size
