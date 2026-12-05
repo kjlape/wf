@@ -15,7 +15,8 @@ module Wf
     # it takes now as an argument and needs no gem.
     #
     #   header     run, workflow, state (stale when no runner holds the run's lock),
-    #              step, turns, worktree, blocked reason, times resumed
+    #              step, turns, worktree, blocked reason, times resumed, when
+    #              and why it was paused, why the daemon did not resume it
     #   steps      one row per step.entered, oldest first
     #   sessions   one row per agent tab
     #   anomalies  as the projection records them
@@ -29,7 +30,7 @@ module Wf
       Question = Struct.new(:step, :role, :text, :answer, :status, :seq, keyword_init: true)
       # dismissed: { seq:, age:, note: } once the owner dismissed a blocked run.
       Header = Struct.new(:run, :workflow, :state, :step, :turns, :worktree, :blocked_reason, :halt_message,
-                          :dismissed, :asked, :resumed, :inputs, keyword_init: true)
+                          :dismissed, :asked, :resumed, :inputs, :paused, :not_resumed, keyword_init: true)
       # by: the role, "script <name>", "human <role>", "<role>, after <script>
       # escalated" (fallback:), or nil when nothing performed the step (done,
       # or a step that never opened a turn).
@@ -66,6 +67,8 @@ module Wf
                              blocked_reason: s.blocked_reason, halt_message: s.halt_message,
                              dismissed: dismissed(store, events, s, now), asked: Views.asked(store, s.question),
                              resumed: resumed(events),
+                             paused: s.paused,
+                             not_resumed: s.not_resumed&.[](:reason),
                              inputs: events.find { |e| e["type"] == "run.started" }&.dig("payload", "inputs"),
                              worktree: wt && { path: wt["path"], branch: wt["branch"], base: wt["base"], head: wt["head"] }),
           steps: steps(events, s, now),
@@ -128,7 +131,8 @@ module Wf
                      s.report
                    end
           by, human = performer(p, span, s, pinned)
-          outcome = report&.fetch("exit", nil) || ("open" if nxt.nil? && s.running? && p["to"] != DONE)
+          # A step paused in place (cycle daemon D4) is still open.
+          outcome = report&.fetch("exit", nil) || ("open" if nxt.nil? && (s.running? || s.state == :paused) && p["to"] != DONE)
           Step.new(step: p["to"], by: by, human: human, trigger: p["trigger"], outcome: outcome,
                    duration: seconds(e["ts"], stop ? stop["ts"] : now), ref: report&.fetch("text_ref", nil),
                    commit: commit(span), fallback: !p["fallback"].nil?)
@@ -228,9 +232,10 @@ module Wf
       # The header block, as `wf show` prints it and the TUI shows it.
       def header_lines(h)
         lines = ["run:      #{h.run} (workflow #{h.workflow})",
-                 "state:    #{h.state}#{" (no runner holds this run)" if h.state == :stale}",
+                 "state:    #{h.state}#{" (no runner holds this run)" if h.state == :stale}#{paused_suffix(h.paused)}",
                  "step:     #{h.step}",
                  "turns:    #{h.turns}"]
+        lines.insert(2, "not resumed: #{h.not_resumed}") if h.not_resumed
         lines << "inputs:   #{h.inputs.map { |k, v| "#{k}=#{v}" }.join(" ")}" if h.inputs && !h.inputs.empty?
         if (w = h.worktree)
           lines << "worktree: #{w[:path]} (#{w[:branch]} from #{w[:base]} at #{w[:head].to_s[0, SHORT]})"
@@ -243,6 +248,8 @@ module Wf
         end
         lines
       end
+
+      def paused_suffix(p) = p ? " #{Inbox.paused_text(p[:at], p[:why], p[:waiting])}" : ""
 
       def dismissed(store, events, s, now)
         return unless (d = s.dismissed)

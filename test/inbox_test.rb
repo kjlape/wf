@@ -5,6 +5,8 @@ require "test_helper"
 # Wf::Views::Inbox.build: what needs the owner, across the runs in a state directory.
 # Hand-written logs; the clock is injected, the store's liveness is real.
 class InboxTest < Minitest::Test
+  include WfTestHelpers
+
   def setup
     @tmp = File.realpath(Dir.mktmpdir("wf-inbox"))
     @env = { "WF_STATE_DIR" => File.join(@tmp, ".wf"), "XDG_STATE_HOME" => File.join(@tmp, "state") }
@@ -210,15 +212,6 @@ class InboxTest < Minitest::Test
   end
 
   def render(entries) = Wf::Views::Inbox.render(entries, owner_key_id: @key.key_id, now: @clock.now)
-
-  # The views print local time; UTC here keeps the expectations fixed.
-  def in_utc
-    tz = ENV.fetch("TZ", nil)
-    ENV["TZ"] = "UTC"
-    yield
-  ensure
-    ENV["TZ"] = tz
-  end
 
   def test_a_paused_run_is_a_paused_entry_with_when_and_why_not_stale
     agent_turn("r-1")

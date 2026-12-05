@@ -107,8 +107,8 @@ module Wf
       # When and why a run was paused, as the inbox, the run view and the TUI
       # say it: "2026-12-04 08:58 by the owner (maintenance)", in local time.
       def paused_text(at, why, waiting = nil)
-        when_ = Time.iso8601(at).getlocal.strftime("%Y-%m-%d %H:%M")
-        "#{when_} by the owner#{" (#{why})" if why}#{" (waiting on the owner)" if waiting}"
+        stamp = Time.iso8601(at).getlocal.strftime("%Y-%m-%d %H:%M")
+        "#{stamp} by the owner#{" (#{why})" if why}#{" (waiting on the owner)" if waiting}"
       end
 
       def answer_line(e, owner_key_id)

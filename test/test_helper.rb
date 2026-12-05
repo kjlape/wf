@@ -16,6 +16,15 @@ module WfTestHelpers
     end
   RUBY
 
+  # The views print paused times in local time; UTC keeps expectations fixed.
+  def in_utc
+    tz = ENV.fetch("TZ", nil)
+    ENV["TZ"] = "UTC"
+    yield
+  ensure
+    ENV["TZ"] = tz
+  end
+
   def with_tmp
     Dir.mktmpdir("wf-test") { |dir| yield File.realpath(dir) }
   end
