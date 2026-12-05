@@ -2,6 +2,7 @@
 
 require "json"
 require "open3"
+require "shellwords"
 require_relative "../adapter"
 
 module Wf
@@ -10,6 +11,8 @@ module Wf
     # panes are addressed only by the ids herdr returned; labels are never
     # matched.
     class Herdr < Adapter
+      POLL = 0.5 # seconds between process-info polls while an agent restores
+
       STATUS = { "working" => :busy, "blocked" => :busy, "idle" => :idle, "done" => :idle }.freeze
 
       # Runs one herdr CLI call. Injectable for tests.
@@ -28,9 +31,12 @@ module Wf
 
       attr_reader :workspace
 
-      def initialize(env:, invocation_dir:, bin: env["HERDR_BIN_PATH"] || "herdr", shell: Shell.new(bin))
+      def initialize(env:, invocation_dir:, bin: env["HERDR_BIN_PATH"] || "herdr", shell: Shell.new(bin),
+                     sleep: ->(s) { Kernel.sleep(s) }, now: -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) })
         super()
         @env = env
+        @sleep = sleep
+        @now = now
         @invocation_dir = invocation_dir
         @shell = shell
         @seen_running = {}
@@ -147,13 +153,51 @@ module Wf
       # holds the foreground. Before the command is first seen running (the
       # shell may still be starting) the pane counts as alive.
       def alive?(handle)
-        info = herdr("pane", "process-info", "--pane", handle.pane_id).dig("result", "process_info") || {}
-        running = info["foreground_process_group_id"] && info["foreground_process_group_id"] != info["shell_pid"]
+        info = process_info(handle) or return false
+        running = agent_running?(info, nil)
         @seen_running[handle.pane_id] = true if running
         running || (!@seen_running[handle.pane_id] && !@adopted[handle.pane_id])
-      rescue CommandError => e
-        raise unless e.code == "pane_not_found"
+      end
 
+      # The program a recorded launch command starts: the basename of its first
+      # word that is not env, exec or NAME=value. nil when there is none or the
+      # command is more than one shell command.
+      def self.agent_name(command)
+        unquoted = command.to_s.gsub(/'[^']*'|"(?:\\.|[^"\\])*"/, "")
+        return if unquoted.match?(/[;|]|&&/)
+
+        words = Shellwords.split(command.to_s)
+        word = words.find { |w| !%w[env exec].include?(w) && !w.match?(/\A[A-Za-z_][A-Za-z0-9_]*=/) }
+        word && File.basename(word)
+      rescue ArgumentError
+        nil
+      end
+
+      # After a reboot herdr answers with its saved agent status before the
+      # agent's process exists, and the pane shows its shell meanwhile. So a
+      # resumed tab is back only once the launched agent holds the foreground;
+      # agent_status is not read. A tab herdr did not restore is lost at once.
+      def await_agent(handle, command:, grace:)
+        return :lost unless tab_exists?(handle.tab_id)
+
+        name = self.class.agent_name(command)
+        deadline = @now.call + grace
+        loop do
+          info = process_info(handle) or return :lost
+          if agent_running?(info, name)
+            @seen_running[handle.pane_id] = true
+            return :back
+          end
+          return :lost if @now.call >= deadline
+
+          @sleep.call(POLL)
+        end
+      end
+
+      # herdr's server answers. Raises Adapter::Error when herdr is not on PATH.
+      def server_up?
+        herdr("status", "--json").dig("server", "running") == true
+      rescue CommandError
         false
       end
 
@@ -198,6 +242,25 @@ module Wf
       end
 
       private
+
+      # nil when herdr no longer has the pane.
+      def process_info(handle)
+        herdr("pane", "process-info", "--pane", handle.pane_id).dig("result", "process_info") || {}
+      rescue CommandError => e
+        raise unless e.code == "pane_not_found"
+
+        nil
+      end
+
+      # With no single agent name, anything but the shell counts.
+      def agent_running?(info, name)
+        fg = info["foreground_process_group_id"]
+        return !fg.nil? && fg != info["shell_pid"] unless name
+
+        Array(info["foreground_processes"]).any? do |pr|
+          pr["name"] == name || pr["name"] == name[0, 15] || File.basename(Array(pr["argv"]).first.to_s) == name
+        end
+      end
 
       # Inside a herdr pane, use the caller's workspace. Outside, use the
       # workspace whose git repo root is the invocation directory's repo.

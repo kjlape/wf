@@ -164,6 +164,124 @@ class HerdrAdapterTest < Minitest::Test
     assert a.alive?(adopted)
   end
 
+  # daemon 04: after a reboot herdr shows the shell for a moment before the
+  # agent is back; a resume waits for the agent's own process, with a grace.
+  class FakeTime
+    attr_reader :now, :slept
+
+    def initialize
+      @now = 100.0
+      @slept = []
+    end
+
+    def sleep(s)
+      @slept << s
+      @now += s
+    end
+  end
+
+  def waiting_adapter(shell, time = FakeTime.new)
+    Wf::Adapters::Herdr.new(env: {}, invocation_dir: Dir.pwd, shell: shell,
+                            sleep: time.method(:sleep), now: -> { time.now })
+  end
+
+  def foreground(*names, shell_pid: 10)
+    procs = names.map.with_index { |n, i| { "name" => n, "argv" => [n], "pid" => 20 + i } }
+    fg = names.empty? ? shell_pid : 20
+    { "result" => { "process_info" => { "foreground_process_group_id" => fg, "foreground_processes" => procs,
+                                        "shell_pid" => shell_pid } } }
+  end
+
+  def restoring_shell(panes)
+    ScriptedShell.new do |args|
+      case args.first(2)
+      when %w[tab get] then { "result" => { "tab" => { "tab_id" => args[2] } } }
+      when %w[pane process-info]
+        r = panes.shift
+        r.is_a?(Symbol) ? err(r.to_s) : r
+      end
+    end
+  end
+
+  def test_await_agent_waits_through_the_shell_until_the_agent_is_back
+    shell = restoring_shell([foreground, foreground, foreground, foreground("claude")])
+    time = FakeTime.new
+    h = Wf::Adapter::Handle.new("w1:t1", "w1:p1")
+    assert_equal :back, waiting_adapter(shell, time).await_agent(h, command: "claude --model sonnet", grace: 15)
+    assert_equal [0.5, 0.5, 0.5], time.slept
+    refute(shell.calls.any? { |c| c.first(2) == %w[agent get] }, "agent_status is not read")
+  end
+
+  def test_await_agent_gives_up_on_a_pane_still_at_the_shell_after_the_grace
+    time = FakeTime.new
+    shell = restoring_shell(Array.new(100) { foreground })
+    h = Wf::Adapter::Handle.new("w1:t1", "w1:p1")
+    assert_equal :lost, waiting_adapter(shell, time).await_agent(h, command: "claude", grace: 15)
+    assert_in_delta 15, time.slept.sum, 0.5
+  end
+
+  def test_await_agent_wants_the_launched_agent_not_any_foreground
+    shell = restoring_shell(Array.new(100) { foreground("bash") })
+    h = Wf::Adapter::Handle.new("w1:t1", "w1:p1")
+    assert_equal :lost, waiting_adapter(shell).await_agent(h, command: "pi --session s", grace: 2)
+  end
+
+  def test_await_agent_takes_any_foreground_when_the_command_names_no_single_agent
+    shell = restoring_shell([foreground, foreground("bash")])
+    h = Wf::Adapter::Handle.new("w1:t1", "w1:p1")
+    assert_equal :back, waiting_adapter(shell).await_agent(h, command: "export X=1; claude", grace: 15)
+  end
+
+  def test_await_agent_matches_the_agent_by_its_argv_too
+    procs = [{ "name" => "node", "argv" => ["/usr/local/bin/pi", "--session", "s"], "pid" => 20 }]
+    info = { "result" => { "process_info" => { "foreground_process_group_id" => 20, "foreground_processes" => procs,
+                                               "shell_pid" => 10 } } }
+    h = Wf::Adapter::Handle.new("w1:t1", "w1:p1")
+    assert_equal :back, waiting_adapter(restoring_shell([info])).await_agent(h, command: "pi", grace: 15)
+  end
+
+  def test_await_agent_loses_a_missing_tab_without_polling
+    shell = ScriptedShell.new { |args| args.first(2) == %w[tab get] ? err("tab_not_found") : flunk("polled #{args}") }
+    h = Wf::Adapter::Handle.new("w1:t1", "w1:p1")
+    assert_equal :lost, waiting_adapter(shell).await_agent(h, command: "claude", grace: 15)
+  end
+
+  def test_await_agent_loses_a_pane_herdr_no_longer_has
+    shell = restoring_shell([foreground, :pane_not_found])
+    h = Wf::Adapter::Handle.new("w1:t1", "w1:p1")
+    assert_equal :lost, waiting_adapter(shell).await_agent(h, command: "claude", grace: 15)
+  end
+
+  def test_agent_name_is_the_launched_program
+    name = ->(c) { Wf::Adapters::Herdr.agent_name(c) }
+    assert_equal "claude", name.("claude --model x")
+    assert_equal "pi", name.("env FOO=1 pi --session s")
+    assert_equal "pi", name.("exec BAR=2 pi")
+    assert_equal "claude", name.("/usr/local/bin/claude")
+    assert_equal "claude", name.("claude --append-system-prompt 'a; b | c && d'")
+    assert_nil name.("export X=1; claude")
+    assert_nil name.("claude && true")
+    assert_nil name.("claude || true")
+    assert_nil name.("claude | tee log")
+    assert_nil name.("FOO=1")
+    assert_nil name.("")
+  end
+
+  def test_the_base_adapter_answers_from_alive
+    a = Class.new(Wf::Adapter) { define_method(:alive?) { |h| h.tab_id == "up" } }.new
+    assert_equal :back, a.await_agent(Wf::Adapter::Handle.new("up", "p"), command: "x", grace: 1)
+    assert_equal :lost, a.await_agent(Wf::Adapter::Handle.new("down", "p"), command: "x", grace: 1)
+    assert_equal 15, Wf::Adapter::RESTORE_GRACE
+  end
+
+  def test_server_up_asks_herdr_status
+    assert waiting_adapter(ScriptedShell.new { status_json }).server_up?
+    refute waiting_adapter(ScriptedShell.new { { "server" => { "running" => false } } }).server_up?
+    refute waiting_adapter(ScriptedShell.new { err("server_unavailable") }).server_up?
+    missing = Wf::Adapters::Herdr.new(env: {}, invocation_dir: Dir.pwd, bin: "/nonexistent/herdr")
+    assert_raises(Wf::Adapter::Error) { missing.server_up? }
+  end
+
   # tui-v2 06
   def test_notify_and_focus_run_the_herdr_commands
     shell = ScriptedShell.new { ["", "", 0] }
