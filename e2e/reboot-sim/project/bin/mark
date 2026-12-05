@@ -1,0 +1,6 @@
+#!/bin/sh
+# The last step: notes that the run got here.
+cd "$(dirname "$0")/.." || exit 1
+mkdir -p .e2e/marks
+date -u +%FT%TZ > ".e2e/marks/${WF_RUN:-unknown}"
+echo "marked ${WF_RUN:-unknown}"

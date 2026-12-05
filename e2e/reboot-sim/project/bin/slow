@@ -1,0 +1,6 @@
+#!/bin/sh
+# The slow script step: sleeps the seconds in .e2e/slow (default 60).
+cd "$(dirname "$0")/.." || exit 1
+s=$(cat .e2e/slow 2>/dev/null || echo 60)
+sleep "$s"
+echo "slept $s s"

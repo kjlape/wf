@@ -1,7 +1,7 @@
-# A "machine" for reboot simulation: systemd as PID 1, one user with
-# lingering (so its user services start at boot with no login), and the
-# tools herdr's agents need. herdr, claude and pi are not in the image: the
-# host's binaries are mounted read-only at run time (see sim), and the
+# A "machine" for reboot simulation (rake e2e:reboot): systemd as PID 1, one
+# user with lingering (so its user services start at boot with no login), and
+# the tools herdr's agents and wf need. herdr, claude, pi and ruby are not in
+# the image: the host's are mounted read-only at run time (see sim), and the
 # agents' credentials are copied into the container's home, never the image.
 FROM docker.io/library/archlinux:latest
 
@@ -12,7 +12,7 @@ FROM docker.io/library/archlinux:latest
 # a rootless podman container; the classic dbus-daemon works, and logind and
 # the user manager (user@1000, for lingering) need a system bus.
 RUN sed -i '/^NoExtract/d' /etc/pacman.conf \
- && pacman -Syu --noconfirm --needed git ripgrep procps-ng which less python \
+ && pacman -Syu --noconfirm --needed git ripgrep procps-ng which less python jq libyaml libffi gmp openssl \
  && pacman -S --noconfirm systemd dbus \
  && pacman -Rdd --noconfirm dbus-broker-units \
  && pacman -S --noconfirm dbus-daemon-units \
@@ -23,6 +23,7 @@ RUN useradd -m -u 1000 -s /bin/bash wf \
  && systemctl mask systemd-firstboot.service systemd-networkd-wait-online.service systemd-homed.service systemd-resolved.service \
     systemd-userdbd.service systemd-userdbd.socket
 
+# The host's tools, mounted at run time (sim up).
 RUN ln -s /opt/host/herdr/herdr /usr/local/bin/herdr \
  && ln -s /opt/host/claude/claude /usr/local/bin/claude \
  && ln -s /opt/host/pi/pi /usr/local/bin/pi

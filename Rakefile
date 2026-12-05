@@ -21,3 +21,25 @@ Rake::TestTask.new(:smoke) do |t|
 end
 
 task default: :test
+
+namespace :e2e do
+  desc "Reboot simulation with real agents in podman: power cycle, planned reboot, stop timeout " \
+       "(spends agent turns; WF_SIM_KEEP=1 leaves the machine up, WF_SIM_CHECKS picks checks)"
+  task :reboot do
+    unless system("command -v podman >/dev/null 2>&1")
+      puts "e2e:reboot skipped: podman is not on PATH"
+      next
+    end
+    sim = File.expand_path("e2e/reboot-sim/sim", __dir__)
+    checks = (ENV["WF_SIM_CHECKS"] || "power-cycle planned-reboot stop-timeout").split
+    step = ->(*args) { system(sim, *args) or abort "e2e:reboot: sim #{args.join(" ")} failed" }
+    begin
+      system(sim, "down")
+      %w[build up install-wf].each { |s| step.(s) }
+      failed = checks.reject { |c| system(sim, "check", c) }
+      abort "e2e:reboot: failed: #{failed.join(", ")}" unless failed.empty?
+    ensure
+      system(sim, "down") unless ENV["WF_SIM_KEEP"] == "1"
+    end
+  end
+end
