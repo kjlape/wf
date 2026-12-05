@@ -139,4 +139,75 @@ class TuiPauseTest < Minitest::Test
     top = frame(app(machine: machine, live: 2)).first.rstrip
     assert top.end_with?("  live 2"), top
   end
+
+  # The loop
+
+  class Recorder
+    attr_reader :frames
+
+    def initialize = @frames = []
+    def size = [10, 100]
+    def open = nil
+    def close = nil
+    def paint(lines) = @frames << lines.map(&:rstrip)
+  end
+
+  # Runs the loop over keys on a store with entries (a paused run's log).
+  def loop_with(keys, **lambdas)
+    with_tmp do |dir|
+      clock = Wf::FakeClock.new
+      store = Wf::Store.new(File.join(dir, ".wf"), clock: clock)
+      yield store if block_given?
+      r, w = IO.pipe
+      w.write(keys)
+      w.close
+      painter = Recorder.new
+      Wf::Tui.run(store: store, owner_key_id: "k", input: Wf::Tui::Input.new(r), painter: painter, clock: clock,
+                  **lambdas)
+      r.close
+      painter.frames
+    end
+  end
+
+  def test_the_loop_stops_once_with_the_why_and_shows_the_notice
+    asked = []
+    frames = loop_with("Skernel update\r", stop: lambda { |why|
+      asked << why
+      "stopping (kernel update): every run pauses at its next step"
+    })
+    assert_equal ["kernel update"], asked
+    assert(frames.any? { |f| f.last == "stopping (kernel update): every run pauses at its next step" })
+  end
+
+  def test_the_loop_asks_the_daemon_on_every_poll_for_the_top_line
+    calls = 0
+    daemon = lambda do
+      calls += 1
+      Wf::Tui::App::Machine.new(stopping: true, why: "kernel update", to_pause: 2)
+    end
+    frames = loop_with("", daemon: daemon)
+    assert_operator calls, :>=, 1
+    assert frames.last.first.end_with?("stopping (kernel update): 2 to pause"), frames.last.first
+  end
+
+  def test_y_on_a_paused_run_goes_to_the_paused_resume_not_the_tab
+    resumed = []
+    tab = []
+    frames = loop_with("\ry", paused: lambda { |run|
+      resumed << run
+      Wf::Tui::StartRun::ResumeOk.new(run: run, tab: nil)
+    }, resume: ->(run) { tab << run }) do |store|
+      store.append("r-5be1", type: "workflow.bound", author: "runner", payload: { "workflow" => "fix" })
+      store.append("r-5be1", type: "run.started", author: "runner", payload: {})
+      store.append("r-5be1", type: "run.paused", author: "runner",
+                             payload: { "by" => "owner", "why" => "maintenance", "stop" => "s-1", "waiting" => nil })
+    end
+    assert_equal ["r-5be1"], resumed
+    assert_empty tab
+    assert(frames.any? { |f| f.last == "resuming r-5be1 in the daemon" })
+  end
+
+  def test_without_a_paused_resume_the_loop_says_it_cannot
+    assert_equal "wf: cannot resume runs here", Wf::Tui.resume_notice(nil, "r-1")
+  end
 end
