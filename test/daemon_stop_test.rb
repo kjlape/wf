@@ -20,11 +20,12 @@ class DaemonStopTest < Minitest::Test
     end
   end
 
-  # A daemon in a thread; children: what it says it holds (05's children).
-  def start_daemon(env, children: 0)
+  # A daemon in a thread; children: how many children it says it still has
+  # (a number or a lambda), in place of 05's count of its spawned children.
+  def start_daemon(env, children: nil)
     daemon = Wf::Daemon.new(env: env, out: StringIO.new, signals: [])
     held = children
-    daemon.define_singleton_method(:children) { held.is_a?(Proc) ? held.call : held }
+    daemon.children.define_singleton_method(:count) { held.is_a?(Proc) ? held.call : held } if held
     thread = Thread.new { daemon.run }
     wait_for { Wf::Daemon::Client.running?(env) }
     [daemon, thread]

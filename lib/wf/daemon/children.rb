@@ -25,6 +25,8 @@ module Wf
 
       def synchronize(&) = @mutex.synchronize(&)
       def child?(pid) = @mutex.synchronize { @pids.key?(pid) }
+      # How many children this daemon spawned that have not been reaped.
+      def count = @mutex.synchronize { @pids.size }
       def store(root) = Store.new(root, clock: @daemon.clock)
 
       # An id unused in root, written to the registry as an entry (pid nil)
