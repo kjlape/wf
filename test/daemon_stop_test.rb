@@ -412,6 +412,39 @@ class DaemonStopTest < Minitest::Test
     end
   end
 
+  # The daemon still holds a run wf could not kill, so it will not exit:
+  # the stop says so and ends rather than wait for it.
+  def test_a_daemon_left_holding_a_run_that_was_not_stopped_is_not_waited_on
+    with_env do |env, dir|
+      repo = project(env, dir)
+      store = store_for(env, repo)
+      Wf::Projects.new(env).note(Wf::Project.resolve(cwd: repo, env: env))
+      children = 1
+      daemon, thread = start_daemon(env, children: -> { children })
+      store.hold_run("r-0001") do
+        store.append("r-0001", type: "workflow.bound", author: "runner", payload: { "workflow" => "long" })
+        store.append("r-0001", type: "run.started", author: "runner", payload: {})
+        request = Wf::Daemon::StopFlag.new(env).write!(why: nil)
+        answer = request(env, { "op" => "stop", "id" => request[:id], "why" => nil })
+        stop = Wf::Daemon::Stopping.new(env, request: request, daemon: answer, held: [[store.root, "r-0001"]],
+                                             clock: fast_clock, kill: ->(*) {})
+        out = StringIO.new
+        waiter = Thread.new { stop.wait(timeout: 0, out: out) }
+        assert waiter.join(10), "the stop waited on a daemon that cannot exit"
+        assert_equal 1, waiter.value
+        assert_includes out.string, "  r-0001@acme/storefront   long   not stopped: its lock names no runner wf can signal\n"
+        assert_equal "wf: 0 runs paused, 1 not stopped; the daemon is still up, holding r-0001@acme/storefront: " \
+                     "once its runner has exited, the daemon stops\n", out.string.lines.last
+      ensure
+        waiter&.kill
+      end
+      children = 0
+      assert_equal 0, thread.join(5)&.value
+    ensure
+      stop_daemon(daemon, thread)
+    end
+  end
+
   def test_a_run_that_cannot_be_killed_is_named_and_not_waited_on
     with_env do |env, dir|
       repo = project(env, dir)
