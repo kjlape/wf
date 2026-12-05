@@ -4,10 +4,10 @@ require "json"
 require "securerandom"
 require "fileutils"
 require_relative "../clock"
-require_relative "../project"
+require_relative "paths"
 
 module Wf
-  module Daemon
+  class Daemon
     # The stop request (overview D5): `<daemon state>/stop.json`, which every
     # runner, terminal or daemon child, reads at its step boundaries. A
     # request from another boot is not a request, so a stop cut short by a
@@ -22,15 +22,15 @@ module Wf
         ""
       end
 
-      # dir: the daemon's state dir (default `$XDG_STATE_HOME/wf/daemon`);
-      # boot_id and clock are injectable for tests.
+      # dir: the daemon's state dir (default Paths' own, D2); boot_id and
+      # clock are injectable for tests.
       def initialize(env, dir: nil, boot_id: nil, clock: Clock.new)
-        @dir = dir || File.join(Project.state_home(env), "daemon")
+        @paths = Paths.new(env, dir: dir)
         @boot_id = boot_id
         @clock = clock
       end
 
-      def path = File.join(@dir, "stop.json")
+      def path = @paths.stop
 
       # The request ({id:, why:, at:, by:, boot_id:}), or nil when there is
       # none, it can't be read, or it is another boot's.
@@ -47,7 +47,7 @@ module Wf
       def write!(why:, id: nil)
         req = { id: id || "s-#{SecureRandom.hex(2)}", why: why, at: @clock.now.utc.iso8601, by: "owner",
                 boot_id: current_boot }
-        FileUtils.mkdir_p(@dir, mode: 0o700)
+        FileUtils.mkdir_p(@paths.dir, mode: 0o700)
         tmp = "#{path}.#{Process.pid}.tmp"
         File.write(tmp, "#{JSON.generate(req)}\n")
         File.rename(tmp, path)

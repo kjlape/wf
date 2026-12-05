@@ -13,8 +13,10 @@ module Wf
 
       attr_reader :dir
 
-      def initialize(env)
-        @dir = File.join(Project.state_home(env), "daemon")
+      # dir: an explicit daemon dir in place of the state home's (tests,
+      # StopFlag's staged requests).
+      def initialize(env, dir: nil)
+        @dir = dir || File.join(Project.state_home(env), "daemon")
       end
 
       def lock = File.join(@dir, "daemon.lock")

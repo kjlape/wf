@@ -60,6 +60,15 @@ class DaemonTest < Minitest::Test
     end
   end
 
+  def test_paths_take_an_explicit_dir_in_place_of_the_state_home
+    with_env do |env|
+      staged = File.join(env["XDG_STATE_HOME"], "staged")
+      paths = Wf::Daemon::Paths.new(env, dir: staged)
+      assert_equal staged, paths.dir
+      assert_equal File.join(staged, "stop.json"), paths.stop
+    end
+  end
+
   def test_a_socket_path_over_107_bytes_is_refused_by_name
     with_env do |env|
       deep = File.join(env["XDG_STATE_HOME"], "x" * 120)
