@@ -193,6 +193,22 @@ class DaemonStopTest < Minitest::Test
     end
   end
 
+  # A stop's wake byte is read, so the loop goes on ticking once a TICK
+  # rather than at once on every pass while a child finishes its step.
+  def test_while_stopping_the_loop_ticks_at_its_normal_rate
+    with_env do |env|
+      daemon, thread = start_daemon(env, children: 1)
+      ticks = 0
+      daemon.children.define_singleton_method(:reap) { ticks += 1 }
+      daemon.request_stop(id: "s-0001", why: "kernel update")
+      started = ticks
+      sleep 0.5
+      assert_operator ticks - started, :<=, 3, "the loop spun: #{ticks - started} ticks in 0.5 s"
+    ensure
+      stop_daemon(daemon, thread)
+    end
+  end
+
   # --- wf daemon stop ---
 
   def test_stop_pauses_a_script_run_and_an_owner_run_then_the_daemon_stops
