@@ -101,4 +101,80 @@ class DaemonRegistryTest < Minitest::Test
       assert_equal [false, "wf: the run's process exited before it started"], answer.values_at("ok", "error")
     end
   end
+
+  # A spawner whose first child waits for <tmp>/gate and whose spawn waits
+  # for the test's go; any later child refuses at once (exit 1), as a
+  # second `wf resume` of a run another holds would.
+  class GatedSpawner < Wf::Daemon::Spawner
+    attr_reader :pids, :spawning
+
+    def initialize(gate, **)
+      super(**)
+      @gate = gate
+      @pids = []
+      @spawning = Queue.new
+      @go = Queue.new
+    end
+
+    def go! = @go.push(true)
+
+    def spawn(_argv_tail, dir:, env:, root:, log:)
+      FileUtils.mkdir_p(File.dirname(log))
+      script = @pids.empty? ? "until [ -e '#{@gate}' ]; do sleep 0.01; done" : "echo 'wf: run is live'; exit 1"
+      if @pids.empty?
+        @spawning.push(true)
+        @go.pop
+      end
+      pid = Process.spawn({ "PATH" => ENV.fetch("PATH") }, "sh", "-c", script, chdir: dir, pgroup: true,
+                                                                                in: File::NULL, out: [log, "a"], err: [:child, :out])
+      @pids << pid
+      pid
+    end
+  end
+
+  OpsDaemon = Struct.new(:children)
+
+  # Two resumes of one run at once (the TUI's y while recovery resumes it):
+  # the second asks while the first is spawning, is refused without a
+  # child of its own, and the first's entry stays.
+  def test_a_second_resume_of_a_run_in_flight_is_refused_and_leaves_the_first_ones_entry
+    with_tmp do |tmp|
+      daemon = FakeDaemon.new(Wf::Daemon::Paths.new({ "XDG_STATE_HOME" => File.join(tmp, "s") }),
+                              { "PATH" => ENV.fetch("PATH") }, ["wf"], Wf::Clock.new)
+      gate = File.join(tmp, "gate")
+      spawner = GatedSpawner.new(gate, env: daemon.env, wf_argv: daemon.wf_argv)
+      children = Wf::Daemon::Children.new(daemon, spawner: spawner)
+      ops = OpsDaemon.new(children)
+      root = File.join(tmp, ".wf")
+      request = { "root" => root, "dir" => tmp, "run" => "r-0001" }
+      key = children.registry.key(root, "r-0001")
+      resume = Wf::Daemon::Server::OPS["resume"]
+
+      first = Thread.new { resume.call(ops, request) }
+      spawner.spawning.pop # the first is in its spawn
+      second = Thread.new { resume.call(ops, request) }
+      Thread.pass until second.status == "sleep" || !second.alive? # waits on the first
+      spawner.go!
+      answer = second.value
+      assert_equal false, answer["ok"]
+      assert_equal "wf: run r-0001 is already being resumed by the daemon", answer["error"]
+      assert_equal 1, spawner.pids.size, "the second spawned no child"
+      assert_equal spawner.pids.first, children.registry.get(key)&.fetch("pid"), "the first's entry stays"
+
+      children.reap
+      assert_equal spawner.pids.first, children.registry.get(key)&.fetch("pid")
+      FileUtils.touch(gate)
+      assert_equal true, first.value["refused"]
+      assert_nil children.registry.get(key), "the first's own refusal puts the registry back"
+    ensure
+      FileUtils.touch(gate) if gate
+      first&.join(10)
+      second&.join(10)
+      spawner&.pids&.each do |pid|
+        Process.kill("KILL", -pid)
+      rescue Errno::ESRCH, Errno::EPERM
+        nil
+      end
+    end
+  end
 end
