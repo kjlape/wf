@@ -5,7 +5,8 @@ require_relative "../clock"
 module Wf
   class Daemon
     # Kills a live run as a crash would (cycle daemon D6), for `wf daemon
-    # stop --now` and its timeout: SIGTERM to the process group of each child
+    # stop --now` and its timeout: SIGSTOP to the runner, so it starts no
+    # script meanwhile; SIGTERM to the process group of each child
     # of the runner that leads its own group (a script step), SIGKILL to the
     # runner at once, then SIGKILL to those groups if they are still there
     # after GRACE seconds. The runner writes nothing: the run is left stale.
@@ -23,6 +24,7 @@ module Wf
         pid = File.read(store.run_lock_path(run)).split.first.to_i
         return nil unless pid.positive? && pid != Process.pid
 
+        signal(kill, :STOP, pid) # so it starts no script while its children are read
         groups = children(pid, proc_dir).select { |c| leads_group?(c) }
         groups.each { |g| signal(kill, :TERM, -g) }
         signal(kill, :KILL, pid)

@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "support/acceptance"
 
 # Cycle daemon 09: `wf daemon stop` pauses every live run on the machine, then
 # the daemon stops (pitch section 4; overview D3, D5, D6, D12). Every test
@@ -45,12 +46,114 @@ class DaemonStopTest < Minitest::Test
     end
   end
 
-  def daemon_wf(env, *args, clock: Wf::Clock.new)
+  def daemon_wf(env, *args, clock: fast_clock)
     out = StringIO.new
     err = StringIO.new
     code = Wf::CLI.start(["daemon", *args], env: env, cwd: Dir.tmpdir, out: out, err: err, clock: clock)
     [code, out.string, err.string]
   end
+
+  FIXTURE = File.expand_path("fixtures/wf-terminal-run", __dir__)
+
+  FLOW = <<~RUBY
+    human :owner
+    script :work, run: 'until [ -f "$STOP_FILE" ]; do sleep 0.05; done'
+    script :long, run: "sleep 60"
+    script :after, run: "true"
+
+    workflow :script do
+      step :work, by: :work
+      step :then, by: :after
+    end
+
+    workflow :owner do
+      step :approve, by: :owner, prompt: "Ship it?", exits: [:approve, :changes]
+    end
+
+    workflow :long do
+      step :sleep, by: :long
+      step :then, by: :after
+    end
+  RUBY
+
+  # A project (origin acme/storefront) whose workflow lives in a workflows
+  # repository; yields its checkout. config: more lines for config.toml.
+  def project(env, dir, config: "")
+    repo = File.join(dir, "storefront")
+    FileUtils.mkdir_p(repo)
+    git = ->(*args) { Open3.capture3(AcceptanceRun::GIT_ENV, "git", "-C", repo, *args).last.success? or raise }
+    git.call("init", "--quiet", "--initial-branch=main")
+    File.write(File.join(repo, "README"), "hi\n")
+    git.call("add", "-A")
+    git.call("commit", "--quiet", "-m", "init")
+    git.call("remote", "add", "origin", "git@github.com:acme/storefront.git")
+    flows = File.join(dir, "flows")
+    FileUtils.mkdir_p(File.join(flows, "acme", "storefront"))
+    File.write(File.join(flows, "acme", "storefront", "workflow.rb"), FLOW)
+    FileUtils.mkdir_p(File.join(env["XDG_CONFIG_HOME"], "wf"))
+    File.write(File.join(env["XDG_CONFIG_HOME"], "wf", "config.toml"), %(workflow_repos = ["#{flows}"]\n#{config}))
+    Wf::Trust.from_env(env).trust!(Wf::Loader.digest(FLOW))
+    Wf::OwnerKey.init!(Wf::OwnerKey.dir(env))
+    repo
+  end
+
+  def store_for(env, repo) = Wf::Store.new(Wf::Project.resolve(cwd: repo, env: env).state_root, clock: Wf::FakeClock.new)
+
+  # A terminal `wf run <workflow>` in its own process (and group); returns
+  # [pid, run] once the run's log has `until`.
+  def terminal_run(env, repo, workflow, until_type)
+    store = store_for(env, repo)
+    before = store.runs
+    pid = Process.spawn(env.merge("STOP_FILE" => Wf::Daemon::Paths.new(env).stop), RbConfig.ruby, FIXTURE, repo,
+                        "run", workflow, "go", pgroup: true, out: File::NULL, err: File.join(repo, "#{workflow}.err"))
+    @pids << pid
+    run = nil
+    wait_for do
+      raise "wf run #{workflow} exited: #{File.read(File.join(repo, "#{workflow}.err"))}" if Process.wait(pid, Process::WNOHANG)
+
+      run ||= (store.runs - before).find { |r| File.exist?(store.events_path(r)) }
+      run && store.events(run).any? { |e| e["type"] == until_type }
+    end
+    [pid, run]
+  end
+
+  def setup = @pids = []
+
+  # Every run this test started, with the script groups it started: the
+  # runner is stopped first, so it starts no script while its children are
+  # read.
+  def teardown
+    @pids.each do |pid|
+      Process.kill("STOP", -pid)
+      Wf::Daemon::Kill.children(pid, "/proc").each do |child|
+        Process.kill("KILL", -child)
+      rescue Errno::ESRCH
+        nil
+      end
+      Process.kill("KILL", -pid)
+    rescue Errno::ESRCH
+      nil
+    ensure
+      begin
+        Process.wait(pid)
+      rescue Errno::ECHILD
+        nil
+      end
+    end
+  end
+
+  def exit_code(pid)
+    _, status = Process.wait2(pid)
+    @pids.delete(pid)
+    status.exitstatus
+  end
+
+  # A clock that never sleeps for long: each poll is a second for the stop,
+  # and a moment for the runs it watches.
+  def fast_clock = Wf::FakeClock.new.tap { |c| c.on_tick { sleep 0.02 } }
+
+  def types(events) = events.map { |e| e["type"] }
+  def paused(events) = events.reverse.find { |e| e["type"] == "run.paused" }&.fetch("payload")
 
   # --- the daemon's side: the stop op ---
 
@@ -86,6 +189,138 @@ class DaemonStopTest < Minitest::Test
       assert_equal 0, thread.join(5)&.value
     ensure
       stop_daemon(daemon, thread)
+    end
+  end
+
+  # --- wf daemon stop ---
+
+  def test_stop_pauses_a_script_run_and_an_owner_run_then_the_daemon_stops
+    with_env do |env, dir|
+      repo = project(env, dir)
+      script_pid, script_run = terminal_run(env, repo, "script", "script.started")
+      owner_pid, owner_run = terminal_run(env, repo, "owner", "turn.started")
+      daemon, thread = start_daemon(env)
+
+      code, out, err = daemon_wf(env, "stop", "--why", "kernel update")
+      assert_equal 0, code, err
+      lines = out.lines.map(&:chomp)
+      assert_equal "wf: pausing 2 runs; no new steps will start", lines[0]
+      s, o = "#{script_run}@acme/storefront", "#{owner_run}@acme/storefront"
+      assert_includes lines[1..2], "  #{o}   owner   approve   waiting on the owner   in a terminal"
+      assert(lines[1..2].any? { |l| l.start_with?("  #{s}   script   work   script (until ") })
+      assert_includes lines, "  #{s}   script   paused (after work)"
+      assert_includes lines, "  #{o}   owner   paused (waiting on the owner)"
+      assert_equal "wf: 2 runs paused; the daemon stopped. wf daemon start, then wf daemon resume --all", lines.last
+
+      store = store_for(env, repo)
+      id = Wf::Daemon::StopFlag.new(env).request[:id]
+      assert_match(/\As-\h{4}\z/, id)
+      assert_equal({ "by" => "owner", "why" => "kernel update", "stop" => id, "waiting" => nil },
+                   paused(store.events(script_run)))
+      assert_equal({ "by" => "owner", "why" => "kernel update", "stop" => id, "waiting" => "owner" },
+                   paused(store.events(owner_run)))
+      assert_equal [75, 75], [exit_code(script_pid), exit_code(owner_pid)]
+      assert_equal 0, thread.join(5)&.value
+
+      refused = Process.spawn(env, RbConfig.ruby, FIXTURE, repo, "run", "owner", "go", err: File.join(dir, "refused"))
+      @pids << refused
+      assert_equal 1, exit_code(refused)
+      assert_includes File.read(File.join(dir, "refused")), "wf is stopping (kernel update)"
+    ensure
+      stop_daemon(daemon, thread)
+    end
+  end
+
+  def test_without_a_daemon_a_terminal_run_pauses_and_the_stop_says_so
+    with_env do |env, dir|
+      repo = project(env, dir)
+      pid, run = terminal_run(env, repo, "owner", "turn.started")
+      code, out, err = daemon_wf(env, "stop")
+      assert_equal 0, code, err
+      assert_includes out, "  #{run}@acme/storefront   owner   paused (waiting on the owner)\n"
+      assert_equal "wf: 1 run paused; the daemon was not running. wf daemon start, then wf daemon resume --all\n",
+                   out.lines.last
+      assert_equal 75, exit_code(pid)
+    end
+  end
+
+  def assert_cut(env, repo, pid, run, code, out)
+    assert_equal 1, code
+    q = "#{run}@acme/storefront"
+    assert_includes out, "  #{q}   long   stopped mid-step; it is stale: wf resume --background #{q}\n"
+    assert_equal "wf: 0 runs paused, 1 stopped mid-step; the daemon was not running. " \
+                 "wf daemon start, then wf daemon resume --all\n", out.lines.last
+    _, status = Process.wait2(pid)
+    @pids.delete(pid)
+    assert_equal "KILL", Signal.signame(status.termsig)
+    events = store_for(env, repo).events(run)
+    refute_includes types(events), "script.ended"
+    refute_includes types(events), "run.paused"
+    assert Wf::Signatures.project(events).running?
+  end
+
+  def test_the_timeout_kills_a_step_that_outlasts_it
+    with_env do |env, dir|
+      repo = project(env, dir)
+      pid, run = terminal_run(env, repo, "long", "script.started")
+      code, out, = daemon_wf(env, "stop", "--timeout", "1s")
+      assert_cut(env, repo, pid, run, code, out)
+      assert_includes out, "wf: waiting on 1 step; ctrl-c leaves the rest to finish, wf daemon stop --now stops them\n"
+    end
+  end
+
+  def test_the_configured_stop_timeout_acts_as_timeout
+    with_env do |env, dir|
+      repo = project(env, dir, config: %([daemon]\nstop_timeout = "1s"\n))
+      pid, run = terminal_run(env, repo, "long", "script.started")
+      code, out, = daemon_wf(env, "stop")
+      assert_cut(env, repo, pid, run, code, out)
+    end
+  end
+
+  def test_now_kills_at_once
+    with_env do |env, dir|
+      repo = project(env, dir)
+      pid, run = terminal_run(env, repo, "long", "script.started")
+      code, out, = daemon_wf(env, "stop", "--now")
+      assert_cut(env, repo, pid, run, code, out)
+      refute_includes out, "wf: waiting on"
+    end
+  end
+
+  def test_a_run_the_daemon_holds_is_said_to_be_recovered_when_cut
+    with_env do |env, dir|
+      repo = project(env, dir)
+      _pid, run = terminal_run(env, repo, "long", "script.started")
+      store = store_for(env, repo)
+      request = Wf::Daemon::StopFlag.new(env).write!(why: "kernel update")
+      stop = Wf::Daemon::Stopping.new(env, request: request, daemon: nil, held: [[store.root, run]], clock: fast_clock)
+      out = StringIO.new
+      assert_equal 1, stop.wait(timeout: 0, out: out)
+      assert_match(/^  #{run}@acme\/storefront   long   stopped mid-step \(script \(sleep 60\) \d+s\); recovered at the next start$/,
+                   out.string)
+    end
+  end
+
+  def test_ctrl_c_leaves_the_request_and_the_runs_to_pause
+    with_env do |env, dir|
+      repo = project(env, dir)
+      terminal_run(env, repo, "long", "script.started")
+      clock = Wf::FakeClock.new.tap { |c| c.on_tick { raise Interrupt } }
+      code, out, = daemon_wf(env, "stop", "--why", "kernel update", clock: clock)
+      assert_equal 1, code
+      assert_equal "wf: left the rest to finish; they pause as their steps end\n", out.lines.last
+      assert_equal "kernel update", Wf::Daemon::StopFlag.new(env).request[:why]
+    end
+  end
+
+  def test_a_bad_timeout_is_refused_before_anything_is_written
+    with_env do |env|
+      code, _out, err = daemon_wf(env, "stop", "--timeout", "soon")
+      assert_equal 64, code
+      assert_equal %(wf: --timeout must be "none" or a duration like "15m"\n), err
+      assert_nil Wf::Daemon::StopFlag.new(env).request
+      assert_equal 64, daemon_wf(env, "stop", "--why").first
     end
   end
 end

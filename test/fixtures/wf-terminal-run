@@ -1,0 +1,14 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+# A terminal `wf run` for the daemon stop tests (cycle daemon 09): the
+# ordinary CLI in its own process, with the real clock and the fake adapter
+# (the workflows it runs launch no agent). argv: <dir> <wf args...>; the env
+# is the test's.
+$LOAD_PATH.unshift File.expand_path("../../lib", __dir__)
+require "wf"
+
+dir, *args = ARGV
+clock = Wf::Clock.new
+adapter = Wf::Adapters::Fake.new({}, clock: Wf::FakeClock.new, post: ->(*) { 0 })
+exit Wf::CLI.start(args, env: ENV.to_h, cwd: dir, out: $stdout, err: $stderr, clock: clock, adapter: adapter)

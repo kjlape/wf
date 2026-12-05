@@ -91,10 +91,10 @@ class DaemonKillTest < Minitest::Test
       store.hold_run(RUN) do
         File.write(store.run_lock_path(RUN), "4242 #{RUN}\n")
         assert_equal 4242, Wf::Daemon::Kill.run(store, RUN, kill: ->(*a) { sent << a }, proc_dir: File.join(tmp, "none"))
-        assert_equal [[:KILL, 4242]], sent
+        assert_equal [[:STOP, 4242], [:KILL, 4242]], sent
         File.write(store.run_lock_path(RUN), "#{Process.pid} #{RUN}\n")
         assert_nil Wf::Daemon::Kill.run(store, RUN, kill: ->(*a) { sent << a })
-        assert_equal 1, sent.size
+        assert_equal 2, sent.size
       end
     end
   end

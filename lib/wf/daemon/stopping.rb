@@ -1,0 +1,192 @@
+# frozen_string_literal: true
+
+require "set"
+require_relative "../clock"
+require_relative "../stores"
+require_relative "../signatures"
+require_relative "../views/daemon"
+
+module Wf
+  class Daemon
+    # A graceful stop (pitch section 4; overview D5, D6, D12), in two halves
+    # so the TUI can start one without waiting: Stopping.begin writes the
+    # stop request and tells the daemon; #wait watches every live run on the
+    # machine until each has paused or ended, kills what is left when the
+    # timeout runs out, and waits for the daemon to exit.
+    class Stopping
+      NEXT = "wf daemon start, then wf daemon resume --all"
+      POLL = 1
+
+      # The stop request ({id:, why:, at:, by:, boot_id:}).
+      attr_reader :request
+      # The daemon's answer to the stop op, nil when no daemon was running.
+      attr_reader :daemon
+
+      # Writes the stop request and, when the daemon is running, sends it the
+      # stop op. What the daemon holds is read first, while it still answers.
+      def self.begin(env, why:, clock: Clock.new)
+        status = daemon_status(env)
+        request = StopFlag.new(env, clock: clock).write!(why: why)
+        answer = begin
+          status && Client.request(env, { "op" => "stop", "id" => request[:id], "why" => why }, timeout: 5)
+        rescue Client::Down
+          nil
+        end
+        held = (status || {}).fetch("held", []).map { |h| [h["root"], h["run"]] }
+        new(env, request: request, daemon: answer, held: held, clock: clock)
+      end
+
+      def self.daemon_status(env)
+        return nil unless Daemon.lock_held?(Paths.new(env).lock)
+
+        answer = Client.request(env, { "op" => "status" }, timeout: 2)
+        answer if answer["ok"]
+      rescue Client::Down
+        nil
+      end
+
+      # held: [root, run] of each run the daemon holds (status's held), so a
+      # run killed mid-step is said to be recovered rather than stale.
+      # kill: how a run is killed (Kill.run).
+      def initialize(env, request:, daemon:, held: [], clock: Clock.new, kill: Kill.method(:run))
+        @env = env
+        @request = request
+        @daemon = daemon
+        @held = held.to_set
+        @clock = clock
+        @kill = kill
+      end
+
+      # Prints the runs and their changes on out until none is live and the
+      # daemon has exited; timeout (seconds, nil for none, 0 for --now) then
+      # kills the runs still live. 0 when every run paused or ended, 1 when
+      # it had to kill or was interrupted (ctrl-c leaves the request).
+      def wait(timeout:, out:)
+        @out = out
+        @stores = Stores.machine(env: @env, clock: @clock)
+        @said = {}
+        @killed = []
+        runs = @stores.live_runs
+        out.puts "wf: pausing #{count(runs.size, "run")}; no new steps will start"
+        runs.each { |run| introduce(run) }
+        watch(runs, timeout)
+        await_daemon
+        out.puts summary(runs)
+        @killed.empty? && (@daemon.nil? || @daemon["ok"]) ? 0 : 1
+      rescue Interrupt
+        out.puts "wf: left the rest to finish; they pause as their steps end"
+        1
+      end
+
+      private
+
+      def watch(runs, timeout)
+        started = @clock.now
+        waiting = nil
+        loop do
+          (@stores.live_runs - runs).each do |run|
+            runs << run
+            introduce(run)
+          end
+          runs.each { |run| report(run) }
+          live = runs.select { |run| @stores.live?(run) }
+          break if live.empty?
+
+          if timeout && @clock.now - started >= timeout
+            live.each { |run| kill(run) }
+            next
+          end
+          if live.size != waiting
+            waiting = live.size
+            @out.puts "wf: waiting on #{count(waiting, "step")}; ctrl-c leaves the rest to finish, " \
+                      "wf daemon stop --now stops them"
+          end
+          @clock.sleep(POLL)
+        end
+      end
+
+      def introduce(run)
+        events = @stores.events(run)
+        @said[run] = nil
+        @out.puts "  #{Views::Daemon.run_line(run, Signatures.project(events), events, now: @clock.now, held: held?(run))}"
+      rescue Store::Error
+        nil
+      end
+
+      # Prints the run's line again when it has paused, ended or gone stale.
+      def report(run)
+        return if @killed.include?(run)
+
+        s = Signatures.project(@stores.events(run))
+        said = outcome(run, s)
+        return if said == @said[run]
+
+        @said[run] = said
+        @out.puts "  #{[run, s.workflow, said].join(Views::Daemon::SEP)}"
+      rescue Store::Error
+        nil
+      end
+
+      def outcome(run, s)
+        case s.state
+        when :paused then s.paused[:waiting] ? "paused (waiting on the owner)" : "paused (after #{s.step})"
+        when :running then @stores.live?(run) ? nil : "stale: its runner exited without pausing"
+        else "ended #{s.state}"
+        end
+      end
+
+      # Kills a run still live (D6), waits for its lock to free, and says so.
+      def kill(run)
+        events = @stores.events(run)
+        s = Signatures.project(events)
+        store, local = @stores.route(run)
+        @kill.call(store, local)
+        @clock.sleep(0.05) while store.live?(local)
+        @killed << run
+        doing = Views::Daemon.doing(s, events, @clock.now)
+        @out.puts "  #{[run, s.workflow, cut(run, doing)].join(Views::Daemon::SEP)}"
+      end
+
+      def cut(run, doing)
+        if held?(run)
+          "stopped mid-step#{" (#{doing})" if doing}; recovered at the next start"
+        else
+          "stopped mid-step; it is stale: wf resume --background #{run}"
+        end
+      end
+
+      # Until the daemon's lock frees, when it took the stop.
+      def await_daemon
+        return unless @daemon && @daemon["ok"]
+
+        @clock.sleep(POLL) while Daemon.lock_held?(Paths.new(@env).lock)
+      end
+
+      def summary(runs)
+        paused = runs.count do |run|
+          p = Signatures.project(@stores.events(run)).paused
+          p && p[:stop] == @request[:id]
+        rescue Store::Error
+          false
+        end
+        done = count(paused, "run") + " paused"
+        done += ", #{@killed.size} stopped mid-step" unless @killed.empty?
+        "wf: #{done}; #{daemon_said}. #{NEXT}"
+      end
+
+      def daemon_said
+        return "the daemon was not running" unless @daemon
+        return "the daemon did not stop (#{@daemon["error"]})" unless @daemon["ok"]
+
+        "the daemon stopped"
+      end
+
+      def held?(run)
+        store, local = @stores.route(run)
+        @held.include?([store.root, local])
+      end
+
+      def count(n, noun) = "#{n} #{noun}#{"s" unless n == 1}"
+    end
+  end
+end
