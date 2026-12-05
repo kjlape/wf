@@ -368,7 +368,7 @@ module Wf
       @sessions[agent.name] ||= adopt_session(agent) || launch_session(agent, step)
     end
 
-    # Reads adapter status    # How an agent runs wf: plain `wf` in a tab wf opened, whose env carries
+    # How an agent runs wf: plain `wf` in a tab wf opened, whose env carries
     # the run; an adopted tab may be one herdr restored after a reboot, which
     # starts the agent again without that env, so its commands spell the
     # contract and the wf to run.
@@ -407,7 +407,8 @@ module Wf
     def script_env(step)
       {
         "WF_STATE_DIR" => store.root, "WF_RUN" => run, "WF_STEP" => step.name, "WF_WORKTREE" => @workspace.root,
-        "WF_ROLE" => nil, "WF_BASE" => @workspace.base, "PATH" => [@wf_bin_dir, @env["PATH"]].compact.join(File::PATH_SEPARATOR)
+        "WF_ROLE" => nil, "WF_BASE" => @workspace.base, "PATH" => [@wf_bin_dir, @env["PATH"]].compact.join(File::PATH_SEPARATOR),
+        "WF_DAEMON_RUN" => nil # this run's id, claimed: a nested wf run picks its own
       }.merge(project_env)
     end
 
@@ -711,7 +712,8 @@ module Wf
     def agent_env(agent, step, cwd)
       env = {
         "WF_STATE_DIR" => store.root, "WF_RUN" => run, "WF_ROLE" => agent.name,
-        "WF_WORKTREE" => @workspace.root, "PATH" => [@wf_bin_dir, @env["PATH"]].compact.join(File::PATH_SEPARATOR)
+        "WF_WORKTREE" => @workspace.root, "PATH" => [@wf_bin_dir, @env["PATH"]].compact.join(File::PATH_SEPARATOR),
+        "WF_DAEMON_RUN" => nil # this run's id, claimed: a wf run the agent starts picks its own
       }
       # The recorded worktree.created head; absent for runs without a worktree.
       env["WF_BASE"] = @workspace.base if @workspace.base

@@ -132,7 +132,8 @@ class RunnerTest < Minitest::Test
       assert_equal "claude --name dev", opened["command"]
       assert_equal "TESTDIR/sub", opened["cwd"]
       env = at.adapter.launches.first[:env]
-      assert_equal %w[PATH WF_ROLE WF_RUN WF_STATE_DIR WF_WORKTREE], env.keys.sort
+      assert_equal %w[PATH WF_DAEMON_RUN WF_ROLE WF_RUN WF_STATE_DIR WF_WORKTREE], env.keys.sort
+      assert_nil env["WF_DAEMON_RUN"], "the id the daemon handed this run is not the agent's"
       assert env["PATH"].start_with?("#{Wf::CLI::BIN_DIR}:")
     end
   end
