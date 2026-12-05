@@ -8,15 +8,16 @@ module Wf
   class CLI
     USAGE = (<<~TEXT + Daemon::Command::USAGE.gsub(/^/, "  ")).freeze
       usage:
-        wf run <workflow> [--input k=v]... <request>
+        wf run <workflow> [--input k=v]... [--background] <request>
                                                     run a workflow from the project's workflow.rb
+                                                    (--background: in the daemon; the shell returns)
         wf where                                    the project, workflow, state and base wf uses here
         wf skill [install]                          the onboarding skill for coding agents (print, or
                                                     install it where Claude Code finds skills)
         wf migrate [<from> [<to>]]                  the steps for moving a workflow from one wf version
                                                     to a later one (from: its wf_version; to: this wf),
                                                     as a skill for a coding agent
-        wf resume <run>                             carry on a run whose runner died (stale)
+        wf resume <run> [--background]              carry on a run whose runner died (stale)
         wf trust <digest>                           trust a workflow.rb digest
         wf done [text]                              (agent) report success for the current step
         wf blocked [text]                           (agent) report the step cannot proceed

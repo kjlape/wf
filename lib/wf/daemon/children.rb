@@ -68,7 +68,7 @@ module Wf
           @pids[pid] = key
           [key, pid]
         rescue SystemCallError => e
-          previous ? @registry.put(previous) : @registry.delete(key)
+          previous ? @registry.put(previous) : @registry.delete(@registry.key(entry["root"], run))
           raise Error, "wf: could not start #{@spawner.wf_argv.first}: #{e.message}"
         end
         wait_started(st, run, before, pid, entry["log"]) do
