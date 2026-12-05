@@ -85,6 +85,8 @@ module Wf
 
           recover(e)
         end
+      rescue StandardError => e
+        say "recovery stopped: #{e.message}"
       ensure
         @done = true
       end

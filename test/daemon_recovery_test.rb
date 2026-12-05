@@ -250,4 +250,16 @@ class DaemonRecoveryTest < Minitest::Test
     assert_equal ["slow", "script", true], rec["payload"].values_at("step", "kind", "rerun")
     assert_equal 2, st.events(run).count { |e| e["type"] == "script.started" }
   end
+  def test_a_run_whose_directory_is_gone_is_recorded_by_the_daemon
+    at = stale("a", SCRIPT_WF, { "type" => "script.started" })
+    key = registry.all.first["key"]
+    registry.update(key, dir: File.join(@tmp, "gone"))
+    start_daemon
+    wait_for { @daemon.recovery.done? }
+    reasons = of_type(at, "run.not_resumed").map { |e| e["payload"]["reason"] }
+    assert_equal 1, reasons.size
+    assert_match(/could not start .*No such file or directory/, reasons.first)
+    assert_match(/not recovered #{RUN}@a: could not start/, @out.string)
+    assert_equal [key], registry.all.map { |e| e["key"] }
+  end
 end
