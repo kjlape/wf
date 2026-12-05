@@ -1,6 +1,6 @@
 # 08: the daemon recovers its runs
 
-Status: not started.
+Status: done.
 
 - **Depends on:** 01, 02 (the projection knows `run.recovered`, `run.not_resumed`), 04 (adoption waits for a restored agent), 05 (registry, spawner, `resume` op). **Parallel with:** 09, 10, 12 (wave 2).
 - **Size:** M, est ~170 LOC (bottom-up ~115 × 1.5). **Axis:** workflow step (start after a crash).
@@ -39,6 +39,18 @@ Pitch section 3 and overview D4, D7. Recovery is `wf resume` called by the daemo
 ## Done when
 
 After a daemon child is SIGKILLed mid-script and mid-agent-turn and a new daemon starts, both runs get `run.recovered`, the script step is rerun, the agent's tab is adopted, both reach `done`; a run that can't be carried on is stale with `run.not_resumed` and its reason in `wf inbox`; and `rake test` passes.
+
+## Decisions (made while building)
+
+- **Where boot blocks, and where it doesn't.** `Daemon#boot` builds `Daemon::Recovery` and calls `#start`: the registry sweep (drop ended and paused entries, skip live ones, collect candidates) runs synchronously, before the socket serves, so no `start` or `resume` request can race it; the herdr wait and the resumes run in a thread. `status` reads `Daemon#herdr` (`Recovery#herdr`). On the way out, `Daemon#hold` kills that thread, as SIGTERM leaves children where they are.
+- **herdr is probed only when there is a candidate.** With nothing to recover, `status` keeps answering `"herdr": "unknown"`. The probe is `Daemon.new(herdr_up: ->(env) { bool })`, default `Adapters::Herdr.new(env:, invocation_dir: Dir.pwd).server_up?`, called with the daemon's env merged with the first candidate's entry env; `herdr_poll:` (1 s) is the pause between probes. `Adapter::Error` (herdr not found, or an unparseable answer: 04 can't tell them apart) means `"unknown"` and recovery goes on. The wait ends early when the daemon stops.
+- **One at a time.** Candidates are resumed in turn through `Server::OPS["resume"]`, each waiting for its `run.started` (or its child's refusal) as the op does; a refusal or an exception is logged and the next one goes on. The daemon's lines are `wf: recovering <run>@<project>`, `wf: recovered <run>@<project> (<kind> <step>)` (the parenthesis holds whatever of kind and step the `run.recovered` names, and is left out when neither) and `wf: not recovered <run>@<project>: <the child's last line>`.
+- **An entry that can't be recovered stays.** The resume op puts the previous entry back on a refusal (05), so the next daemon start tries again (and records another `run.not_resumed` if it fails again). A cause that goes away, such as herdr missing at boot, then recovers on a later start.
+- **The daemon records one refusal itself:** a child that can't be spawned (the entry's directory is gone: `wf: could not start <wf>: ...`) runs no `wf resume` to record why, so recovery appends the `run.not_resumed` with that message.
+- **`run.not_resumed`** is written by `Daemon::Recovery.not_resumed!(store, run, message)`, used by `CLI#resume --recover` and by the daemon: author `runner`, `reason` the message's first line without a leading `wf: `. It holds the run's lock just to append, and records nothing when the run has no log, is live (the hold fails), or is no longer running (ended, paused). Every exception `wf resume` already rescues counts as a refusal, including `Runner::Error` (a stop request: `wf is stopping ...`) and `Store::Error`; an `Adapter::Error` raised by `bind!` in `Runner#resume`'s rebuild escapes before `@run` is set, so it too is recorded, after its hold is released.
+- **`--recover` is read only on the plain `wf resume <run>` path**, the one the daemon spawns (in the entry's dir with `WF_STATE_DIR`). `<run>@<project>` and `--background` ignore it. Not in USAGE.
+- **`run.recovered`'s fields come from the log (`Replay#recovered`).** `step` is the open step (the last `step.entered` that is not `done`), even when its report was accepted before the crash; `nil` before the first step. `kind` is `script` for a `script: true` step with no `step.escalated`; otherwise the role of the last `turn.started` or `session.opened` in it (`owner` for the owner, else `agent`); `nil` when the step shows neither (the runner died right after `step.entered`). `rerun` is true for a script step whose last `script.started` has no `script.ended` after it. It comes after `run.resumed` (never both: paused runs are not recovered) and right before `run.started{cause: "resume"}`.
+- **Test support outside the file list:** `AcceptanceRun#recover` (passes `recover: true` to the resuming runner); the fake adapter's `open_tabs` takes `{tab, pane, status, env, queue}` for a tab an earlier process launched whose agent is still at work; the fixture child's agent posts go through `WritePath` with the tab's env (they were dropped before). `lib/wf/replay.rb` gained `#recovered`.
 
 ## Deployment
 
