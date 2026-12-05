@@ -52,7 +52,7 @@ module Wf
 
         loop do
           unless watching
-            prompt = turn == first ? render_turn(step, session) : Render.reminder(step)
+            prompt = turn == first ? render_turn(step, session) : Render.reminder(step, wf: @r.agent_wf(session))
             @r.append("turn.started", role: session.role, turn: turn, round: 0, prompt_ref: @r.blob(prompt))
             @r.adapter.send_text(session.handle, prompt)
           end
@@ -93,7 +93,7 @@ module Wf
                            [@r.earlier_steps(role: session.role, state: state), state.fresh_for?(session.role)]
                          end
         Render.turn(request: @r.request, step: step, earlier: earlier, base: @r.workspace.base,
-                    owner: @r.definition.human?, fresh: fresh)
+                    owner: @r.definition.human?, fresh: fresh, wf: @r.agent_wf(session))
       end
 
       def ended(reason) = Runner::Ended.new(cause: "blocked", reason: reason, rc: 1)
@@ -207,7 +207,7 @@ module Wf
 
       def deliver(session, step, question)
         text = Render.answer(question: @r.store.blob(question[:text_ref]), answer: @r.store.blob(question[:answer_ref]),
-                             step: step)
+                             step: step, wf: @r.agent_wf(session))
         @r.adapter.send_text(session.handle, text)
         # Recorded like a turn's prompt, so the log shows what was typed in.
         @r.append("question.delivered", question: question[:id], prompt_ref: @r.blob(text))

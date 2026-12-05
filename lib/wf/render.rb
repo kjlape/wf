@@ -20,7 +20,9 @@ module Wf
     # fresh: earlier is the whole run, for a session shown nothing yet; when
     # false it is only what is new since the session's last turn; :chosen,
     # the results the step's shows: names.
-    def turn(request:, step:, earlier: [], base: nil, owner: false, fresh: true)
+    # wf: how the agent runs wf (Runner#agent_wf: an adopted agent's spells
+    # the run's environment).
+    def turn(request:, step:, earlier: [], base: nil, owner: false, fresh: true, wf: "wf")
       <<~PROMPT
         ## Request
         #{request}
@@ -29,8 +31,8 @@ module Wf
         #{step.prompt}
 
         ## How to finish
-        #{finish_lines(step, owner: owner)}
-        Run exactly one of these, then stop.#{"\n#{ASK_LINE}" if owner}
+        #{finish_lines(step, owner: owner, wf: wf)}
+        Run exactly one of these, then stop.#{"\n#{ask_line(wf)}" if owner}
       PROMPT
     end
 
@@ -40,9 +42,11 @@ module Wf
                "a missing secret), run wf ask with what you need and stop; the owner's reply arrives as your next " \
                "message, then carry on."
 
+    def ask_line(wf = "wf") = wf == "wf" ? ASK_LINE : ASK_LINE.sub("wf ask \"", "#{wf} ask \"")
+
     # What the runner types into the agent's tab once the owner has replied
     # to its question (cycle ask-the-owner 01).
-    def answer(question:, answer:, step:)
+    def answer(question:, answer:, step:, wf: "wf")
       <<~TEXT
         ## The owner's answer
         You asked: #{question.strip}
@@ -50,9 +54,9 @@ module Wf
         #{answer.strip}
 
         Continue step "#{step.name}".
-        #{finish_lines(step, owner: true)}
+        #{finish_lines(step, owner: true, wf: wf)}
         Run exactly one of these, then stop.
-        #{ASK_LINE}
+        #{ask_line(wf)}
       TEXT
     end
 
@@ -93,30 +97,30 @@ module Wf
       text.lines.first(EARLIER_HEAD_LINES).join.chomp[0, EARLIER_HEAD_CHARS].rstrip
     end
 
-    def reminder(step)
-      "You have not reported a result for step \"#{step.name}\". Run #{step.exits.map { |x| command(x) }.join(" or ")}."
+    def reminder(step, wf: "wf")
+      "You have not reported a result for step \"#{step.name}\". Run #{step.exits.map { |x| command(x, wf: wf) }.join(" or ")}."
     end
 
     # owner: with an owner to ask, wf blocked is only for a step that cannot
     # be done at all; the rest goes to wf ask.
-    def finish_lines(step, owner: false)
+    def finish_lines(step, owner: false, wf: "wf")
       step.exits.map do |x|
         case x
-        when DONE then "When you are done, run:  #{command(x, "<one-paragraph summary>")}"
+        when DONE then "When you are done, run:  #{command(x, "<one-paragraph summary>", wf: wf)}"
         when BLOCKED
-          if owner then "If the step cannot be done at all, even with the owner's help, run:  #{command(x)}"
-          else "If you cannot proceed, run:  #{command(x)}"
+          if owner then "If the step cannot be done at all, even with the owner's help, run:  #{command(x, wf: wf)}"
+          else "If you cannot proceed, run:  #{command(x, wf: wf)}"
           end
-        else "To finish with #{x}, run:  #{command(x)}"
+        else "To finish with #{x}, run:  #{command(x, wf: wf)}"
         end
       end.join("\n")
     end
 
-    def command(exit_name, placeholder = nil)
+    def command(exit_name, placeholder = nil, wf: "wf")
       case exit_name
-      when DONE then "wf done \"#{placeholder || "<summary>"}\""
-      when BLOCKED then "wf blocked \"#{placeholder || "<why>"}\""
-      else "wf post step.reported exit=#{exit_name} \"#{placeholder || "<text>"}\""
+      when DONE then "#{wf} done \"#{placeholder || "<summary>"}\""
+      when BLOCKED then "#{wf} blocked \"#{placeholder || "<why>"}\""
+      else "#{wf} post step.reported exit=#{exit_name} \"#{placeholder || "<text>"}\""
       end
     end
   end

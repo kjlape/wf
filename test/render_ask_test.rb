@@ -47,4 +47,13 @@ class RenderAskTest < Minitest::Test
       #{ASK_LINE}
     TEXT
   end
+
+  # daemon 14: an adopted agent's commands spell the run's environment.
+  def test_every_command_names_the_wf_it_is_given
+    wf = "env WF_RUN=r-1 /opt/wf"
+    text = Wf::Render.answer(question: "q", answer: "a", step: STEP, wf: wf)
+    assert_includes text, %(#{wf} done "<one-paragraph summary>")
+    assert_includes text, %(#{wf} blocked "<why>")
+    assert_includes text, %(run:  #{wf} ask "<question>")
+  end
 end
