@@ -1,6 +1,6 @@
 # 12: the TUI starts and resumes through the daemon
 
-Status: not started.
+Status: done.
 
 - **Depends on:** 05 (`start` and `resume` ops, `Daemon::Client`). **Parallel with:** 08, 09, 10 (wave 2).
 - **Size:** S, est ~60 LOC (bottom-up ~40 × 1.5). **Axis:** entry method (the TUI).
@@ -27,6 +27,15 @@ Pitch section 2: the TUI uses the daemon when it's running, and a tab as today w
 ## Done when
 
 With the daemon running, the TUI's `n` and stale `y` start and resume runs in the daemon and say so; without it, they open herdr tabs as before; and `rake test` passes.
+
+## Decisions (made while building)
+
+- **`StartRun::Ok` gained `run`** (default nil, so `Ok.new(workflow:, tab:)` still works): set with `tab: nil` when the daemon started the run. The start notice lives in `App#answered` (`lib/wf/tui/app.rb`, one line outside the slice's file list): `<run> started in the daemon` when `run` is set, else `started wf run <workflow> in tab <tab>` as before. `resume_notice` (`tui.rb`) says `resuming <run> in the daemon` for a `ResumeOk` with no tab; `<run>` is the id as the TUI shows it (`r-20d4@beta` for another project's).
+- **`CLI#tui_start(workflow, request)`** replaces the inline `start:` lambda, so it can be tested; it and `tui_resume` ask `Daemon::Client.running?(@env)` (lock held and `status` answered within 2 s) on each press, and use the tab only when that says no.
+- **No fallback once the daemon was chosen.** Any `ok: false` answer is `Rejected` with the daemon's error, verbatim; a `Client::Down` during the request (it stopped answering after `running?` said yes) is `Rejected` with its message too, because the daemon may have started the run and a tab would start it twice. A stopping daemon's refusal is today the child's own line, `wf: wf is stopping (<why>); nothing new starts until wf daemon start` (the runner reads the stop flag); if 09 makes the daemon refuse `start`/`resume` itself while stopping, its error reaches the notice the same way.
+- **`StartRun.daemon(env, request)`** is the one place both ops go through: it adds `env.slice(*Daemon::ENV_KEYS)`. `start_run.rb` refers to `Daemon::Client` and `Daemon::ENV_KEYS` at call time and requires nothing new, since `daemon/spawner.rb` requires `tui/start_run` (the CLI loads both). Malformed `--input` lines are refused before any request, as `StartRun.call` refuses them.
+- **The resume goes to the daemon after `tui_resume`'s `Resume.prepare` checks,** with `root` the run's root and `dir` its recorded directory (`Resume.target`), `recover` left out (the op's default), as `wf resume --background` does.
+- **Tests:** `test/tui_daemon_test.rb` (new) runs a `Wf::Daemon` in a thread on a temp state dir with the fixture child, as `daemon_background_test.rb` does (its setup is copied rather than shared, to stay out of that file while 08–10 edit it). A refusal test uses an untrusted workflow: for missing inputs the daemon's answer is the child's last line, `usage: wf run ...`, which says less than the line before it; the TUI's form already asks for declared inputs, so that case does not reach the daemon from `n`.
 
 ## Deployment
 
