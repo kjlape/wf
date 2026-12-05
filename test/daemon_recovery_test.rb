@@ -208,4 +208,46 @@ class DaemonRecoveryTest < Minitest::Test
     assert_equal 1, @probes
     assert_equal "unknown", status["herdr"]
   end
+  # Done when: a daemon's child killed mid-script, and a new daemon recovers
+  # it from the entry the first daemon wrote.
+  def test_a_child_killed_mid_script_is_recovered_by_the_next_daemon
+    repo = File.join(@tmp, "notes")
+    FileUtils.mkdir_p(repo)
+    source = <<~RUBY
+      script :slow, run: "test -f once && exit 0; touch once; echo $$ > slow.pid; exec sleep 30"
+
+      workflow :fix do
+        step :slow, by: :slow
+      end
+    RUBY
+    File.write(File.join(repo, "workflow.rb"), source)
+    [%w[init --quiet], %w[add -A], %w[commit --quiet -m init]].each do |args|
+      system(AcceptanceRun::GIT_ENV, "git", "-C", repo, *args, exception: true)
+    end
+    Wf::Trust.from_env(@env).trust!(Wf::Loader.digest(source))
+    start_daemon
+    out = StringIO.new
+    code = Wf::CLI.start(%w[run fix --background x], env: @env, cwd: repo, out: out, err: out, clock: Wf::FakeClock.new)
+    assert_equal 0, code, out.string
+    run = out.string[/(r-\h+) started/, 1]
+    pid = registry.all.first["pid"]
+    wait_for { File.exist?(File.join(repo, "slow.pid")) }
+    sleeper = File.read(File.join(repo, "slow.pid")).to_i
+    Process.kill("KILL", -pid)
+    wait_for { registry.all.first["pid"] == pid && !Wf::Store.new(registry.all.first["root"], clock: Wf::Clock.new).live?(run) }
+    @daemon.stop
+    @thread.join(5)
+    begin
+      Process.kill("KILL", sleeper)
+    rescue Errno::ESRCH
+      nil
+    end
+
+    start_daemon
+    st = Wf::Store.new(Wf::Project.resolve(cwd: repo, env: @env).state_root, clock: Wf::Clock.new)
+    wait_for { Wf::Signatures.project(st.events(run)).state == :done && registry.all.empty? }
+    rec = st.events(run).find { |e| e["type"] == "run.recovered" } or flunk("no run.recovered")
+    assert_equal ["slow", "script", true], rec["payload"].values_at("step", "kind", "rerun")
+    assert_equal 2, st.events(run).count { |e| e["type"] == "script.started" }
+  end
 end
