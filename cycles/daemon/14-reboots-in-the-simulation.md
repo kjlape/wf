@@ -1,6 +1,6 @@
 # 14: reboots in the simulation
 
-Status: not started.
+Status: done (2026-12-05). herdr 0.9.5, claude 2.1.337 (haiku), pi 1.8.0 (integration installed, not launched), host Ruby 4.0.6, podman 6.1.4. `rake e2e:reboot` passed all three checks twice in a row (about 200 s each, build cached): power-cycle 67 s and 67 s, planned-reboot 57 s and 56 s, stop-timeout 70 s and 69 s; each check had also passed once on its own before. Two `lib/` bugs it found are fixed (Decisions). `rake test`: 1036 runs, 0 failures.
 
 - **Depends on:** 07, 08, 09, 10 (and so 01–06). Best after 11 and 13 too, so the run checks the merged branch. **Parallel with:** none (wave 4).
 - **Size:** M (shell and Ruby harness, outside `lib/`; not counted against the 200-line budget, which is for `lib/`).
@@ -28,6 +28,23 @@ The checks are the tests. `rake test` stays as it is (it never starts podman). A
 ## Done when
 
 `rake e2e:reboot` passes all three checks twice in a row on the owner's workstation, and the slice's Status line records the date, herdr, claude and pi versions, and how long each check took.
+
+## Decisions (made while building)
+
+- **Bugs the simulation found in `lib/`, each fixed test-first:**
+  - **A restored pane is `pane_not_found` for about 1.5 s.** At boot herdr lists a restored tab at once, but answers `pane_not_found` for its pane until it has respawned it. The daemon starts beside herdr (both at `default.target`), asked in that window, called the tab lost, and reopened the turn in a second tab while herdr brought the first one back. `Adapters::Herdr#await_agent` now polls through `pane_not_found` within the restore grace, as it polls through the shell; a tab missing from `tab get` is still lost at once (D7).
+  - **A restored agent has lost its tab's environment.** herdr relaunches `claude --resume <id>` in a fresh shell, without the `--env` (and the `export PATH=...`) its tab was opened with, so its `wf done` failed with `missing WF_STATE_DIR, WF_RUN, WF_ROLE` and the recovered turn ended `no_result`. `Runner#agent_wf(session)`: every command wf types into an adopted tab (the reminder, a later turn's finish lines, a delivered answer) is `env WF_STATE_DIR=<root> WF_RUN=<run> WF_ROLE=<role> <wf_bin_dir>/wf ...`; a tab wf opened itself still gets plain `wf`. This is a choice the owner may want to revisit (an alternative: `wf done` finding its run from `HERDR_PANE_ID`, which herdr does restore).
+- **Names:** image `wf-e2e-reboot-sim`, container `wf-e2e` (the spike's `wf-reboot-sim` and `wfsim` are left alone). `sim` gains `install-wf`, `check <name>`, `journal [n]` and `rmi`; `sim down` ignores a missing container.
+- **The host's Ruby, not the image's.** The Ruby is mounted read-only at its own prefix, since its prefix and libruby's rpath are compiled in; the image gets the libraries it links (`libyaml libffi gmp openssl`) and `jq` for the checks. A mise-installed Ruby's rubygems plugin runs `mise reshim` after `gem install`, so `sim up` puts a no-op `mise` in `/usr/local/bin`. herdr, claude and pi are found with `mise which` (else PATH), or `WF_SIM_*`, and mounted at `/opt/host/<tool>/`, linked from the image so herdr's unit starts at the first boot.
+- **Installing:** `bin/install-gem --local --cache` with the gem built from the checkout (label: short sha, `+dirty` as `bin/install` says) and its dependencies from the host Ruby's gem cache, so no network; `bin/install` itself would need the checkout and its git inside the container. It runs as `wf` through `podman exec` with `USER`, `HOME`, `XDG_RUNTIME_DIR` and `DBUS_SESSION_BUS_ADDRESS` set, which is enough for `systemctl --user` and `wf daemon install`.
+- **herdr's workspace** is opened with `herdr worktree open --cwd ~/proj --path ~/proj`: only a workspace opened as a worktree carries `worktree.repo_root`, which the adapter matches outside a pane; `workspace create` has none.
+- **Three workflows, not one** (`turn`, `script`, `owner`, each a long step then `mark`), so B reaches its script without first spending an agent turn, and C has an owner step. The lengths are files (`~/proj/.e2e/think`, `.e2e/slow`), not env vars: a daemon child's env is the unit's, not the check's.
+- **claude's settings** in the container: `model: haiku`, `permissions.allow: ["Bash"]`, `defaultMode: "auto"`. With `acceptEdits`, claude 2.1.337 asked "Make auto mode your default permission mode?" at a later launch, and the dialog swallowed wf's prompt. The agent turn is claude alone; pi's integration is installed but no workflow launches pi.
+- **power-cycle** cuts 12 s after A's `turn.started`, so herdr has saved the tab and the agent is inside `bin/think` (45 s); it asserts neither A nor B finished before the cut.
+- **stop-timeout's script is 150 s, not 60 s:** with a 1 m timeout, a 60 s script started a few seconds before the stop ends before the kill. The rerun is shortened to 5 s before `wf daemon start`.
+- **planned-reboot runs `wf daemon start` before `wf daemon resume --all`.** The container shares the host kernel's boot id, so the stop request outlives a simulated reboot (a real reboot changes the boot id and drops it, D5). C is `setsid -f wf run owner ...` under `sim as-wf`, its id read from its output.
+- **The checks run on the host**, each wf call a `podman exec`; assertions are `jq` over `wf events`, so there is no Ruby helper and no unit test for one.
+- **`rake e2e:reboot`** runs `sim down` first (a machine left by an interrupted run), then build, up, install-wf, each check, and `sim down` unless `WF_SIM_KEEP=1`; `WF_SIM_CHECKS` picks checks. `e2e/reboot-sim/README.md` says how to run it.
 
 ## Deployment
 
