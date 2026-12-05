@@ -1,0 +1,32 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+# What a release uploads, as `wf self-update` reads it (Wf::SelfUpdate):
+# wf.gem and wf.gem.sha256 (sha256sum's format), built from this checkout
+# into <dir>, for a tag naming this wf's version. The release workflow
+# (.github/workflows/release.yml) runs it on a v* tag.
+#
+#   bin/release-assets v0.3.0 dist
+
+require "digest"
+require "open3"
+require "rbconfig"
+
+ROOT = File.expand_path("..", __dir__)
+require File.join(ROOT, "lib", "wf")
+
+tag, dir = ARGV
+unless tag && dir && ARGV.size == 2
+  warn "usage: bin/release-assets <tag> <dir>"
+  exit 64
+end
+abort "bin/release-assets: tag #{tag} is not wf #{Wf::VERSION} (lib/wf.rb); tag v#{Wf::VERSION} or bump VERSION" unless tag == "v#{Wf::VERSION}"
+
+dir = File.expand_path(dir)
+Dir.mkdir(dir) unless File.directory?(dir)
+gem = File.join(dir, "wf.gem")
+out, err, st = Open3.capture3(RbConfig.ruby, File.join(RbConfig::CONFIG["bindir"], "gem"), "build", "wf.gemspec",
+                              "--output", gem, chdir: ROOT)
+abort "bin/release-assets: gem build failed:\n#{out}#{err}" unless st.success?
+File.write("#{gem}.sha256", "#{Digest::SHA256.file(gem).hexdigest}  wf.gem\n")
+puts gem, "#{gem}.sha256"

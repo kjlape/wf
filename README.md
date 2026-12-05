@@ -276,6 +276,16 @@ A change to the gate is the owner's to merge, and they can do it from the TUI. W
 
 Each reviewer sees only its iteration's diff (`git diff master...HEAD`, from the merge base, so a rebase does not pull in the other run's commits). The run holds its own lock until the cycle ends; other runs can start beside it. `bin/cycle` lives in `bin/` because the cycle workflow runs it, so `bin/deliver` refuses to deliver a change to it, like any other change to the gate, and the run asks the owner `gate_N`.
 
+## Releasing
+
+Bump `VERSION` in `lib/wf.rb` (and add `skill/wf-migrate/<version>.md` if workflows change), commit, then tag and push:
+
+```sh
+git tag v0.4.0 && git push origin v0.4.0
+```
+
+`.github/workflows/release.yml` runs the tests, then `bin/release-assets <tag> dist` (which refuses a tag that is not `v` + `VERSION`) builds `wf.gem` and `wf.gem.sha256`, and both go on the tag's GitHub release, where `wf self-update` finds them.
+
 ## Tests
 
 The dev toolchain (Ruby and herdr) is pinned to exact versions in `mise.toml` and locked, with each platform's download URL and checksum, in `mise.lock`; the gems are locked in `Gemfile.lock`. `mise install` then `bundle install` sets it up. After changing a version in `mise.toml`, run `mise lock` and commit both files.

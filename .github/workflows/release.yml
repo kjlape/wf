@@ -1,0 +1,36 @@
+# A release: on a v* tag naming lib/wf.rb's VERSION, the tests, then wf.gem
+# and wf.gem.sha256 (bin/release-assets) on the tag's GitHub release, where
+# `wf self-update` finds them (latest/download/ and download/<tag>/).
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v7
+
+      # Ruby and herdr at mise.toml's pins.
+      - uses: jdx/mise-action@v5
+
+      - name: Test
+        run: |
+          git config --global user.name "wf release"
+          git config --global user.email "release@example.invalid"
+          rake test
+
+      - name: Build wf.gem and wf.gem.sha256
+        run: bin/release-assets "$TAG" dist
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$TAG" dist/wf.gem dist/wf.gem.sha256 --verify-tag --generate-notes --title "wf ${TAG#v}"
