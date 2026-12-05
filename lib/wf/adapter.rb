@@ -7,6 +7,10 @@ module Wf
 
     Handle = Struct.new(:tab_id, :pane_id)
 
+    # Seconds a resume waits for an adopted tab's agent to come back (after a
+    # reboot herdr restores it a few seconds after its server is up).
+    RESTORE_GRACE = 15
+
     # Any of :status, :group, :notify, :read. All are optional.
     def capabilities = []
 
@@ -27,6 +31,13 @@ module Wf
     # A resumed runner takes over a tab an earlier runner launched. Adapters
     # that guess liveness for a new tab must not guess for this one.
     def adopt(_handle) = nil
+
+    # A resume asks, after #adopt, whether the tab's agent is (or comes) back
+    # within grace seconds: :back or :lost. command is the recorded launch
+    # command. Adapters that cannot see an agent restoring answer at once.
+    def await_agent(handle, command:, grace:) # rubocop:disable Lint/UnusedMethodArgument
+      alive?(handle) ? :back : :lost
+    end
 
     # Closes the handle's tab; a tab that is already gone is not an error.
     def close(handle) = raise(NotImplementedError)

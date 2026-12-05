@@ -436,9 +436,11 @@ module Wf
     end
 
     # A resumed runner takes over the tab the log last opened for the role,
-    # when it is still there and its agent runs. The recorded fields are
-    # repeated with adopted: true, so the projection keeps what the tab was
-    # shown. A tab that is gone is not adopted: the caller launches a new one.
+    # when it is still there and its agent runs or comes back within the
+    # restore grace (after a reboot the terminal restores it a few seconds
+    # late). The recorded fields are repeated with adopted: true, so the
+    # projection keeps what the tab was shown. A lost tab is not adopted: the
+    # caller launches a new one.
     def adopt_session(agent)
       return unless @resumed
 
@@ -447,10 +449,9 @@ module Wf
 
       p = opened["payload"]
       handle = Adapter::Handle.new(p["tab_id"], p["pane_id"])
-      return unless adapter.tab_exists?(p["tab_id"])
-
       adapter.adopt(handle)
-      return unless adapter.alive?(handle)
+      say "waiting for #{agent.name}'s agent in tab #{p["label"]} (up to #{Adapter::RESTORE_GRACE}s)"
+      return unless adapter.await_agent(handle, command: p["command"], grace: Adapter::RESTORE_GRACE) == :back
 
       append("session.opened", role: agent.name, command: p["command"], cwd: p["cwd"], tab_id: p["tab_id"],
                                pane_id: p["pane_id"], label: p["label"], adopted: true)

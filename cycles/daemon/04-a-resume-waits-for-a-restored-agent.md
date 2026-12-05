@@ -1,6 +1,6 @@
 # 04: a resume waits for a restored agent
 
-Status: not started.
+Status: done. `Adapter#await_agent` and `RESTORE_GRACE`; `Adapters::Herdr#await_agent`, `.agent_name`, `#server_up?`; `Adapters::Fake#restoring` and `#await_agent`; `Runner#adopt_session` waits with it. Tests in `test/herdr_adapter_test.rb` and `test/resume_test.rb`; AT-11 unchanged.
 
 - **Depends on:** none. **Parallel with:** 01, 02, 03 (wave 0).
 - **Size:** S, est ~70 LOC (bottom-up ~45 × 1.5). **Axis:** business rule (when an adopted tab counts as alive).
@@ -34,3 +34,13 @@ A resume whose recorded herdr pane shows only its shell for a few seconds and th
 ## Deployment
 
 Not applicable: changes only how `wf resume` decides adoption; a resume with a lost tab can now take up to 15 s longer, which the resume line says (`waiting for <role>'s agent in tab <label> (up to 15s)`).
+
+## Decisions as built
+
+- **The fake's restore is a method, not a script key.** `Adapters::Fake#restoring(tab_id, polls)` is called from a test's `before_resume` (the hook the resume tests already use to close a tab): the tab stops being alive, its agent comes back idle with its queued actions dropped (the spike: a turn cut off is not resumed), and `await_agent` answers `:back` when `polls <= grace / 0.5`, else `:lost`. No clock tick passes while it waits, so script order is unchanged. A per-tab script key would have needed the harness to know tab ids before the run.
+- **The agent is matched by `name` or by the basename of `argv[0]`.** Linux truncates a process name to 15 characters and an agent run by an interpreter shows the interpreter's name, so a foreground process whose `argv[0]` basename is the agent also counts (and a `name` equal to the agent's first 15 characters).
+- **`agent_name` ignores quoted text when looking for `;`, `&&`, `||`, `|`**, so `claude --append-system-prompt 'a; b'` is still one command named `claude`. A command `Shellwords` cannot split is treated as having no name (the shell rule).
+- **The waiting line is said on every adoption attempt**, before the wait: `wf: waiting for <role>'s agent in tab <label> (up to 15s)`. The adapter does not report whether it had to wait, and a resumed tab that is back answers on the first poll, so the line costs nothing then.
+- **`adopt` now comes before the tab check**, since `await_agent` does the `tab_exists?` itself (herdr) or answers from `alive?` (the base class, and the fake, whose closed tabs are not alive). `adopt` on a tab that turns out lost is harmless: the new tab gets a new pane id.
+- **`Herdr#alive?` shares the process-info read with `await_agent`** (`process_info`, nil on `pane_not_found`); its rule is unchanged.
+- **`server_up?` is false on any failed herdr call** (`CommandError`) and raises `Adapter::Error` only when herdr is not on PATH. An unparseable answer also raises `Adapter::Error`, as every herdr call does; 08 can't tell it from herdr missing by class.
