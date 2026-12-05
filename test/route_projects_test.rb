@@ -7,23 +7,23 @@ require "test_helper"
 class RouteProjectsTest < Minitest::Test
   include WfTestHelpers
 
-  # Two directories that are not git repositories, lush (here) and grove (noted),
+  # Two directories that are not git repositories, alpha (here) and beta (noted),
   # each with its state in <dir>/.wf.
   def setup
     @tmp = File.realpath(Dir.mktmpdir("wf-route"))
     @env = { "XDG_STATE_HOME" => File.join(@tmp, "state"), "HOME" => @tmp, "PATH" => ENV.fetch("PATH") }
     @key = Wf::OwnerKey.init!(Wf::OwnerKey.dir(@env))
     @clock = Wf::FakeClock.new
-    @lush = File.join(@tmp, "lush")
-    @grove = File.join(@tmp, "grove")
-    FileUtils.mkdir_p([@lush, @grove])
-    @store = Wf::Store.new(File.join(@grove, ".wf"), clock: @clock)
-    @here = Wf::Store.new(File.join(@lush, ".wf"), clock: @clock)
+    @alpha = File.join(@tmp, "alpha")
+    @beta = File.join(@tmp, "beta")
+    FileUtils.mkdir_p([@alpha, @beta])
+    @store = Wf::Store.new(File.join(@beta, ".wf"), clock: @clock)
+    @here = Wf::Store.new(File.join(@alpha, ".wf"), clock: @clock)
   end
 
   def teardown = FileUtils.rm_rf(@tmp)
 
-  def note_grove = Wf::Projects.new(@env).note(Wf::Project.resolve(cwd: @grove, env: @env))
+  def note_beta = Wf::Projects.new(@env).note(Wf::Project.resolve(cwd: @beta, env: @env))
 
   def append(run, type, payload, author: "runner") = @store.append(run, type: type, author: author, payload: payload)
 
@@ -35,10 +35,10 @@ class RouteProjectsTest < Minitest::Test
     entered["exits"] = exits if exits
     append(run, "step.entered", entered)
     append(run, "turn.started", { "role" => role, "turn" => 1, "prompt_ref" => @store.put_blob("Ship it?") })
-    note_grove
+    note_beta
   end
 
-  def wf(*args, cwd: @lush)
+  def wf(*args, cwd: @alpha)
     out = StringIO.new
     err = StringIO.new
     code = Wf::CLI.start(args, env: @env, cwd: cwd, out: out, err: err, clock: @clock)
@@ -47,7 +47,7 @@ class RouteProjectsTest < Minitest::Test
 
   def test_wf_answer_routes_a_qualified_run_to_its_root
     turn("r-a", role: "owner", step: "approve", exits: %w[approve changes])
-    code, _out, err = @store.hold_run("r-a") { wf("answer", "--run", "r-a@grove", "approve", "fine") }
+    code, _out, err = @store.hold_run("r-a") { wf("answer", "--run", "r-a@beta", "approve", "fine") }
     assert_equal 0, code, err
     last = @store.events("r-a").last
     assert_equal "step.reported", last["type"]
@@ -59,7 +59,7 @@ class RouteProjectsTest < Minitest::Test
     turn("r-a")
     append("r-a", "question.asked", { "step" => "build", "turn" => 1, "text_ref" => @store.put_blob("Which?") },
            author: "agent:r-a/dev")
-    code, _out, err = @store.hold_run("r-a") { wf("reply", "--run", "r-a@grove", "the first") }
+    code, _out, err = @store.hold_run("r-a") { wf("reply", "--run", "r-a@beta", "the first") }
     assert_equal 0, code, err
     assert_equal "question.answered", @store.events("r-a").last["type"]
   end
@@ -67,20 +67,20 @@ class RouteProjectsTest < Minitest::Test
   def test_wf_dismiss_routes_a_qualified_run_to_its_root
     turn("r-a")
     append("r-a", "run.ended", { "cause" => "blocked", "reason" => "exit_blocked", "rc" => 1 })
-    code, _out, err = wf("dismiss", "r-a@grove", "seen")
+    code, _out, err = wf("dismiss", "r-a@beta", "seen")
     assert_equal 0, code, err
     assert_equal "run.dismissed", @store.events("r-a").last["type"]
   end
 
   def test_wf_events_show_and_status_read_a_qualified_run
     turn("r-a")
-    code, out, err = wf("events", "r-a@grove")
+    code, out, err = wf("events", "r-a@beta")
     assert_equal 0, code, err
     assert_equal @store.events("r-a").size, out.lines.size
-    code, out, err = wf("status", "r-a@grove")
+    code, out, err = wf("status", "r-a@beta")
     assert_equal 0, code, err
     assert_match(/^step:\s+build/, out)
-    code, _out, err = wf("show", "r-a@grove")
+    code, _out, err = wf("show", "r-a@beta")
     assert_equal 0, code, err
   end
 

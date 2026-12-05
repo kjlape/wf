@@ -45,13 +45,13 @@ wf works on the git repository it is run in, its *project*:
 ```sh
 $ wf where
 project   acme/storefront  (from origin, git@github.com:acme/storefront.git)
-workflow  ~/dev/kjlape/client-workflows/acme/storefront/workflow.rb  (external, trusted)
+workflow  ~/dev/client-workflows/acme/storefront/workflow.rb  (external, trusted)
 state     ~/.local/state/wf/acme/storefront-1a2b3c4d  (per checkout)
 base      main  (origin's default branch)
 ```
 
 - **Name**: origin's `owner/name`, or the top-level directory's name when there is no origin.
-- **Workflow**: `workflow.rb` in the directory wf is run from, then at the repository's top level, then in each external workflows repository at `<repo>/<owner>/<name>/workflow.rb` (`<repo>/<name>/` with no origin). External repositories are listed in `~/.config/wf/config.toml` (`$XDG_CONFIG_HOME`), which wf reads only for `key = "string"` and `key = ["string", ...]`: `workflow_repos = ["~/dev/kjlape/client-workflows"]`. The repository's own wins. With none, wf refuses, names every place it looked and points at `wf skill`.
+- **Workflow**: `workflow.rb` in the directory wf is run from, then at the repository's top level, then in each external workflows repository at `<repo>/<owner>/<name>/workflow.rb` (`<repo>/<name>/` with no origin). External repositories are listed in `~/.config/wf/config.toml` (`$XDG_CONFIG_HOME`), which wf reads only for `key = "string"` and `key = ["string", ...]`: `workflow_repos = ["~/dev/client-workflows"]`. The repository's own wins. With none, wf refuses, names every place it looked and points at `wf skill`.
 - **State**: `WF_STATE_DIR`; else an existing `.wf/` (in the run directory or at the top level, as this repository has); else `$XDG_STATE_HOME/wf/<owner>/<name>-<8 hex>`, outside the repository, one root per checkout (the hex is from the main checkout's path, so two repositories with one name never share). Every root a run uses is noted under `$XDG_STATE_HOME/wf/projects/`, so `wf inbox` and `wf tui` list waiting runs from every project. Another project's run is shown as `<run>@<project>`, and anything done to it (`wf answer --run`, `wf reply --run`, `wf dismiss`, `wf show`, `wf resume`, and the TUI's actions) goes to that project's root; a resume runs from the directory the run started in.
 - **Base**: origin's default branch (`refs/remotes/origin/HEAD`), else the checked-out branch.
 

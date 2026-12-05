@@ -7,7 +7,7 @@ module Wf
   # TOML wf needs is read: `key = "string"` and `key = ["string", ...]`, with
   # comments. Anything else is refused by line, so nothing is half-read.
   #
-  #   workflow_repos = ["~/dev/kjlape/client-workflows"]
+  #   workflow_repos = ["~/dev/client-workflows"]
   class Config
     class Error < StandardError; end
 

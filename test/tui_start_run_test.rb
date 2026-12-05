@@ -300,9 +300,9 @@ class TuiStartRunTest < Minitest::Test
   def test_a_resume_without_herdr_names_the_runs_root_in_the_shell_command
     adapter = fake
     adapter.define_singleton_method(:bind!) { raise Wf::Adapter::Error, "herdr: no server is running" }
-    r = Wf::Tui::StartRun.resume(run: "r-3f2a", cwd: "/my repo", env: { "WF_STATE_DIR" => "/s/grove" }, adapter: adapter,
+    r = Wf::Tui::StartRun.resume(run: "r-3f2a", cwd: "/my repo", env: { "WF_STATE_DIR" => "/s/beta" }, adapter: adapter,
                                  bin: "/opt/wf/exe")
-    assert_includes r.message, "cd '/my repo' && WF_STATE_DIR='/s/grove' '/opt/wf/exe/wf' resume 'r-3f2a'"
+    assert_includes r.message, "cd '/my repo' && WF_STATE_DIR='/s/beta' '/opt/wf/exe/wf' resume 'r-3f2a'"
   end
 
   def stale_app

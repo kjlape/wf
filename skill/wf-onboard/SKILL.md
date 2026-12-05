@@ -27,7 +27,7 @@ Find out, and note what you found:
 Ask only what you couldn't read, in one batch:
 1. **Where should the workflow live?** Either checked into this repository (`./workflow.rb` beside its scripts), or in an external workflows repository the owner keeps, for projects that shouldn't hold wf files (a client's). External means `<workflow_repo>/<owner>/<name>/workflow.rb` (or `<workflow_repo>/<name>/` with no remote), with that repository listed in `~/.config/wf/config.toml`:
    ```toml
-   workflow_repos = ["~/dev/kjlape/client-workflows"]
+   workflow_repos = ["~/dev/client-workflows"]
    ```
    If both places have one, the repository's own wins.
 2. **How does work ship?** Fast-forward the base branch in the main checkout, or push a branch and open a PR that waits on CI?
@@ -90,7 +90,7 @@ A `fallback:` script prints a JSON verdict to decide, `{"exit": "approve", "text
 
 ### Patterns to copy (adapt, don't depend)
 
-- **Fast-forward delivery** (owner and kids' projects): `bin/deliver` checks the branch is ahead of `$WF_BASE_BRANCH` and that the main checkout is clean and on it, then `git -C "$WF_CHECKOUT" merge --ff-only wf/$WF_RUN`. When the base has moved on, print `behind: ...` and exit 2, so the workflow sends dev back to rebase. wf's own `bin/deliver` is a worked example.
+- **Fast-forward delivery** (personal projects): `bin/deliver` checks the branch is ahead of `$WF_BASE_BRANCH` and that the main checkout is clean and on it, then `git -C "$WF_CHECKOUT" merge --ff-only wf/$WF_RUN`. When the base has moved on, print `behind: ...` and exit 2, so the workflow sends dev back to rebase. wf's own `bin/deliver` is a worked example.
 - **Build and launch smoke test** (a Qt app with no tests): build from clean (`qmake6 && make -j` or `cmake -B build && cmake --build build`), then start the binary with `QT_QPA_PLATFORM=offscreen` and check it is still running after a few seconds. Exit 0 if it stayed up, 1 with the output if it crashed or exited. An app that needs a GPU to present (SDL_GPU, Vulkan) can't run offscreen: start it under a headless compositor instead (`WLR_BACKENDS=headless sway` with its own `XDG_RUNTIME_DIR`, a short path under `/tmp`, since a Wayland socket's path must fit in 108 bytes), so no window opens on the owner's screen.
 - **Setup script** (a Rails app): the first step. `bundle install`, link `config/master.key` and `.env` from `$WF_CHECKOUT`, `bin/rails db:prepare` against a database named for the run, and start or point at any services it needs. Keep it idempotent, so a resumed run can run it again. Whatever it starts (a compose cluster, a database), a teardown script stops, and the workflow runs it after delivery and before every `halt`, since `wf clean` runs no workflow scripts. Build images keyed by what goes into them (a hash of the Dockerfile and lockfiles), not by branch: a branch's own images go stale as the base moves on. Run `gh` from the worktree, which is where scripts start: elsewhere it resolves another repository.
 - **Focused verify** (slow suites): run the tests for the files the branch changed (`git diff --name-only $WF_BASE...HEAD`), and leave the full suite to CI.

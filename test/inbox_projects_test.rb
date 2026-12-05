@@ -44,53 +44,53 @@ class InboxProjectsTest < Minitest::Test
     [code, out.string, err.string]
   end
 
-  # Two projects, lush and grove, each with one blocked run.
+  # Two projects, alpha and beta, each with one blocked run.
   def two
     with_tmp do |tmp|
       env = { "XDG_STATE_HOME" => File.join(tmp, "state"), "XDG_CONFIG_HOME" => File.join(tmp, "config"),
               "HOME" => tmp, "PATH" => ENV.fetch("PATH") }
       Wf::Trust.from_env(env).trust!(Wf::Loader.digest(FAILS))
       Wf::OwnerKey.init!(Wf::OwnerKey.dir(env))
-      lush = project(tmp, "lush")
-      grove = project(tmp, "grove")
-      assert_equal 1, wf(lush, env, "run", "fix", "one")[0]
-      assert_equal 1, wf(grove, env, "run", "fix", "two")[0]
-      stores = { "lush" => lush, "grove" => grove }.transform_values do |dir|
+      alpha = project(tmp, "alpha")
+      beta = project(tmp, "beta")
+      assert_equal 1, wf(alpha, env, "run", "fix", "one")[0]
+      assert_equal 1, wf(beta, env, "run", "fix", "two")[0]
+      stores = { "alpha" => alpha, "beta" => beta }.transform_values do |dir|
         Wf::Store.new(Wf::Project.resolve(cwd: dir, env: env).state_root, clock: Wf::FakeClock.new)
       end
-      yield env, lush, grove, stores
+      yield env, alpha, beta, stores
     end
   end
 
   def test_wf_inbox_lists_both_projects_runs_labeled
-    two do |env, lush, _grove, stores|
-      code, out, = wf(lush, env, "inbox")
+    two do |env, alpha, _beta, stores|
+      code, out, = wf(alpha, env, "inbox")
       assert_equal 1, code
-      here = stores["lush"].runs.first
-      there = stores["grove"].runs.first
+      here = stores["alpha"].runs.first
+      there = stores["beta"].runs.first
       assert_match(/^blocked\s+#{here} /, out)
-      assert_match(/^blocked\s+#{there}@grove /, out)
+      assert_match(/^blocked\s+#{there}@beta /, out)
     end
   end
 
   def test_the_multi_store_routes_reads_and_writes_to_the_runs_root
-    two do |env, lush, _grove, stores|
-      multi = Wf::Stores.for(Wf::Project.resolve(cwd: lush, env: env), env: env, clock: Wf::FakeClock.new)
-      there = stores["grove"].runs.first
-      q = "#{there}@grove"
+    two do |env, alpha, _beta, stores|
+      multi = Wf::Stores.for(Wf::Project.resolve(cwd: alpha, env: env), env: env, clock: Wf::FakeClock.new)
+      there = stores["beta"].runs.first
+      q = "#{there}@beta"
       assert_includes multi.runs, q
-      assert_includes multi.runs, stores["lush"].runs.first
-      assert_equal stores["grove"].events(there), multi.events(q)
+      assert_includes multi.runs, stores["alpha"].runs.first
+      assert_equal stores["beta"].events(there), multi.events(q)
       st, run = multi.route(q)
-      assert_equal stores["grove"].root, st.root
+      assert_equal stores["beta"].root, st.root
       assert_equal there, run
 
       key = Wf::OwnerKey.load(Wf::OwnerKey.dir(env))
       result = Wf::Tui.submit(multi, Wf::Tui::App::Submit.new(run: q, exit: nil, text: "seen", kind: :dismiss), key)
       assert_kind_of Wf::Actions::Dismiss::Ok, result
-      assert_equal "run.dismissed", stores["grove"].events(there).last["type"]
-      assert_equal "seen", stores["grove"].blob(stores["grove"].events(there).last.dig("payload", "note_ref"))
-      refute File.exist?(stores["lush"].blob_path(stores["grove"].events(there).last.dig("payload", "note_ref")))
+      assert_equal "run.dismissed", stores["beta"].events(there).last["type"]
+      assert_equal "seen", stores["beta"].blob(stores["beta"].events(there).last.dig("payload", "note_ref"))
+      refute File.exist?(stores["alpha"].blob_path(stores["beta"].events(there).last.dig("payload", "note_ref")))
     end
   end
 
@@ -99,9 +99,9 @@ class InboxProjectsTest < Minitest::Test
       env = { "XDG_STATE_HOME" => File.join(tmp, "state"), "HOME" => tmp, "PATH" => ENV.fetch("PATH") }
       Wf::Trust.from_env(env).trust!(Wf::Loader.digest(FAILS))
       Wf::OwnerKey.init!(Wf::OwnerKey.dir(env))
-      lush = project(tmp, "lush")
-      wf(lush, env, "run", "fix", "one")
-      here = Wf::Project.resolve(cwd: lush, env: env)
+      alpha = project(tmp, "alpha")
+      wf(alpha, env, "run", "fix", "one")
+      here = Wf::Project.resolve(cwd: alpha, env: env)
       multi = Wf::Stores.for(here, env: env, clock: Wf::FakeClock.new)
       assert_equal here.state_root, multi.root
       assert_equal 1, multi.runs.size

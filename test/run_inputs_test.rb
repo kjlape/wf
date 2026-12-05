@@ -17,7 +17,7 @@ class RunInputsTest < Minitest::Test
   # A repo (no origin) with branch main and a feature branch one commit on.
   def project(flow)
     with_tmp do |tmp|
-      dir = File.join(tmp, "lush")
+      dir = File.join(tmp, "alpha")
       FileUtils.mkdir_p(dir)
       git(dir, "init", "--quiet", "--initial-branch=main")
       File.write(File.join(dir, "README"), "hi\n")

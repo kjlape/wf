@@ -17,7 +17,7 @@ wf's core stays small. What differs between projects (how they verify, how they 
 
 wf has delivered dozens of runs, all on itself. The owner can't point it at anything else.
 
-**It only runs from this checkout.** There is no `wf` on the owner's `PATH`. To use it on a kid's Qt app, the owner would have to run this repository's executable with this repository's Ruby, from inside another project that has no Ruby at all or, in a client's Rails app, pins a different one.
+**It only runs from this checkout.** There is no `wf` on the owner's `PATH`. To use it on a small Qt app, the owner would have to run this repository's executable with this repository's Ruby, from inside another project that has no Ruby at all or, in a client's Rails app, pins a different one.
 
 **It only looks for a workflow in the project's own repository.** Clients haven't adopted wf, so their workflows can't go in their repositories. They have to live somewhere the owner controls, and wf can't find them there.
 

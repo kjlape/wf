@@ -38,7 +38,7 @@ Where wf is coupled to this repository today:
 - **`master` is written into the prompts** ("rebase onto master", "git diff master...HEAD") and the scripts. wf's `lib/` itself never names a branch.
 - **Planning lives in the repository**: `pitches/`, `cycles/`, `ROADMAP.md`. A client repository may not want those files.
 - **The agents are fixed**: `claude --model sonnet` and `claude --model opus`, in herdr tabs.
-- **One owner key per user, on one machine.** No other person, such as a kid working on their own app, can answer or approve.
+- **One owner key per user, on one machine.** No other person, such as someone working on their own app, can answer or approve.
 
 The owner's decisions for the MVP (2026-11-28):
 - **Decoupling comes right after hardening and promotion is finished** (Next, cycle 2), so signing, principals, the ledger and the rest are designed against several real projects, not only this one.

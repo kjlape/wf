@@ -62,16 +62,16 @@ class ProjectTest < Minitest::Test
 
   def test_named_after_its_directory_without_a_remote
     with_tmp do |tmp|
-      dir = repo(File.join(tmp, "lush"))
+      dir = repo(File.join(tmp, "alpha"))
       p = resolve(dir, env_for(tmp))
-      assert_equal "lush", p.name
+      assert_equal "alpha", p.name
       assert_equal "no remote: named after its directory", p.name_source
     end
   end
 
   def test_in_repo_workflow_from_the_run_directory_then_the_top_level
     with_tmp do |tmp|
-      dir = repo(File.join(tmp, "lush"))
+      dir = repo(File.join(tmp, "alpha"))
       sub = File.join(dir, "app")
       FileUtils.mkdir_p(sub)
       File.write(File.join(dir, "workflow.rb"), HELLO)
@@ -109,11 +109,11 @@ class ProjectTest < Minitest::Test
   def test_external_workflow_by_directory_name_without_a_remote
     with_tmp do |tmp|
       flows = File.join(tmp, "flows")
-      FileUtils.mkdir_p(File.join(flows, "lush"))
-      File.write(File.join(flows, "lush", "workflow.rb"), HELLO)
+      FileUtils.mkdir_p(File.join(flows, "alpha"))
+      File.write(File.join(flows, "alpha", "workflow.rb"), HELLO)
       config(tmp, %(workflow_repos = ["#{flows}"]\n))
-      p = resolve(repo(File.join(tmp, "lush")), env_for(tmp))
-      assert_equal File.join(flows, "lush", "workflow.rb"), p.workflow_path
+      p = resolve(repo(File.join(tmp, "alpha")), env_for(tmp))
+      assert_equal File.join(flows, "alpha", "workflow.rb"), p.workflow_path
     end
   end
 
@@ -134,12 +134,12 @@ class ProjectTest < Minitest::Test
   def test_state_root_outside_the_repository_one_per_project
     with_tmp do |tmp|
       a = resolve(repo(File.join(tmp, "a"), origin: "git@github.com:acme/storefront.git"), env_for(tmp))
-      b = resolve(repo(File.join(tmp, "lush")), env_for(tmp))
+      b = resolve(repo(File.join(tmp, "alpha")), env_for(tmp))
       assert_equal File.join(tmp, "state", "wf", "acme", "storefront-#{tag(a.checkout)}"), a.state_root
-      assert_equal File.join(tmp, "state", "wf", "lush-#{tag(b.checkout)}"), b.state_root
+      assert_equal File.join(tmp, "state", "wf", "alpha-#{tag(b.checkout)}"), b.state_root
       assert_equal "per project", a.state_source
       assert_equal "acme/storefront", a.name
-      assert_equal "lush", b.name
+      assert_equal "alpha", b.name
     end
   end
 
@@ -185,12 +185,12 @@ class ProjectTest < Minitest::Test
 
   def test_state_root_is_the_main_checkouts_from_a_linked_worktree
     with_tmp do |tmp|
-      dir = repo(File.join(tmp, "lush"))
+      dir = repo(File.join(tmp, "alpha"))
       git(dir, "worktree", "add", "--quiet", "-b", "x", File.join(tmp, "wt"))
       p = resolve(File.join(tmp, "wt"), env_for(tmp))
-      assert_equal "lush", p.name
+      assert_equal "alpha", p.name
       assert_equal dir, p.checkout
-      assert_equal File.join(tmp, "state", "wf", "lush-#{tag(dir)}"), p.state_root
+      assert_equal File.join(tmp, "state", "wf", "alpha-#{tag(dir)}"), p.state_root
       assert_equal resolve(dir, env_for(tmp)).state_root, p.state_root
     end
   end
@@ -235,7 +235,7 @@ class ProjectTest < Minitest::Test
   def test_a_malformed_config_is_one_line_and_exit_1_for_every_command
     with_tmp do |tmp|
       config(tmp, %(foo = { x = 1 }\n))
-      dir = repo(File.join(tmp, "lush"))
+      dir = repo(File.join(tmp, "alpha"))
       Wf::OwnerKey.init!(Wf::OwnerKey.dir(env_for(tmp)))
       [%w[inbox], %w[tui], %w[show], %w[show 1], %w[events 1], %w[resume 1], %w[clean], %w[dismiss --run 1 x],
        %w[answer --run 1 done], %w[reply --run 1 hi], %w[status]].each do |args|
@@ -278,12 +278,12 @@ class ProjectTest < Minitest::Test
 
   def test_wf_where_in_repo_untrusted_and_missing
     with_tmp do |tmp|
-      dir = repo(File.join(tmp, "lush"))
+      dir = repo(File.join(tmp, "alpha"))
       File.write(File.join(dir, "workflow.rb"), HELLO)
       code, out, = where(dir, env_for(tmp))
       assert_equal 0, code
       digest = Wf::Loader.digest(HELLO)
-      assert_includes out, "project   lush  (no remote: named after its directory)\n"
+      assert_includes out, "project   alpha  (no remote: named after its directory)\n"
       assert_includes out, "workflow  ./workflow.rb  (in the repository, not trusted: wf trust #{digest})\n"
       assert_includes out, "base      master  (the checked-out branch; no remote)\n"
 

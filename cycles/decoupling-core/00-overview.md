@@ -36,7 +36,7 @@ wf no longer assumes it is run on itself: it finds a project's workflow (in the 
 | Check | Where it stands |
 |---|---|
 | the installed wf runs this repository's `fix` from outside this checkout | not yet: needs `bin/install` on the owner's machine and a real run |
-| `wf where` resolves a client repository (external) and a Qt app (in-repo) | tested (`test/project_test.rb`); on the real FaithBI, lush and grove it names each and refuses for want of a workflow |
+| `wf where` resolves a client repository (external) and a Qt app (in-repo) | tested (`test/project_test.rb`); on a real client repository and two personal apps it names each and refuses for want of a workflow |
 | the inbox shows waiting runs from two projects | tested (`test/inbox_projects_test.rb`) |
 | a changed helper makes a workflow untrusted | tested (`test/trust_bundle_test.rb`) |
 | a run started with an input builds on a base worked out from it; the run view shows both | tested (`test/run_inputs_test.rb`) |
