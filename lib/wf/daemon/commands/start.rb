@@ -1,10 +1,14 @@
 # frozen_string_literal: true
 
+require_relative "resume"
+
 module Wf
   class Daemon
     module Commands
       # `wf daemon start`: through the user unit when it is installed, else
-      # `wf daemon run` detached; then waits for the daemon to answer.
+      # `wf daemon run` detached; then waits for the daemon to answer. A
+      # leftover stop request is cleared first, so runs start again, and the
+      # runs still paused are counted: they wait for the owner (slice 10).
       class Start
         def initialize(ctx)
           @ctx = ctx
@@ -15,8 +19,9 @@ module Wf
             @ctx.err.puts "usage: wf daemon start"
             return 64
           end
+          StopFlag.new(@ctx.env).clear!
           if (answer = @ctx.status)
-            @ctx.out.puts "wf: the daemon is already running (wf #{answer["version"]}, pid #{answer["pid"]})"
+            @ctx.out.puts "wf: the daemon is already running (wf #{answer["version"]}, pid #{answer["pid"]})#{paused}"
             return 0
           end
 
@@ -32,11 +37,18 @@ module Wf
           end
           return 1 unless (answer = @ctx.await_status)
 
-          @ctx.out.puts "wf: the daemon is running (wf #{answer["version"]}, pid #{answer["pid"]})"
+          @ctx.out.puts "wf: the daemon is running (wf #{answer["version"]}, pid #{answer["pid"]})#{paused}"
           0
         end
 
         private
+
+        def paused
+          n = Resume.paused(Stores.machine(env: @ctx.env, clock: @ctx.clock)).size
+          return "" if n.zero?
+
+          "; #{n} #{n == 1 ? "run is" : "runs are"} paused (wf daemon resume --all, or wf tui)"
+        end
 
         # `wf daemon run` in its own process group, its output to daemon.log.
         def detach
