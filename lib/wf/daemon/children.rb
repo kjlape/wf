@@ -58,11 +58,12 @@ module Wf
       # subset plus the op's own), and waits until the run's log has more
       # run.started events than before. A child that exits first leaves the
       # registry as it was before (previous, or no entry) and is answered with
-      # its last line.
+      # the line of its own output that says why (#refusal).
       def launch(entry, argv_tail, env:, previous: nil)
         st = store(entry["root"])
         run = entry["run"]
         before = started(st, run)
+        offset = File.size?(entry["log"]).to_i
         key, pid = @mutex.synchronize do
           key = @registry.put(entry)
           pid = @spawner.spawn(argv_tail, dir: entry["dir"], env: env, root: entry["root"], log: entry["log"])
@@ -73,7 +74,7 @@ module Wf
           previous ? @registry.put(previous) : @registry.delete(@registry.key(entry["root"], run))
           raise Error, "wf: could not start #{@spawner.wf_argv.first}: #{e.message}"
         end
-        wait_started(st, run, before, pid, entry["log"]) do
+        wait_started(st, run, before, pid, entry["log"], offset) do
           @mutex.synchronize { previous ? @registry.put(previous) : @registry.delete(key) }
         end
       end
@@ -120,7 +121,7 @@ module Wf
       def lock_pid(st, run) = File.read(st.run_lock_path(run)).to_i
       def started(st, run) = st.events(run).count { |e| e["type"] == "run.started" }
 
-      def wait_started(st, run, before, pid, log)
+      def wait_started(st, run, before, pid, log, offset)
         deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + WAIT
         loop do
           return { "ok" => true, "run" => run } if started(st, run) > before
@@ -130,7 +131,7 @@ module Wf
             return { "ok" => true, "run" => run } if started(st, run) > before
 
             yield
-            return { "ok" => false, "error" => last_line(log) || "wf: the run's process exited before it started" }
+            return { "ok" => false, "error" => refusal(log, offset) || "wf: the run's process exited before it started" }
           end
           if Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
             return { "ok" => false, "error" => "wf: run #{run} did not start within #{WAIT} s; see #{log}" }
@@ -140,8 +141,15 @@ module Wf
         end
       end
 
-      def last_line(log)
-        File.readlines(log, chomp: true).reverse.find { |l| !l.strip.empty? }
+      # The child's last non-empty line, from what it wrote after offset (a
+      # resume's log holds earlier children's output too), passing over
+      # `usage:` lines: wf run prints its usage after the line that says
+      # what was wrong (a missing input).
+      def refusal(log, offset)
+        File.open(log) do |f|
+          f.seek(offset)
+          f.read.lines(chomp: true).reverse.find { |l| !l.strip.empty? && !l.start_with?("usage: ") }
+        end
       rescue SystemCallError
         nil
       end

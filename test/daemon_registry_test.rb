@@ -71,4 +71,34 @@ class DaemonRegistryTest < Minitest::Test
       assert_equal "#{pid} #{pid}\n", lines[3], "the child leads its own process group"
     end
   end
+
+  # A daemon stand-in for Children: its paths, env, child command and clock.
+  FakeDaemon = Struct.new(:paths, :env, :wf_argv, :clock)
+
+  def launch_failing(tmp, script, log_before: nil)
+    daemon = FakeDaemon.new(Wf::Daemon::Paths.new({ "XDG_STATE_HOME" => File.join(tmp, "s") }),
+                            { "PATH" => ENV.fetch("PATH") }, ["sh", "-c", script, "sh"], Wf::Clock.new)
+    children = Wf::Daemon::Children.new(daemon)
+    e = children.entry(run: "r-0001", root: File.join(tmp, ".wf"), dir: tmp, workflow: "fix", env: {})
+    if log_before
+      FileUtils.mkdir_p(File.dirname(e["log"]))
+      File.write(e["log"], log_before)
+    end
+    children.launch(e, ["run"], env: {})
+  end
+
+  def test_a_refusal_ending_in_usage_is_answered_with_the_line_that_says_why
+    with_tmp do |tmp|
+      answer = launch_failing(tmp, "echo 'wf: workflow :ticket needs --input id=<value>'; " \
+                                   "echo 'usage: wf run <workflow> [--input name=value]... <request>'; exit 64")
+      assert_equal [false, "wf: workflow :ticket needs --input id=<value>"], answer.values_at("ok", "error")
+    end
+  end
+
+  def test_a_refusal_is_read_from_this_childs_output_only
+    with_tmp do |tmp|
+      answer = launch_failing(tmp, "exit 1", log_before: "wf: an earlier child's line\n")
+      assert_equal [false, "wf: the run's process exited before it started"], answer.values_at("ok", "error")
+    end
+  end
 end
