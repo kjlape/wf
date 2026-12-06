@@ -251,4 +251,35 @@ class DaemonRegistryTest < Minitest::Test
       assert_equal [], ops.children.registry.all
     end
   end
+
+  # Inputs that are not names to strings are refused before the run's id
+  # is reserved, so no held run is left behind for `wf daemon status`.
+  def test_a_start_with_malformed_inputs_leaves_no_held_run
+    with_tmp do |tmp|
+      daemon = FakeDaemon.new(Wf::Daemon::Paths.new({ "XDG_STATE_HOME" => File.join(tmp, "s") }),
+                              { "PATH" => ENV.fetch("PATH") }, ["wf"], Wf::Clock.new)
+      ops = OpsDaemon.new(Wf::Daemon::Children.new(daemon))
+      request = { "root" => File.join(tmp, ".wf"), "dir" => tmp, "workflow" => "fix", "request" => "go" }
+      ["x", ["id=1"], { "id" => 5 }].each do |inputs|
+        answer = Wf::Daemon::Server::OPS["start"].call(ops, request.merge("inputs" => inputs))
+        assert_equal [false, "start: inputs must be an object of strings"], answer.values_at("ok", "error")
+      end
+      assert_equal [], ops.children.registry.all
+    end
+  end
+
+  # A spawner that raises from anywhere the launch can reach before its
+  # entry is written (here the log's directory cannot be made).
+  def test_a_start_whose_launch_raises_releases_its_reservation
+    with_tmp do |tmp|
+      daemon = FakeDaemon.new(Wf::Daemon::Paths.new({ "XDG_STATE_HOME" => File.join(tmp, "s") }),
+                              { "PATH" => ENV.fetch("PATH") }, ["wf"], Wf::Clock.new)
+      children = Wf::Daemon::Children.new(daemon)
+      def children.launch(*, **) = raise(Wf::Store::Error, "unreadable log")
+      ops = OpsDaemon.new(children)
+      request = { "root" => File.join(tmp, ".wf"), "dir" => tmp, "workflow" => "fix", "request" => "go" }
+      assert_raises(Wf::Store::Error) { Wf::Daemon::Server::OPS["start"].call(ops, request) }
+      assert_equal [], children.registry.all
+    end
+  end
 end

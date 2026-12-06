@@ -14,9 +14,19 @@ module Wf
 
       env = Daemon.request_env(request) or next { "ok" => false, "error" => "start: env must be an object of strings" }
       inputs = request["inputs"] || {}
-      entry = daemon.children.reserve(root: root, dir: dir, workflow: workflow, env: env)
+      unless inputs.is_a?(Hash) && inputs.all? { |k, v| k.is_a?(String) && v.is_a?(String) }
+        next { "ok" => false, "error" => "start: inputs must be an object of strings" }
+      end
+
+      children = daemon.children
       argv = ["run", workflow, *RunInputs.to_args(inputs), text]
-      answer = daemon.children.launch(entry, argv, env: env.merge("WF_DAEMON_RUN" => entry["run"]))
+      entry = children.reserve(root: root, dir: dir, workflow: workflow, env: env)
+      begin
+        answer = children.launch(entry, argv, env: env.merge("WF_DAEMON_RUN" => entry["run"]))
+      rescue StandardError
+        children.release(children.registry.key(root, entry["run"])) # the reservation, unless a child holds it
+        raise
+      end
       answer["ok"] ? answer.merge("project" => entry["project"]) : answer
     end
   end
