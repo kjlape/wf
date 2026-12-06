@@ -113,6 +113,24 @@ class StoreTest < Minitest::Test
     end
   end
 
+  # A run refused before its first event (a stop request, a bind refusal)
+  # leaves no runs/<id>/ behind; one that wrote an event keeps its log.
+  def test_a_claim_whose_block_raises_before_any_event_leaves_no_run_directory
+    with_tmp do |dir|
+      s = store(dir)
+      assert_raises(RuntimeError) { s.claim_run(Wf::SequenceIds.new(["r-1"])) { raise "refused" } }
+      refute Dir.exist?(File.join(s.root, "runs", "r-1"))
+
+      assert_raises(RuntimeError) do
+        s.claim_run(Wf::SequenceIds.new(["r-2"])) do |id|
+          s.append(id, type: "run.started", author: "runner", payload: {})
+          raise "later"
+        end
+      end
+      assert_equal ["r-2"], s.runs
+    end
+  end
+
   # A reader's live? check holds a shared lock for a moment; a resume taking
   # the run then waits it out, and is refused only by a holder.
   def test_hold_run_waits_out_a_live_check_but_not_a_holder
