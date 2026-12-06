@@ -231,6 +231,38 @@ class DaemonStopTest < Minitest::Test
     end
   end
 
+  # With no daemon, a stop still waiting on runs is under way all the same: a
+  # start then would clear the request and the runs would never pause.
+  def test_start_while_a_stop_waits_on_runs_without_a_daemon_refuses_and_leaves_the_request
+    with_env do |env, dir|
+      repo = project(env, dir)
+      store = store_for(env, repo)
+      Wf::Projects.new(env).note(Wf::Project.resolve(cwd: repo, env: env))
+      waiter = nil
+      store.hold_run("r-0001") do
+        store.append("r-0001", type: "workflow.bound", author: "runner", payload: { "workflow" => "long" })
+        store.append("r-0001", type: "run.started", author: "runner", payload: {})
+        stop = Wf::Daemon::Stopping.begin(env, why: "kernel update", clock: fast_clock)
+        assert_nil stop.daemon
+        out = StringIO.new
+        waiter = Thread.new { stop.wait(timeout: nil, out: out) }
+        wait_for { out.string.include?("waiting on") }
+
+        code, start_out, err = daemon_wf(env, "start")
+        assert_equal [1, ""], [code, start_out]
+        assert_equal "wf: wf is stopping (kernel update); wait for wf daemon stop to finish, " \
+                     "or wf daemon stop --now\n", err
+        assert_equal stop.request[:id], Wf::Daemon::StopFlag.new(env).request&.fetch(:id)
+      end
+      assert waiter.join(10), "the stop did not end once its run did"
+    ensure
+      waiter&.kill
+      # A start that was not refused spawned a daemon: it has no child, so
+      # the stop op ends it.
+      request(env, { "op" => "stop", "id" => "s-0000", "why" => nil }) if env && Wf::Daemon::Client.running?(env)
+    end
+  end
+
   # --- wf daemon stop ---
 
   def test_stop_pauses_a_script_run_and_an_owner_run_then_the_daemon_stops
