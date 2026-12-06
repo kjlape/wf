@@ -74,6 +74,9 @@ module Wf
   # Opt-in: each run gets its own git worktree on branch wf/<run>, from base.
   WorktreeSpec = Struct.new(:base, :location, keyword_init: true)
 
+  # The declared script that runs once a run is over (cycle mvp-closeout 01).
+  Cleanup = Struct.new(:script, :location, keyword_init: true)
+
   # What a workflow knows of its project (cycle decoupling-core 03): its name,
   # base branch, main checkout and the workflow's own directory. Any of them
   # is nil when wf could not say (a workflow loaded outside a project).
@@ -82,9 +85,10 @@ module Wf
 
   # files: the workflow's path and its helpers' bundle keys, the paths its
   # frames carry, so errors can name the file a line is in. wf_version: the
-  # wf version the workflow pins (`wf_version "0.3.0"`), or nil.
+  # wf version the workflow pins (`wf_version "0.3.0"`), or nil. cleanup: its
+  # Cleanup, or nil.
   Definition = Struct.new(:collaborators, :workflows, :mux, :worktree, :digest, :source, :path, :files, :project,
-                          :wf_version, keyword_init: true) do
+                          :wf_version, :cleanup, keyword_init: true) do
     def workflow(name) = workflows[name.to_s]
     def collaborator(name) = collaborators[name.to_s]
     def agent(name) = of_kind(:agent)[name.to_s]
