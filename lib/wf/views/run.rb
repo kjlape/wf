@@ -7,6 +7,7 @@ require_relative "../projection"
 require_relative "../signatures"
 require_relative "support"
 require_relative "inbox"
+require_relative "../executors/cleanup"
 
 module Wf
   module Views
@@ -115,12 +116,13 @@ module Wf
         by_id = events.to_h { |e| [e["id"], e] }
         pinned = runner.select { |e| e["type"] == "script.pinned" }.map { |e| e["payload"] }
         entered = events.each_index.select { |i| events[i]["author"] == Projection::RUNNER && events[i]["type"] == "step.entered" }
-        entered.each_with_index.map do |i, k|
+        rows = entered.each_with_index.map do |i, k|
           e = events[i]
           p = e["payload"]
           nxt = entered[k + 1] && events[entered[k + 1]]
           span = events[(i + 1)...(entered[k + 1] || events.size)].select { |x| x["author"] == Projection::RUNNER }
-          stop = nxt || span.find { |x| x["type"] == "run.ended" }
+          cleaning = span.find { |x| x["type"].start_with?("cleanup.") }
+          stop = nxt || cleaning || span.find { |x| x["type"] == "run.ended" }
           report = if nxt
                      cause = by_id[nxt.dig("payload", "cause_ref")]
                      cause["payload"] if cause && cause["type"] == "step.reported"
@@ -128,11 +130,33 @@ module Wf
                      s.report
                    end
           by, human = performer(p, span, s, pinned)
-          outcome = report&.fetch("exit", nil) || ("open" if nxt.nil? && s.running? && p["to"] != DONE)
+          outcome = report&.fetch("exit", nil) || ("open" if nxt.nil? && !cleaning && s.running? && p["to"] != DONE)
           Step.new(step: p["to"], by: by, human: human, trigger: p["trigger"], outcome: outcome,
                    duration: seconds(e["ts"], stop ? stop["ts"] : now), ref: report&.fetch("text_ref", nil),
                    commit: commit(span), fallback: !p["fallback"].nil?)
         end
+        [*rows, cleanup_row(runner, s, now)].compact
+      end
+
+      # The run's latest cleanup, as a script step's row: trigger is how the
+      # run ended, outcome done, failed, or open while it runs. A resumed run
+      # that went on working after one has its cleanup still to come.
+      def cleanup_row(runner, s, now)
+        i = runner.rindex { |x| x["type"].start_with?("cleanup.") } or return
+        return if runner[i..].any? { |x| Executors::Cleanup::WORK.include?(x["type"]) }
+
+        last = runner[i]
+        # Its cleanup.started, when there was one: a refused script has none.
+        before = runner[0...i].rindex { |x| x["type"].start_with?("cleanup.") }
+        first = before && runner[before]["type"] == "cleanup.started" ? runner[before] : last
+        ended = last["payload"] if last["type"] == "cleanup.ended"
+        outcome = if ended then ended["ok"] ? DONE : "failed"
+                  elsif s.running? then "open"
+                  end
+        Step.new(step: Executors::Cleanup::STEP, by: "script #{last.dig("payload", "script")}",
+                 human: false, trigger: runner.reverse.find { |x| x["type"] == "run.ended" }&.dig("payload", "cause"),
+                 outcome: outcome, duration: seconds(first["ts"], ended ? last["ts"] : now), ref: ended&.fetch("stdout_ref", nil),
+                 commit: nil, fallback: false)
       end
 
       def commit(span)
