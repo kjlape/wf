@@ -15,9 +15,9 @@ class DaemonTest < Minitest::Test
   end
 
   # Runs a daemon in a thread until the block returns, then stops it.
-  # herdr_up: the probe recovery and status ask (herdr not installed by
-  # default, so no test asks the machine's herdr).
-  def with_daemon(env, herdr_up: ->(_env) { raise Wf::Adapter::Missing, "herdr: herdr not found on PATH" })
+  # herdr_up: the probe recovery and status ask (by default test_helper's,
+  # herdr not installed).
+  def with_daemon(env, herdr_up: nil)
     out = StringIO.new
     daemon = Wf::Daemon.new(env: env, out: out, signals: [], herdr_up: herdr_up)
     thread = Thread.new { daemon.run }
@@ -117,6 +117,16 @@ class DaemonTest < Minitest::Test
       garbled = ->(_env) { raise Wf::Adapter::Error, "herdr status: unparseable output" }
       with_daemon(env, herdr_up: garbled) do
         assert_equal "unreachable", Wf::Daemon::Client.request(env, { "op" => "status" })["herdr"]
+      end
+    end
+  end
+
+  # Guard: a daemon a test starts without its own probe never asks the
+  # machine's herdr (test_helper's default says it is not installed).
+  def test_a_test_daemon_never_asks_the_machines_herdr
+    with_env do |env|
+      with_daemon(env) do
+        assert_equal "not installed", Wf::Daemon::Client.request(env, { "op" => "status" })["herdr"]
       end
     end
   end

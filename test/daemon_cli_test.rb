@@ -14,7 +14,7 @@ class DaemonCliTest < Minitest::Test
     Dir.mktmpdir("wfd") do |dir|
       dir = File.realpath(dir)
       env = { "XDG_STATE_HOME" => File.join(dir, "s"), "XDG_CONFIG_HOME" => File.join(dir, "c"), "HOME" => dir,
-              "PATH" => ENV.fetch("PATH") }
+              "PATH" => ENV.fetch("PATH"), "HERDR_BIN_PATH" => NO_HERDR }
       yield env, dir
     end
   end
@@ -153,6 +153,7 @@ class DaemonCliTest < Minitest::Test
       code, out, = wf(env, "status")
       assert_equal 0, code
       assert_includes out, "pid #{pid}"
+      assert_includes out, "herdr     not installed\n", "a spawned test daemon never asks the machine's herdr"
     ensure
       if pid
         Process.kill("TERM", pid)

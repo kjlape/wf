@@ -8,6 +8,10 @@ $LOAD_PATH.unshift File.expand_path("../../lib", __dir__)
 require "wf"
 require "yaml"
 
+# A daemon this runs (`wf daemon run`, restart tests) asks no real herdr: none
+# is at this path, so its herdr is "not installed".
+ENV["HERDR_BIN_PATH"] = File.expand_path("no-herdr", __dir__)
+
 # Another "install" of wf (cycle daemon 11): WF_TEST_VERSION stands in for
 # Wf::VERSION, which is a constant.
 unless ENV.fetch("WF_TEST_VERSION", "").empty?

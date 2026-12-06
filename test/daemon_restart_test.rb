@@ -192,6 +192,7 @@ class DaemonRestartTest < Minitest::Test
     assert_equal 0, code, err
     assert_match(/\Adaemon    running since .+? \(wf #{Regexp.escape(OLD)}, pid \d+; this wf is #{Regexp.escape(Wf::VERSION)}: wf daemon restart\)$/, out)
     assert_equal OLD, Wf::Daemon::Version.other(@env)
+    assert_includes out, "herdr     not installed\n", "the fixture's daemon never asks the machine's herdr"
   end
 
   def test_status_says_nothing_of_versions_when_they_match
