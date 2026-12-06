@@ -31,7 +31,9 @@ module Wf
     # An id is claimed by creating runs/<id>/ (mkdir is atomic: EEXIST means
     # another runner has it), then the run's lock, runs/<id>/lock, is held
     # until the block returns. Refused while a runner from before per-run
-    # locks holds <state>/lock, so old and new runners never mix.
+    # locks holds <state>/lock, so old and new runners never mix. A block
+    # that raises before the run's first event (a refusal) takes the
+    # directory with it.
     def claim_run(ids)
       prepare_root
       raise Locked, "wf: a run is already live in this directory" if held?(lock_path)
@@ -46,7 +48,12 @@ module Wf
         end
         # The directory is ours, so only a reader's brief shared lock can be
         # in the way: wait for it rather than fail.
-        return hold(id, wait: true) { yield id }
+        begin
+          return hold(id, wait: true) { yield id }
+        rescue StandardError
+          FileUtils.rm_rf(run_dir(id)) unless File.exist?(events_path(id))
+          raise
+        end
       end
       raise Error, "wf: could not generate an unused run id"
     end

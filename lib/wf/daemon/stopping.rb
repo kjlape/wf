@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "fileutils"
 require "set"
 require_relative "../clock"
 require_relative "../stores"
@@ -18,7 +19,8 @@ module Wf
       POLL = 1
       # How long the daemon is waited for once a run it may hold could not be
       # killed: its loop reaps what did stop within a tick or two, but it
-      # never exits while it holds that run.
+      # never exits while it holds that run. Also how long a killed run's
+      # lock is waited for to free.
       UNSTOPPED_GRACE = 5
 
       # The stop request ({id:, why:, at:, by:, boot_id:}).
@@ -38,6 +40,18 @@ module Wf
         end
         held = (status || {}).fetch("held", []).map { |h| [h["root"], h["run"]] }
         new(env, request: request, daemon: answer, held: held, clock: clock)
+      end
+
+      # Whether a stop is waiting on runs (#wait holds the stopping lock),
+      # with or without a daemon.
+      def self.waiting?(env)
+        File.open(Paths.new(env).stopping, File::RDONLY) do |f|
+          got = f.flock(File::LOCK_EX | File::LOCK_NB)
+          f.flock(File::LOCK_UN) if got
+          !got
+        end
+      rescue Errno::ENOENT
+        false
       end
 
       def self.daemon_status(env)
@@ -67,6 +81,7 @@ module Wf
       # it had to kill or was interrupted (ctrl-c leaves the request).
       def wait(timeout:, out:)
         @out = out
+        hold_stopping_lock
         @stores = Stores.machine(env: @env, clock: @clock)
         @said = {}
         @killed = []
@@ -82,6 +97,9 @@ module Wf
       rescue Interrupt
         out.puts "wf: left the rest to finish; they pause as their steps end"
         1
+      ensure
+        @stopping_lock&.close
+        @stopping_lock = nil
       end
 
       # Whether a start may follow (11): #wait ran to its end (no ctrl-c),
@@ -90,6 +108,16 @@ module Wf
       def startable? = @finished == true && (@daemon.nil? || @daemon["ok"]) && !@up
 
       private
+
+      # Shared, so a second stop may wait too; a start (Commands::Start)
+      # refuses while anyone holds it. Released when #wait ends or the
+      # process dies.
+      def hold_stopping_lock
+        paths = Paths.new(@env)
+        FileUtils.mkdir_p(paths.dir, mode: 0o700)
+        @stopping_lock = File.open(paths.stopping, File::RDWR | File::CREAT, 0o600)
+        @stopping_lock.flock(File::LOCK_SH)
+      end
 
       def watch(runs, timeout)
         started = @clock.now
@@ -150,20 +178,35 @@ module Wf
         end
       end
 
-      # Kills a run still live (D6), waits for its lock to free, and says so.
+      # Kills a run still live (D6), waits up to UNSTOPPED_GRACE for its lock
+      # to free, and says so. A lock still held then is held by something
+      # other than the runner killed (a child that inherited its fd), so the
+      # run is not stopped.
       def kill(run)
         events = @stores.events(run)
         s = Signatures.project(events)
         store, local = @stores.route(run)
         @killed << run
-        said = if @kill.call(store, local)
-                 @clock.sleep(0.05) while store.live?(local)
-                 cut(run, Views::Daemon.doing(s, events, @clock.now))
-               else
+        said = if !@kill.call(store, local)
                  @unstopped << run
                  "not stopped: its lock names no runner wf can signal"
+               elsif !lock_freed?(store, local)
+                 @unstopped << run
+                 "not stopped: its runner was killed, but something still holds its lock"
+               else
+                 cut(run, Views::Daemon.doing(s, events, @clock.now))
                end
         @out.puts "  #{[run, s.workflow, said].join(Views::Daemon::SEP)}"
+      end
+
+      def lock_freed?(store, local)
+        deadline = @clock.now + UNSTOPPED_GRACE
+        while store.live?(local)
+          return false if @clock.now >= deadline
+
+          @clock.sleep(0.05)
+        end
+        true
       end
 
       def cut(run, doing)

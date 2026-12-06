@@ -10,7 +10,8 @@ module Wf
       # leftover stop request is cleared first, so runs start again, and the
       # runs still paused are counted: they wait for the owner (slice 10).
       # A daemon mid-stop is left alone, its request with it: the runs must
-      # still see it for the stop to end.
+      # still see it for the stop to end. So is a wf daemon stop still
+      # waiting on runs with no daemon running (Stopping.waiting?).
       class Start
         def initialize(ctx)
           @ctx = ctx
@@ -22,7 +23,8 @@ module Wf
             return 64
           end
           answer = @ctx.status
-          return stopping(answer["stopping"]) if answer && answer["stopping"]
+          return stopping("the daemon", answer["stopping"]) if answer && answer["stopping"]
+          return stopping("wf", { "why" => StopFlag.new(@ctx.env).request&.fetch(:why) }) if Stopping.waiting?(@ctx.env)
 
           StopFlag.new(@ctx.env).clear!
           if answer
@@ -48,9 +50,11 @@ module Wf
 
         private
 
-        def stopping(request)
+        # who: "the daemon" when the daemon answers that it is stopping, "wf"
+        # when no daemon does but a wf daemon stop still waits on runs.
+        def stopping(who, request)
           why = request["why"].to_s
-          @ctx.err.puts "wf: the daemon is stopping#{" (#{why})" unless why.empty?}; " \
+          @ctx.err.puts "wf: #{who} is stopping#{" (#{why})" unless why.empty?}; " \
                         "wait for wf daemon stop to finish, or wf daemon stop --now"
           1
         end

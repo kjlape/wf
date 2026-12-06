@@ -26,6 +26,8 @@ module Wf
       def held_dir = File.join(@dir, "held")
       def logs_dir = File.join(@dir, "logs")
       def stop = File.join(@dir, "stop.json")
+      # Held (shared) by each wf daemon stop while it waits on runs.
+      def stopping = File.join(@dir, "stopping.lock")
 
       # Creates the directory (0700), refusing a socket path too long to bind.
       def prepare!

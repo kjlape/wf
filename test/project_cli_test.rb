@@ -85,8 +85,8 @@ class ProjectCLITest < Minitest::Test
       code, _out, err = wf(dir, env, "run", "fix", "say hi")
       assert_equal 1, code
       assert_equal "wf: wf is stopping (kernel update); nothing new starts until wf daemon start\n", err
-      store = Wf::Store.new(root(dir, env), clock: Wf::FakeClock.new)
-      assert(store.runs.none? { |r| File.exist?(store.events_path(r)) })
+      runs = File.join(root(dir, env), "runs")
+      assert_equal [], Dir.exist?(runs) ? Dir.children(runs) : [], "a refused run leaves no runs/<id>/"
     end
   end
 
