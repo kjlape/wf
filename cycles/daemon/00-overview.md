@@ -192,7 +192,7 @@ All in two slices, in order, since both touch `lib/wf/tui/app.rb`, `frame.rb` an
 | 12 | [the TUI starts and resumes through the daemon](12-the-tui-starts-and-resumes-through-the-daemon.md) (done) | `n` and stale Enter-`y` via the daemon when it runs | 05 | S ~60 | `lib/wf/cli.rb` (`tui`, `tui_resume`), `lib/wf/tui/start_run.rb`, `lib/wf/tui.rb` (notice text) |
 | 13 | [the TUI pauses, resumes and stops](13-the-tui-pauses-resumes-and-stops.md) (done) | paused Enter-`y`, `S` stop, stopping and version notes on the top line | 09, 10, 12 | M ~150 | `lib/wf/tui/{app,frame,buttons}.rb`, `lib/wf/tui.rb`, `lib/wf/cli.rb` (`tui`) |
 | 14 | [reboots in the simulation](14-reboots-in-the-simulation.md) (done) | the reboot simulation as a repeatable e2e: power cycle, planned reboot, stop timeout, with real agents | 07, 08, 09, 10 | M | `spikes/reboot-sim/` → `e2e/reboot-sim/` (moved), new `e2e/reboot-sim/{checks,workflow.rb,...}`, `Rakefile` (`rake e2e:reboot`, not in `rake test`) |
-| 15 | [a real machine reboot](15-a-real-machine-reboot.md) | the owner's checklist and its result | 14, 11, 13 | owner | `cycles/daemon/15-a-real-machine-reboot.md` only |
+| 15 | [a real machine reboot](15-a-real-machine-reboot.md) (done) | the owner's checklist and its result | 14, 11, 13 | owner | `cycles/daemon/15-a-real-machine-reboot.md` only |
 
 Sizes are non-test LOC, bottom-up × 1.5 (see Calibration).
 

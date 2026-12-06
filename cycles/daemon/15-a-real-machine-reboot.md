@@ -1,6 +1,6 @@
 # 15: a real machine reboot
 
-Status: waits on the owner (after 14 passes).
+Status: done 2026-12-05. Steps 5 to 7 passed on a real hard reset (r-ebb8); steps 8 and 9 passed; a clean reboot without `wf daemon stop` found a bug, fixed and passed after (see Results).
 
 - **Depends on:** 14 (the simulation passes), 11 (restart), 13 (the TUI). **Parallel with:** none (wave 5).
 - **Size:** owner. **Files:** this file only (the result goes in its Status line and in ROADMAP's Done row).
@@ -39,3 +39,17 @@ The owner's machine runs the daemon from here on; `wf daemon uninstall` takes it
 On a real machine, a clean `sudo reboot` with no `wf daemon stop` first ended a `--background` run in its agent turn in error: herdr's server was shutting down while the run's runner polled its agent, the runner took herdr's `server is shutting down` as a failed command and appended `run.ended{cause: error}`, so after boot the daemon had nothing to recover, though herdr restored the agent's tab and resumed it. (On that machine herdr went down before wf's daemon; the units' `After=herdr.service` order alone would stop the daemon first.)
 
 Fixed by telling herdr going away from a failed command: herdr's "shutting down" and "not running" answers raise `Adapter::Unavailable`, and a runner that meets it under a step writes nothing and exits 69, leaving the run running and unheld, as a crash leaves it, for the daemon's recovery or `wf resume` once herdr is back. SIGTERM and SIGHUP mid-step already left runs that way, now under test. `rake e2e:reboot` gained `checks/clean-reboot.sh`: herdr's service stops first, then `systemctl reboot` with no `wf daemon stop`; after boot both runs are recovered, the agent adopted in its tab, and both end done. See DECISIONS, cycle daemon.
+
+## Results (2026-12-05)
+
+On a real Linux laptop reachable over SSH: wf 0.3.0 installed from branch `daemon` with `bin/install` (system Ruby), herdr 0.9.5 under a `herdr.service` user unit (`ExecStart=herdr server`, the login shell's PATH, `WantedBy=default.target`), claude 2.1.337 with haiku (the model and `Bash` permission in the project's `.claude/settings.json`, the folder trusted in claude's own config). A throwaway project: this cycle's `e2e/reboot-sim/project`, the `turn` workflow with a long `bin/think`. pi was not exercised.
+
+| Step | Run | Result |
+|---|---|---|
+| 1, 2: install | | `wf daemon install` enabled the unit and linger; herdr's unit was written by hand |
+| 3 to 7: hard reset (`systemctl reboot --force --force`) mid agent turn | r-ebb8 | passed. herdr and the daemon started 22 s after power-on; `run.recovered{kind: agent}` about 5 s after the daemon; `session.opened{adopted: true}` in the same tab; no second tab; the restored agent's `wf done` reported and the run ended done |
+| 8: planned (`wf daemon stop --why "kernel update"`, `sudo reboot`) | r-53c4 (background, agent), r-1dec (terminal, owner step) | passed. The stop took 29 s; at boot the daemon (from its unit) listed both paused; `wf daemon resume --all` resumed both; both ended done |
+| 9: upgrade (`bin/install` of a newer build, `wf daemon restart`) | r-605e | passed: paused, the daemon back on the new build, resumed, done. Found: status did not name the older daemon, since both builds were 0.3.0; fixed, status now compares builds |
+| extra: a clean `sudo reboot` with no `wf daemon stop` | first try: a run ended in error (the addendum above); after the fix: r-b4a8 | passed after the fix: recovered, adopted in its tab, done. On that boot systemd stopped the daemon before herdr, so the runner met SIGTERM, not herdr going away; that order is covered by `checks/clean-reboot.sh` |
+
+Also found: `wf daemon status` said `herdr unknown` after a boot with nothing to recover; it now asks herdr itself.
