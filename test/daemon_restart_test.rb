@@ -70,13 +70,24 @@ class DaemonRestartTest < Minitest::Test
     end
   end
 
-  # The installed shim: wf <version>, or this wf's own without one.
-  def shim(version = nil)
+  # The installed shim: wf <version>, or this wf's own without one; build:
+  # the label bin/install would have written, else none (a checkout).
+  def shim(version = nil, build: nil)
     FileUtils.mkdir_p(@bin)
     path = File.join(@bin, "wf")
     set = version ? "WF_TEST_VERSION=#{version}; export WF_TEST_VERSION" : "unset WF_TEST_VERSION"
+    set += build ? "\nWF_TEST_BUILD=#{build}; export WF_TEST_BUILD" : "\nunset WF_TEST_BUILD"
     File.write(path, "#!/bin/sh\n#{set}\nexec '#{RbConfig.ruby}' '#{CHILD}' \"$@\"\n")
     File.chmod(0o755, path)
+  end
+
+  # This wf (the test process) as an install labelled `label`.
+  def as_build(label)
+    original = Wf.method(:build)
+    Wf.define_singleton_method(:build) { label }
+    yield
+  ensure
+    Wf.define_singleton_method(:build, original)
   end
 
   def repo(name, source = WORKFLOW)
@@ -202,6 +213,78 @@ class DaemonRestartTest < Minitest::Test
     _, out, = daemon("status")
     assert_match(/\Adaemon    running since .+? \(wf #{Regexp.escape(Wf::VERSION)}, pid \d+\)$/, out)
     assert_nil Wf::Daemon::Version.other(@env)
+  end
+
+  # --- builds of one version (bin/install labels each with its commit) ---
+
+  def start_build(build)
+    shim(Wf::VERSION, build: build)
+    code, _out, err = daemon("start")
+    assert_equal 0, code, err
+  end
+
+  def test_status_names_a_daemon_on_another_build_of_this_version
+    start_build("aaa1111")
+    as_build("bbb2222+dirty") do
+      _, out, = daemon("status")
+      v = Regexp.escape(Wf::VERSION)
+      assert_match(/\Adaemon    running since .+? \(wf #{v} \(aaa1111\), pid \d+; this wf is #{v} \(bbb2222\+dirty\): wf daemon restart\)$/, out)
+      assert_equal "#{Wf::VERSION} (aaa1111)", Wf::Daemon::Version.other(@env)
+    end
+  end
+
+  def test_the_same_build_has_no_note_and_status_shows_it
+    start_build("aaa1111")
+    as_build("aaa1111") do
+      _, out, = daemon("status")
+      assert_match(/\Adaemon    running since .+? \(wf #{Regexp.escape(Wf::VERSION)} \(aaa1111\), pid \d+\)$/, out)
+      assert_nil Wf::Daemon::Version.other(@env)
+    end
+  end
+
+  # A release gem or a checkout has no label, and a daemon.json written
+  # before version_line has none: then only the versions are compared.
+  def test_builds_are_compared_only_when_both_sides_have_one
+    start_build("aaa1111")
+    assert_nil Wf::Daemon::Version.other(@env) # this wf: a checkout
+    json = JSON.parse(File.read(paths.json))
+    File.write(paths.json, JSON.generate(json.except("version_line")))
+    as_build("bbb2222") do
+      assert_nil Wf::Daemon::Version.other(@env)
+      _, out, = daemon("status")
+      assert_match(/\(wf #{Regexp.escape(Wf::VERSION)}, pid \d+\)$/, out)
+    end
+  end
+
+  def test_the_build_is_read_from_the_version_line_without_its_install_time
+    v = Wf::Daemon::Version
+    assert_equal "1590e33+dirty", v.build_of("wf 0.3.0 (1590e33+dirty, installed 2026-12-05T08:58:00Z)")
+    assert_nil v.build_of("wf 0.3.0 (checkout ~/src/wf)")
+    assert_nil v.build_of(nil)
+    assert_equal "wf 0.3.0 (1590e33)", "wf #{v.label("0.3.0", "1590e33")}"
+  end
+
+  def test_restart_moves_the_daemon_onto_this_build
+    start_build("aaa1111")
+    run = background("gated")
+    wait_for { types(run).include?("script.started") }
+    shim(Wf::VERSION, build: "bbb2222") # bin/install of a newer commit
+    as_build("bbb2222") do
+      code, out, err = restart
+      assert_equal 0, code, out + err
+      assert_equal "wf: the daemon is on wf #{Wf::VERSION} (bbb2222); resumed 1 run (#{run}@notes)\n", out.lines.last
+      assert_nil Wf::Daemon::Version.other(@env)
+    end
+  end
+
+  def test_a_daemon_that_comes_back_on_the_old_build_fails
+    start_build("aaa1111")
+    as_build("bbb2222") do
+      code, _out, err = restart # the shim is still the old build
+      assert_equal 1, code
+      v = Wf::VERSION
+      assert_equal "wf: the daemon came back on wf #{v} (aaa1111), not #{v} (bbb2222)\n", err.lines.last
+    end
   end
 
   def test_version_other_is_nil_without_a_daemon
