@@ -327,6 +327,8 @@ class HerdrAdapterTest < Minitest::Test
     assert waiting_adapter(ScriptedShell.new { status_json }).server_up?
     refute waiting_adapter(ScriptedShell.new { { "server" => { "running" => false } } }).server_up?
     refute waiting_adapter(ScriptedShell.new { err("server_unavailable") }).server_up?
+    refute waiting_adapter(ScriptedShell.new { err("server_not_running") }).server_up?
+    refute waiting_adapter(ScriptedShell.new { err("invalid_params") }).server_up?
     missing = Wf::Adapters::Herdr.new(env: {}, invocation_dir: Dir.pwd, bin: "/nonexistent/herdr")
     assert_raises(Wf::Adapter::Error) { missing.server_up? }
   end
@@ -343,7 +345,34 @@ class HerdrAdapterTest < Minitest::Test
   end
 
   def test_a_failed_notify_raises_an_adapter_error
-    a = adapter(ScriptedShell.new { err("server_unavailable") })
+    a = adapter(ScriptedShell.new { err("pane_not_found") })
     assert_raises(Wf::Adapter::Error) { a.notify(title: "t", body: "b") }
+  end
+
+  # A herdr server shutting down (a clean reboot stops it under a running
+  # run), or none answering at its socket, is herdr going away, not a failed
+  # command: Adapter::Unavailable, still an Adapter::Error.
+  def test_a_server_shutting_down_or_gone_is_unavailable
+    h = Wf::Adapter::Handle.new("w1:t1", "w1:p1")
+    %w[server_unavailable server_not_running].each do |code|
+      a = adapter(ScriptedShell.new { err(code) })
+      e = assert_raises(Wf::Adapter::Unavailable) { a.status(h) }
+      assert_kind_of Wf::Adapter::Error, e
+      assert_equal "herdr went away (herdr agent get: #{code})", e.message
+      assert_raises(Wf::Adapter::Unavailable) { a.alive?(h) }
+      assert_raises(Wf::Adapter::Unavailable) { a.tab_exists?("w1:t1") }
+      assert_raises(Wf::Adapter::Unavailable) { a.close(h) }
+    end
+  end
+
+  def test_a_herdr_call_cut_by_a_signal_is_unavailable
+    a = adapter(ScriptedShell.new { ["", "", nil] })
+    assert_raises(Wf::Adapter::Unavailable) { a.status(Wf::Adapter::Handle.new("w1:t1", "w1:p1")) }
+  end
+
+  def test_other_herdr_errors_are_not_unavailable
+    a = adapter(ScriptedShell.new { err("invalid_params") })
+    e = assert_raises(Wf::Adapter::Error) { a.status(Wf::Adapter::Handle.new("w1:t1", "w1:p1")) }
+    refute_kind_of Wf::Adapter::Unavailable, e
   end
 end
