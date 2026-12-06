@@ -39,9 +39,10 @@ module Wf
     # out: where the daemon's own lines go. signals: the ones that stop it
     # (none in tests, which call #stop). herdr_up: ->(env) { bool }, whether
     # herdr's server answers (recovery waits for it, polling each herdr_poll
-    # seconds, for at most herdr_wait).
+    # seconds, for at most herdr_wait; status keeps its answer herdr_ttl
+    # seconds).
     def initialize(env:, clock: Clock.new, out: $stderr, wf_argv: nil, signals: %w[TERM INT], herdr_up: nil,
-                   herdr_poll: 1, herdr_wait: nil)
+                   herdr_poll: 1, herdr_wait: nil, herdr_ttl: HerdrProbe::TTL)
       @env = env
       @clock = clock
       @out = out
@@ -50,7 +51,7 @@ module Wf
       @paths = Paths.new(env)
       @children = Children.new(self)
       @herdr_up = herdr_up || ->(e) { Adapters::Herdr.new(env: e, invocation_dir: Dir.pwd).server_up? }
-      @herdr_probe = HerdrProbe.new(@herdr_up, env)
+      @herdr_probe = HerdrProbe.new(@herdr_up, env, ttl: herdr_ttl)
       @herdr_poll = herdr_poll
       @herdr_wait = herdr_wait
       @wake_r, @wake_w = IO.pipe
@@ -105,13 +106,12 @@ module Wf
       why.to_s.empty? ? "the daemon is stopping" : "the daemon is stopping (#{why})"
     end
 
-    # herdr as recovery last saw it: "up", "waiting", "unreachable" (not up
-    # by the end of the wait); when recovery did not ask it (or found it not
-    # installed), as a probe answers now: "up", "unreachable" or
-    # "not installed".
+    # herdr as status reports it: "waiting" while recovery waits for it;
+    # otherwise as herdr answers now (HerdrProbe, recovery's polls among its
+    # answers): "up", "unreachable" or "not installed". Recovery's own state,
+    # which decides holding runs, is its own.
     def herdr
-      seen = @recovery&.herdr
-      seen.nil? || seen == "unknown" ? @herdr_probe.state : seen
+      @recovery&.herdr == "waiting" ? "waiting" : @herdr_probe.state
     end
 
     private
@@ -138,7 +138,7 @@ module Wf
     # 08 recovers the runs it held: the registry is swept here, and the wait
     # for herdr and the resumes run in a thread, so status answers meanwhile.
     def boot
-      @recovery = Recovery.new(self, herdr_up: @herdr_up, poll: @herdr_poll, wait: @herdr_wait || Recovery::HERDR_WAIT,
+      @recovery = Recovery.new(self, herdr_up: @herdr_probe.observing(@herdr_up), poll: @herdr_poll, wait: @herdr_wait || Recovery::HERDR_WAIT,
                                      out: @out)
       @recovery.start
     end

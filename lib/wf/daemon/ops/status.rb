@@ -3,8 +3,9 @@
 module Wf
   class Daemon
     # {"op": "status"} (D3). held: the registry (05), each run with its
-    # child's pid; herdr is as recovery last saw it (08); stopping is the
-    # graceful stop under way ({id, why}, 09) or nil.
+    # child's pid; herdr is "waiting" while recovery (08) waits for it, else
+    # as it answers now (Daemon#herdr); stopping is the graceful stop under
+    # way ({id, why}, 09) or nil.
     Server::OPS["status"] = lambda do |daemon, _request|
       { "ok" => true, "pid" => daemon.pid, "version" => VERSION, "started_at" => daemon.started_at,
         "herdr" => daemon.herdr, "stopping" => daemon.stop_request,
