@@ -1,6 +1,6 @@
 # Cycle: the wf daemon
 
-Status: planned (15 slices; 01–04 ready to build). Written 2026-12-05. Roadmap cycle 3 (`pitches/daemon.md`, M). Built on branch `daemon`, one worktree per slice, test-first, a commit per step. No `wf run` of this repository's workflow: the cycle changes the runner a run of it depends on.
+Status: built (15 slices, all done; the real-machine reboot passed 2026-12-05). Written 2026-12-05. Roadmap cycle 3 (`pitches/daemon.md`, M). Built on branch `daemon`, one worktree per slice, test-first, a commit per step. No `wf run` of this repository's workflow: the cycle changes the runner a run of it depends on.
 
 Baseline on `daemon` at 16842a7: `rake test` 828 runs, 4811 assertions, 0 failures, 0 errors, 0 skips (30.7 s).
 
