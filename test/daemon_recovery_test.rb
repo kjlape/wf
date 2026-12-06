@@ -100,7 +100,7 @@ class DaemonRecoveryTest < Minitest::Test
   end
 
   # wait: until the daemon answers (false when the test may stop it first).
-  def start_daemon(wait: true, herdr_wait: 30)
+  def start_daemon(wait: true, herdr_wait: 30, herdr_ttl: 5)
     probe = lambda do |_env|
       @probes += 1
       raise Wf::Adapter::Missing, "herdr: herdr not found on PATH" if @up == :missing
@@ -109,7 +109,8 @@ class DaemonRecoveryTest < Minitest::Test
       @up
     end
     @daemon = Wf::Daemon.new(env: @env, out: @out, signals: [], wf_argv: [RbConfig.ruby, CHILD],
-                             herdr_up: probe, herdr_poll: 0.01, herdr_wait: herdr_wait)
+                             herdr_up: probe, herdr_poll: 0.01, herdr_wait: herdr_wait,
+                             herdr_ttl: herdr_ttl)
     @thread = Thread.new { @daemon.run }
     wait_for { Wf::Daemon::Client.running?(@env) } if wait
   end
@@ -139,8 +140,8 @@ class DaemonRecoveryTest < Minitest::Test
     assert_equal 2, of_type(at, "script.started").size
     wait_for { @out.string.include?("recovered #{RUN}@a (script check)") }
     assert_includes @out.string, "recovering #{RUN}@a\n"
-    assert_equal 0, @probes, "a workflow without agents needs no herdr"
-    assert_equal "unknown", status["herdr"]
+    assert_equal "unknown", @daemon.recovery.herdr, "a workflow without agents needs no herdr"
+    assert_equal "up", status["herdr"], "recovery did not ask herdr, so status does"
   end
 
   def test_a_run_stale_in_an_agent_turn_adopts_the_tab_still_there
@@ -228,7 +229,6 @@ class DaemonRecoveryTest < Minitest::Test
     start_daemon
     wait_for { @daemon.recovery.done? }
     assert_equal "unreachable", status["herdr"]
-    assert_equal 1, @probes
     assert_empty of_type(at, "run.recovered")
     assert_equal 1, of_type(at, "run.not_resumed").size
     assert_equal [entry["key"]], registry.all.map { |e| e["key"] }
@@ -263,7 +263,7 @@ class DaemonRecoveryTest < Minitest::Test
     wait_for { @daemon.recovery&.done? }
     assert_empty registry.all
     assert_equal before, [paused, ended, other].map { |a| a.events.size }
-    assert_equal 0, @probes, "no candidate: herdr is not waited for"
+    assert_equal "unknown", @daemon.recovery.herdr, "no candidate: herdr is not waited for"
     refute_includes @out.string, "recovering"
   end
 
@@ -294,6 +294,35 @@ class DaemonRecoveryTest < Minitest::Test
     assert_empty of_type(agent, "run.not_resumed")
   end
 
+  # Recovery gave up on herdr and held the run; herdr comes up later. Status
+  # says so (it asks herdr unless recovery is waiting), while recovery's own
+  # state, which held the run, stays as it was.
+  def test_status_says_up_once_herdr_comes_up_after_recovery_gave_up
+    agent = stale_agent("a")
+    @up = false
+    start_daemon(herdr_wait: 0.2, herdr_ttl: 0)
+    wait_for { @daemon.recovery.done? }
+    assert_equal "unreachable", status["herdr"]
+    @up = true
+    assert_equal "up", status["herdr"]
+    assert_equal "unreachable", @daemon.recovery.herdr
+    assert_empty of_type(agent, "run.recovered")
+  end
+
+  # Recovery's polls are the probe's answers too: herdr up for recovery is
+  # up for status at once, not an older probe's answer.
+  def test_status_follows_recoverys_latest_answer
+    at = stale_agent("a")
+    @up = false
+    start_daemon
+    wait_for { status["herdr"] == "waiting" }
+    @up = true
+    wait_for { state(at).state == :done }
+    probes = @probes
+    assert_equal "up", status["herdr"]
+    assert_equal probes, @probes, "recovery's answer is fresh: status does not ask again"
+  end
+
   # The wait is bounded: herdr still down after it, a run that needs herdr
   # is held, recorded as herdr unreachable, its entry kept for the next start.
   def test_a_run_that_needs_herdr_is_held_once_the_wait_runs_out
@@ -311,13 +340,13 @@ class DaemonRecoveryTest < Minitest::Test
     assert_match(/not recovered #{RUN}@a: herdr did not answer/, @out.string)
   end
 
-  def test_without_herdr_recovery_goes_on_and_status_says_unknown
+  def test_without_herdr_recovery_goes_on_and_status_says_not_installed
     at = stale_agent("a")
     @up = :missing
     start_daemon
     wait_for { state(at).state == :done }
-    assert_equal 1, @probes
-    assert_equal "unknown", status["herdr"]
+    assert_equal "unknown", @daemon.recovery.herdr, "recovery asked once and went on"
+    assert_equal "not installed", status["herdr"]
   end
 
   # Done when: a daemon's child killed mid-script, and a new daemon recovers

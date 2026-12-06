@@ -14,7 +14,7 @@ class DaemonCliTest < Minitest::Test
     Dir.mktmpdir("wfd") do |dir|
       dir = File.realpath(dir)
       env = { "XDG_STATE_HOME" => File.join(dir, "s"), "XDG_CONFIG_HOME" => File.join(dir, "c"), "HOME" => dir,
-              "PATH" => ENV.fetch("PATH") }
+              "PATH" => ENV.fetch("PATH"), "HERDR_BIN_PATH" => NO_HERDR }
       yield env, dir
     end
   end
@@ -32,7 +32,7 @@ class DaemonCliTest < Minitest::Test
   end
 
   def start_daemon(env)
-    daemon = Wf::Daemon.new(env: env, out: StringIO.new, signals: [])
+    daemon = Wf::Daemon.new(env: env, out: StringIO.new, signals: [], herdr_up: ->(_env) { true })
     thread = Thread.new { daemon.run }
     wait_for { Wf::Daemon::Client.running?(env) }
     [daemon, thread]
@@ -95,7 +95,7 @@ class DaemonCliTest < Minitest::Test
           lines = out.lines.map(&:chomp)
           assert_match(/\Adaemon    running since \S+ \(wf #{Regexp.escape(Wf::VERSION)}, pid #{Process.pid}\)\z/,
                        lines[0])
-          assert_equal "herdr     unknown", lines[1]
+          assert_equal "herdr     up", lines[1]
           assert_equal "runs      1 live, 0 paused", lines[2]
           assert_equal "  r-aaaa@alpha   fix   build   agent turn (dev)   in a terminal", lines[3]
           assert_equal 4, lines.size
@@ -153,6 +153,7 @@ class DaemonCliTest < Minitest::Test
       code, out, = wf(env, "status")
       assert_equal 0, code
       assert_includes out, "pid #{pid}"
+      assert_includes out, "herdr     not installed\n", "a spawned test daemon never asks the machine's herdr"
     ensure
       if pid
         Process.kill("TERM", pid)

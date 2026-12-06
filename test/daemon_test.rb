@@ -15,9 +15,11 @@ class DaemonTest < Minitest::Test
   end
 
   # Runs a daemon in a thread until the block returns, then stops it.
-  def with_daemon(env)
+  # herdr_up: the probe recovery and status ask (by default test_helper's,
+  # herdr not installed).
+  def with_daemon(env, herdr_up: nil)
     out = StringIO.new
-    daemon = Wf::Daemon.new(env: env, out: out, signals: [])
+    daemon = Wf::Daemon.new(env: env, out: out, signals: [], herdr_up: herdr_up)
     thread = Thread.new { daemon.run }
     wait_for { Wf::Daemon::Client.running?(env) }
     yield daemon, out
@@ -96,9 +98,61 @@ class DaemonTest < Minitest::Test
         assert_equal Process.pid, answer["pid"]
         assert_equal Wf::VERSION, answer["version"]
         assert_equal info["started_at"], answer["started_at"]
-        assert_equal "unknown", answer["herdr"]
+        assert_equal "not installed", answer["herdr"]
         assert_nil answer["stopping"]
         assert_equal [], answer["held"]
+      end
+    end
+  end
+
+  # Recovery had nothing to wait for (no run needing herdr): status asks
+  # herdr itself, so a planned reboot still reads "herdr up".
+  def test_status_asks_herdr_when_recovery_did_not
+    with_env do |env|
+      { true => "up", false => "unreachable" }.each do |answer, said|
+        with_daemon(env, herdr_up: ->(_env) { answer }) do
+          assert_equal said, Wf::Daemon::Client.request(env, { "op" => "status" })["herdr"]
+        end
+      end
+      garbled = ->(_env) { raise Wf::Adapter::Error, "herdr status: unparseable output" }
+      with_daemon(env, herdr_up: garbled) do
+        assert_equal "unreachable", Wf::Daemon::Client.request(env, { "op" => "status" })["herdr"]
+      end
+    end
+  end
+
+  # Guard: a daemon a test starts without its own probe never asks the
+  # machine's herdr (test_helper's default says it is not installed).
+  def test_a_test_daemon_never_asks_the_machines_herdr
+    with_env do |env|
+      with_daemon(env) do
+        assert_equal "not installed", Wf::Daemon::Client.request(env, { "op" => "status" })["herdr"]
+      end
+    end
+  end
+
+  # The probe is cached for a few seconds, so the status Client.running?
+  # sends (the TUI, every command) does not run herdr each time.
+  def test_status_reuses_a_recent_herdr_probe
+    probes = 0
+    with_env do |env|
+      with_daemon(env, herdr_up: ->(_env) { (probes += 1).positive? }) do
+        3.times { assert_equal "up", Wf::Daemon::Client.request(env, { "op" => "status" })["herdr"] }
+      end
+    end
+    assert_equal 1, probes
+  end
+
+  # A herdr that does not answer does not hold status up past its bound.
+  def test_status_answers_unreachable_when_herdr_hangs
+    release = Queue.new
+    with_env do |env|
+      with_daemon(env, herdr_up: ->(_env) { release.pop }) do
+        started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        assert_equal "unreachable", Wf::Daemon::Client.request(env, { "op" => "status" }, timeout: 5)["herdr"]
+        assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - started, :<, 1.9
+      ensure
+        release << true
       end
     end
   end
