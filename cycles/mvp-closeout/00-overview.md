@@ -1,13 +1,13 @@
 # Cycle: close out the MVP
 
-Status: planned. Written 2026-12-05. Closes roadmap cycles 1 (hardening and promotion) and 2 (decoupling, the MVP) in `ROADMAP.md`.
+Status: done. Archive it under `cycles/archive/` by hand once this run has ended. Written 2026-12-05. Closes roadmap cycles 1 (hardening and promotion) and 2 (decoupling, the MVP) in `ROADMAP.md`.
 
 ## Goal
 
 Finish what the MVP's real runs left open, and close cycles 1 and 2.
 
 The real runs met almost every done check: a small Qt app delivered by fast-forward with a non-`claude` reviewer, and a client Rails app delivered PRs with passing CI, including follow-up runs that addressed review feedback. What's left:
-- **A run that ends abnormally leaves its environment up.** A client run that is killed, crashes or ends `agent_unseen` leaves its per-run Docker cluster running. `wf clean` removes the worktree but runs no workflow script. This was the one core change the onboarding found (`cycles/decoupling-onboard/00-overview.md`, "Gaps found").
+- **A run that ends abnormally leaves its environment up.** A client run that is killed, crashes or ends `agent_unseen` leaves its per-run Docker cluster running. `wf clean` removes the worktree but runs no workflow script. This was the one core change the onboarding found (`cycles/archive/decoupling-onboard/00-overview.md`, "Gaps found").
 - **An errored run can't be cleaned.** `wf clean` refuses a run whose `run.ended` cause is `error`, a Ctrl-C included (ROADMAP, "Known bugs"). The fix exists as one commit on branch `fix-clean-error`.
 - **The bookkeeping.** The done checks' results are not all recorded, and both cycles are still open.
 
@@ -40,4 +40,4 @@ wf run cycle mvp-closeout      # the installed wf, not bin/cycle run (which runs
 |---|---|---|
 | 01 | [A workflow's cleanup script](01-cleanup-script.md) | done |
 | 02 | [Clean an errored run](02-clean-an-errored-run.md) | done |
-| 03 | [Close out the MVP's docs](03-close-out-docs.md) | planned |
+| 03 | [Close out the MVP's docs](03-close-out-docs.md) | done |

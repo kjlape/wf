@@ -1,6 +1,6 @@
 # Cycle: decoupling, part 1 (core)
 
-Status: built (01–09 on branch `decoupling-core`); the done check's real runs are the owner's. Written 2026-11-28. Roadmap cycle 2, part 1 (`pitches/decoupling.md`, "Part 1: core"). Built directly on the `decoupling-core` branch, one commit or more per iteration, test-first. No `wf run`: the iterations change how wf finds its workflow and state, which a run of this repository's workflow depends on.
+Status: done (01–09 built on branch `decoupling-core`; the one open check, the installed wf running this repository's `fix` from outside this checkout, was met by cycle mvp-closeout's own run, r-6a60). Written 2026-11-28. Roadmap cycle 2, part 1 (`pitches/decoupling.md`, "Part 1: core"). Built directly on the `decoupling-core` branch, one commit or more per iteration, test-first. No `wf run`: the iterations change how wf finds its workflow and state, which a run of this repository's workflow depends on.
 
 ## Goal
 
@@ -35,7 +35,7 @@ wf no longer assumes it is run on itself: it finds a project's workflow (in the 
 
 | Check | Where it stands |
 |---|---|
-| the installed wf runs this repository's `fix` from outside this checkout | not yet: needs `bin/install` on the owner's machine and a real run |
+| the installed wf runs this repository's `fix` from outside this checkout | met: cycle mvp-closeout ran as one `wf run cycle` from the installed wf (`bin/install`), not this checkout's `exe/wf`, in this repository (r-6a60); r-8910, the first real run from the installed wf, had failed on `rake` until the shim kept the project's Ruby environment (DECISIONS) |
 | `wf where` resolves a client repository (external) and a Qt app (in-repo) | tested (`test/project_test.rb`); on a real client repository and two personal apps it names each and refuses for want of a workflow |
 | the inbox shows waiting runs from two projects | tested (`test/inbox_projects_test.rb`) |
 | a changed helper makes a workflow untrusted | tested (`test/trust_bundle_test.rb`) |

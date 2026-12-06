@@ -496,7 +496,7 @@ Owner's choices (asked through wf-onboard's questions): a small game (SDL3/CMake
 Core changes Part 2 needed, and which workflow needed them:
 - `DSL.load` and a helper's `require_relative` evaluated source with string `instance_eval` inside methods with named locals, and string eval sees its caller's locals: `project` in a workflow was `DSL.load`'s `project:` argument, nil when none was given, instead of the DSL's `project` (`NO_PROJECT`), and `source`, `path`, `digest`, `top`, a helper's `key` and `from` were the loader's. Found when the game's workflow (`worktree base: project.base`) failed under the acceptance harness, which loads without a project. Every real caller passes one, so no run was affected. Both now go through `TopLevel#evaluate(*)`, private, with anonymous arguments.
 
-Not core (kept in the workflows): per-run compose clusters, content-keyed images, teardown before every halt, PR delivery and checks, and the PR-feedback base. `cycles/decoupling-onboard/00-overview.md` lists what the workflows share, for the plugins cycle.
+Not core (kept in the workflows): per-run compose clusters, content-keyed images, teardown before every halt, PR delivery and checks, and the PR-feedback base. `cycles/archive/decoupling-onboard/00-overview.md` lists what the workflows share, for the plugins cycle.
 
 ## Cycle mvp-closeout 01 (a workflow's cleanup script)
 

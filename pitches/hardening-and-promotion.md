@@ -1,8 +1,8 @@
 ---
-status: in_progress
+status: complete
 pitched: 2026-11-26
 started: 2026-11-26
-completed: ~
+completed: 2026-12-05
 audited: ~
 slices: ~
 ---
@@ -81,7 +81,7 @@ In `workflow.rb`, a script step can name an agent to fall back on (`fallback: :r
 
 The cycle is done when:
 1. `wf agree review bin/review-precheck` runs over the real logs, and every disagreement is either fixed or accepted with a reason.
-2. A real cycle run with the pre-check shows at least one review decided by the script and at least one handed to the reviewer, and both show in the TUI with who decided.
+2. Real runs with the pre-check show at least one review decided by the script and at least one handed to the reviewer, and `wf show` (and the TUI) say who decided each. *Reworded by the owner, 2026-12-05* (it first said "a real cycle run"): met by two `fix` runs, r-8910 and r-8b8d, in each of which the pre-check approved reviews itself and handed one to the reviewer. A cycle run can't meet the old wording: every iteration of a cycle changes its own `Status:` line, and the pre-check always hands a diff that changes a `Status:` line to the reviewer, so it never decides one.
 
 ## Rabbit Holes
 
