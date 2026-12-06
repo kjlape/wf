@@ -31,8 +31,10 @@ module Wf
           return 1 unless stopped.zero? || stop.startable?
 
           answer = start or return 1
-          unless answer["version"] == VERSION
-            @ctx.err.puts "wf: the daemon came back on wf #{answer["version"]}, not #{VERSION}"
+          build = Version.build_for(@ctx.env, answer["pid"])
+          unless Version.same?(answer["version"], build)
+            @ctx.err.puts "wf: the daemon came back on wf #{Version.label(answer["version"], build)}, " \
+                          "not #{Version.label(VERSION, Wf.build)}"
             return 1
           end
           resumed = resume(stop.request[:id])
@@ -100,7 +102,7 @@ module Wf
             true
           end
           list = " (#{resumed.join(", ")})" unless resumed.empty?
-          @ctx.out.puts "wf: the daemon is on wf #{VERSION}; resumed #{resumed.size} " \
+          @ctx.out.puts "wf: the daemon is on wf #{Version.label(VERSION, Wf.build)}; resumed #{resumed.size} " \
                         "#{resumed.size == 1 ? "run" : "runs"}#{list}"
           left.empty? ? 0 : 1
         rescue Resume::Refused => e

@@ -14,6 +14,11 @@ unless ENV.fetch("WF_TEST_VERSION", "").empty?
   Wf.send(:remove_const, :VERSION)
   Wf.const_set(:VERSION, ENV.fetch("WF_TEST_VERSION").dup.freeze)
 end
+# Its build (bin/install's BUILD): WF_TEST_BUILD stands in for the label.
+unless ENV.fetch("WF_TEST_BUILD", "").empty?
+  Wf.define_singleton_method(:build) { ENV.fetch("WF_TEST_BUILD") }
+  Wf.define_singleton_method(:version_line) { "wf #{Wf::VERSION} (#{build}, installed 2026-12-05T08:58:00Z)" }
+end
 
 # Real time; each sleep is 10 ms and then plays the fake adapter's next tick.
 class FastClock < Wf::Clock

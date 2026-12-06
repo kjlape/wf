@@ -18,6 +18,13 @@ module Wf
     end
   end
 
+  # The label this wf was installed with (BUILD's first word: a commit,
+  # +dirty, "release" or "homebrew"), or nil from a checkout.
+  def self.build
+    path = File.join(ROOT, "BUILD")
+    File.read(path).split.first if File.file?(path)
+  end
+
   # What the installed shim (bin/install) sets or clears to run wf with its
   # own gems. It saves each one it found as WF_OUTER_<name>.
   SHIM_VARS = %w[GEM_HOME GEM_PATH RUBYOPT RUBYLIB BUNDLE_GEMFILE BUNDLE_BIN_PATH BUNDLER_SETUP
