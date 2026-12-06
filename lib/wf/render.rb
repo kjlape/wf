@@ -21,12 +21,14 @@ module Wf
     # false it is only what is new since the session's last turn; :chosen,
     # the results the step's shows: names.
     # wf: how the agent runs wf (Runner#agent_wf: an adopted agent's spells
-    # the run's environment).
-    def turn(request:, step:, earlier: [], base: nil, owner: false, fresh: true, wf: "wf")
+    # the run's environment). run: the run's id for an agent whose shell may
+    # lack that environment (an adopted tab, which herdr may have restored):
+    # the base commit and the run are spelled, not $WF_BASE and $WF_RUN.
+    def turn(request:, step:, earlier: [], base: nil, owner: false, fresh: true, wf: "wf", run: nil)
       <<~PROMPT
         ## Request
         #{request}
-        #{earlier_section(earlier, base, fresh: fresh)}
+        #{earlier_section(earlier, base, fresh: fresh, wf: wf, run: run)}
         ## Your task (step: #{step.name})
         #{step.prompt}
 
@@ -68,17 +70,22 @@ module Wf
 
     NOT_REPEATED = "Results you were shown before are not repeated; wf show $WF_RUN lists them all."
 
-    def earlier_section(earlier, base, fresh: true)
+    def earlier_section(earlier, base, fresh: true, wf: "wf", run: nil)
       return "" if earlier.empty?
 
-      base_line = "The run started from commit #{base} ($WF_BASE); `git diff $WF_BASE` shows the run's changes so far."
+      base_line = if run
+                    "The run started from commit #{base}; `git diff #{base}` shows the run's changes so far."
+                  else
+                    "The run started from commit #{base} ($WF_BASE); `git diff $WF_BASE` shows the run's changes so far."
+                  end
+      not_repeated = run ? NOT_REPEATED.sub("wf show $WF_RUN", "#{wf} show #{run}") : NOT_REPEATED
       lines = if fresh == :chosen
                 ["", "## Earlier steps (chosen for this step)", *(base_line if base)]
               elsif fresh
                 ["", "## Earlier steps",
                  *(base_line if base)]
               else
-                ["", "## Earlier steps (new since your last turn)", NOT_REPEATED]
+                ["", "## Earlier steps (new since your last turn)", not_repeated]
               end
       earlier.each do |e|
         text = e[:text].to_s.strip

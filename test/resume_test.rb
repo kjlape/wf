@@ -180,11 +180,11 @@ class ResumeTest < Minitest::Test
       "reviewer" => { "status_after_launch" => "idle", "on_prompt" => reviewer } }
   end
 
-  def resumed_with(stop_after, roles:, stale_ticks: 0, before: nil)
+  def resumed_with(stop_after, roles:, stale_ticks: 0, before: nil, workflow: WORKFLOW)
     with_tmp do |tmp|
       dir = File.join(tmp, "at")
       FileUtils.mkdir_p(dir)
-      File.write(File.join(dir, "workflow.rb"), WORKFLOW)
+      File.write(File.join(dir, "workflow.rb"), workflow)
       File.write(File.join(dir, "script.yml"),
                  { "run" => { "workflow" => "fix", "request" => "do it" }, "stop_after" => stop_after,
                    "stale_ticks" => stale_ticks, "roles" => roles }.to_yaml)
@@ -222,6 +222,35 @@ class ResumeTest < Minitest::Test
       run = events.first["run"]
       assert_match(%r{env WF_STATE_DIR=\S+ WF_RUN=#{run} WF_ROLE=dev \S*wf done "<summary>"}, reminder)
       refute_includes first, "WF_RUN=", "a tab wf opened itself has the env"
+    end
+  end
+
+  # Nor $WF_BASE nor $WF_RUN in a shell herdr restored: a later turn in the
+  # adopted tab spells the base commit and the run instead.
+  def test_a_later_turn_to_an_adopted_agent_spells_the_base_and_the_run
+    workflow = <<~RUBY
+      worktree
+      agent :dev, launch: "claude"
+      agent :reviewer, launch: "claude"
+
+      workflow :fix do
+        step :build, by: :dev, prompt: "Implement the request."
+        r = step :review, by: :reviewer, prompt: "Review the change."
+        step :polish, by: :dev, prompt: "Polish.", shows: [r]
+        step :check, by: :reviewer, prompt: "Check it."
+        step :tidy, by: :dev, prompt: "Tidy."
+      end
+    RUBY
+    dev = [turn("done", "too late"), turn("done", "built"), turn("done", "polished"), turn("done", "tidied")]
+    reviewer = [turn("done", "fine"), turn("done", "checked")]
+    resumed_with(BUSY_DEV, stale_ticks: 2, roles: roles(dev: dev, reviewer: reviewer), workflow: workflow) do |at, events|
+      assert_equal 0, at.rc, at.log.string
+      run = events.first["run"]
+      base = events.find { |e| e["type"] == "worktree.created" }["payload"]["head"]
+      polish, tidy = at.adapter.prompts.select { |p| p[:role] == "dev" }.last(2).map { |p| p[:text] }
+      assert_includes polish, "The run started from commit #{base}; `git diff #{base}` shows the run's changes so far."
+      assert_match(/WF_RUN=#{run} WF_ROLE=dev \S*wf show #{run} lists them all/, tidy)
+      [polish, tidy].each { |text| refute_match(/\$WF_/, text) }
     end
   end
 
