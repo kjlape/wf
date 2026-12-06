@@ -398,7 +398,8 @@ module Wf
       end
 
       st = store
-      Clean.new(store: st, repo: clean_repo(st), adapter: clean_adapter, out: @out, err: @err)
+      Clean.new(store: st, repo: clean_repo(st), adapter: clean_adapter, out: @out, err: @err,
+                cleanup: late_cleanup(@cwd, @err))
            .call(force: force, dry_run: !!dry_run)
     rescue Git::Error, Store::Error => e
       @err.puts e.message
@@ -435,10 +436,17 @@ module Wf
     def tui_clean(stores, qrun)
       st, run = stores.route(qrun)
       root = stores.root_for(qrun)
-      repo = clean_repo(st, root.home ? @cwd : root.checkout.to_s)
-      Clean.line(store: st, repo: repo, adapter: clean_adapter, run: run)
+      dir = root.home ? @cwd : root.checkout.to_s
+      # The TUI owns the terminal: the cleanup's progress lines go nowhere.
+      Clean.line(store: st, repo: clean_repo(st, dir), adapter: clean_adapter, run: run,
+                 cleanup: late_cleanup(dir, StringIO.new))
     rescue Git::Error => e
       "#{run}: failed: #{e.message}"
+    end
+
+    # What wf clean runs a run's due cleanup with; dir: the run's project.
+    def late_cleanup(dir, log)
+      LateCleanup.new(env: @env, cwd: dir, trust: trust_store, clock: @clock, log: log, wf_bin_dir: bin_dir)
     end
 
     def events(args)

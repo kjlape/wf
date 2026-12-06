@@ -7,12 +7,17 @@ module Wf
   # wf/<run> branch and the tabs) when nothing would be lost (decision C):
   # the run has a run.ended, its worktree has no uncommitted changes, and its
   # branch head is already on the recorded base. `--force <run>` drops one
-  # ended run that is not safe. A running or stale run is never touched. The
-  # log and blobs are kept, and nothing is written to the log.
+  # ended run that is not safe. A running or stale run is never touched. A
+  # run whose workflow has a cleanup, and whose log has none, runs it before
+  # anything is removed (cycle mvp-closeout 01); a run whose cleanup failed
+  # is kept without --force. The log and blobs are kept; only that cleanup
+  # writes to the log.
   class Clean
     ENDED = %i[done blocked interrupted].freeze
 
-    def initialize(store:, repo:, adapter:, out:, err:)
+    # cleanup: a LateCleanup.
+    def initialize(store:, repo:, adapter:, out:, err:, cleanup: nil)
+      @cleanup = cleanup
       @store = store
       @repo = repo
       @adapter = adapter
@@ -23,10 +28,10 @@ module Wf
     # One named run without --force, as `wf clean` cleans it (the TUI's c):
     # its one line, the line `wf clean` prints for it, or
     # `<run>: nothing to clean` where `wf clean` prints nothing.
-    def self.line(store:, repo:, adapter:, run:)
+    def self.line(store:, repo:, adapter:, run:, cleanup: nil)
       out = StringIO.new
       err = StringIO.new
-      new(store: store, repo: repo, adapter: adapter, out: out, err: err).call(run: run)
+      new(store: store, repo: repo, adapter: adapter, out: out, err: err, cleanup: cleanup).call(run: run)
       (out.string + err.string).lines.last&.chomp || "#{run}: nothing to clean"
     rescue Git::Error, Store::Error => e
       "#{run}: failed: #{e.message}"
@@ -68,23 +73,59 @@ module Wf
       tabs, tab_error = open_tabs(events)
       # With the mux unreachable and no worktree or branch left, there is
       # nothing to do now; its tabs are still recorded for a later clean.
-      return true if path.nil? && branch.nil? && (tabs.empty? || tab_error)
+      due, failed = cleanup_of(run, events, created)
+      return true if path.nil? && branch.nil? && (tabs.empty? || tab_error) && !due
 
       unless force
-        why = unsafe(run, path, branch, base)
+        why = unsafe(run, path, branch, base) || (failed && "#{failed}; #{force_cleans(run)}")
         return say(run, "left alone: #{why}") || true if why
       end
-      thrown = thrown_away(branch, base) if force && branch && !dry_run
 
+      ran, broke = run_cleanup(run, events, due) if due && !dry_run
+      return say(run, "left alone: #{broke}; #{force_cleans(run)}") || false if broke && !force
+
+      thrown = thrown_away(branch, base) if force && branch && !dry_run
       done, failures = dry_run ? plan(path, branch, tabs) : remove(path, branch, tabs, force: force)
+      done.unshift(dry_run ? "run cleanup #{due}" : "ran cleanup #{due}") if due && (dry_run || ran)
+      failures.unshift(broke) if broke
       failures << "tabs left open (#{tab_error})" if tab_error
       parts = done.empty? ? [] : ["#{dry_run ? "would clean" : "cleaned"}: #{done.join(", ")}"]
-      say run, [*parts, *failures, *thrown].join("; ")
+      say run, [*parts, *failures, *failed, *thrown].join("; ")
       failures.empty?
     rescue Git::Error => e
       say run, "failed: #{e.message}"
       false
     end
+
+    # [the script of a cleanup still due, what to say of one that failed].
+    # Due: the workflow has one, no cleanup.ended covers the log, a step was
+    # entered (before one, nothing is set up) and the directory it runs in is
+    # still there.
+    def cleanup_of(run, events, created)
+      script = events.find { |e| e["type"] == "workflow.bound" }&.dig("payload", "cleanup") or return
+      if (ended = Executors::Cleanup.finished(events))
+        return [nil, (failure(run, ended) unless ended["ok"])]
+      end
+      return if created["path"] && !Dir.exist?(created["path"])
+
+      [(script if events.any? { |e| e["type"] == "step.entered" }), nil]
+    end
+
+    # Runs the due cleanup under the run's lock. [true, nil] when it worked,
+    # else [false, why].
+    def run_cleanup(run, events, script)
+      raise LateCleanup::NotRun, "this wf clean cannot run scripts" unless @cleanup
+
+      ending = events.reverse_each.find { |e| e["type"] == "run.ended" }["payload"].slice("cause", "reason", "message")
+      ended = @store.hold_run(run) { @cleanup.call(@store, run, ending) }
+      ended["ok"] ? [true, nil] : [false, failure(run, ended)]
+    rescue LateCleanup::NotRun => e
+      [false, "cleanup #{script} not run (#{e.message})"]
+    end
+
+    def failure(run, ended) = "cleanup #{ended["script"]} failed (#{Executors::Cleanup.why(ended)}; wf show #{run})"
+
+    def force_cleans(run) = "wf clean --force #{run} cleans it"
 
     # Why dropping this run would lose work, or nil when it would not.
     def unsafe(run, path, branch, base)

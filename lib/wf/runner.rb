@@ -159,6 +159,15 @@ module Wf
       end
     end
 
+    # wf clean, for a run whose runner never ran its cleanup: the cleanup
+    # alone, in the workspace the log records. The caller holds the run's
+    # lock. Returns the cleanup.ended payload.
+    def clean_up_after(run:, ending:)
+      recall(store.events(run), run)
+      @run = run
+      Executors::Cleanup.new(self).call(ending)
+    end
+
     # One `step` call from the workflow block: record the transition into it,
     # run its executor, and hand the result back to Ruby. An exit the call
     # did not list ends the run blocked; Ruby never sees it.
@@ -474,22 +483,27 @@ module Wf
                 "but the log entered :#{@replay.name(entry)} at ##{entry["seq"]}")
     end
 
-    # Rebuilds what start holds in memory, from the log only: the request, the
-    # workspace, the script pins and the step being left.
+    # Rebuilds what start holds in memory, from the log only: what recall
+    # reads, and the step being left.
     def rebuild(events, run)
-      first = events.find { |e| e["type"] == "run.started" } or raise Error, "run #{run} has no run.started"
-      @request = store.blob(first.dig("payload", "request_ref"))
-      @inputs = symbolize(first.dig("payload", "inputs") || {})
+      recall(events, run)
       @replay = Replay.new(events)
       @calls = 0
       @cutoff = @replay.entry(0)&.fetch("seq")
+      adapter.bind!.each { |w| say "warning: #{w}" }
+      bound = events.find { |e| e["type"] == "workflow.bound" }
+      @last = { step: nil, exit: "start", cause_ref: bound["id"], turn: 0 }
+    end
+
+    # The request, inputs, workspace and script pins the log records.
+    def recall(events, run)
+      first = events.find { |e| e["type"] == "run.started" } or raise Error, "run #{run} has no run.started"
+      @request = store.blob(first.dig("payload", "request_ref"))
+      @inputs = symbolize(first.dig("payload", "inputs") || {})
       @workspace = rebuild_workspace(events)
       events.select { |e| e["type"] == "script.pinned" }.each do |e|
         @pins[e.dig("payload", "script")] = e.dig("payload", "files").map { |f| { path: f["path"], sha256: f["sha256"] } }
       end
-      adapter.bind!.each { |w| say "warning: #{w}" }
-      bound = events.find { |e| e["type"] == "workflow.bound" }
-      @last = { step: nil, exit: "start", cause_ref: bound["id"], turn: 0 }
     end
 
     def rebuild_workspace(events)
