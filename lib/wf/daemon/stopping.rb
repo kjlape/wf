@@ -18,7 +18,8 @@ module Wf
       POLL = 1
       # How long the daemon is waited for once a run it may hold could not be
       # killed: its loop reaps what did stop within a tick or two, but it
-      # never exits while it holds that run.
+      # never exits while it holds that run. Also how long a killed run's
+      # lock is waited for to free.
       UNSTOPPED_GRACE = 5
 
       # The stop request ({id:, why:, at:, by:, boot_id:}).
@@ -150,20 +151,35 @@ module Wf
         end
       end
 
-      # Kills a run still live (D6), waits for its lock to free, and says so.
+      # Kills a run still live (D6), waits up to UNSTOPPED_GRACE for its lock
+      # to free, and says so. A lock still held then is held by something
+      # other than the runner killed (a child that inherited its fd), so the
+      # run is not stopped.
       def kill(run)
         events = @stores.events(run)
         s = Signatures.project(events)
         store, local = @stores.route(run)
         @killed << run
-        said = if @kill.call(store, local)
-                 @clock.sleep(0.05) while store.live?(local)
-                 cut(run, Views::Daemon.doing(s, events, @clock.now))
-               else
+        said = if !@kill.call(store, local)
                  @unstopped << run
                  "not stopped: its lock names no runner wf can signal"
+               elsif !lock_freed?(store, local)
+                 @unstopped << run
+                 "not stopped: its runner was killed, but something still holds its lock"
+               else
+                 cut(run, Views::Daemon.doing(s, events, @clock.now))
                end
         @out.puts "  #{[run, s.workflow, said].join(Views::Daemon::SEP)}"
+      end
+
+      def lock_freed?(store, local)
+        deadline = @clock.now + UNSTOPPED_GRACE
+        while store.live?(local)
+          return false if @clock.now >= deadline
+
+          @clock.sleep(0.05)
+        end
+        true
       end
 
       def cut(run, doing)

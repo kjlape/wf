@@ -461,4 +461,29 @@ class DaemonStopTest < Minitest::Test
       end
     end
   end
+  # Something besides the killed runner still holds the run's lock (a child
+  # that inherited its fd): the stop names the run and ends rather than wait
+  # for the lock forever.
+  def test_a_run_whose_lock_outlives_its_killed_runner_is_named_and_not_waited_on
+    with_env do |env, dir|
+      repo = project(env, dir)
+      store = store_for(env, repo)
+      Wf::Projects.new(env).note(Wf::Project.resolve(cwd: repo, env: env))
+      store.hold_run("r-0001") do
+        store.append("r-0001", type: "workflow.bound", author: "runner", payload: { "workflow" => "long" })
+        store.append("r-0001", type: "run.started", author: "runner", payload: {})
+        request = Wf::Daemon::StopFlag.new(env).write!(why: nil)
+        stop = Wf::Daemon::Stopping.new(env, request: request, daemon: nil, clock: fast_clock, kill: ->(*) { 4242 })
+        out = StringIO.new
+        waiter = Thread.new { stop.wait(timeout: 0, out: out) }
+        assert waiter.join(10), "the stop waited forever on a lock its killed runner no longer holds"
+        assert_equal 1, waiter.value
+        assert_includes out.string, "  r-0001@acme/storefront   long   not stopped: its runner was killed, " \
+                                    "but something still holds its lock\n"
+        assert_match(/\Awf: 0 runs paused, 1 not stopped; /, out.string.lines.last)
+      ensure
+        waiter&.kill
+      end
+    end
+  end
 end
