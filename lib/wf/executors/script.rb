@@ -38,9 +38,7 @@ module Wf
       def execute(step)
         cwd = @r.workspace.default_cwd
         script = @r.definition.script(step.by)
-        command = @r.resolve_value(script.run, @r.launch_context(role: nil, step: step))
-        raise Runner::Error, "step :#{step.name}: run: resolved to an empty command" if command.to_s.strip.empty?
-
+        command = resolve_command(script, step)
         pinned = @r.pins[script.name] || []
         if (changed = changed_pins(pinned, cwd)).any?
           @r.append("script.refused", step: step.name, command: command, changed: changed)
@@ -48,12 +46,7 @@ module Wf
           return report(step, "escalate", "wf: not run: #{lines.join(", ")} changed since the run started.\n")
         end
 
-        contract = { run: @r.run, workflow: @r.workflow.name, step: step.name, request: @r.request,
-                     worktree: @r.workspace.root, cwd: cwd }
-        contract.merge!(@r.commit_now || {})
-        contract[:input] = plain(step.input) if step.input
-        contract[:inputs] = @r.inputs unless @r.inputs.empty?
-        input = JSON.generate(contract)
+        input = JSON.generate(contract(step, cwd))
         timeout = @r.turn_timeout_for(step)
         @r.append("script.started", step: step.name, command: command, cwd: cwd, input_ref: @r.blob(input),
                                     pins: pinned)
@@ -73,6 +66,23 @@ module Wf
       end
 
       private
+
+      def resolve_command(script, step)
+        command = @r.resolve_value(script.run, @r.launch_context(role: nil, step: step))
+        raise Runner::Error, "step :#{step.name}: run: resolved to an empty command" if command.to_s.strip.empty?
+
+        command
+      end
+
+      # What a script reads on stdin.
+      def contract(step, cwd)
+        contract = { run: @r.run, workflow: @r.workflow.name, step: step.name, request: @r.request,
+                     worktree: @r.workspace.root, cwd: cwd }
+        contract.merge!(@r.commit_now || {})
+        contract[:input] = plain(step.input) if step.input
+        contract[:inputs] = @r.inputs unless @r.inputs.empty?
+        contract
+      end
 
       # A Result in input: reaches the script as its step, exit and the path
       # of its text, not the text itself (cycle prompt-shaping 03, decision D).

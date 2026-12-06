@@ -12,6 +12,7 @@ require_relative "run_context"
 require_relative "executors/agent"
 require_relative "executors/script"
 require_relative "executors/fallback"
+require_relative "executors/cleanup"
 require_relative "executors/human"
 
 module Wf
@@ -107,7 +108,10 @@ module Wf
         stored = store.put_blob(definition.source)
         raise Error, "workflow source digest mismatch" unless stored == definition.digest
 
-        bound = append("workflow.bound", workflow: workflow.name, digest: definition.digest)
+        declared = { workflow: workflow.name, digest: definition.digest }
+        # Recorded so wf clean knows a run has a cleanup without loading its source.
+        declared[:cleanup] = definition.cleanup.script if definition.cleanup
+        bound = append("workflow.bound", **declared)
         # dir: where wf run was invoked, so a resume from elsewhere starts there.
         started = { host: Socket.gethostname, pid: Process.pid, cause: "start", runner_version: VERSION,
                     dir: File.expand_path(@invocation_dir),
@@ -608,6 +612,7 @@ module Wf
     end
 
     def finish(ended)
+      clean_up(ended)
       payload = { cause: ended.cause }
       payload[:reason] = ended.reason if ended.reason
       payload[:message] = ended.message if ended.message
@@ -615,6 +620,18 @@ module Wf
       append("run.ended", **payload)
       say "run #{run} ended #{ended.cause}#{" (#{ended.reason})" if ended.reason}"
       ended.rc
+    end
+
+    # The workflow's cleanup, after the last step and before run.ended,
+    # however the run ends. Not before there is a workspace: nothing has been
+    # set up yet. Its failure never keeps the run from ending as it did.
+    def clean_up(ended)
+      return unless definition.cleanup && @workspace
+      return if Executors::Cleanup.finished(store.events(run))
+
+      Executors::Cleanup.new(self).call({ cause: ended.cause, reason: ended.reason, message: ended.message }.compact)
+    rescue Interrupt, StandardError => e
+      say "cleanup could not be recorded: #{e.class}: #{e.message}"
     end
 
     # Pins every file a declared script's string `run:` names by relative path

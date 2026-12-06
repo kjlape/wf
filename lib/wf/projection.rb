@@ -315,7 +315,7 @@ module Wf
           s.anomalies << anomaly(e, "question #{id} is not the run's open question; ignored")
         end
       when "script.pinned", "script.ended", "script.refused", "request.rejected", "step.commit",
-           "step.escalated"
+           "step.escalated", "cleanup.started", "cleanup.ended"
         nil
       else
         s.anomalies << anomaly(e, "unknown event type #{e["type"]}")
