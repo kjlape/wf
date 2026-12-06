@@ -6,6 +6,10 @@ module Wf
     class Error < StandardError; end
     # The mux's command is not installed (not on PATH).
     class Missing < Error; end
+    # The mux went away under a run: its server is shutting down (a clean
+    # reboot stops it first) or nothing answers where it should be. Not the
+    # run's fault: the runner leaves the run for recovery instead of ending it.
+    class Unavailable < Error; end
 
     Handle = Struct.new(:tab_id, :pane_id)
 

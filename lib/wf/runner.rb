@@ -56,8 +56,16 @@ module Wf
       end
     end
 
+    # Unwinds the workflow block when the mux goes away under a step
+    # (Adapter::Unavailable: a clean reboot stops herdr before the daemon's
+    # runs). Not a StandardError, like Halt.
+    class Gone < Exception; end # rubocop:disable Lint/InheritException
+
     # The exit code of a run that paused (D12).
     PAUSED_RC = 75
+    # The exit code of a run left for recovery because the mux went away
+    # (EX_UNAVAILABLE): no run.ended, the run is stale, as after a crash.
+    LEFT_RC = 69
 
     # The files a script's string `run:` names by relative path, hashed from
     # dir: what pin_scripts records, and what Resume uses to tell whether a
@@ -188,7 +196,8 @@ module Wf
 
     # One `step` call from the workflow block: record the transition into it,
     # run its executor, and hand the result back to Ruby. An exit the call
-    # did not list ends the run blocked; Ruby never sees it.
+    # did not list ends the run blocked; Ruby never sees it. The mux going
+    # away under the step unwinds as Gone, which the Ruby cannot rescue.
     def perform(step)
       return perform_live(step) unless @replay
 
@@ -203,6 +212,8 @@ module Wf
       return replay_left(step, index) if index < @replay.left
 
       perform_open(step, entry)
+    rescue Adapter::Unavailable => e
+      raise Gone, e.message
     end
 
     # Answered from the log: no event, no executor.
@@ -464,6 +475,8 @@ module Wf
       finish(h.ended)
     rescue Pause => p
       paused(p)
+    rescue Gone => g
+      left(g)
     rescue Interrupt
       finish(Ended.new(cause: "error", reason: "interrupted", rc: 130))
     rescue StandardError, ScriptError => e
@@ -679,6 +692,13 @@ module Wf
       append("run.paused", by: "owner", why: why, stop: pause.request[:id], waiting: pause.waiting)
       say "run #{run} paused#{" (#{why})" if why}; wf daemon resume #{run}"
       PAUSED_RC
+    end
+
+    # No run.ended: the run is left running and unheld, as a crash leaves it,
+    # for the daemon's recovery or wf resume once the mux is back.
+    def left(gone)
+      say "#{gone.message}; run #{run} left for recovery (wf resume #{run})"
+      LEFT_RC
     end
 
     def finish(ended)

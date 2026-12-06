@@ -23,7 +23,7 @@ end
 task default: :test
 
 namespace :e2e do
-  desc "Reboot simulation with real agents in podman: power cycle, planned reboot, stop timeout " \
+  desc "Reboot simulation with real agents in podman: power cycle, planned reboot, clean reboot, stop timeout " \
        "(spends agent turns; WF_SIM_KEEP=1 leaves the machine up, WF_SIM_CHECKS picks checks)"
   task :reboot do
     unless system("command -v podman >/dev/null 2>&1")
@@ -31,7 +31,7 @@ namespace :e2e do
       next
     end
     sim = File.expand_path("e2e/reboot-sim/sim", __dir__)
-    checks = (ENV["WF_SIM_CHECKS"] || "power-cycle planned-reboot stop-timeout").split
+    checks = (ENV["WF_SIM_CHECKS"] || "power-cycle planned-reboot clean-reboot stop-timeout").split
     step = ->(*args) { system(sim, *args) or abort "e2e:reboot: sim #{args.join(" ")} failed" }
     begin
       system(sim, "down")

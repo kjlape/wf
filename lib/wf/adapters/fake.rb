@@ -19,6 +19,7 @@ module Wf
     #       - { write: { path: bin/test, text: "..." } }   # relative to the launch cwd
     #       - { commit: "message" }        # git add -A and commit in the launch cwd
     #       - { status: idle }
+    #       - { gone: "herdr ..." }        # the mux goes away: every later call raises Unavailable
     #   open_tabs: [t1, t2]            # tabs some earlier run left open (wf clean)
     #   open_tabs:                     # one an earlier process launched, its agent still at work
     #     - { tab: fake-tab-1, pane: fake-pane-1, status: busy, env: { WF_RUN: ... }, queue: [ ...actions ] }
@@ -72,6 +73,7 @@ module Wf
       def capabilities = Array(@script.fetch("capabilities", ["status"])).map(&:to_sym)
 
       def launch(command:, env:, cwd:, label:, group: nil)
+        gone!
         @launches << { command: command, env: env, cwd: cwd, label: label, group: group }
         n = @launches.size
         role = env["WF_ROLE"].to_s
@@ -83,6 +85,7 @@ module Wf
       end
 
       def send_text(handle, text)
+        gone!
         tab = tab!(handle)
         source = @roles.key?(tab.role) ? @roles[tab.role]["on_prompt"] : @on_prompt
         entry = source.shift
@@ -95,9 +98,10 @@ module Wf
         tab.queue.concat(entry)
       end
 
-      def status(handle) = tab!(handle).status
-      def alive?(handle) = tab!(handle).alive
+      def status(handle) = gone! || tab!(handle).status
+      def alive?(handle) = gone! || tab!(handle).alive
       def close(handle)
+        gone!
         unreachable!
         tab = @tabs.find { |t| t.handle.tab_id == handle.tab_id }
         return unless tab
@@ -110,6 +114,7 @@ module Wf
       def focus(tab_id) = @focused << tab_id
 
       def tab_exists?(tab_id)
+        gone!
         unreachable!
         @tabs.any? { |t| t.handle.tab_id == tab_id && t.alive }
       end
@@ -127,6 +132,7 @@ module Wf
       # A restoring tab is :back when its polls fit in grace (one poll each
       # Herdr::POLL seconds), :lost otherwise; no clock tick passes meanwhile.
       def await_agent(handle, command:, grace:) # rubocop:disable Lint/UnusedMethodArgument
+        gone!
         tab = @tabs.find { |t| t.handle == handle } or return :lost
         if tab.restoring && tab.restoring <= grace / RESTORE_POLL
           tab.restoring = nil
@@ -134,6 +140,9 @@ module Wf
         end
         tab.alive ? :back : :lost
       end
+
+      # The mux is back after a gone action.
+      def back! = @gone = nil
 
       def unplayed
         @tabs.sum { |t| t.queue.size } + @on_prompt.sum(&:size) + @roles.values.sum { |r| r["on_prompt"].sum(&:size) }
@@ -149,6 +158,10 @@ module Wf
 
       def unreachable!
         raise Error, "fake adapter: unreachable" if @script["unreachable"]
+      end
+
+      def gone!
+        raise Unavailable, "herdr went away (#{@gone})" if @gone
       end
 
       def entries(list) = Array(list).map { |entry| Array(entry) }
@@ -198,6 +211,8 @@ module Wf
           out, st = Open3.capture2e("git", "-C", tab.cwd, "add", "-A")
           out, st = Open3.capture2e(COMMIT_ENV, "git", "-C", tab.cwd, "commit", "--quiet", "-m", value.to_s) if st.success?
           raise Error, "fake adapter: commit failed: #{out}" unless st.success?
+        when "gone"
+          @gone = value.to_s
         when "wait"
           tab.queue.unshift({ "wait" => value - 1 }) if value > 1
         else

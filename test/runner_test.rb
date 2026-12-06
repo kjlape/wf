@@ -29,6 +29,51 @@ class RunnerTest < Minitest::Test
     end
   end
 
+  # A clean reboot stops herdr under a running run: the run is not ended but
+  # left running and unheld, as a crash leaves it, for recovery or wf resume.
+  def test_the_mux_going_away_mid_turn_leaves_the_run_for_recovery
+    play("on_prompt" => [[{ "status" => "busy" }, { "gone" => "herdr agent get: server is shutting down" }]]) do |at, events|
+      assert_equal Wf::Runner::LEFT_RC, at.rc
+      refute_includes types(events), "run.ended"
+      assert_equal "agent.signaled", types(events).last
+      assert_predicate Wf::Signatures.project(at.events), :running?
+      assert_includes at.log.string, "wf: herdr went away (herdr agent get: server is shutting down); " \
+                                     "run r-0001 left for recovery (wf resume r-0001)\n"
+    end
+  end
+
+  def test_a_run_left_when_the_mux_went_away_resumes_and_adopts_its_tab_once_it_is_back
+    turn = [{ "status" => "busy" }, { "gone" => "herdr agent get: server is shutting down" },
+            { "post" => { "exit" => "done", "text" => "built" } }, { "status" => "idle" }]
+    play("on_prompt" => [turn]) do |at, _events|
+      assert_equal Wf::Runner::LEFT_RC, at.rc
+      at.adapter.back!
+      assert_equal 0, at.resume_again
+      events = at.normalized_events
+      assert_equal [false, true], events.select { |e| e["type"] == "session.opened" }.map { |e| e.dig("payload", "adopted") }
+      assert_equal({ "cause" => "done", "rc" => 0 }, events.last["payload"])
+    end
+  end
+
+  # A workflow's own rescue cannot swallow it and carry on without the mux.
+  def test_a_workflow_rescue_does_not_swallow_the_mux_going_away
+    wf = <<~RUBY
+      agent :dev, launch: "claude"
+
+      workflow :fix do
+        begin
+          step :build, by: :dev, prompt: "Implement the request."
+        rescue StandardError
+          halt "swallowed"
+        end
+      end
+    RUBY
+    play({ "on_prompt" => [[{ "status" => "busy" }, { "gone" => "herdr went away" }]] }, workflow: wf) do |at, events|
+      assert_equal Wf::Runner::LEFT_RC, at.rc
+      refute_includes types(events), "run.ended"
+    end
+  end
+
   def test_an_error_in_a_helper_names_the_helper
     wf = "require_relative \"lib/oops\"\n#{HELLO.sub("workflow :fix do\n", "workflow :fix do\n  Oops.go\n")}"
     play({ "on_prompt" => [] }, workflow: wf, files: { "lib/oops.rb" => "module Oops\n  def self.go = raise(\"no\")\nend\n" }) do |at, events|

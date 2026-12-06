@@ -7,12 +7,15 @@
 #   sim install-wf     install wf from this checkout as the user wf, the
 #                      project, trust, herdr's integrations, wf daemon install
 #   sim check <name>   run checks/<name>.sh (power-cycle, planned-reboot,
-#                      stop-timeout); it prints "ok <name>" or what failed
+#                      clean-reboot, stop-timeout); it prints "ok <name>" or
+#                      what failed
 #   sim sh             a login shell as the user wf
 #   sim as-wf "<cmd>"  run a command as wf, with its user services in reach
 #   sim journal [n]    the last n lines of wf's user journal
 #   sim power-cycle    power loss: SIGKILL every process, then boot again
 #   sim reboot         planned reboot: systemd shuts down in order, then boot
+#   sim systemctl-reboot  systemctl reboot inside, as `sudo reboot` does: the
+#                      same ordered shutdown, started from within; then boot
 #   sim down           remove the machine (its disk goes with it)
 #   sim rmi            remove the image
 #
@@ -153,7 +156,12 @@ case "${1:-}" in
   journal) podman exec "$name" journalctl --no-pager -n "${2:-40}" _UID=$uid ;;
   power-cycle) podman kill -s KILL "$name" >/dev/null; podman start "$name" >/dev/null; wait_booted ;;
   reboot) podman stop -t 60 "$name" >/dev/null; podman start "$name" >/dev/null; wait_booted ;;
+  # systemd as PID 1 in a container exits where a machine would reboot.
+  systemctl-reboot)
+    podman exec "$name" systemctl reboot || true
+    timeout 90 podman wait "$name" >/dev/null || { echo "sim: $name did not shut down" >&2; exit 1; }
+    podman start "$name" >/dev/null; wait_booted ;;
   down) podman rm -f --ignore "$name" >/dev/null ;;
   rmi) podman rmi -f "$image" >/dev/null ;;
-  *) sed -n '2,24p' "$0"; exit 64 ;;
+  *) sed -n '2,27p' "$0"; exit 64 ;;
 esac

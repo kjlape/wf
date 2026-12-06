@@ -14,6 +14,11 @@ module Wf
       POLL = 0.5 # seconds between process-info polls while an agent restores
       SHELLS = %w[sh bash dash zsh fish ksh mksh tcsh csh nu login].freeze
 
+      # Error codes that mean the server itself is going or gone, not that the
+      # command failed: server_unavailable ("server is shutting down") and
+      # server_not_running (no socket, or nothing listening on it).
+      GONE = %w[server_unavailable server_not_running].freeze
+
       STATUS = { "working" => :busy, "blocked" => :busy, "idle" => :idle, "done" => :idle }.freeze
 
       # Runs one herdr CLI call. Injectable for tests.
@@ -208,7 +213,7 @@ module Wf
       # PATH, Adapter::Error when its answer can't be read.
       def server_up?
         herdr("status", "--json").dig("server", "running") == true
-      rescue CommandError
+      rescue CommandError, Unavailable
         false
       end
 
@@ -306,6 +311,9 @@ module Wf
 
       def herdr(*args)
         out, err, code = @shell.call(*args)
+        # A herdr CLI cut by a signal: the machine is shutting down around it.
+        raise Unavailable, "herdr went away (herdr #{args.first(2).join(" ")}: killed by a signal)" if code.nil?
+
         if code != 0
           parsed = begin
             JSON.parse(err)
@@ -313,8 +321,10 @@ module Wf
             nil
           end
           error = parsed.is_a?(Hash) ? parsed["error"] || {} : {}
-          raise CommandError.new(error["code"] || "exit_#{code}",
-                                 "herdr #{args.first(2).join(" ")}: #{error["message"] || err.strip}")
+          message = "herdr #{args.first(2).join(" ")}: #{error["message"] || err.strip}"
+          raise Unavailable, "herdr went away (#{message})" if GONE.include?(error["code"])
+
+          raise CommandError.new(error["code"] || "exit_#{code}", message)
         end
         out.strip.empty? ? {} : JSON.parse(out)
       rescue JSON::ParserError
