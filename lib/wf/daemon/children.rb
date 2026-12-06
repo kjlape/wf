@@ -10,14 +10,18 @@ module Wf
     # waits for its run.started; #reap (each server tick) settles the
     # children that exited.
     class Children
-      # How long a launch waits for the child's run.started, and how often it looks.
+      # How long a launch waits for the child's run.started, and how often it
+      # looks; how long a child that did not start in time gets after SIGTERM.
       WAIT = 30
       POLL = 0.1
+      GRACE = Kill::GRACE
 
       attr_reader :registry
 
-      def initialize(daemon, spawner: nil)
+      def initialize(daemon, spawner: nil, wait: WAIT, grace: GRACE)
         @daemon = daemon
+        @wait = wait
+        @grace = grace
         @registry = Registry.new(daemon.paths.held_dir)
         @spawner = spawner || Spawner.new(env: daemon.env, wf_argv: daemon.wf_argv)
         @pids = {} # pid => registry key, for the children this daemon spawned
@@ -61,7 +65,10 @@ module Wf
       # run.started events than before. A child that exits first leaves the
       # registry as it was before (with keep_previous, the entry already
       # there; otherwise no entry) and is answered with the line of its own
-      # output that says why (#refusal), "refused" true. A run another launch
+      # output that says why (#refusal), "refused" true. A child with no
+      # run.started in time is stopped (#stop) and the registry put back
+      # the same way, so it can't start the run after the answer said it
+      # did not. A run another launch
       # is under way for, or a child of this daemon holds, is refused before
       # anything is written or spawned: the check and the spawn share the
       # Mutex, so two resumes of one run never both spawn.
@@ -176,7 +183,7 @@ module Wf
       def started(st, run) = st.events(run).count { |e| e["type"] == "run.started" }
 
       def wait_started(st, run, before, pid, log, offset)
-        deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + WAIT
+        deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + @wait
         loop do
           return { "ok" => true, "run" => run } if started(st, run) > before
 
@@ -189,11 +196,38 @@ module Wf
                      "error" => refusal(log, offset) || "wf: the run's process exited before it started" }
           end
           if Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
-            return { "ok" => false, "error" => "wf: run #{run} did not start within #{WAIT} s; see #{log}" }
+            stop(pid)
+            yield
+            return { "ok" => false, "error" => "wf: run #{run} did not start within #{@wait} s and was stopped; see #{log}" }
           end
 
           sleep POLL
         end
+      end
+
+      # Stops a child that did not start its run in time, so it can't start
+      # it later: SIGTERM to its process group, SIGKILL to what is left of
+      # the group after the grace, and the child waited for.
+      def stop(pid)
+        Kill.signal(Process.method(:kill), :TERM, -pid)
+        deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + @grace
+        until group_gone?(pid)
+          break Kill.signal(Process.method(:kill), :KILL, -pid) if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
+
+          sleep 0.05
+        end
+        @mutex.synchronize do
+          @pids.delete(pid) and Process.wait(pid)
+        rescue Errno::ECHILD
+          nil
+        end
+      end
+
+      # Whether pid's group has no process left; the child is waited for
+      # once it exits, as a zombie would keep the group.
+      def group_gone?(pid)
+        @mutex.synchronize { @pids.key?(pid) && exited?(pid) && @pids.delete(pid) }
+        Kill.gone?(Process.method(:kill), -pid)
       end
 
       # The child's last non-empty line, from what it wrote after offset (a

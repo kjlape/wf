@@ -282,4 +282,54 @@ class DaemonRegistryTest < Minitest::Test
       assert_equal [], children.registry.all
     end
   end
+
+  # Whether pid is gone or a zombie (killed, its new parent yet to wait
+  # for it) within a second.
+  def dead?(pid)
+    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 1
+    loop do
+      return true if File.read("/proc/#{pid}/stat").split(") ").last.start_with?("Z")
+      return false if Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
+
+      sleep 0.02
+    end
+  rescue Errno::ENOENT, Errno::ESRCH
+    true
+  end
+
+  # A launch with no run.started in time stops its child's whole group
+  # (TERM, then KILL for what ignores it) and puts the registry back, so
+  # "did not start" stays true: nothing starts the run later.
+  def test_a_launch_that_does_not_start_in_time_stops_its_child_and_puts_the_registry_back
+    with_tmp do |tmp|
+      pids = File.join(tmp, "pids")
+      # The child and a grandchild that ignores TERM, both in the child's group.
+      script = "sh -c 'trap \"\" TERM; echo $$ >> #{pids}; while :; do sleep 0.05; done' & " \
+               "echo $$ >> #{pids}; while :; do sleep 0.05; done"
+      daemon = FakeDaemon.new(Wf::Daemon::Paths.new({ "XDG_STATE_HOME" => File.join(tmp, "s") }),
+                              { "PATH" => ENV.fetch("PATH") }, ["sh", "-c", script, "sh"], Wf::Clock.new)
+      children = Wf::Daemon::Children.new(daemon, wait: 0.5, grace: 0.3)
+      root = File.join(tmp, ".wf")
+      key = children.registry.key(root, "r-0001")
+      previous = children.entry(run: "r-0001", root: root, dir: tmp, workflow: "fix", env: {}).merge("pid" => 999_999)
+      children.registry.put(previous)
+      e = children.entry(run: "r-0001", root: root, dir: tmp, workflow: "fix", env: {})
+
+      answer = children.launch(e, ["resume", "r-0001"], env: {}, keep_previous: true)
+      assert_equal false, answer["ok"]
+      assert_nil answer["refused"], "not the run's refusal"
+      assert_equal "wf: run r-0001 did not start within 0.5 s and was stopped; see #{e["log"]}", answer["error"]
+      assert_equal 999_999, children.registry.get(key)&.fetch("pid"), "the entry from before is put back"
+      assert_equal 0, children.count, "the child was waited for"
+      started = File.read(pids).split.map(&:to_i)
+      assert_equal 2, started.size
+      started.each { |pid| assert dead?(pid), "pid #{pid} is gone" }
+    ensure
+      File.exist?(pids.to_s) && File.read(pids).split.map(&:to_i).each do |pid|
+        Process.kill("KILL", pid)
+      rescue Errno::ESRCH, Errno::EPERM
+        nil
+      end
+    end
+  end
 end
