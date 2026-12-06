@@ -12,7 +12,7 @@ module Wf
         next { "ok" => false, "error" => "start: root, dir, workflow and request are required" }
       end
 
-      env = (request["env"] || {}).slice(*ENV_KEYS)
+      env = Daemon.request_env(request) or next { "ok" => false, "error" => "start: env must be an object of strings" }
       inputs = request["inputs"] || {}
       entry = daemon.children.reserve(root: root, dir: dir, workflow: workflow, env: env)
       argv = ["run", workflow, *RunInputs.to_args(inputs), text]

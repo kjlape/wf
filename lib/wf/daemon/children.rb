@@ -71,28 +71,34 @@ module Wf
         key = @registry.key(entry["root"], run)
         before = started(st, run)
         offset = File.size?(entry["log"]).to_i
-        previous = nil
-        pid = @mutex.synchronize do
+        previous = pid = nil
+        mine = false # whether this launch put key in @launching
+        @mutex.synchronize do
           if (busy = busy(key, run))
             return busy
           end
 
           previous = @registry.get(key)&.except("key") if keep_previous
           @launching << key
+          mine = true
           @registry.put(entry)
           pid = @spawner.spawn(argv_tail, dir: entry["dir"], env: env, root: entry["root"], log: entry["log"])
           @registry.update(key, pid: pid)
           @pids[pid] = key
-          pid
-        rescue SystemCallError => e
-          @launching.delete(key)
-          restore(key, previous, nil)
-          raise Error, "wf: could not start #{@spawner.wf_argv.first}: #{e.message}"
         end
-        begin
-          wait_started(st, run, before, pid, entry["log"], offset) { @mutex.synchronize { restore(key, previous, pid) } }
-        ensure
-          @mutex.synchronize { @launching.delete(key) }
+        wait_started(st, run, before, pid, entry["log"], offset) { @mutex.synchronize { restore(key, previous, pid) } }
+      rescue SystemCallError => e
+        raise unless pid.nil?
+
+        raise Error, "wf: could not start #{@spawner.wf_argv.first}: #{e.message}"
+      ensure
+        # Whatever ended the launch, it is no longer under way, and an entry
+        # it wrote for a child that never spawned is taken back.
+        if mine
+          @mutex.synchronize do
+            restore(key, previous, nil) if pid.nil?
+            @launching.delete(key)
+          end
         end
       end
 

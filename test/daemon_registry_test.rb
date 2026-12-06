@@ -177,4 +177,78 @@ class DaemonRegistryTest < Minitest::Test
       end
     end
   end
+
+  # A spawner whose first spawn raises what Process.spawn raises for a bad
+  # env value (TypeError); later ones refuse at once, as a child would.
+  class RaisingSpawner < Wf::Daemon::Spawner
+    attr_reader :pids
+
+    def initialize(**)
+      super
+      @pids = []
+      @raised = false
+    end
+
+    def spawn(_argv_tail, dir:, env:, root:, log:)
+      unless @raised
+        @raised = true
+        raise TypeError, "no implicit conversion of Integer into String"
+      end
+      FileUtils.mkdir_p(File.dirname(log))
+      pid = Process.spawn({ "PATH" => ENV.fetch("PATH") }, "sh", "-c", "echo 'wf: run is live'; exit 1",
+                          chdir: dir, pgroup: true, in: File::NULL, out: [log, "a"], err: [:child, :out])
+      @pids << pid
+      pid
+    end
+  end
+
+  # Any error from the spawn, not only a SystemCallError, puts the registry
+  # back and ends the launch, so a later resume of the run is not refused
+  # as already being resumed.
+  def test_a_spawn_that_raises_anything_leaves_no_launch_and_no_entry
+    with_tmp do |tmp|
+      daemon = FakeDaemon.new(Wf::Daemon::Paths.new({ "XDG_STATE_HOME" => File.join(tmp, "s") }),
+                              { "PATH" => ENV.fetch("PATH") }, ["wf"], Wf::Clock.new)
+      spawner = RaisingSpawner.new(env: daemon.env, wf_argv: daemon.wf_argv)
+      children = Wf::Daemon::Children.new(daemon, spawner: spawner)
+      root = File.join(tmp, ".wf")
+      key = children.registry.key(root, "r-0001")
+      previous = children.entry(run: "r-0001", root: root, dir: tmp, workflow: "fix", env: {}).merge("pid" => 999_999)
+      children.registry.put(previous)
+      e = children.entry(run: "r-0001", root: root, dir: tmp, workflow: "fix", env: {})
+
+      assert_raises(TypeError) { children.launch(e, ["resume", "r-0001"], env: {}, keep_previous: true) }
+      assert_equal 999_999, children.registry.get(key)&.fetch("pid"), "the entry from before is put back"
+
+      answer = children.launch(e, ["resume", "r-0001"], env: {}, keep_previous: true)
+      assert_equal [false, true, "wf: run is live"], answer.values_at("ok", "refused", "error"),
+                   "the next resume spawns its own child"
+    ensure
+      spawner&.pids&.each do |pid|
+        Process.kill("KILL", -pid)
+      rescue Errno::ESRCH, Errno::EPERM
+        nil
+      end
+    end
+  end
+
+  # A request's env must be names to strings: anything else is refused at
+  # the op, before an entry is written or a child spawned.
+  def test_a_request_env_that_is_not_strings_is_refused_before_anything_is_written
+    with_tmp do |tmp|
+      daemon = FakeDaemon.new(Wf::Daemon::Paths.new({ "XDG_STATE_HOME" => File.join(tmp, "s") }),
+                              { "PATH" => ENV.fetch("PATH") }, ["wf"], Wf::Clock.new)
+      ops = OpsDaemon.new(Wf::Daemon::Children.new(daemon))
+      root = File.join(tmp, ".wf")
+      [{ "PATH" => 5 }, "PATH=/bin", [["PATH", "/bin"]]].each do |env|
+        resume = Wf::Daemon::Server::OPS["resume"].call(ops, { "root" => root, "dir" => tmp, "run" => "r-0001",
+                                                               "env" => env })
+        assert_equal [false, "resume: env must be an object of strings"], resume.values_at("ok", "error")
+        start = Wf::Daemon::Server::OPS["start"].call(ops, { "root" => root, "dir" => tmp, "workflow" => "fix",
+                                                             "request" => "go", "env" => env })
+        assert_equal [false, "start: env must be an object of strings"], start.values_at("ok", "error")
+      end
+      assert_equal [], ops.children.registry.all
+    end
+  end
 end
