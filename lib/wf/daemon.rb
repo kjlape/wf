@@ -50,6 +50,7 @@ module Wf
       @paths = Paths.new(env)
       @children = Children.new(self)
       @herdr_up = herdr_up || ->(e) { Adapters::Herdr.new(env: e, invocation_dir: Dir.pwd).server_up? }
+      @herdr_probe = HerdrProbe.new(@herdr_up, env)
       @herdr_poll = herdr_poll
       @herdr_wait = herdr_wait
       @wake_r, @wake_w = IO.pipe
@@ -105,8 +106,13 @@ module Wf
     end
 
     # herdr as recovery last saw it: "up", "waiting", "unreachable" (not up
-    # by the end of the wait), or "unknown" (not asked, or not there).
-    def herdr = @recovery ? @recovery.herdr : "unknown"
+    # by the end of the wait); when recovery did not ask it (or found it not
+    # installed), as a probe answers now: "up", "unreachable" or
+    # "not installed".
+    def herdr
+      seen = @recovery&.herdr
+      seen.nil? || seen == "unknown" ? @herdr_probe.state : seen
+    end
 
     private
 
@@ -172,3 +178,4 @@ require_relative "daemon/ops/start"
 require_relative "daemon/ops/resume"
 require_relative "daemon/ops/stop"
 require_relative "daemon/recovery"
+require_relative "daemon/herdr_probe"

@@ -139,8 +139,8 @@ class DaemonRecoveryTest < Minitest::Test
     assert_equal 2, of_type(at, "script.started").size
     wait_for { @out.string.include?("recovered #{RUN}@a (script check)") }
     assert_includes @out.string, "recovering #{RUN}@a\n"
-    assert_equal 0, @probes, "a workflow without agents needs no herdr"
-    assert_equal "unknown", status["herdr"]
+    assert_equal "unknown", @daemon.recovery.herdr, "a workflow without agents needs no herdr"
+    assert_equal "up", status["herdr"], "recovery did not ask herdr, so status does"
   end
 
   def test_a_run_stale_in_an_agent_turn_adopts_the_tab_still_there
@@ -228,7 +228,6 @@ class DaemonRecoveryTest < Minitest::Test
     start_daemon
     wait_for { @daemon.recovery.done? }
     assert_equal "unreachable", status["herdr"]
-    assert_equal 1, @probes
     assert_empty of_type(at, "run.recovered")
     assert_equal 1, of_type(at, "run.not_resumed").size
     assert_equal [entry["key"]], registry.all.map { |e| e["key"] }
@@ -263,7 +262,7 @@ class DaemonRecoveryTest < Minitest::Test
     wait_for { @daemon.recovery&.done? }
     assert_empty registry.all
     assert_equal before, [paused, ended, other].map { |a| a.events.size }
-    assert_equal 0, @probes, "no candidate: herdr is not waited for"
+    assert_equal "unknown", @daemon.recovery.herdr, "no candidate: herdr is not waited for"
     refute_includes @out.string, "recovering"
   end
 
@@ -311,13 +310,13 @@ class DaemonRecoveryTest < Minitest::Test
     assert_match(/not recovered #{RUN}@a: herdr did not answer/, @out.string)
   end
 
-  def test_without_herdr_recovery_goes_on_and_status_says_unknown
+  def test_without_herdr_recovery_goes_on_and_status_says_not_installed
     at = stale_agent("a")
     @up = :missing
     start_daemon
     wait_for { state(at).state == :done }
-    assert_equal 1, @probes
-    assert_equal "unknown", status["herdr"]
+    assert_equal "unknown", @daemon.recovery.herdr, "recovery asked once and went on"
+    assert_equal "not installed", status["herdr"]
   end
 
   # Done when: a daemon's child killed mid-script, and a new daemon recovers
