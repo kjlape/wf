@@ -11,6 +11,15 @@ module Wf
     # Set for an agent's commands only; a child is a runner, never an agent.
     AGENT_ONLY = %w[WF_ROLE WF_RUN WF_STEP WF_WORKTREE WF_BASE WF_DAEMON_RUN].freeze
 
+    # A request's env cut to ENV_KEYS, or nil when it is not an object of
+    # strings (Process.spawn would raise on anything else).
+    def self.request_env(request)
+      env = request["env"] || {}
+      return nil unless env.is_a?(Hash) && env.all? { |k, v| k.is_a?(String) && v.is_a?(String) }
+
+      env.slice(*ENV_KEYS)
+    end
+
     # Spawns the daemon's children (D1): `<wf_argv> <argv_tail>` in the run's
     # directory, leading its own process group, its output appended to log.
     class Spawner

@@ -15,7 +15,7 @@ module Wf
       end
 
       children = daemon.children
-      env = (request["env"] || {}).slice(*ENV_KEYS)
+      env = Daemon.request_env(request) or next { "ok" => false, "error" => "resume: env must be an object of strings" }
       bound = children.store(root).events(run).find { |e| e["type"] == "workflow.bound" }
       entry = children.entry(run: run, root: root, dir: dir, workflow: bound&.dig("payload", "workflow"), env: env)
       argv = ["resume", run, *("--recover" if request["recover"] == true)]

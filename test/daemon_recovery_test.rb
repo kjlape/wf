@@ -193,12 +193,12 @@ class DaemonRecoveryTest < Minitest::Test
     assert_equal [entry["key"]], registry.all.map { |e| e["key"] }
   end
 
-  # No answer in time is not a refusal (the child may yet start): the entry stays.
+  # No start in time is not a refusal (the run's own trouble): the entry stays.
   def test_a_resume_that_does_not_start_in_time_keeps_the_entry
     at = stale("a", SCRIPT_WF, { "type" => "script.started" })
     entry = registry.all.first
     slow = lambda do |_daemon, _request|
-      { "ok" => false, "error" => "wf: run #{RUN} did not start within 30 s; see x.log" }
+      { "ok" => false, "error" => "wf: run #{RUN} did not start within 30 s and was stopped; see x.log" }
     end
     original = Wf::Daemon::Server::OPS["resume"]
     Wf::Daemon::Server::OPS["resume"] = slow

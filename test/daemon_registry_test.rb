@@ -177,4 +177,159 @@ class DaemonRegistryTest < Minitest::Test
       end
     end
   end
+
+  # A spawner whose first spawn raises what Process.spawn raises for a bad
+  # env value (TypeError); later ones refuse at once, as a child would.
+  class RaisingSpawner < Wf::Daemon::Spawner
+    attr_reader :pids
+
+    def initialize(**)
+      super
+      @pids = []
+      @raised = false
+    end
+
+    def spawn(_argv_tail, dir:, env:, root:, log:)
+      unless @raised
+        @raised = true
+        raise TypeError, "no implicit conversion of Integer into String"
+      end
+      FileUtils.mkdir_p(File.dirname(log))
+      pid = Process.spawn({ "PATH" => ENV.fetch("PATH") }, "sh", "-c", "echo 'wf: run is live'; exit 1",
+                          chdir: dir, pgroup: true, in: File::NULL, out: [log, "a"], err: [:child, :out])
+      @pids << pid
+      pid
+    end
+  end
+
+  # Any error from the spawn, not only a SystemCallError, puts the registry
+  # back and ends the launch, so a later resume of the run is not refused
+  # as already being resumed.
+  def test_a_spawn_that_raises_anything_leaves_no_launch_and_no_entry
+    with_tmp do |tmp|
+      daemon = FakeDaemon.new(Wf::Daemon::Paths.new({ "XDG_STATE_HOME" => File.join(tmp, "s") }),
+                              { "PATH" => ENV.fetch("PATH") }, ["wf"], Wf::Clock.new)
+      spawner = RaisingSpawner.new(env: daemon.env, wf_argv: daemon.wf_argv)
+      children = Wf::Daemon::Children.new(daemon, spawner: spawner)
+      root = File.join(tmp, ".wf")
+      key = children.registry.key(root, "r-0001")
+      previous = children.entry(run: "r-0001", root: root, dir: tmp, workflow: "fix", env: {}).merge("pid" => 999_999)
+      children.registry.put(previous)
+      e = children.entry(run: "r-0001", root: root, dir: tmp, workflow: "fix", env: {})
+
+      assert_raises(TypeError) { children.launch(e, ["resume", "r-0001"], env: {}, keep_previous: true) }
+      assert_equal 999_999, children.registry.get(key)&.fetch("pid"), "the entry from before is put back"
+
+      answer = children.launch(e, ["resume", "r-0001"], env: {}, keep_previous: true)
+      assert_equal [false, true, "wf: run is live"], answer.values_at("ok", "refused", "error"),
+                   "the next resume spawns its own child"
+    ensure
+      spawner&.pids&.each do |pid|
+        Process.kill("KILL", -pid)
+      rescue Errno::ESRCH, Errno::EPERM
+        nil
+      end
+    end
+  end
+
+  # A request's env must be names to strings: anything else is refused at
+  # the op, before an entry is written or a child spawned.
+  def test_a_request_env_that_is_not_strings_is_refused_before_anything_is_written
+    with_tmp do |tmp|
+      daemon = FakeDaemon.new(Wf::Daemon::Paths.new({ "XDG_STATE_HOME" => File.join(tmp, "s") }),
+                              { "PATH" => ENV.fetch("PATH") }, ["wf"], Wf::Clock.new)
+      ops = OpsDaemon.new(Wf::Daemon::Children.new(daemon))
+      root = File.join(tmp, ".wf")
+      [{ "PATH" => 5 }, "PATH=/bin", [["PATH", "/bin"]]].each do |env|
+        resume = Wf::Daemon::Server::OPS["resume"].call(ops, { "root" => root, "dir" => tmp, "run" => "r-0001",
+                                                               "env" => env })
+        assert_equal [false, "resume: env must be an object of strings"], resume.values_at("ok", "error")
+        start = Wf::Daemon::Server::OPS["start"].call(ops, { "root" => root, "dir" => tmp, "workflow" => "fix",
+                                                             "request" => "go", "env" => env })
+        assert_equal [false, "start: env must be an object of strings"], start.values_at("ok", "error")
+      end
+      assert_equal [], ops.children.registry.all
+    end
+  end
+
+  # Inputs that are not names to strings are refused before the run's id
+  # is reserved, so no held run is left behind for `wf daemon status`.
+  def test_a_start_with_malformed_inputs_leaves_no_held_run
+    with_tmp do |tmp|
+      daemon = FakeDaemon.new(Wf::Daemon::Paths.new({ "XDG_STATE_HOME" => File.join(tmp, "s") }),
+                              { "PATH" => ENV.fetch("PATH") }, ["wf"], Wf::Clock.new)
+      ops = OpsDaemon.new(Wf::Daemon::Children.new(daemon))
+      request = { "root" => File.join(tmp, ".wf"), "dir" => tmp, "workflow" => "fix", "request" => "go" }
+      ["x", ["id=1"], { "id" => 5 }].each do |inputs|
+        answer = Wf::Daemon::Server::OPS["start"].call(ops, request.merge("inputs" => inputs))
+        assert_equal [false, "start: inputs must be an object of strings"], answer.values_at("ok", "error")
+      end
+      assert_equal [], ops.children.registry.all
+    end
+  end
+
+  # A spawner that raises from anywhere the launch can reach before its
+  # entry is written (here the log's directory cannot be made).
+  def test_a_start_whose_launch_raises_releases_its_reservation
+    with_tmp do |tmp|
+      daemon = FakeDaemon.new(Wf::Daemon::Paths.new({ "XDG_STATE_HOME" => File.join(tmp, "s") }),
+                              { "PATH" => ENV.fetch("PATH") }, ["wf"], Wf::Clock.new)
+      children = Wf::Daemon::Children.new(daemon)
+      def children.launch(*, **) = raise(Wf::Store::Error, "unreadable log")
+      ops = OpsDaemon.new(children)
+      request = { "root" => File.join(tmp, ".wf"), "dir" => tmp, "workflow" => "fix", "request" => "go" }
+      assert_raises(Wf::Store::Error) { Wf::Daemon::Server::OPS["start"].call(ops, request) }
+      assert_equal [], children.registry.all
+    end
+  end
+
+  # Whether pid is gone or a zombie (killed, its new parent yet to wait
+  # for it) within a second.
+  def dead?(pid)
+    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 1
+    loop do
+      return true if File.read("/proc/#{pid}/stat").split(") ").last.start_with?("Z")
+      return false if Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
+
+      sleep 0.02
+    end
+  rescue Errno::ENOENT, Errno::ESRCH
+    true
+  end
+
+  # A launch with no run.started in time stops its child's whole group
+  # (TERM, then KILL for what ignores it) and puts the registry back, so
+  # "did not start" stays true: nothing starts the run later.
+  def test_a_launch_that_does_not_start_in_time_stops_its_child_and_puts_the_registry_back
+    with_tmp do |tmp|
+      pids = File.join(tmp, "pids")
+      # The child and a grandchild that ignores TERM, both in the child's group.
+      script = "sh -c 'trap \"\" TERM; echo $$ >> #{pids}; while :; do sleep 0.05; done' & " \
+               "echo $$ >> #{pids}; while :; do sleep 0.05; done"
+      daemon = FakeDaemon.new(Wf::Daemon::Paths.new({ "XDG_STATE_HOME" => File.join(tmp, "s") }),
+                              { "PATH" => ENV.fetch("PATH") }, ["sh", "-c", script, "sh"], Wf::Clock.new)
+      children = Wf::Daemon::Children.new(daemon, wait: 0.5, grace: 0.3)
+      root = File.join(tmp, ".wf")
+      key = children.registry.key(root, "r-0001")
+      previous = children.entry(run: "r-0001", root: root, dir: tmp, workflow: "fix", env: {}).merge("pid" => 999_999)
+      children.registry.put(previous)
+      e = children.entry(run: "r-0001", root: root, dir: tmp, workflow: "fix", env: {})
+
+      answer = children.launch(e, ["resume", "r-0001"], env: {}, keep_previous: true)
+      assert_equal false, answer["ok"]
+      assert_nil answer["refused"], "not the run's refusal"
+      assert_equal "wf: run r-0001 did not start within 0.5 s and was stopped; see #{e["log"]}", answer["error"]
+      assert_equal 999_999, children.registry.get(key)&.fetch("pid"), "the entry from before is put back"
+      assert_equal 0, children.count, "the child was waited for"
+      started = File.read(pids).split.map(&:to_i)
+      assert_equal 2, started.size
+      started.each { |pid| assert dead?(pid), "pid #{pid} is gone" }
+    ensure
+      File.exist?(pids.to_s) && File.read(pids).split.map(&:to_i).each do |pid|
+        Process.kill("KILL", pid)
+      rescue Errno::ESRCH, Errno::EPERM
+        nil
+      end
+    end
+  end
 end
