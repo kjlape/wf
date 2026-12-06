@@ -9,7 +9,7 @@ slices: ~
 
 # The wf daemon: runs that outlive the terminal
 
-Roadmap cycle 3. A run should last as long as its work does, not as long as the terminal that started it. It should come back by itself after an unexpected shutdown, and stop cleanly for planned maintenance.
+Roadmap cycle 1. A run should last as long as its work does, not as long as the terminal that started it. It should come back by itself after an unexpected shutdown, and stop cleanly for planned maintenance.
 
 ## Problem
 
