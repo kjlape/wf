@@ -539,7 +539,9 @@ module Wf
       events.select { |e| e["type"] == "script.pinned" }.each do |e|
         @pins[e.dig("payload", "script")] = e.dig("payload", "files").map { |f| { path: f["path"], sha256: f["sha256"] } }
       end
-      adapter.bind!.each { |w| say "warning: #{w}" }
+      # Only agents use the mux once the run has started, so a run without
+      # one resumes while the mux is down (the daemon's recovery, 08).
+      adapter.bind!.each { |w| say "warning: #{w}" } if definition.agents?
       bound = events.find { |e| e["type"] == "workflow.bound" }
       @last = { step: nil, exit: "start", cause_ref: bound["id"], turn: 0 }
     end

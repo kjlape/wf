@@ -10,21 +10,29 @@ module Wf
     # #start, from Daemon#boot before the daemon serves: every registry entry
     # whose run ended or paused is dropped; one some process holds is left to
     # the reaper; a running run nobody holds is a candidate. Then, in a thread
-    # (so status answers meanwhile): wait for herdr's server, and resume each
-    # candidate with `wf resume <run> --recover` through the resume op, one
-    # failure not stopping the others. Nothing outside the registry is
+    # (so status answers meanwhile): resume each candidate with
+    # `wf resume <run> --recover` through the resume op, one failure not
+    # stopping the others; those whose workflow has no agent first, then,
+    # once herdr's server answers, those that need it. herdr is waited for
+    # at most HERDR_WAIT; still down then, the runs that need it are held. Nothing outside the registry is
     # recovered. A graceful stop (09) ends the wait and starts no further
     # resume; the resume op is called directly, past Server#answer's
     # refusal, so recovery checks for the stop itself.
     class Recovery
+      # Seconds recovery waits for herdr's server before it holds the runs
+      # that need it: long enough for a herdr service started at boot.
+      HERDR_WAIT = 300
+
       attr_reader :herdr
 
-      # herdr_up: ->(env) { true | false }, raising Adapter::Error when herdr
-      # is not there; poll: seconds between its calls while herdr is down.
-      def initialize(daemon, herdr_up:, poll:, out:)
+      # herdr_up: ->(env) { true | false }, raising Adapter::Missing when
+      # herdr is not installed, Adapter::Error when its answer can't be read; poll: seconds between its calls while herdr is down;
+      # wait: seconds before giving up on it.
+      def initialize(daemon, herdr_up:, poll:, out:, wait: HERDR_WAIT)
         @daemon = daemon
         @herdr_up = herdr_up
         @poll = poll
+        @wait = wait
         @out = out
         @herdr = "unknown"
         @done = false
@@ -81,13 +89,19 @@ module Wf
       private
 
       def recover_all(candidates)
-        return if candidates.empty?
-
-        wait_for_herdr(@daemon.env.merge(candidates.first["env"] || {}))
-        candidates.each do |e|
+        needs, free = candidates.partition { |e| needs_herdr?(e) }
+        free.each do |e|
           break if halted?
 
           recover(e)
+        end
+        return if needs.empty? || halted?
+
+        wait_for_herdr(@daemon.env.merge(needs.first["env"] || {}))
+        needs.each do |e|
+          break if halted?
+
+          @herdr == "unreachable" ? hold(e) : recover(e)
         end
       rescue StandardError => e
         say "recovery stopped: #{e.message}"
@@ -95,18 +109,49 @@ module Wf
         @done = true
       end
 
-      # D7: each poll until herdr's server answers, with no limit; without
-      # herdr, recovery goes on (such runs fail at bind, recorded).
+      # Whether the run's workflow has an agent, so its resume binds herdr
+      # (Runner#rebuild): read from the bound source, never evaluated. A log
+      # or source that can't be read counts as needing it.
+      def needs_herdr?(entry)
+        st = @daemon.children.store(entry["root"])
+        bound = st.events(entry["run"]).find { |e| e["type"] == "workflow.bound" } or return true
+        Bundle.parse(st.blob(bound.dig("payload", "digest"))).calls?(:agent)
+      rescue StandardError
+        true
+      end
+
+      # D7: each poll until herdr's server answers, for at most @wait
+      # seconds ("unreachable" then, and at once when herdr answers what wf
+      # can't read); without herdr installed ("unknown"), recovery goes on
+      # (such runs fail at bind, recorded).
       def wait_for_herdr(env)
+        deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + @wait
         until @herdr_up.call(env)
           @herdr = "waiting"
           return if halted?
+          return @herdr = "unreachable" if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
 
           sleep @poll
         end
         @herdr = "up"
-      rescue Adapter::Error
+      rescue Adapter::Missing
         @herdr = "unknown"
+      rescue Adapter::Error
+        @herdr = "unreachable"
+      end
+
+      # herdr did not answer in time: the run is not resumed, its entry kept
+      # for the next start (the machine's trouble, not the run's), and why
+      # is recorded once, so the inbox shows it.
+      def hold(entry)
+        run = entry["run"]
+        why = "herdr did not answer within #{@wait.round} s; once it is up: wf resume #{run} --background"
+        say "not recovered #{run}@#{entry["project"]}: #{why}"
+        st = @daemon.children.store(entry["root"])
+        last = st.events(run).last
+        Recovery.not_resumed!(st, run, why) unless last && last["type"] == "run.not_resumed"
+      rescue Store::Error => e
+        say "not recovered #{run}@#{entry["project"]}: #{e.message}"
       end
 
       # The daemon is going down, or a graceful stop is asked for (the stop
@@ -147,16 +192,27 @@ module Wf
       # when none is there) and the entry is dropped, so no later start tries
       # again; the run stays stale for the owner to resume or clean. Kept
       # instead, for the next start: while a stop is asked for (the refusal
-      # may be the stop's), and while herdr is not reachable (the machine's
+      # may be the stop's), and when herdr is the cause (the machine's
       # trouble, not the run's).
       def refused(entry, message)
-        return if halted? || @herdr == "unknown"
+        return if halted? || herdr_trouble?(entry, message)
 
         children = @daemon.children
         st = children.store(entry["root"])
         last = st.events(entry["run"]).last
         Recovery.not_resumed!(st, entry["run"], message) unless last && last["type"] == "run.not_resumed"
         children.release(entry["key"])
+      end
+
+      # Whether a refusal is herdr's: a run that needs herdr while herdr is
+      # not up; with herdr not installed, only a refusal that names herdr,
+      # so the run's own (its worktree gone) still drops the entry rather
+      # than being retried on every start.
+      def herdr_trouble?(entry, message)
+        return false if @herdr == "up" || !needs_herdr?(entry)
+        return true unless @herdr == "unknown"
+
+        message.to_s.delete_prefix("wf: ").start_with?("herdr:")
       end
 
       def say(line) = @out.puts("wf: #{line}")

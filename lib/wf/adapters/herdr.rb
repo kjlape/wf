@@ -26,7 +26,7 @@ module Wf
           out, err, st = Open3.capture3(@bin, *args)
           [out, err, st.exitstatus]
         rescue Errno::ENOENT
-          raise Adapter::Error, "herdr: #{@bin} not found on PATH"
+          raise Adapter::Missing, "herdr: #{@bin} not found on PATH"
         end
       end
 
@@ -204,7 +204,8 @@ module Wf
         end
       end
 
-      # herdr's server answers. Raises Adapter::Error when herdr is not on PATH.
+      # herdr's server answers. Raises Adapter::Missing when herdr is not on
+      # PATH, Adapter::Error when its answer can't be read.
       def server_up?
         herdr("status", "--json").dig("server", "running") == true
       rescue CommandError

@@ -333,7 +333,10 @@ module Wf
       st.hold_run(run) { runner.resume(run: run, recover: recover) }
     rescue Resume::Refused, Store::Error, Loader::Untrusted, DSL::Error, Adapter::Error, Runner::Error, Git::Error,
            OwnerKey::Error, NotImplementedError => e
-      Daemon::Recovery.not_resumed!(st, run, e.message) if recover && st
+      # While a stop is requested the refusal may be the stop's (the
+      # runner's refuse_while_stopping!): nothing is recorded, as
+      # Recovery#refused records nothing then.
+      Daemon::Recovery.not_resumed!(st, run, e.message) if recover && st && Daemon::StopFlag.new(@env).request.nil?
       @err.puts e.message
       1
     end

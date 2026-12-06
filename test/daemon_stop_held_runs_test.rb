@@ -301,7 +301,7 @@ class DaemonStopHeldRunsTest < Minitest::Test
     rec = store.events(run).find { |e| e["type"] == "run.recovered" } or flunk("no run.recovered")
     assert_equal ["once", "script", true], rec["payload"].values_at("step", "kind", "rerun")
     assert_equal 2, types(run).count("script.started")
-    assert_equal 1, @probes
+    assert_equal 0, @probes, "a workflow without agents does not wait for herdr"
     assert_includes @out.string, "recovered #{run}@notes (script once)"
   end
 end

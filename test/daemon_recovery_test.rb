@@ -89,16 +89,27 @@ class DaemonRecoveryTest < Minitest::Test
 
   def fake_script(script) = File.write(@env["WF_TEST_FAKE_SCRIPT"], script.to_yaml)
 
+  # A run of AGENT_WF left stale in its agent's turn, the agent's tab still
+  # there (herdr kept it), its agent reporting once a runner watches.
+  def stale_agent(name, workflow = AGENT_WF)
+    at = stale(name, workflow, { "type" => "agent.signaled", "role" => "dev", "signal" => "busy" }, roles: BUSY_DEV)
+    agent = { "WF_STATE_DIR" => at.store.root, "WF_RUN" => RUN, "WF_ROLE" => "dev", "PATH" => ENV.fetch("PATH") }
+    fake_script({ "open_tabs" => [{ "tab" => "fake-tab-1", "pane" => "fake-pane-1", "status" => "busy", "env" => agent,
+                                    "queue" => [{ "post" => { "exit" => "done", "text" => "built" } }, { "status" => "idle" }] }] })
+    at
+  end
+
   # wait: until the daemon answers (false when the test may stop it first).
-  def start_daemon(wait: true)
+  def start_daemon(wait: true, herdr_wait: 30)
     probe = lambda do |_env|
       @probes += 1
-      raise Wf::Adapter::Error, "herdr: herdr not found on PATH" if @up == :missing
+      raise Wf::Adapter::Missing, "herdr: herdr not found on PATH" if @up == :missing
+      raise Wf::Adapter::Error, "herdr: status: unexpected answer" if @up == :garbled
 
       @up
     end
     @daemon = Wf::Daemon.new(env: @env, out: @out, signals: [], wf_argv: [RbConfig.ruby, CHILD],
-                             herdr_up: probe, herdr_poll: 0.01)
+                             herdr_up: probe, herdr_poll: 0.01, herdr_wait: herdr_wait)
     @thread = Thread.new { @daemon.run }
     wait_for { Wf::Daemon::Client.running?(@env) } if wait
   end
@@ -128,7 +139,8 @@ class DaemonRecoveryTest < Minitest::Test
     assert_equal 2, of_type(at, "script.started").size
     wait_for { @out.string.include?("recovered #{RUN}@a (script check)") }
     assert_includes @out.string, "recovering #{RUN}@a\n"
-    assert_equal "up", status["herdr"]
+    assert_equal 0, @probes, "a workflow without agents needs no herdr"
+    assert_equal "unknown", status["herdr"]
   end
 
   def test_a_run_stale_in_an_agent_turn_adopts_the_tab_still_there
@@ -182,14 +194,43 @@ class DaemonRecoveryTest < Minitest::Test
 
   # herdr not reachable is the machine's trouble, not the run's: a refusal
   # then keeps the entry, so a start with herdr back recovers the run.
-  def test_a_refusal_while_herdr_is_not_reachable_keeps_the_entry
-    gone = stale("a", "worktree\n#{SCRIPT_WF}", { "type" => "script.started" })
-    FileUtils.rm_rf(gone.events.find { |e| e["type"] == "worktree.created" }["payload"]["path"])
+  def test_a_refusal_from_herdr_while_it_is_not_installed_keeps_the_entry
+    at = stale_agent("a")
+    fake = YAML.safe_load_file(@env["WF_TEST_FAKE_SCRIPT"])
+    fake_script(fake.merge("bind_error" => "herdr: herdr not found on PATH"))
     entry = registry.all.first
     @up = :missing
     start_daemon
     wait_for { @daemon.recovery.done? }
+    assert_equal ["herdr: herdr not found on PATH"], of_type(at, "run.not_resumed").map { |e| e["payload"]["reason"] }
+    assert_equal [entry["key"]], registry.all.map { |e| e["key"] }
+  end
+
+  # herdr not installed is not every refusal's cause: one that is the run's
+  # own (its worktree gone) is recorded once and its entry dropped, so it is
+  # not retried on every start.
+  def test_without_herdr_a_refusal_that_is_the_runs_own_drops_the_entry
+    gone = stale_agent("a", "worktree\n#{AGENT_WF}")
+    FileUtils.rm_rf(gone.events.find { |e| e["type"] == "worktree.created" }["payload"]["path"])
+    @up = :missing
+    start_daemon
+    wait_for { @daemon.recovery.done? }
     assert_equal 1, of_type(gone, "run.not_resumed").size
+    wait_for { registry.all.empty? }
+  end
+
+  # herdr there but answering what wf can't read: not worth a wait, but the
+  # machine's trouble, so the runs that need it are held.
+  def test_a_herdr_answer_wf_cannot_read_holds_the_runs_that_need_it
+    at = stale_agent("a")
+    entry = registry.all.first
+    @up = :garbled
+    start_daemon
+    wait_for { @daemon.recovery.done? }
+    assert_equal "unreachable", status["herdr"]
+    assert_equal 1, @probes
+    assert_empty of_type(at, "run.recovered")
+    assert_equal 1, of_type(at, "run.not_resumed").size
     assert_equal [entry["key"]], registry.all.map { |e| e["key"] }
   end
 
@@ -227,7 +268,7 @@ class DaemonRecoveryTest < Minitest::Test
   end
 
   def test_recovery_waits_for_herdr_and_status_answers_meanwhile
-    at = stale("a", SCRIPT_WF, { "type" => "script.started" })
+    at = stale_agent("a")
     entry = registry.all.first
     @up = false
     start_daemon
@@ -240,8 +281,38 @@ class DaemonRecoveryTest < Minitest::Test
     assert_equal "up", status["herdr"]
   end
 
+  # A run whose workflow has no agent does not wait for herdr: it is
+  # recovered while a run that needs herdr still waits for it.
+  def test_a_run_without_agents_is_recovered_while_herdr_is_down
+    agent = stale_agent("a")
+    script = stale("b", SCRIPT_WF, { "type" => "script.started" })
+    @up = false
+    start_daemon
+    wait_for { state(script).state == :done }
+    wait_for { status["herdr"] == "waiting" }
+    assert_empty of_type(agent, "run.recovered")
+    assert_empty of_type(agent, "run.not_resumed")
+  end
+
+  # The wait is bounded: herdr still down after it, a run that needs herdr
+  # is held, recorded as herdr unreachable, its entry kept for the next start.
+  def test_a_run_that_needs_herdr_is_held_once_the_wait_runs_out
+    agent = stale_agent("a")
+    key = registry.all.first["key"]
+    @up = false
+    start_daemon(herdr_wait: 0.2)
+    wait_for { @daemon.recovery.done? }
+    assert_equal "unreachable", status["herdr"]
+    assert_empty of_type(agent, "run.recovered")
+    reasons = of_type(agent, "run.not_resumed").map { |e| e["payload"]["reason"] }
+    assert_equal 1, reasons.size
+    assert_match(/herdr did not answer/, reasons.first)
+    assert_equal [key], registry.all.map { |e| e["key"] }
+    assert_match(/not recovered #{RUN}@a: herdr did not answer/, @out.string)
+  end
+
   def test_without_herdr_recovery_goes_on_and_status_says_unknown
-    at = stale("a", SCRIPT_WF, { "type" => "script.started" })
+    at = stale_agent("a")
     @up = :missing
     start_daemon
     wait_for { state(at).state == :done }
@@ -359,7 +430,7 @@ class DaemonRecoveryTest < Minitest::Test
   end
 
   def test_a_stop_while_recovery_waits_for_herdr_ends_the_wait_and_keeps_the_entry
-    at = stale("a", SCRIPT_WF, { "type" => "script.started" })
+    at = stale_agent("a")
     entry = registry.all.first
     @up = false
     start_daemon

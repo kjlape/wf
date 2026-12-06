@@ -93,7 +93,8 @@ module Wf
                            [@r.earlier_steps(role: session.role, state: state), state.fresh_for?(session.role)]
                          end
         Render.turn(request: @r.request, step: step, earlier: earlier, base: @r.workspace.base,
-                    owner: @r.definition.human?, fresh: fresh, wf: @r.agent_wf(session))
+                    owner: @r.definition.human?, fresh: fresh, wf: @r.agent_wf(session),
+                    run: (@r.run if session.adopted))
       end
 
       def ended(reason) = Runner::Ended.new(cause: "blocked", reason: reason, rc: 1)

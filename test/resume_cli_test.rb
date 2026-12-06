@@ -390,6 +390,18 @@ class ResumeCLITest < Minitest::Test
     end
   end
 
+  # A stop request refuses the resume, and that is the stop's doing, not
+  # the run's: nothing is recorded, as Recovery#refused records nothing then.
+  def test_recover_records_nothing_while_a_stop_is_requested
+    stale do |at, env, work|
+      Wf::Daemon::StopFlag.new(env).write!(why: "kernel update")
+      code, _out, err = resume(at, env, work, AcceptanceRun::RUN, "--recover")
+      assert_equal 1, code
+      assert_match(/wf is stopping/, err)
+      assert_empty not_resumed(at)
+    end
+  end
+
   def test_recover_records_nothing_for_a_live_or_ended_run
     stale do |at, env, work|
       code, = at.store.hold_run(AcceptanceRun::RUN) { resume(at, env, work, AcceptanceRun::RUN, "--recover") }

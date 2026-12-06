@@ -23,6 +23,7 @@ module Wf
     #   open_tabs:                     # one an earlier process launched, its agent still at work
     #     - { tab: fake-tab-1, pane: fake-pane-1, status: busy, env: { WF_RUN: ... }, queue: [ ...actions ] }
     #   unreachable: true              # tab_exists? and close raise, like a stopped herdr
+    #   bind_error: "herdr: ..."       # bind! raises it
     #   roles:                         # per-role scripts, keyed by WF_ROLE
     #     reviewer:
     #       status_after_launch: idle
@@ -136,6 +137,12 @@ module Wf
 
       def unplayed
         @tabs.sum { |t| t.queue.size } + @on_prompt.sum(&:size) + @roles.values.sum { |r| r["on_prompt"].sum(&:size) }
+      end
+
+      def bind!
+        raise Error, @script["bind_error"] if @script["bind_error"]
+
+        []
       end
 
       private
