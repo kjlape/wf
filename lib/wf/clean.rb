@@ -14,6 +14,7 @@ module Wf
   # writes to the log.
   class Clean
     ENDED = %i[done blocked interrupted].freeze
+    ABANDONED = { "cause" => "error", "reason" => "abandoned" }.freeze
 
     # cleanup: a LateCleanup.
     def initialize(store:, repo:, adapter:, out:, err:, cleanup: nil)
@@ -60,9 +61,13 @@ module Wf
       # The live run first: the runner appends run.ended before it releases
       # the lock, so an ended log can still be the live run's.
       live = @store.live?(run)
-      if live || !ENDED.include?(s.state)
+      # --force <run> abandons a stale run: its runner is gone, so it ends as
+      # abandoned once its cleanup has run (cycle mvp-closeout 01).
+      stale = !live && s.running?
+      if live || !(ENDED.include?(s.state) || (stale && force))
         why = live ? "running" : "stale (no run.ended and no runner holds it)"
-        say run, "left alone: #{why}#{"; --force cleans only an ended run" if force}"
+        hint = live ? ("--force cleans only an ended or stale run" if force) : force_cleans(run)
+        say run, "left alone: #{why}#{"; #{hint}" if hint}"
         return !force
       end
 
@@ -74,20 +79,24 @@ module Wf
       # With the mux unreachable and no worktree or branch left, there is
       # nothing to do now; its tabs are still recorded for a later clean.
       due, failed = cleanup_of(run, events, created)
-      return true if path.nil? && branch.nil? && (tabs.empty? || tab_error) && !due
+      if path.nil? && branch.nil? && (tabs.empty? || tab_error) && !due
+        abandon(run) if stale && !dry_run
+        return true
+      end
 
       unless force
         why = unsafe(run, path, branch, base) || (failed && "#{failed}; #{force_cleans(run)}")
         return say(run, "left alone: #{why}") || true if why
       end
 
-      ran, broke = run_cleanup(run, events, due) if due && !dry_run
+      ran, broke = run_cleanup(run, events, due, stale ? ABANDONED : nil) if due && !dry_run
       return say(run, "left alone: #{broke}; #{force_cleans(run)}") || false if broke && !force
 
       thrown = thrown_away(branch, base) if force && branch && !dry_run
       done, failures = dry_run ? plan(path, branch, tabs) : remove(path, branch, tabs, force: force)
       done.unshift(dry_run ? "run cleanup #{due}" : "ran cleanup #{due}") if due && (dry_run || ran)
       failures.unshift(broke) if broke
+      done << "#{dry_run ? "end" : "ended"} the run (abandoned)" if stale && (dry_run || abandon(run))
       failures << "tabs left open (#{tab_error})" if tab_error
       parts = done.empty? ? [] : ["#{dry_run ? "would clean" : "cleaned"}: #{done.join(", ")}"]
       say run, [*parts, *failures, *failed, *thrown].join("; ")
@@ -113,14 +122,22 @@ module Wf
 
     # Runs the due cleanup under the run's lock. [true, nil] when it worked,
     # else [false, why].
-    def run_cleanup(run, events, script)
+    def run_cleanup(run, events, script, ending)
       raise LateCleanup::NotRun, "this wf clean cannot run scripts" unless @cleanup
 
-      ending = events.reverse_each.find { |e| e["type"] == "run.ended" }["payload"].slice("cause", "reason", "message")
+      ending ||= events.reverse_each.find { |e| e["type"] == "run.ended" }["payload"].slice("cause", "reason", "message")
       ended = @store.hold_run(run) { @cleanup.call(@store, run, ending) }
       ended["ok"] ? [true, nil] : [false, failure(run, ended)]
     rescue LateCleanup::NotRun => e
       [false, "cleanup #{script} not run (#{e.message})"]
+    end
+
+    # Ends a stale run nobody can resume now, so it leaves the inbox.
+    def abandon(run)
+      @store.hold_run(run) { @store.append(run, type: "run.ended", author: Projection::RUNNER, payload: ABANDONED.merge("rc" => 1)) }
+      true
+    rescue Store::Error
+      false
     end
 
     def failure(run, ended) = "cleanup #{ended["script"]} failed (#{Executors::Cleanup.why(ended)}; wf show #{run})"

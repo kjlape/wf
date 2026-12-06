@@ -179,4 +179,30 @@ class CleanupCleanTest < Minitest::Test
                  cli.send(:tui_clean, stores, "r-1")
     assert_equal 1, inputs.size
   end
+
+  # A runner killed mid-step leaves no run.ended: only --force <run> cleans it.
+  def test_a_killed_run_is_cleaned_with_force_which_runs_its_cleanup_once_and_ends_it
+    path = a_run("r-1", ended: nil)
+    code, out, = clean
+    assert_equal [0, "r-1: left alone: stale (no run.ended and no runner holds it); wf clean --force r-1 cleans it\n"],
+                 [code, out]
+    assert_empty inputs
+
+    code, out, = clean("--force", "r-1")
+    assert_equal 0, code
+    assert out.start_with?("r-1: cleaned: ran cleanup teardown, removed worktree #{path}, deleted branch wf/r-1, ended the run (abandoned); threw away"), out
+    assert_equal({ "cause" => "error", "reason" => "abandoned" }, inputs.first["ending"])
+    assert_equal %w[cleanup.started cleanup.ended run.ended], @store.events("r-1").last(3).map { |e| e["type"] }
+    clean
+    assert_equal 1, inputs.size
+  end
+
+  def test_a_killed_run_whose_cleanup_fails_is_still_ended_by_force
+    a_run("r-1", ended: nil)
+    File.write("#{@marks}.rc", "1")
+    code, out, = clean("--force", "r-1")
+    assert_equal 1, code
+    assert_match(/ended the run \(abandoned\); cleanup teardown failed \(exit 1; wf show r-1\)/, out)
+    assert_equal "run.ended", @store.events("r-1").last["type"]
+  end
 end

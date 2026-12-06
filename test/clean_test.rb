@@ -117,22 +117,25 @@ class CleanTest < Minitest::Test
     assert branch?("r-1")
   end
 
-  def test_the_live_run_and_a_stale_run_are_never_touched
+  def test_the_live_run_is_never_touched_and_a_stale_one_only_with_force
     stale = a_run("r-1", ended: nil, commit: false)
     live = a_run("r-2", ended: nil, commit: false)
     @store.hold_run("r-2") do
       code, out, = clean
       assert_equal 0, code
-      assert_equal "r-1: left alone: stale (no run.ended and no runner holds it)\nr-2: left alone: running\n", out
-      assert_equal [1, "r-1: left alone: stale (no run.ended and no runner holds it); --force cleans only an ended run\n"],
-                   clean("--force", "r-1").first(2)
-      assert_equal [1, "r-2: left alone: running; --force cleans only an ended run\n"], clean("--force", "r-2").first(2)
+      assert_equal "r-1: left alone: stale (no run.ended and no runner holds it); wf clean --force r-1 cleans it\n" \
+                   "r-2: left alone: running\n", out
+      assert_equal [1, "r-2: left alone: running; --force cleans only an ended or stale run\n"],
+                   clean("--force", "r-2").first(2)
+      code, out, = clean("--force", "r-1")
+      assert_equal 0, code
+      assert_match(/\Ar-1: cleaned: removed worktree #{stale}, deleted branch wf\/r-1, closed 2 tabs, ended the run \(abandoned\); threw away/, out)
     end
-    assert Dir.exist?(stale)
+    assert_equal({ "cause" => "error", "reason" => "abandoned", "rc" => 1 }, @store.events("r-1").last["payload"])
+    refute Dir.exist?(stale)
     assert Dir.exist?(live)
-    assert branch?("r-1")
     assert branch?("r-2")
-    assert_equal %w[t1 t2 t3 t4], open_tabs
+    assert_equal %w[t3 t4], open_tabs
   end
 
   # Parallel runs: another run being live does not keep an ended run.
@@ -160,7 +163,7 @@ class CleanTest < Minitest::Test
     deliver("r-1")
     @store.hold_run("r-1") do
       assert_equal [0, "r-1: left alone: running\n"], clean.first(2)
-      assert_equal [1, "r-1: left alone: running; --force cleans only an ended run\n"], clean("--force", "r-1").first(2)
+      assert_equal [1, "r-1: left alone: running; --force cleans only an ended or stale run\n"], clean("--force", "r-1").first(2)
     end
     assert Dir.exist?(path)
     assert branch?("r-1")
