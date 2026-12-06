@@ -33,3 +33,9 @@ Steps 5 to 7 pass on a real reboot and the Status line says so with the run id; 
 ## Deployment
 
 The owner's machine runs the daemon from here on; `wf daemon uninstall` takes it out.
+
+## Addendum: a clean reboot without `wf daemon stop`
+
+On a real machine, a clean `sudo reboot` with no `wf daemon stop` first ended a `--background` run in its agent turn in error: herdr's server was shutting down while the run's runner polled its agent, the runner took herdr's `server is shutting down` as a failed command and appended `run.ended{cause: error}`, so after boot the daemon had nothing to recover, though herdr restored the agent's tab and resumed it. (On that machine herdr went down before wf's daemon; the units' `After=herdr.service` order alone would stop the daemon first.)
+
+Fixed by telling herdr going away from a failed command: herdr's "shutting down" and "not running" answers raise `Adapter::Unavailable`, and a runner that meets it under a step writes nothing and exits 69, leaving the run running and unheld, as a crash leaves it, for the daemon's recovery or `wf resume` once herdr is back. SIGTERM and SIGHUP mid-step already left runs that way, now under test. `rake e2e:reboot` gained `checks/clean-reboot.sh`: herdr's service stops first, then `systemctl reboot` with no `wf daemon stop`; after boot both runs are recovered, the agent adopted in its tab, and both end done. See DECISIONS, cycle daemon.
