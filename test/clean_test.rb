@@ -106,6 +106,31 @@ class CleanTest < Minitest::Test
     assert_empty open_tabs
   end
 
+  # A run that ended in error (a Ctrl-C, an exception) has a run.ended, so it
+  # is ended, not stale. wf clean leaves it alone even when it would lose
+  # nothing, since the owner may still want it back; --force abandons it.
+  def test_a_run_that_ended_in_error_is_kept_until_forced
+    path = a_run("r-1", ended: nil)
+    append("r-1", "run.ended", { "cause" => "error", "reason" => "interrupted", "rc" => 130 })
+    sha = git("rev-parse", "--short", "wf/r-1").strip
+    code, out, = clean
+    assert_equal 0, code
+    assert_equal "r-1: left alone: ended in error (interrupted); wf clean --force r-1 cleans it\n", out
+    assert Dir.exist?(path)
+    assert_equal "r-1: would clean: remove worktree #{path}, delete branch wf/r-1, close 2 tabs\n",
+                 clean("--dry-run", "--force", "r-1")[1]
+
+    a_run("r-2", ended: "error", commit: false)
+    assert_includes clean[1], "r-2: left alone: ended in error; wf clean --force r-2 cleans it\n"
+
+    code, out, = clean("--force", "r-1")
+    assert_equal 0, code
+    assert_equal "r-1: cleaned: removed worktree #{path}, deleted branch wf/r-1, closed 2 tabs; " \
+                 "threw away wf/r-1 at #{sha} (1 commit past main; recover with: git branch wf/r-1 #{sha})\n", out
+    refute branch?("r-1")
+    refute_includes clean[1], "r-1:", "an errored run with nothing left is quiet"
+  end
+
   def test_uncommitted_changes_keep_a_merged_run
     path = a_run("r-1")
     deliver("r-1")

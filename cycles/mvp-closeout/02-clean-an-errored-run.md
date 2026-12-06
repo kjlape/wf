@@ -1,6 +1,6 @@
 # 02: clean an errored run
 
-Status: planned.
+Status: done (wf clean reads ended from the log; an errored run is cleaned with --force).
 
 ## Goal
 

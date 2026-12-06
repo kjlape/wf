@@ -97,12 +97,8 @@ In priority order. Sizes are guesses until each is pitched.
 
 Found while dogfooding; not scheduled. Each says what is wrong and what is undecided.
 
-### An interrupted run cannot be cleaned (found 2026-11-28, run r-832c)
+### An interrupted run cannot be cleaned (found 2026-11-28, run r-832c; fixed 2026-12-05)
 
-- **Symptom:** after a Ctrl-C the runner appends `run.ended{cause: "error", reason: "interrupted", rc: 130}`, and the fold gives state `error`. `wf clean --force r-832c` then says `left alone: stale (no run.ended and no runner holds it); --force cleans only an ended run`, though the log has a `run.ended`. `wf dismiss` refuses it too, since it is not `blocked`. The owner has to remove the worktree, branch and tab by hand.
-- **Cause:** `Clean::ENDED` (`lib/wf/clean.rb:13`) is `done blocked interrupted`, so `error` fails the check, and the message blames a missing `run.ended` that is there. Whether the Ctrl-C case should fold to `interrupted` rather than `error` is unchecked.
-- **Solution undecided.** The options so far:
-  - Count `error` as ended in `Clean::ENDED`, and fix the message to say what the state is.
-  - Fold an interrupted `run.ended` to `interrupted`, the state clean already accepts.
-  - Do not treat `error` as terminal. Let the owner try to revive an errored run (as `wf resume` does for a stale one), and clean only what the owner abandons. This is the direction the owner leans toward, and it changes what `error` means in the projection, `wf inbox` and the TUI, so it needs a pitch rather than a patch.
-- **Workaround:** `git worktree remove --force .wf/worktrees/<run>`, `git branch -D wf/<run>`, close the herdr tab.
+- **Symptom:** after a Ctrl-C the runner appends `run.ended{cause: "error", reason: "interrupted", rc: 130}`, and the fold gives state `error`. `wf clean --force` then said `left alone: stale (no run.ended ...)`, though the log has a `run.ended`.
+- **Cause:** `Clean::ENDED` listed `done blocked interrupted`, but a run's state is `run.ended`'s `cause`, only ever `done`, `blocked` or `error`. No run is ever `interrupted`, so every errored run (a Ctrl-C or an exception) was uncleanable, and the message assumed the only other case was stale.
+- **Fix:** clean reads "ended" from the log (a `run.ended`), as the projection does, and `ENDED` is gone. A plain `wf clean` leaves an errored run alone with its reason (`left alone: ended in error (interrupted); wf clean --force <run> cleans it`), even when it would lose nothing, and `--force` cleans it. Reviving an errored run (a `wf resume` for errored runs, as for stale ones) is still undecided, and needs its own pitch: the owner leans toward it, and it changes what `error` means in the projection, `wf inbox` and the TUI. Until then `--force` is how the owner abandons one.

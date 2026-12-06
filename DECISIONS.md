@@ -508,3 +508,10 @@ Not core (kept in the workflows): per-run compose clusters, content-keyed images
 - A run that entered no step, or whose workspace never opened, runs no cleanup: nothing was set up.
 - `wf clean` runs a due cleanup only for a run it is about to remove (one with uncommitted changes or unmerged commits keeps its environment too), under the run's lock. A cleanup it cannot load (untrusted digest) records nothing, so it stays due. A recorded failure is never retried; `--force` removes the run anyway.
 - Owner's choice: a stale run (killed, no `run.ended`) is cleaned only by `wf clean --force <run>`, never by plain `wf clean`, since it can still be resumed. `--force` runs its due cleanup (ending `error`/`abandoned`), removes worktree, branch and tabs, and appends `run.ended` (`error`, `abandoned`) under the run's lock so it leaves the inbox. A live run is still refused.
+
+## Cycle mvp-closeout 02 (clean an errored run)
+
+- `fix-clean-error` (one commit, `Clean::ENDED` listing a state the fold never gives) was rebuilt on master's `Clean`, not cherry-picked: 01 had rewritten the same lines. `ended` is the log's last `run.ended`; a stale run is one with none.
+- The refusal reads `left alone: ended in error (<reason>); wf clean --force <run> cleans it`. It comes after the check for nothing left to clean, so an errored run already cleaned (or abandoned by `--force` on a stale one) is quiet, not re-announced.
+- An errored run's due cleanup runs when `--force` cleans it, with `ending` from its `run.ended`; a failed one is reported and `--force` cleans anyway (01).
+

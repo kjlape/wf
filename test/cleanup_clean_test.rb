@@ -180,6 +180,20 @@ class CleanupCleanTest < Minitest::Test
     assert_equal 1, inputs.size
   end
 
+  def test_an_errored_run_with_a_cleanup_runs_it_once_when_forced
+    path = a_run("r-1", ended: "error")
+    code, out, = clean
+    assert_equal [0, "r-1: left alone: ended in error; wf clean --force r-1 cleans it\n"], [code, out]
+    assert_empty inputs
+
+    code, out, = clean("--force", "r-1")
+    assert_equal 0, code
+    assert out.start_with?("r-1: cleaned: ran cleanup teardown, removed worktree #{path}, deleted branch wf/r-1"), out
+    assert_equal({ "cause" => "error" }, inputs.first["ending"])
+    clean("--force", "r-1")
+    assert_equal 1, inputs.size
+  end
+
   # A runner killed mid-step leaves no run.ended: only --force <run> cleans it.
   def test_a_killed_run_is_cleaned_with_force_which_runs_its_cleanup_once_and_ends_it
     path = a_run("r-1", ended: nil)

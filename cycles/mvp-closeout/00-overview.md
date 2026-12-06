@@ -39,5 +39,5 @@ wf run cycle mvp-closeout      # the installed wf, not bin/cycle run (which runs
 | # | Iteration | Status |
 |---|---|---|
 | 01 | [A workflow's cleanup script](01-cleanup-script.md) | done |
-| 02 | [Clean an errored run](02-clean-an-errored-run.md) | planned |
+| 02 | [Clean an errored run](02-clean-an-errored-run.md) | done |
 | 03 | [Close out the MVP's docs](03-close-out-docs.md) | planned |

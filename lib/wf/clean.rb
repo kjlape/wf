@@ -5,15 +5,16 @@ require "stringio"
 module Wf
   # `wf clean`: removes what ended runs leave behind (the worktree, the
   # wf/<run> branch and the tabs) when nothing would be lost (decision C):
-  # the run has a run.ended, its worktree has no uncommitted changes, and its
-  # branch head is already on the recorded base. `--force <run>` drops one
-  # ended run that is not safe. A running or stale run is never touched. A
-  # run whose workflow has a cleanup, and whose log has none, runs it before
+  # the run has a run.ended (read from the log, whatever its cause), its
+  # worktree has no uncommitted changes, and its branch head is already on
+  # the recorded base. `--force <run>` drops one ended run that is not safe,
+  # and is the only way to drop one that ended in error or one that is stale
+  # (it then ends the run as abandoned). A live run is never touched. A run
+  # whose workflow has a cleanup, and whose log has none, runs it before
   # anything is removed (cycle mvp-closeout 01); a run whose cleanup failed
   # is kept without --force. The log and blobs are kept; only that cleanup
-  # writes to the log.
+  # and an abandoned run's run.ended write to the log.
   class Clean
-    ENDED = %i[done blocked interrupted].freeze
     ABANDONED = { "cause" => "error", "reason" => "abandoned" }.freeze
 
     # cleanup: a LateCleanup.
@@ -63,8 +64,9 @@ module Wf
       live = @store.live?(run)
       # --force <run> abandons a stale run: its runner is gone, so it ends as
       # abandoned once its cleanup has run (cycle mvp-closeout 01).
-      stale = !live && s.running?
-      if live || !(ENDED.include?(s.state) || (stale && force))
+      ended = events.reverse_each.find { |e| e["type"] == "run.ended" }
+      stale = !live && ended.nil? && s.running?
+      if live || !(ended || (stale && force))
         why = live ? "running" : "stale (no run.ended and no runner holds it)"
         hint = live ? ("--force cleans only an ended or stale run" if force) : force_cleans(run)
         say run, "left alone: #{why}#{"; #{hint}" if hint}"
@@ -82,6 +84,13 @@ module Wf
       if path.nil? && branch.nil? && (tabs.empty? || tab_error) && !due
         abandon(run) if stale && !dry_run
         return true
+      end
+
+      # A run that ended in error (a Ctrl-C, an exception) may still be wanted
+      # back, so only the owner abandons it, with --force.
+      if ended && s.state == :error && !force
+        reason = ended.dig("payload", "reason")
+        return say(run, "left alone: ended in error#{" (#{reason})" if reason}; #{force_cleans(run)}") || true
       end
 
       unless force
