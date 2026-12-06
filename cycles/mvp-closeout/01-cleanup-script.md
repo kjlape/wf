@@ -1,6 +1,6 @@
 # 01: a workflow's cleanup script
 
-Status: planned.
+Status: done (cleanup :name, run by the runner on every ending and by wf clean for runs it never ran for).
 
 ## Goal
 

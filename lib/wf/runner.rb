@@ -637,10 +637,11 @@ module Wf
     end
 
     # The workflow's cleanup, after the last step and before run.ended,
-    # however the run ends. Not before there is a workspace: nothing has been
-    # set up yet. Its failure never keeps the run from ending as it did.
+    # however the run ends. Not before there is a workspace and a first step:
+    # nothing has been set up yet. Its failure never keeps the run from ending as it did.
     def clean_up(ended)
       return unless definition.cleanup && @workspace
+      return unless store.events(run).any? { |e| e["type"] == "step.entered" } # before one, nothing is set up
       return if Executors::Cleanup.finished(store.events(run))
 
       Executors::Cleanup.new(self).call({ cause: ended.cause, reason: ended.reason, message: ended.message }.compact)

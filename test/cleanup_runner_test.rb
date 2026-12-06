@@ -14,13 +14,14 @@ class CleanupRunnerTest < Minitest::Test
   FILES = { "bin/teardown" => TEARDOWN }.freeze
   DONE_TURN = [{ "status" => "busy" }, { "post" => { "exit" => "done", "text" => "built" } }, { "status" => "idle" }].freeze
 
-  def workflow(after: "", cleanup: "cleanup :teardown", run: '"bin/teardown"')
+  def workflow(before: "", after: "", cleanup: "cleanup :teardown", run: '"bin/teardown"')
     <<~RUBY
       agent :dev, launch: "claude"
       script :teardown, run: #{run}
       #{cleanup}
 
       workflow :fix do
+        #{before}
         step :build, by: :dev, prompt: "Implement the request."
         #{after}
       end
@@ -83,7 +84,7 @@ class CleanupRunnerTest < Minitest::Test
   def test_an_errored_run_runs_the_cleanup
     play({ "on_prompt" => [DONE_TURN] }, workflow: workflow(after: 'raise "boom"'), files: FILES) do |at, events|
       assert_equal 2, at.rc
-      assert_cleaned_up(at, events, { "cause" => "error", "reason" => "workflow.rb:7: RuntimeError: boom" })
+      assert_cleaned_up(at, events, { "cause" => "error", "reason" => "workflow.rb:8: RuntimeError: boom" })
     end
   end
 
@@ -125,6 +126,14 @@ class CleanupRunnerTest < Minitest::Test
       refute File.exist?(File.join(at.tmp, "ran"))
       refute_includes types(events), "cleanup.started"
       assert_match(%r{not run: bin/teardown .*changed since the run started}, of(events, "cleanup.ended").first["error"])
+    end
+  end
+
+  def test_a_run_that_ends_before_its_first_step_runs_no_cleanup
+    play({ "on_prompt" => [] }, workflow: workflow(before: 'halt "early"'), files: FILES) do |at, events|
+      assert_equal 1, at.rc
+      assert_empty types(events).grep(/cleanup/)
+      refute File.exist?(File.join(at.tmp, "cleanups.log"))
     end
   end
 
