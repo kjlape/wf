@@ -60,6 +60,16 @@ class TrustBundleTest < Minitest::Test
     end
   end
 
+  # The daemon asks a bound bundle whether its workflow has an agent
+  # (cycle daemon 08 review), without evaluating it.
+  def test_calls_finds_a_receiverless_call_in_any_file
+    agentless = Wf::Bundle.new("workflow.rb" => "script :t, run: \"true\"\nx.agent(1)\n")
+    refute agentless.calls?(:agent)
+    helper = Wf::Bundle.new("workflow.rb" => %(require_relative "a"\n), "a.rb" => %([1].each { agent :dev, launch: "x" }\n))
+    assert helper.calls?(:agent)
+    assert Wf::Bundle.parse(helper.bytes).calls?(:agent)
+  end
+
   def test_helpers_are_in_the_digest_and_a_change_untrusts_it
     with_tmp do |dir|
       path = layout(dir)

@@ -39,9 +39,9 @@ module Wf
     # out: where the daemon's own lines go. signals: the ones that stop it
     # (none in tests, which call #stop). herdr_up: ->(env) { bool }, whether
     # herdr's server answers (recovery waits for it, polling each herdr_poll
-    # seconds).
+    # seconds, for at most herdr_wait).
     def initialize(env:, clock: Clock.new, out: $stderr, wf_argv: nil, signals: %w[TERM INT], herdr_up: nil,
-                   herdr_poll: 1)
+                   herdr_poll: 1, herdr_wait: nil)
       @env = env
       @clock = clock
       @out = out
@@ -51,6 +51,7 @@ module Wf
       @children = Children.new(self)
       @herdr_up = herdr_up || ->(e) { Adapters::Herdr.new(env: e, invocation_dir: Dir.pwd).server_up? }
       @herdr_poll = herdr_poll
+      @herdr_wait = herdr_wait
       @wake_r, @wake_w = IO.pipe
       @stopping = false
     end
@@ -103,8 +104,8 @@ module Wf
       why.to_s.empty? ? "the daemon is stopping" : "the daemon is stopping (#{why})"
     end
 
-    # herdr as recovery last saw it: "up", "waiting", or "unknown" (not
-    # asked, or not there).
+    # herdr as recovery last saw it: "up", "waiting", "unreachable" (not up
+    # by the end of the wait), or "unknown" (not asked, or not there).
     def herdr = @recovery ? @recovery.herdr : "unknown"
 
     private
@@ -131,7 +132,8 @@ module Wf
     # 08 recovers the runs it held: the registry is swept here, and the wait
     # for herdr and the resumes run in a thread, so status answers meanwhile.
     def boot
-      @recovery = Recovery.new(self, herdr_up: @herdr_up, poll: @herdr_poll, out: @out)
+      @recovery = Recovery.new(self, herdr_up: @herdr_up, poll: @herdr_poll, wait: @herdr_wait || Recovery::HERDR_WAIT,
+                                     out: @out)
       @recovery.start
     end
 

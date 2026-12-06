@@ -32,6 +32,24 @@ module Wf
     end
 
     def files = @sources.keys
+
+    # Whether any file calls name with no receiver (`agent :dev, ...`), read
+    # without evaluating: the daemon asks whether a run's workflow has an
+    # agent, so needs the mux.
+    def calls?(name)
+      @sources.each_value.any? do |source|
+        queue = [Prism.parse(source).value]
+        found = false
+        until found || queue.empty?
+          node = queue.shift
+          next unless node
+
+          found = node.is_a?(Prism::CallNode) && node.name == name && node.receiver.nil?
+          queue.concat(node.compact_child_nodes)
+        end
+        found
+      end
+    end
     def main = @sources.values.first
     def main_path = @sources.keys.first
 

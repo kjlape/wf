@@ -91,6 +91,7 @@ module Wf
     def script(name) = of_kind(:script)[name.to_s]
     def scripts = of_kind(:script).values
     def human? = collaborators.each_value.any? { |c| c.kind == :human }
+    def agents? = collaborators.each_value.any? { |c| c.kind == :agent }
 
     private
 

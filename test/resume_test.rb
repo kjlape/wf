@@ -424,6 +424,26 @@ class ResumeTest < Minitest::Test
                  rec.first["payload"])
   end
 
+  ONLY_SCRIPTS_WF = <<~RUBY
+    script :tests, run: "bin/test"
+
+    workflow :fix do
+      step :verify, by: :tests
+    end
+  RUBY
+
+  # A workflow with no agent needs no mux on resume, so a run recovered
+  # while herdr is down still carries on (cycle daemon 08 review).
+  def test_a_workflow_without_agents_resumes_without_binding_the_mux
+    unbindable = lambda do |a|
+      def (a.adapter).bind! = raise(Wf::Adapter::Error, "herdr: no server is running (start herdr first)")
+    end
+    at, events = custom(ONLY_SCRIPTS_WF, { "stop_after" => { "type" => "script.started" } },
+                        files: { "bin/test" => OK_TEST }) { |a| a.before_resume = unbindable }
+    assert_equal 0, at.rc, at.log.string
+    assert_equal "done", events.last["payload"]["cause"]
+  end
+
   def recovering = ->(a) { a.recover = true }
 
   def test_a_recovered_open_script_step_that_was_running_is_rerun
