@@ -4,6 +4,8 @@ module Wf
   # The only interface between the runner and a terminal multiplexer.
   class Adapter
     class Error < StandardError; end
+    # The mux's command is not installed (not on PATH).
+    class Missing < Error; end
 
     Handle = Struct.new(:tab_id, :pane_id)
 

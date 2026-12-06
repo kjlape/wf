@@ -25,8 +25,8 @@ module Wf
 
       attr_reader :herdr
 
-      # herdr_up: ->(env) { true | false }, raising Adapter::Error when herdr
-      # is not there; poll: seconds between its calls while herdr is down;
+      # herdr_up: ->(env) { true | false }, raising Adapter::Missing when
+      # herdr is not installed, Adapter::Error when its answer can't be read; poll: seconds between its calls while herdr is down;
       # wait: seconds before giving up on it.
       def initialize(daemon, herdr_up:, poll:, out:, wait: HERDR_WAIT)
         @daemon = daemon
@@ -121,8 +121,9 @@ module Wf
       end
 
       # D7: each poll until herdr's server answers, for at most @wait
-      # seconds ("unreachable" then); without herdr, recovery goes on (such
-      # runs fail at bind, recorded).
+      # seconds ("unreachable" then, and at once when herdr answers what wf
+      # can't read); without herdr installed ("unknown"), recovery goes on
+      # (such runs fail at bind, recorded).
       def wait_for_herdr(env)
         deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + @wait
         until @herdr_up.call(env)
@@ -133,8 +134,10 @@ module Wf
           sleep @poll
         end
         @herdr = "up"
-      rescue Adapter::Error
+      rescue Adapter::Missing
         @herdr = "unknown"
+      rescue Adapter::Error
+        @herdr = "unreachable"
       end
 
       # herdr did not answer in time: the run is not resumed, its entry kept
@@ -189,16 +192,27 @@ module Wf
       # when none is there) and the entry is dropped, so no later start tries
       # again; the run stays stale for the owner to resume or clean. Kept
       # instead, for the next start: while a stop is asked for (the refusal
-      # may be the stop's), and while herdr is not reachable (the machine's
+      # may be the stop's), and when herdr is the cause (the machine's
       # trouble, not the run's).
       def refused(entry, message)
-        return if halted? || (@herdr != "up" && needs_herdr?(entry))
+        return if halted? || herdr_trouble?(entry, message)
 
         children = @daemon.children
         st = children.store(entry["root"])
         last = st.events(entry["run"]).last
         Recovery.not_resumed!(st, entry["run"], message) unless last && last["type"] == "run.not_resumed"
         children.release(entry["key"])
+      end
+
+      # Whether a refusal is herdr's: a run that needs herdr while herdr is
+      # not up; with herdr not installed, only a refusal that names herdr,
+      # so the run's own (its worktree gone) still drops the entry rather
+      # than being retried on every start.
+      def herdr_trouble?(entry, message)
+        return false if @herdr == "up" || !needs_herdr?(entry)
+        return true unless @herdr == "unknown"
+
+        message.to_s.delete_prefix("wf: ").start_with?("herdr:")
       end
 
       def say(line) = @out.puts("wf: #{line}")

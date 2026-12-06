@@ -103,7 +103,8 @@ class DaemonRecoveryTest < Minitest::Test
   def start_daemon(wait: true, herdr_wait: 30)
     probe = lambda do |_env|
       @probes += 1
-      raise Wf::Adapter::Error, "herdr: herdr not found on PATH" if @up == :missing
+      raise Wf::Adapter::Missing, "herdr: herdr not found on PATH" if @up == :missing
+      raise Wf::Adapter::Error, "herdr: status: unexpected answer" if @up == :garbled
 
       @up
     end
@@ -193,14 +194,43 @@ class DaemonRecoveryTest < Minitest::Test
 
   # herdr not reachable is the machine's trouble, not the run's: a refusal
   # then keeps the entry, so a start with herdr back recovers the run.
-  def test_a_refusal_while_herdr_is_not_reachable_keeps_the_entry
-    gone = stale_agent("a", "worktree\n#{AGENT_WF}")
-    FileUtils.rm_rf(gone.events.find { |e| e["type"] == "worktree.created" }["payload"]["path"])
+  def test_a_refusal_from_herdr_while_it_is_not_installed_keeps_the_entry
+    at = stale_agent("a")
+    fake = YAML.safe_load_file(@env["WF_TEST_FAKE_SCRIPT"])
+    fake_script(fake.merge("bind_error" => "herdr: herdr not found on PATH"))
     entry = registry.all.first
     @up = :missing
     start_daemon
     wait_for { @daemon.recovery.done? }
+    assert_equal ["herdr: herdr not found on PATH"], of_type(at, "run.not_resumed").map { |e| e["payload"]["reason"] }
+    assert_equal [entry["key"]], registry.all.map { |e| e["key"] }
+  end
+
+  # herdr not installed is not every refusal's cause: one that is the run's
+  # own (its worktree gone) is recorded once and its entry dropped, so it is
+  # not retried on every start.
+  def test_without_herdr_a_refusal_that_is_the_runs_own_drops_the_entry
+    gone = stale_agent("a", "worktree\n#{AGENT_WF}")
+    FileUtils.rm_rf(gone.events.find { |e| e["type"] == "worktree.created" }["payload"]["path"])
+    @up = :missing
+    start_daemon
+    wait_for { @daemon.recovery.done? }
     assert_equal 1, of_type(gone, "run.not_resumed").size
+    wait_for { registry.all.empty? }
+  end
+
+  # herdr there but answering what wf can't read: not worth a wait, but the
+  # machine's trouble, so the runs that need it are held.
+  def test_a_herdr_answer_wf_cannot_read_holds_the_runs_that_need_it
+    at = stale_agent("a")
+    entry = registry.all.first
+    @up = :garbled
+    start_daemon
+    wait_for { @daemon.recovery.done? }
+    assert_equal "unreachable", status["herdr"]
+    assert_equal 1, @probes
+    assert_empty of_type(at, "run.recovered")
+    assert_equal 1, of_type(at, "run.not_resumed").size
     assert_equal [entry["key"]], registry.all.map { |e| e["key"] }
   end
 
