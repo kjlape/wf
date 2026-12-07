@@ -230,7 +230,10 @@ class DaemonRecoveryTest < Minitest::Test
     assert_equal "unreachable", status["herdr"]
     assert_equal 1, @probes
     assert_empty of_type(at, "run.recovered")
-    assert_equal 1, of_type(at, "run.not_resumed").size
+    reasons = of_type(at, "run.not_resumed").map { |e| e["payload"]["reason"] }
+    assert_equal ["herdr answered what wf can't read (herdr: status: unexpected answer); " \
+                  "once it answers: wf resume #{RUN} --background"], reasons
+    refute_match(/did not answer within/, @out.string)
     assert_equal [entry["key"]], registry.all.map { |e| e["key"] }
   end
 
