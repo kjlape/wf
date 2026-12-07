@@ -117,12 +117,13 @@ class DaemonCliTest < Minitest::Test
 
   def test_start_runs_the_installed_unit_and_waits_for_the_daemon
     with_env do |env|
-      unit = File.join(env["XDG_CONFIG_HOME"], "systemd", "user", "wf-daemon.service")
+      unit = File.join(env["HOME"], ".config", "systemd", "user", "wf-daemon.service")
       FileUtils.mkdir_p(File.dirname(unit))
       File.write(unit, "[Service]\n")
       calls = []
       started = nil
       run = lambda do |*argv|
+        next ["", "", Status.new(true)] if argv.last == "show-environment"
         calls << argv
         started = start_daemon(env)
         ["", "", Status.new(true)]

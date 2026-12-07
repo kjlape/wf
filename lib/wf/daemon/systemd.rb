@@ -14,6 +14,11 @@ module Wf
     class Systemd
       UNIT = "wf-daemon.service"
       RUN = ->(*argv) { Open3.capture3(*argv) }
+      # The installer's variables that move where the daemon reads and writes
+      # (its state dir, the project list, config) or which herdr it calls, so
+      # the service and the CLI agree. WF_STATE_DIR is one project's root,
+      # not the daemon's: the daemon sets it per child.
+      CARRIED = %w[XDG_STATE_HOME XDG_CONFIG_HOME HERDR_BIN_PATH].freeze
 
       class Failed < StandardError; end
 
@@ -25,10 +30,17 @@ module Wf
         @run = run
       end
 
+      # Where the user manager reads units: its own XDG_CONFIG_HOME, else its
+      # HOME's .config (the installer's XDG_CONFIG_HOME does not move it). When
+      # its environment can't be read, $HOME/.config, systemd's default.
       def unit_path
-        base = @env["XDG_CONFIG_HOME"]
-        base = File.join(Config.home(@env), ".config") if base.nil? || base.empty?
-        File.join(base, "systemd", "user", UNIT)
+        @unit_path ||= begin
+          manager = manager_env
+          base = manager["XDG_CONFIG_HOME"].to_s
+          home = manager["HOME"].to_s.empty? ? Config.home(@env) : manager["HOME"]
+          base = File.join(home, ".config") if base.empty?
+          File.join(base, "systemd", "user", UNIT)
+        end
       end
 
       def installed? = File.file?(unit_path)
@@ -36,9 +48,11 @@ module Wf
       # [out, err, status] of `systemctl --user start wf-daemon.service`.
       def start = systemctl("start", UNIT)
 
-      # D9's unit. A word with a space is quoted and % is doubled, as systemd
-      # reads them.
+      # D9's unit, with PATH and each CARRIED variable set (not empty) in env.
+      # A word with a space is quoted and % is doubled, as systemd reads them.
       def unit_text(bin_dir:, path:)
+        environment = [["PATH", path], *CARRIED.map { [_1, @env[_1]] }.reject { _2.to_s.empty? }]
+                      .map { |name, value| "Environment=#{word("#{name}=#{value}")}" }.join("\n")
         <<~INI
           [Unit]
           Description=wf daemon: holds wf runs
@@ -50,7 +64,7 @@ module Wf
           Restart=on-failure
           RestartSec=2
           KillMode=control-group
-          Environment=#{word("PATH=#{path}")}
+          #{environment}
 
           [Install]
           WantedBy=default.target
@@ -91,6 +105,27 @@ module Wf
       private
 
       def systemctl(*args) = @run.call("systemctl", "--user", *args)
+
+      # The user manager's environment (`systemctl --user show-environment`),
+      # {} when it can't be read.
+      def manager_env
+        out, _, status = systemctl("show-environment")
+        return {} unless status&.success?
+
+        out.each_line.filter_map do |line|
+          name, value = line.chomp.split("=", 2)
+          [name, unquote(value)] if value && name.match?(/\A[A-Za-z_][A-Za-z0-9_]*\z/)
+        end.to_h
+      rescue StandardError
+        {}
+      end
+
+      # A value as show-environment prints it: bare, or $'...' / "..." with
+      # backslash escapes when it holds a space or other special character.
+      def unquote(value)
+        body = value[/\A\$'(.*)'\z/m, 1] || value[/\A"(.*)"\z/m, 1] or return value
+        body.gsub(/\\(.)/m) { { "n" => "\n", "t" => "\t" }.fetch(_1, _1) }
+      end
 
       # The command's stdout, or Failed.
       def check!(*argv)

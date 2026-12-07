@@ -122,30 +122,35 @@ module Wf
 
       # D7: each poll until herdr's server answers, for at most @wait
       # seconds ("unreachable" then, and at once when herdr answers what wf
-      # can't read); without herdr installed ("unknown"), recovery goes on
+      # can't read; @unreachable says which, for hold); without herdr installed ("unknown"), recovery goes on
       # (such runs fail at bind, recorded).
       def wait_for_herdr(env)
         deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + @wait
         until @herdr_up.call(env)
           @herdr = "waiting"
           return if halted?
-          return @herdr = "unreachable" if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
+          if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
+            @unreachable = "herdr did not answer within #{@wait.round} s; once it is up"
+            return @herdr = "unreachable"
+          end
 
           sleep @poll
         end
         @herdr = "up"
       rescue Adapter::Missing
         @herdr = "unknown"
-      rescue Adapter::Error
+      rescue Adapter::Error => e
+        @unreachable = "herdr answered what wf can't read (#{e.message.lines.first.to_s.strip}); once it answers"
         @herdr = "unreachable"
       end
 
-      # herdr did not answer in time: the run is not resumed, its entry kept
-      # for the next start (the machine's trouble, not the run's), and why
-      # is recorded once, so the inbox shows it.
+      # herdr is unreachable (no answer in time, or one wf can't read): the
+      # run is not resumed, its entry kept for the next start (the machine's
+      # trouble, not the run's), and why is recorded once, so the inbox
+      # shows it.
       def hold(entry)
         run = entry["run"]
-        why = "herdr did not answer within #{@wait.round} s; once it is up: wf resume #{run} --background"
+        why = "#{@unreachable}: wf resume #{run} --background"
         say "not recovered #{run}@#{entry["project"]}: #{why}"
         st = @daemon.children.store(entry["root"])
         last = st.events(run).last

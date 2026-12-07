@@ -262,10 +262,11 @@ class DaemonResumeTest < Minitest::Test
     paused_run("alpha", "r-aaaa")
     paused_run("beta", "r-bbbb")
     flag.write!(why: "maintenance")
-    unit = File.join(@env["XDG_CONFIG_HOME"], "systemd", "user", "wf-daemon.service")
+    unit = File.join(@env["HOME"], ".config", "systemd", "user", "wf-daemon.service")
     FileUtils.mkdir_p(File.dirname(unit))
     File.write(unit, "[Service]\n")
-    systemctl = lambda do |*_argv|
+    systemctl = lambda do |*argv|
+      next ["", "", Status.new(true)] if argv.last == "show-environment"
       refute flag.request, "the request is cleared before the daemon starts"
       start_daemon
       ["", "", Status.new(true)]
