@@ -24,6 +24,8 @@ wf resume <run>  # carry on a stale run (its runner died) from its log
 wf agree <step> <script>   # a candidate fallback: script against the step's recorded results
 wf clean [--dry-run]   # remove ended runs' worktrees, wf/<run> branches and tabs once their work is on the base
 wf clean --force <run> # drop one ended run's worktree and branch anyway; prints the sha to recover it
+                       # (either runs the workflow's cleanup first, if the run's log has none;
+                       # on a stale run, it also ends the run as abandoned)
 ```
 
 ## Install, and wf on any project
@@ -148,6 +150,15 @@ wf agree review bin/review-precheck --accept r-1866/review_1 "<why>"
 ```
 
 `wf agree <step> <script>` replays every recorded result of the step (and of its numbered copies, `review_1`, `review_2`, ...) in the state directory. The script gets the input a script step gets, with the recorded commit checked out in a scratch worktree, and its answer is judged as a live fallback step would judge it. Only decisions count: an escalation goes to the agent, so it never disagrees. The report counts agreements and lists each disagreement with its diff and what the agent said. Results with no code to replay are skipped, with the reason. For logs from before `step.commit`, the commit is the one the delivery that followed names (`delivered <branch> to <target> at <sha>`), with the base from the target branch's reflog, so only results that were then delivered can be replayed. Accepted disagreements are kept next to the script, one `<run>/<step>  <why>` line each, in `<script>.accepted`. A step entered twice in one run gets `#2` on its key. `wf agree` never writes to a run, and runs no agent and opens no tab.
+
+A workflow that sets up anything outliving a process (a compose cluster, a database, a server) names a cleanup, one declared script that wf runs once the run is over:
+
+```ruby
+script :teardown, run: "bin/teardown"
+cleanup :teardown
+```
+
+The runner runs it after the last step and before `run.ended`, however the run ends: done, `halt`, blocked, an error (`agent_unseen` included) or Ctrl-C. It runs in the run's worktree with a script step's JSON on stdin (`step` is `cleanup`) plus `ending`, `{"cause": "done"|"blocked"|"error", "reason": ..., "message": ...}`, and the same environment and pins. It is recorded as `cleanup.started` and `cleanup.ended`, and `wf show` lists it as the last row. A failure is reported and does not change how the run ended. When the runner never ran it, `wf clean` does, before it removes the worktree. A run killed with `kill -9` is stale and plain `wf clean` leaves it alone (it can be resumed); `wf clean --force <run>` runs its cleanup, removes the worktree, branch and tabs, and ends it (`error`, reason `abandoned`); a run whose cleanup failed keeps its worktree unless `--force`. It must be safe to run again: a workflow's own steps may have torn down already, and a runner that dies during a cleanup leaves it to be run once more. Its timeout is the run's `turn_timeout` limit (30 minutes under `wf clean`). A cleanup script has no `fallback:`.
 
 `halt "<why>"` ends the run blocked from the workflow's own Ruby (reason `halted`), and nothing after it runs. The message (a non-empty string, cut to 300 characters) is recorded on `run.ended` and shown by `wf status`, `wf show`, `wf inbox` and `wf tui`:
 

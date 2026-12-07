@@ -106,6 +106,31 @@ class CleanTest < Minitest::Test
     assert_empty open_tabs
   end
 
+  # A run that ended in error (a Ctrl-C, an exception) has a run.ended, so it
+  # is ended, not stale. wf clean leaves it alone even when it would lose
+  # nothing, since the owner may still want it back; --force abandons it.
+  def test_a_run_that_ended_in_error_is_kept_until_forced
+    path = a_run("r-1", ended: nil)
+    append("r-1", "run.ended", { "cause" => "error", "reason" => "interrupted", "rc" => 130 })
+    sha = git("rev-parse", "--short", "wf/r-1").strip
+    code, out, = clean
+    assert_equal 0, code
+    assert_equal "r-1: left alone: ended in error (interrupted); wf clean --force r-1 cleans it\n", out
+    assert Dir.exist?(path)
+    assert_equal "r-1: would clean: remove worktree #{path}, delete branch wf/r-1, close 2 tabs\n",
+                 clean("--dry-run", "--force", "r-1")[1]
+
+    a_run("r-2", ended: "error", commit: false)
+    assert_includes clean[1], "r-2: left alone: ended in error; wf clean --force r-2 cleans it\n"
+
+    code, out, = clean("--force", "r-1")
+    assert_equal 0, code
+    assert_equal "r-1: cleaned: removed worktree #{path}, deleted branch wf/r-1, closed 2 tabs; " \
+                 "threw away wf/r-1 at #{sha} (1 commit past main; recover with: git branch wf/r-1 #{sha})\n", out
+    refute branch?("r-1")
+    refute_includes clean[1], "r-1:", "an errored run with nothing left is quiet"
+  end
+
   def test_uncommitted_changes_keep_a_merged_run
     path = a_run("r-1")
     deliver("r-1")
@@ -117,22 +142,25 @@ class CleanTest < Minitest::Test
     assert branch?("r-1")
   end
 
-  def test_the_live_run_and_a_stale_run_are_never_touched
+  def test_the_live_run_is_never_touched_and_a_stale_one_only_with_force
     stale = a_run("r-1", ended: nil, commit: false)
     live = a_run("r-2", ended: nil, commit: false)
     @store.hold_run("r-2") do
       code, out, = clean
       assert_equal 0, code
-      assert_equal "r-1: left alone: stale (no run.ended and no runner holds it)\nr-2: left alone: running\n", out
-      assert_equal [1, "r-1: left alone: stale (no run.ended and no runner holds it); --force cleans only an ended run\n"],
-                   clean("--force", "r-1").first(2)
-      assert_equal [1, "r-2: left alone: running; --force cleans only an ended run\n"], clean("--force", "r-2").first(2)
+      assert_equal "r-1: left alone: stale (no run.ended and no runner holds it); wf clean --force r-1 cleans it\n" \
+                   "r-2: left alone: running\n", out
+      assert_equal [1, "r-2: left alone: running; --force cleans only an ended or stale run\n"],
+                   clean("--force", "r-2").first(2)
+      code, out, = clean("--force", "r-1")
+      assert_equal 0, code
+      assert_match(/\Ar-1: cleaned: removed worktree #{stale}, deleted branch wf\/r-1, closed 2 tabs, ended the run \(abandoned\); threw away/, out)
     end
-    assert Dir.exist?(stale)
+    assert_equal({ "cause" => "error", "reason" => "abandoned", "rc" => 1 }, @store.events("r-1").last["payload"])
+    refute Dir.exist?(stale)
     assert Dir.exist?(live)
-    assert branch?("r-1")
     assert branch?("r-2")
-    assert_equal %w[t1 t2 t3 t4], open_tabs
+    assert_equal %w[t3 t4], open_tabs
   end
 
   # Parallel runs: another run being live does not keep an ended run.
@@ -160,7 +188,7 @@ class CleanTest < Minitest::Test
     deliver("r-1")
     @store.hold_run("r-1") do
       assert_equal [0, "r-1: left alone: running\n"], clean.first(2)
-      assert_equal [1, "r-1: left alone: running; --force cleans only an ended run\n"], clean("--force", "r-1").first(2)
+      assert_equal [1, "r-1: left alone: running; --force cleans only an ended or stale run\n"], clean("--force", "r-1").first(2)
     end
     assert Dir.exist?(path)
     assert branch?("r-1")

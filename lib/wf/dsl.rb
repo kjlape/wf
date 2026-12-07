@@ -77,6 +77,7 @@ module Wf
         @mux = nil
         @worktree = nil
         @wf_version = nil
+        @cleanup = nil
       end
 
       # The project this workflow runs for: name, base, checkout, dir.
@@ -151,6 +152,17 @@ module Wf
         nil
       end
 
+      # `cleanup :teardown`: the declared script the runner runs once a run is
+      # over, however it ended (cycle mvp-closeout 01). The script may be
+      # declared later in the file.
+      def cleanup(name)
+        loc = location
+        raise Error, "#{loc}: cleanup is declared twice" if @cleanup
+
+        @cleanup = Cleanup.new(script: check_name!("cleanup", name, loc), location: loc)
+        nil
+      end
+
       # `workflow :update, inputs: [:pr] do ... end`: inputs: names the run
       # inputs the workflow needs; `wf run` and the TUI's start form ask for
       # each one and start no run without it.
@@ -214,11 +226,13 @@ module Wf
         raise Error, "#{@path}: no workflow is declared" if @workflows.empty?
 
         check_fallbacks!
+        check_cleanup!
 
         deep_freeze(Definition.new(
           collaborators: @collaborators, workflows: @workflows,
           mux: @mux || Mux.new(kind: :herdr, options: {}, location: nil), worktree: @worktree,
-          digest: digest, source: source, path: @path, files: @files, project: @project, wf_version: @wf_version
+          digest: digest, source: source, path: @path, files: @files, project: @project, wf_version: @wf_version,
+          cleanup: @cleanup
         ))
       end
 
@@ -232,6 +246,15 @@ module Wf
 
           raise Error, "#{c.location}: script :#{c.name}: fallback: :#{c.fallback} is not a declared agent"
         end
+      end
+
+      def check_cleanup!
+        c = @cleanup or return
+        script = @collaborators[c.script]
+        raise Error, "#{c.location}: cleanup: :#{c.script} is not a declared script" unless script&.kind == :script
+        return unless script.fallback
+
+        raise Error, "#{c.location}: cleanup: :#{c.script} has a fallback:, and a cleanup has no agent to hand it to"
       end
 
       def check_inputs!(what, inputs, loc)

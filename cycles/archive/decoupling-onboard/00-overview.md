@@ -1,6 +1,6 @@
 # Cycle: decoupling, part 2 (three real projects)
 
-Status: onboarded; the real runs are the owner's (each workflow needs the owner's `wf trust` first). Written 2026-11-28. Roadmap cycle 2, part 2 (`pitches/decoupling.md`, "Part 2"). Built on branch `decoupling-onboard`. Each workflow was written by following `wf skill` (wf-onboard), with the owner answering its questions.
+Status: done (the real runs: a small Qt app, three `fix` runs by fast-forward with pi reviewing; the client Rails app, PRs with passing CI and follow-up runs on PRs; a third project, onboarded and run twice; this repository from the installed wf, r-6a60). Written 2026-11-28. Roadmap cycle 2, part 2 (`pitches/decoupling.md`, "Part 2"). Built on branch `decoupling-onboard`. Each workflow was written by following `wf skill` (wf-onboard), with the owner answering its questions.
 
 ## Goal
 
@@ -34,10 +34,11 @@ The game is the "new Qt app" of the pitch, by the owner's choice. It is SDL3 and
 
 | Check | Where it stands |
 |---|---|
-| the game, onboarded with the skill, delivers a real change by fast-forward with a non-`claude` reviewer | onboarded. Next: `cd ~/src/game && wf trust <digest>` (`wf where` prints it), then `wf run fix "<a small real change>"` |
-| the client app, onboarded with the skill, delivers a real change by a PR with passing CI, nothing from wf committed to it | onboarded; `git status` in the client app shows nothing from wf. Next: trust, then `wf run fix "..."` from the client app's checkout |
-| a follow-up run on that PR addresses real review feedback and pushes onto it; its checks pass again | ready: `wf run feedback --input pr=<n> "address the review on #<n>"` |
-| this repository's runs work unchanged from the installed wf | not yet run since this branch; reinstall (`bin/install`) after merging to pick up 04 |
+| a small Qt app, onboarded with the skill, delivers a real change by fast-forward with a non-`claude` reviewer | met by a second small Qt app (not the game this cycle first onboarded): three `fix` runs delivered by fast-forward, with pi reviewing. The game's workflow was checked as in 01 above |
+| the client app, onboarded with the skill, delivers a real change by a PR with passing CI, nothing from wf committed to it | met: PRs with passing CI (the runs below; #4485 is the first from request to green with no owner help); `git status` in the client app shows nothing from wf |
+| a follow-up run on that PR addresses real review feedback and pushes onto it; its checks pass again | met: `wf run feedback --input pr=<n>` addressed real review on a PR (r-8e7f on #4479, and follow-up runs on other PRs), and checks passed again (see "Found in the client app's first real runs") |
+| this repository's runs work unchanged from the installed wf | met: cycle mvp-closeout ran as one `wf run cycle` from the installed wf (r-6a60) |
+| a third project is onboarded and runs | met: a third project was onboarded with the skill and ran twice |
 | DECISIONS lists every core change Part 2 needed and the workflow that needed it | 04, in DECISIONS under this cycle |
 | the cycle leaves a list of what the workflows share | below |
 
@@ -87,5 +88,5 @@ What these say about wf, beyond the client app's scripts:
 
 ## Gaps found (not fixed in core: no workflow was blocked)
 
-- A run that ends any other way than a halt the workflow wrote (killed, crashed, `agent_unseen`) leaves its the client app cluster up. `wf clean` removes the worktree, but runs no workflow script, so the cluster outlives it; `docker compose -p app-wf--<run> down -v` by hand. The pitch named this as the likeliest core change; a workflow-declared clean-up script is the candidate.
+- *Closed by cycle mvp-closeout 01: a workflow declares `cleanup :script`, which the runner runs on every ending and `wf clean` runs for a run whose runner never did.* A run that ends any other way than a halt the workflow wrote (killed, crashed, `agent_unseen`) leaves its the client app cluster up. `wf clean` removes the worktree, but runs no workflow script, so the cluster outlives it; `docker compose -p app-wf--<run> down -v` by hand. The pitch named this as the likeliest core change; a workflow-declared clean-up script is the candidate.
 - herdr reports its `claude` integration as outdated (v10 < v11) on this machine. Runs have worked with it; `herdr integration` updates it.

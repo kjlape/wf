@@ -12,3 +12,6 @@ Plans for cycles that are done, kept for their decisions and status lines. `bin/
 | [tui-v2](tui-v2/00-overview.md) | 5 | done (01–06 r-2d68; 07 r-ed28) |
 | [prompt-shaping](prompt-shaping/00-overview.md) | 8 | done (01–03 r-1866; 04 r-cc68) |
 | [resume](resume/00-overview.md) | 7 | done (01–04; 05 in part, r-c4ba) |
+| [decoupling-core](decoupling-core/00-overview.md) | 2, part 1 | done (01–09 on branch `decoupling-core`; the installed wf ran this repository's cycle mvp-closeout: r-6a60) |
+| [decoupling-onboard](decoupling-onboard/00-overview.md) | 2, part 2 | done (a small Qt app, the client Rails app, a third project, and this repository, each from the installed wf) |
+| [mvp-closeout](mvp-closeout/00-overview.md) | 1 and 2 (close-out) | done (01–03 in one `wf run cycle` from the installed wf, r-6a60) |
