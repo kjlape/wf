@@ -114,7 +114,10 @@ class AcceptanceRun
       Wf::WritePath.new(env: env, clock: clock)
                    .call(["step.reported", "exit=#{exit_name}", text], out: StringIO.new, err: StringIO.new)
     end
-    ask = ->(env, text) { Wf::WritePath.new(env: env, clock: clock).ask([text], out: StringIO.new, err: StringIO.new) }
+    ask = lambda do |env, text, options|
+      argv = [*options.flat_map { |o| ["--option", o] }, text]
+      Wf::WritePath.new(env: env, clock: clock).ask(argv, out: StringIO.new, err: StringIO.new)
+    end
     @adapter = Wf::Adapters::Fake.new(script, clock: clock, post: post, ask: ask)
     clock.on_tick { stopper.check(store.events(RUN)) } if script["stop_after"]
     # The owner's key lives in the test's own user-level state directory.

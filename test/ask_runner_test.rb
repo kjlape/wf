@@ -57,6 +57,19 @@ class AskRunnerTest < Minitest::Test
     end
   end
 
+  def test_the_fake_agent_asks_with_options_and_a_plain_reply_still_answers
+    options = ["Spaces: matches the repo", "Tabs"]
+    play({ "on_prompt" => [turn_with({ "ask" => { "text" => "Tabs or spaces?", "options" => options } }), turn_with(done)],
+           "owner" => { "on_question" => [[reply]] } }, workflow: OWNED) do |at, events|
+      assert_equal 0, at.rc
+      assert_equal [0], at.adapter.ask_results
+      asked = events.find { |e| e["type"] == "question.asked" }["payload"]
+      assert_equal [{ "label" => "Spaces", "description" => "matches the repo" }, { "label" => "Tabs", "description" => nil }],
+                   asked["options"]
+      assert_includes at.adapter.prompts.last[:text], "Spaces."
+    end
+  end
+
   def test_ask_keep_working_report_first_closes_the_question
     play({ "roles" => { "dev" => { "on_prompt" => [[{ "status" => "busy" }, ask, done, { "status" => "idle" }]] },
                         "reviewer" => { "on_prompt" => [turn_with({ "wait" => 6 }, done("fine"))] } },

@@ -14,7 +14,8 @@ module Wf
     #     - - { status: busy }
     #       - { post: { exit: done, text: "..." } }
     #       - { post: { exit: done, text: "...", from: dev } }   # posted with dev's env
-    #       - { ask: { text: "..." } }     # wf ask, with the tab's env
+    #       - { ask: { text: "...", options: ["Spaces: why", "Tabs"] } }
+    #                                      # wf ask, with the tab's env (options: optional, each an --option)
     #       - { wait: 2 }
     #       - { write: { path: bin/test, text: "..." } }   # relative to the launch cwd
     #       - { commit: "message" }        # git add -A and commit in the launch cwd
@@ -45,7 +46,7 @@ module Wf
       attr_reader :post_results, :ask_results, :prompts, :launches, :notifications, :focused
 
       # post: ->(env, exit, text) { exit_code } — the real write path, in-process.
-      # ask: ->(env, text) { exit_code } — wf ask's write path, in-process.
+      # ask: ->(env, text, options) { exit_code } — wf ask's write path, in-process.
       def initialize(script, clock:, post:, ask: nil)
         super()
         @script = script
@@ -201,7 +202,7 @@ module Wf
         when "ask"
           raise Error, "fake adapter: an ask action, but no ask write path was given" unless @ask
 
-          @ask_results << @ask.call(tab.env, value.fetch("text").to_s)
+          @ask_results << @ask.call(tab.env, value.fetch("text").to_s, Array(value["options"]).map(&:to_s))
         when "write"
           path = File.expand_path(value.fetch("path"), tab.cwd)
           raise Error, "fake adapter: write outside the agent's cwd: #{path}" unless path.start_with?("#{tab.cwd}/")
