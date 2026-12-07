@@ -30,7 +30,11 @@ module Wf
 
       # Writes the stop request and, when the daemon is running, sends it the
       # stop op. What the daemon holds is read first, while it still answers.
+      # The stopping lock is taken before the request is written and held
+      # until #wait ends (or #release), so a start never clears the request
+      # of a stop under way, even one that has yet to tell the daemon.
       def self.begin(env, why:, clock: Clock.new)
+        lock = hold_stopping_lock(env)
         status = daemon_status(env)
         request = StopFlag.new(env, clock: clock).write!(why: why)
         answer = begin
@@ -39,11 +43,23 @@ module Wf
           nil
         end
         held = (status || {}).fetch("held", []).map { |h| [h["root"], h["run"]] }
-        new(env, request: request, daemon: answer, held: held, clock: clock)
+        new(env, request: request, daemon: answer, held: held, clock: clock).tap { |s| s.stopping_lock = lock }
+      rescue StandardError
+        lock&.close
+        raise
       end
 
-      # Whether a stop is waiting on runs (#wait holds the stopping lock),
-      # with or without a daemon.
+      # Shared, so a second stop may wait too; a start (Commands::Start)
+      # refuses while anyone holds it. Released when #wait ends, on
+      # #release, or when the process dies.
+      def self.hold_stopping_lock(env)
+        paths = Paths.new(env)
+        FileUtils.mkdir_p(paths.dir, mode: 0o700)
+        File.open(paths.stopping, File::RDWR | File::CREAT, 0o600).tap { |f| f.flock(File::LOCK_SH) }
+      end
+
+      # Whether a stop is under way (it holds the stopping lock from before
+      # its request is written until its wait ends), with or without a daemon.
       def self.waiting?(env)
         File.open(Paths.new(env).stopping, File::RDONLY) do |f|
           got = f.flock(File::LOCK_EX | File::LOCK_NB)
@@ -81,7 +97,7 @@ module Wf
       # it had to kill or was interrupted (ctrl-c leaves the request).
       def wait(timeout:, out:)
         @out = out
-        hold_stopping_lock
+        @stopping_lock ||= self.class.hold_stopping_lock(@env)
         @stores = Stores.machine(env: @env, clock: @clock)
         @said = {}
         @killed = []
@@ -98,9 +114,17 @@ module Wf
         out.puts "wf: left the rest to finish; they pause as their steps end"
         1
       ensure
+        release
+      end
+
+      # Lets go of the stopping lock: for a stop begun but not waited on
+      # (the TUI's S), once the daemon has the request.
+      def release
         @stopping_lock&.close
         @stopping_lock = nil
       end
+
+      attr_writer :stopping_lock # :nodoc: set by Stopping.begin
 
       # Whether a start may follow (11): #wait ran to its end (no ctrl-c),
       # the daemon took the stop or none was running, and it is down. Kills
@@ -108,16 +132,6 @@ module Wf
       def startable? = @finished == true && (@daemon.nil? || @daemon["ok"]) && !@up
 
       private
-
-      # Shared, so a second stop may wait too; a start (Commands::Start)
-      # refuses while anyone holds it. Released when #wait ends or the
-      # process dies.
-      def hold_stopping_lock
-        paths = Paths.new(@env)
-        FileUtils.mkdir_p(paths.dir, mode: 0o700)
-        @stopping_lock = File.open(paths.stopping, File::RDWR | File::CREAT, 0o600)
-        @stopping_lock.flock(File::LOCK_SH)
-      end
 
       def watch(runs, timeout)
         started = @clock.now
@@ -181,13 +195,17 @@ module Wf
       # Kills a run still live (D6), waits up to UNSTOPPED_GRACE for its lock
       # to free, and says so. A lock still held then is held by something
       # other than the runner killed (a child that inherited its fd), so the
-      # run is not stopped.
+      # run is not stopped. A run with no runner to signal that is no longer
+      # live paused or ended on its own just before the kill: it is said so.
       def kill(run)
         events = @stores.events(run)
         s = Signatures.project(events)
         store, local = @stores.route(run)
+        killed = @kill.call(store, local)
+        return report(run, false) if !killed && !store.live?(local)
+
         @killed << run
-        said = if !@kill.call(store, local)
+        said = if !killed
                  @unstopped << run
                  "not stopped: its lock names no runner wf can signal"
                elsif !lock_freed?(store, local)

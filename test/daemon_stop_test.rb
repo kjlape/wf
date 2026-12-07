@@ -263,6 +263,28 @@ class DaemonStopTest < Minitest::Test
     end
   end
 
+  # A stop is under way from the moment it writes its request: a start
+  # before it gets to wait on runs must not clear the request either, or no
+  # run pauses and a stop with no timeout waits forever.
+  def test_start_between_a_stops_request_and_its_wait_refuses_and_leaves_the_request
+    with_env do |env|
+      stop = Wf::Daemon::Stopping.begin(env, why: "kernel update", clock: fast_clock)
+      assert_nil stop.daemon
+
+      code, out, err = daemon_wf(env, "start")
+      assert_equal [1, ""], [code, out]
+      assert_equal "wf: wf is stopping (kernel update); wait for wf daemon stop to finish, " \
+                   "or wf daemon stop --now\n", err
+      assert_equal stop.request[:id], Wf::Daemon::StopFlag.new(env).request&.fetch(:id)
+      assert_equal 0, stop.wait(timeout: nil, out: StringIO.new)
+      refute Wf::Daemon::Stopping.waiting?(env), "the stop kept its lock after its wait"
+    ensure
+      # A start that was not refused spawned a daemon with no child.
+      request(env, { "op" => "stop", "id" => "s-0000", "why" => nil }) if env && Wf::Daemon::Client.running?(env)
+      stop&.release
+    end
+  end
+
   # --- wf daemon stop ---
 
   def test_stop_pauses_a_script_run_and_an_owner_run_then_the_daemon_stops
@@ -493,6 +515,46 @@ class DaemonStopTest < Minitest::Test
       end
     end
   end
+  # A run that pauses on its own just before --now gets to it: the kill
+  # finds no runner to signal, and the stop says it paused rather than that
+  # it could not be stopped.
+  def test_a_run_that_pauses_just_before_its_kill_is_said_to_have_paused
+    with_env do |env, dir|
+      repo = project(env, dir)
+      store = store_for(env, repo)
+      Wf::Projects.new(env).note(Wf::Project.resolve(cwd: repo, env: env))
+      request = Wf::Daemon::StopFlag.new(env).write!(why: nil)
+      held = Queue.new
+      release = Queue.new
+      runner = Thread.new do
+        store.hold_run("r-0001") do
+          store.append("r-0001", type: "workflow.bound", author: "runner", payload: { "workflow" => "owner" })
+          store.append("r-0001", type: "run.started", author: "runner", payload: {})
+          held << true
+          release.pop
+          store.append("r-0001", type: "run.paused", author: "runner",
+                                 payload: { "by" => "owner", "why" => nil, "stop" => request[:id], "waiting" => "owner" })
+        end
+      end
+      held.pop
+      pauses = lambda do |*|
+        release << true
+        runner.join
+        nil
+      end
+      out = StringIO.new
+      stop = Wf::Daemon::Stopping.new(env, request: request, daemon: nil, clock: fast_clock, kill: pauses)
+      assert_equal 0, stop.wait(timeout: 0, out: out)
+      assert_includes out.string, "  r-0001@acme/storefront   owner   paused (waiting on the owner)\n"
+      refute_includes out.string, "not stopped"
+      assert_equal "wf: 1 run paused; the daemon was not running. wf daemon start, then wf daemon resume --all\n",
+                   out.string.lines.last
+    ensure
+      release&.push(true)
+      runner&.join
+    end
+  end
+
   # Something besides the killed runner still holds the run's lock (a child
   # that inherited its fd): the stop names the run and ends rather than wait
   # for the lock forever.

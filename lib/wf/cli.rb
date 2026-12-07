@@ -545,6 +545,7 @@ module Wf
     # 09's first half) and returns at once; kills stay in the shell.
     def tui_stop(why)
       s = Daemon::Stopping.begin(@env, why: why, clock: @clock)
+      s.release
       return "the daemon did not stop (#{s.daemon["error"]})" if s.daemon && !s.daemon["ok"]
 
       "stopping#{" (#{why})" if why}: every run pauses at its next step"
