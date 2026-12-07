@@ -30,7 +30,13 @@ class QuestionProjectionTest < Minitest::Test
     ev("question.asked", payload, author: author)
   end
 
-  def answer(question, author: "owner") = ev("question.answered", { "question" => question, "text_ref" => "a" }, author: author)
+  def answer(question, author: "owner", pick: nil)
+    payload = { "question" => question, "text_ref" => "a" }
+    payload["pick"] = pick if pick
+    ev("question.answered", payload, author: author)
+  end
+
+  OPTIONS = [{ "label" => "Spaces", "description" => "matches the repo" }, { "label" => "Tabs", "description" => nil }].freeze
 
   def fold(events, verified: []) = Wf::Projection.fold(events, verified: verified)
 
@@ -40,7 +46,7 @@ class QuestionProjectionTest < Minitest::Test
     events = started + [q = ask]
     s = fold(events)
     assert_equal({ seq: q["seq"], id: q["id"], role: "dev", step: "build", turn: 1, text_ref: "q", answer_ref: nil,
-                   answer_seq: nil, delivered: false, options: [] }, s.question)
+                   answer_seq: nil, delivered: false, options: [], pick: nil }, s.question)
     assert_empty s.anomalies
     refute s.to_h.key?(:question), "to_h is unchanged"
   end
@@ -140,5 +146,33 @@ class QuestionProjectionTest < Minitest::Test
   def test_a_delivery_that_names_no_open_question_is_an_anomaly
     s = fold(started + [ev("question.delivered", "question" => "r-1:9")])
     assert_equal ["question r-1:9 is not the run's open question; ignored"], reasons(s)
+  end
+
+  # Cycle structured-questions 02: the pick is the option's label.
+  def test_a_pick_folds
+    events = started + [q = ask(options: OPTIONS), a = answer(q["id"], pick: "Tabs")]
+    s = fold(events, verified: [a["seq"]])
+    assert_equal "Tabs", s.question[:pick]
+    assert_equal "a", s.question[:answer_ref]
+    assert_empty s.anomalies
+  end
+
+  def test_a_plain_answer_to_a_question_with_options_has_no_pick
+    events = started + [q = ask(options: OPTIONS), a = answer(q["id"])]
+    s = fold(events, verified: [a["seq"]])
+    assert_nil s.question[:pick]
+    assert_equal "a", s.question[:answer_ref]
+  end
+
+  def test_a_pick_naming_no_option_is_an_anomaly
+    events = started + [q = ask(options: OPTIONS), a = answer(q["id"], pick: "tabs")]
+    s = fold(events, verified: [a["seq"]])
+    assert_nil s.question[:answer_ref]
+    assert_equal ["pick \"tabs\" is not an option of question #{q["id"]}; ignored"], reasons(s)
+
+    plain = started + [q = ask, a = answer(q["id"], pick: "Tabs")]
+    s = fold(plain, verified: [a["seq"]])
+    assert_nil s.question[:answer_ref]
+    assert_equal ["pick \"Tabs\" is not an option of question #{q["id"]}; ignored"], reasons(s)
   end
 end
