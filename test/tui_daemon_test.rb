@@ -295,6 +295,7 @@ class TuiDaemonTest < Minitest::Test
   def test_a_stop_without_a_daemon_writes_the_request
     assert_equal "stopping: every run pauses at its next step", cli.send(:tui_stop, nil)
     assert_equal Wf::Tui::App::Machine.new(stopping: true), machine
+    refute Wf::Daemon::Stopping.waiting?(@env), "S kept the stopping lock: no start could follow"
   end
 
   def test_the_daemons_version_shows_only_when_it_is_not_this_wf

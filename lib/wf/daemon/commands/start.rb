@@ -10,8 +10,9 @@ module Wf
       # leftover stop request is cleared first, so runs start again, and the
       # runs still paused are counted: they wait for the owner (slice 10).
       # A daemon mid-stop is left alone, its request with it: the runs must
-      # still see it for the stop to end. So is a wf daemon stop still
-      # waiting on runs with no daemon running (Stopping.waiting?).
+      # still see it for the stop to end. So is a wf daemon stop under way
+      # with no daemon running, from before it writes its request until it
+      # is done waiting on runs (Stopping.waiting?).
       class Start
         def initialize(ctx)
           @ctx = ctx

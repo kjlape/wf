@@ -263,6 +263,28 @@ class DaemonStopTest < Minitest::Test
     end
   end
 
+  # A stop is under way from the moment it writes its request: a start
+  # before it gets to wait on runs must not clear the request either, or no
+  # run pauses and a stop with no timeout waits forever.
+  def test_start_between_a_stops_request_and_its_wait_refuses_and_leaves_the_request
+    with_env do |env|
+      stop = Wf::Daemon::Stopping.begin(env, why: "kernel update", clock: fast_clock)
+      assert_nil stop.daemon
+
+      code, out, err = daemon_wf(env, "start")
+      assert_equal [1, ""], [code, out]
+      assert_equal "wf: wf is stopping (kernel update); wait for wf daemon stop to finish, " \
+                   "or wf daemon stop --now\n", err
+      assert_equal stop.request[:id], Wf::Daemon::StopFlag.new(env).request&.fetch(:id)
+      assert_equal 0, stop.wait(timeout: nil, out: StringIO.new)
+      refute Wf::Daemon::Stopping.waiting?(env), "the stop kept its lock after its wait"
+    ensure
+      # A start that was not refused spawned a daemon with no child.
+      request(env, { "op" => "stop", "id" => "s-0000", "why" => nil }) if env && Wf::Daemon::Client.running?(env)
+      stop&.release
+    end
+  end
+
   # --- wf daemon stop ---
 
   def test_stop_pauses_a_script_run_and_an_owner_run_then_the_daemon_stops
