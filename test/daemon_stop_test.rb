@@ -515,6 +515,46 @@ class DaemonStopTest < Minitest::Test
       end
     end
   end
+  # A run that pauses on its own just before --now gets to it: the kill
+  # finds no runner to signal, and the stop says it paused rather than that
+  # it could not be stopped.
+  def test_a_run_that_pauses_just_before_its_kill_is_said_to_have_paused
+    with_env do |env, dir|
+      repo = project(env, dir)
+      store = store_for(env, repo)
+      Wf::Projects.new(env).note(Wf::Project.resolve(cwd: repo, env: env))
+      request = Wf::Daemon::StopFlag.new(env).write!(why: nil)
+      held = Queue.new
+      release = Queue.new
+      runner = Thread.new do
+        store.hold_run("r-0001") do
+          store.append("r-0001", type: "workflow.bound", author: "runner", payload: { "workflow" => "owner" })
+          store.append("r-0001", type: "run.started", author: "runner", payload: {})
+          held << true
+          release.pop
+          store.append("r-0001", type: "run.paused", author: "runner",
+                                 payload: { "by" => "owner", "why" => nil, "stop" => request[:id], "waiting" => "owner" })
+        end
+      end
+      held.pop
+      pauses = lambda do |*|
+        release << true
+        runner.join
+        nil
+      end
+      out = StringIO.new
+      stop = Wf::Daemon::Stopping.new(env, request: request, daemon: nil, clock: fast_clock, kill: pauses)
+      assert_equal 0, stop.wait(timeout: 0, out: out)
+      assert_includes out.string, "  r-0001@acme/storefront   owner   paused (waiting on the owner)\n"
+      refute_includes out.string, "not stopped"
+      assert_equal "wf: 1 run paused; the daemon was not running. wf daemon start, then wf daemon resume --all\n",
+                   out.string.lines.last
+    ensure
+      release&.push(true)
+      runner&.join
+    end
+  end
+
   # Something besides the killed runner still holds the run's lock (a child
   # that inherited its fd): the stop names the run and ends rather than wait
   # for the lock forever.

@@ -195,13 +195,17 @@ module Wf
       # Kills a run still live (D6), waits up to UNSTOPPED_GRACE for its lock
       # to free, and says so. A lock still held then is held by something
       # other than the runner killed (a child that inherited its fd), so the
-      # run is not stopped.
+      # run is not stopped. A run with no runner to signal that is no longer
+      # live paused or ended on its own just before the kill: it is said so.
       def kill(run)
         events = @stores.events(run)
         s = Signatures.project(events)
         store, local = @stores.route(run)
+        killed = @kill.call(store, local)
+        return report(run, false) if !killed && !store.live?(local)
+
         @killed << run
-        said = if !@kill.call(store, local)
+        said = if !killed
                  @unstopped << run
                  "not stopped: its lock names no runner wf can signal"
                elsif !lock_freed?(store, local)
