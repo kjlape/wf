@@ -1,6 +1,6 @@
 # 04: the owner picks in the TUI
 
-Status: not started.
+Status: done (2026-12-07); merges after 02. `rake test`: 1175 runs, 0 failures, 1 skip (the AT-12 end-to-end test below, until 02 brings AT-12), and 1 error not from this slice: `DaemonCliTest#test_start_without_a_unit_starts_a_detached_daemon_that_status_finds` fails the same way on 01's last commit while the machine's own `wf-daemon.service` is installed and active (the test reaches the real user manager's unit, so `start` goes through systemctl). Choices made while building are under "Decisions (made while building)" below.
 
 - **Depends on:** 01 (the inbox entry's options). Built against the `pick:` keyword 02 adds to `Actions::Reply.call`; **merges after 02**. **Parallel with:** 02 (wave 1), 03.
 - **Size:** S, est ~140 LOC (bottom-up ~90 × 1.5; analogue: the mobile TUI's tap-to-pick on the answer form, part 2, 48dad0e..7f06829). **Axis:** entry method (the TUI form).
@@ -31,6 +31,15 @@ The pitch's TUI reply form, on a phone over SSH as much as at a desk: one keypre
 ## Done when
 
 In the TUI, Enter on a question offering Spaces and Tabs opens a form with `[Spaces]  Tabs   other` and `note (optional)`; Ctrl-S records a signed answer picking Spaces and the bottom line says `replied <run>`; picking **other** with an empty field submits nothing; `rake test` passes on `structured-questions` after 02 and 04 are merged.
+
+## Decisions (made while building)
+
+- **The form keeps options apart from exits:** `App::Form` gains `options` (the inbox entry's, for a reply only) and `choices` (the option labels then `other`, or the exits); `picked` is the chosen label, nil for **other** or a question without options; `exit` stays `exits[choice]`, nil on a reply. Tab, ←, → and `App::Choose` move over `choices` (the left arrow from the first option wraps to **other**).
+- **`Tui.submit` passes `pick:` only when there is one.** A reply with **other** or to a question without options calls `Actions::Reply` exactly as today (`store:, run:, text:, key:`), so a plain reply is unchanged before and after 02.
+- **The empty-other message:** `other needs your answer; type it, or pick an option`, shown in the form; nothing is submitted.
+- **Layout:** the options sit under the question as `  Spaces — why` (unnumbered: there are no number keys), in the block that is cut on a short screen; Ctrl-O's pager shows the question with them, and the cut line's count includes them. The field's label (`note (optional)` or `your answer`) is its own line above the text, after the picker's blank line. The bar for a reply with options is `[tab pick] [enter newline] [ctrl-o read all] [ctrl-s submit] [esc cancel]` (like the answer form's `tab exit`); a reply without options keeps today's bar.
+- **The inbox count** follows the question's first line after two spaces (`Tabs or spaces?  (2 options)`), on the wide row and the narrow detail line; like `[decided]`, it is cut with the row when the screen is too narrow.
+- **The end-to-end test** (`test/tui_end_to_end_test.rb`, `test_the_tui_picks_an_option_for_at12s_question`) drives AT-12 from the TUI's real loop: Enter, Tab to Tabs, the note `and fix .editorconfig`, Ctrl-S, and checks the owner's `question.answered` carries `pick: Tabs`. It skips until `acceptance/012-dev-offers-options/` exists; checked against a scratch copy of AT-8 with options, it reaches every stage.
 
 ## Deployment
 
