@@ -44,7 +44,7 @@ module Wf
                "a missing secret), run wf ask with what you need and stop; the owner's reply arrives as your next " \
                "message, then carry on."
 
-    def ask_line(wf = "wf") = wf == "wf" ? ASK_LINE : ASK_LINE.sub("wf ask \"", "#{wf} ask \"")
+    def ask_line(wf = "wf") = wf == "wf" ? ASK_LINE : ASK_LINE.sub("wf ask \"") { "#{wf} ask \"" }
 
     # What the runner types into the agent's tab once the owner has replied
     # to its question (cycle ask-the-owner 01).
@@ -78,7 +78,7 @@ module Wf
                   else
                     "The run started from commit #{base} ($WF_BASE); `git diff $WF_BASE` shows the run's changes so far."
                   end
-      not_repeated = run ? NOT_REPEATED.sub("wf show $WF_RUN", "#{wf} show #{run}") : NOT_REPEATED
+      not_repeated = run ? NOT_REPEATED.sub("wf show $WF_RUN") { "#{wf} show #{run}" } : NOT_REPEATED
       lines = if fresh == :chosen
                 ["", "## Earlier steps (chosen for this step)", *(base_line if base)]
               elsif fresh

@@ -48,6 +48,18 @@ class RenderAskTest < Minitest::Test
     TEXT
   end
 
+  # Review: the escaped command is text, not a String#sub replacement, so a
+  # state directory holding a quote or a backslash reaches the agent intact.
+  def test_a_quote_or_backslash_in_the_wf_command_is_kept
+    wf = "env WF_STATE_DIR=#{Shellwords.escape("/s/o'b\\c&d")} WF_RUN=r-1 /opt/wf"
+    text = Wf::Render.answer(question: "q", answer: "a", step: STEP, wf: wf)
+    assert_includes text, %(run:  #{wf} ask "<question>")
+    earlier = [{ step: "plan", exit: "done", text: "planned", path: "/p" }]
+    prompt = Wf::Render.turn(request: "r", step: STEP, earlier: earlier, fresh: false, wf: wf, run: "r-1", owner: true)
+    assert_includes prompt, "#{wf} show r-1 lists them all."
+    assert_includes prompt, %(run:  #{wf} ask "<question>")
+  end
+
   # daemon 14: an adopted agent's commands spell the run's environment.
   def test_every_command_names_the_wf_it_is_given
     wf = "env WF_RUN=r-1 /opt/wf"
