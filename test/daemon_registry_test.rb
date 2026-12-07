@@ -54,6 +54,22 @@ class DaemonRegistryTest < Minitest::Test
     assert_includes Wf::Daemon::ENV_KEYS, "XDG_STATE_HOME"
   end
 
+  # A daemon started from a herdr pane, or an agent's or a script's command,
+  # holds that caller's context; a request from elsewhere sends none of it,
+  # so the child must not inherit it: its agents would open their tabs in
+  # the starter's workspace.
+  def test_the_child_env_drops_the_starters_pane_and_run_context
+    daemon_env = { "PATH" => "/bin", "HERDR_ENV" => "1", "HERDR_WORKSPACE_ID" => "w-a", "HERDR_PANE_ID" => "p-a",
+                   "HERDR_TAB_ID" => "t-a", "HERDR_SOCKET_PATH" => "/run/herdr.sock", "HERDR_BIN_PATH" => "/opt/herdr",
+                   "WF_PROJECT" => "a", "WF_BASE_BRANCH" => "main", "WF_CHECKOUT" => "/a", "WF_WORKFLOW_DIR" => "/f/a" }
+    spawner = Wf::Daemon::Spawner.new(env: daemon_env, wf_argv: ["wf"])
+    assert_equal({ "PATH" => "/usr/bin", "HERDR_SOCKET_PATH" => "/run/herdr.sock", "HERDR_BIN_PATH" => "/opt/herdr",
+                   "WF_STATE_DIR" => "/b/.wf" },
+                 spawner.child_env({ "PATH" => "/usr/bin" }, root: "/b/.wf"))
+    from_pane = { "HERDR_ENV" => "1", "HERDR_WORKSPACE_ID" => "w-b" }
+    assert_equal from_pane, spawner.child_env(from_pane, root: "/b/.wf").slice("HERDR_ENV", "HERDR_WORKSPACE_ID", "HERDR_PANE_ID")
+  end
+
   def test_a_spawned_child_runs_in_dir_in_its_own_group_appending_to_the_log
     with_tmp do |tmp|
       log = File.join(tmp, "logs", "k.log")
