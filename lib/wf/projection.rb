@@ -283,6 +283,8 @@ module Wf
         s.turn_open = false
       when "run.ended"
         s.state = p["cause"].to_s.to_sym
+        # An ended run is past resuming: why the daemon did not is moot.
+        s.not_resumed = nil
         s.turn_open = false
         close_question!(s)
         s.blocked_reason = p["reason"] if p["cause"] == "blocked"
