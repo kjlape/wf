@@ -479,14 +479,15 @@ module Wf
                      reason: nil, inputs: {}, values: {}, field: 0, options: []) = super
 
       def exit = exits[choice]
-      def choices = options.empty? ? exits : [*options.map { |o| o[:label] }, App::OTHER]
+      def options? = !options.empty?
+      def choices = options? ? [*options.map { |o| o[:label] }, App::OTHER] : exits
       def picked = options[choice]&.[](:label)
-      def other? = !options.empty? && picked.nil?
+      def other? = options? && picked.nil?
 
       # The question as the form shows it: with options, each under it as
       # "  label — description" (unnumbered: the picker picks, not a number).
       def shown
-        return question if options.empty?
+        return question unless options?
 
         lines = options.map { |o| "  #{o[:label]}#{" — #{o[:description]}" if o[:description]}" }
         [question.chomp, *lines].join("\n")

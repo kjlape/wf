@@ -121,7 +121,7 @@ module Wf
       end
 
       # A reply with options has a picker, so its bar has tab.
-      def form_bar(f) = f.kind == :reply && !f.options.empty? ? Buttons::REPLY_PICK : FORM_BARS.fetch(f.kind)
+      def form_bar(f) = f.options? ? Buttons::REPLY_PICK : FORM_BARS.fetch(f.kind)
 
       def plain(text) = Buttons::Row.new(text: text, hits: [])
 
@@ -274,7 +274,7 @@ module Wf
       # A reply's text field says what it is when the question has options:
       # a note to the picked option, or the answer outside them (other).
       def field_label(f)
-        return [] unless f.kind == :reply && !f.options.empty?
+        return [] unless f.options?
 
         [f.other? ? "your answer" : "note (optional)"]
       end
