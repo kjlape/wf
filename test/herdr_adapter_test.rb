@@ -301,6 +301,38 @@ class HerdrAdapterTest < Minitest::Test
     assert_in_delta 15, time.slept.sum, 0.5
   end
 
+  # Review: a command run through a shell (`bash -lc '...'`) is named for
+  # the shell, which the pane's own idle login shell matches.
+  def idle_login_shell(name = "bash")
+    { "result" => { "process_info" => { "foreground_process_group_id" => 10, "shell_pid" => 10,
+                                        "foreground_processes" => [{ "name" => name, "argv" => ["-#{name}"],
+                                                                     "pid" => 10 }] } } }
+  end
+
+  def test_await_agent_does_not_take_the_panes_own_shell_for_an_agent_launched_through_a_shell
+    h = Wf::Adapter::Handle.new("w1:t1", "w1:p1")
+    { "bash -lc 'claude --resume x'" => "bash", "sh -c \"pi --session s\"" => "sh",
+      "env FOO=1 zsh -c claude" => "zsh" }.each do |command, login|
+      time = FakeTime.new
+      shell = restoring_shell(Array.new(100) { idle_login_shell(login) })
+      assert_equal :lost, waiting_adapter(shell, time).await_agent(h, command: command, grace: 15), command
+    end
+  end
+
+  def test_await_agent_takes_an_agent_launched_through_a_shell_once_it_holds_the_foreground
+    h = Wf::Adapter::Handle.new("w1:t1", "w1:p1")
+    info = launched_via(%w[bash bash -lc claude], %w[claude claude --resume x])
+    shell = restoring_shell([idle_login_shell, info, info, *Array.new(100) { info }])
+    assert_equal :back, waiting_adapter(shell).await_agent(h, command: "bash -lc 'claude --resume x'", grace: 15)
+  end
+
+  def test_agent_name_is_nil_for_a_shell_or_a_wrapper_flag
+    name = ->(c) { Wf::Adapters::Herdr.agent_name(c) }
+    assert_nil name.("bash -lc 'claude'")
+    assert_nil name.("/bin/sh -c \"pi\"")
+    assert_nil name.("env -i claude")
+  end
+
   def test_agent_name_is_the_launched_program
     name = ->(c) { Wf::Adapters::Herdr.agent_name(c) }
     assert_equal "claude", name.("claude --model x")
