@@ -1,6 +1,6 @@
 # Cycle: close out the MVP
 
-Status: done. Archive it under `cycles/archive/` by hand once this run has ended: `git mv` it, add its row to `cycles/archive/README.md`, and change its Done row in `ROADMAP.md` from `cycles/mvp-closeout/` to `cycles/archive/mvp-closeout/`. Written 2026-12-05. Closes roadmap cycles 1 (hardening and promotion) and 2 (decoupling, the MVP) in `ROADMAP.md`.
+Status: done (r-6a60, one `wf run cycle` from the installed wf). Written 2026-12-05. Closes roadmap cycles 1 (hardening and promotion) and 2 (decoupling, the MVP) in `ROADMAP.md`.
 
 ## Goal
 
