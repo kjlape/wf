@@ -219,4 +219,38 @@ class CleanupCleanTest < Minitest::Test
     assert_match(/ended the run \(abandoned\); cleanup teardown failed \(exit 1; wf show r-1\)/, out)
     assert_equal "run.ended", @store.events("r-1").last["type"]
   end
+
+  # Cycle daemon D4: a paused run is not over. It waits for wf daemon resume,
+  # so neither wf clean nor --force touches it or runs its cleanup.
+  def test_a_paused_run_is_left_alone_with_or_without_force
+    path = a_run("r-1", ended: nil)
+    append("r-1", "run.paused", { "by" => "owner", "why" => "kernel update", "stop" => "s-0001", "waiting" => nil })
+    assert_equal [0, "r-1: left alone: paused (wf daemon resume r-1 carries it on)\n"], clean.first(2)
+    assert_equal [1, "r-1: left alone: paused (wf daemon resume r-1 carries it on); " \
+                     "--force cleans only an ended or stale run\n"], clean("--force", "r-1").first(2)
+    assert_empty inputs
+    assert Dir.exist?(path)
+    assert branch?("r-1")
+    assert_equal "run.paused", @store.events("r-1").last["type"]
+  end
+
+  # A stale run the daemon's recovery (or a wf resume) takes after wf clean
+  # looked is live by the time clean would remove anything: --force leaves
+  # it whole, unended. The lock is held here on its own file description,
+  # and live? answers as it did before the resume took it.
+  def test_a_stale_run_taken_by_a_resume_after_clean_looked_is_left_alone
+    path = a_run("r-1", ended: nil, cleanup: { "ok" => true, "rc" => 0 })
+    def @store.live?(_run) = false
+    File.open(@store.run_lock_path("r-1"), File::RDWR | File::CREAT) do |lock|
+      lock.flock(File::LOCK_EX)
+      out = StringIO.new
+      code = Wf::Clean.new(store: @store, repo: @repo, adapter: Wf::Adapters::Fake.new({}, clock: @clock, post: ->(*) { 0 }),
+                           out: out, err: out).call(force: "r-1")
+      assert_equal 1, code
+      assert_equal "r-1: left alone: running; --force cleans only an ended or stale run\n", out.string
+    end
+    assert Dir.exist?(path)
+    assert branch?("r-1")
+    refute_includes @store.events("r-1").map { |e| e["type"] }, "run.ended"
+  end
 end

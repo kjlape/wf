@@ -56,20 +56,42 @@ module Wf
     private
 
     # One run: prints at most one line and returns false when it failed.
+    # The live run first: the runner appends run.ended before it releases
+    # the lock, so an ended log can still be the live run's. A clean that
+    # changes anything then holds the run's lock until it is done, so a
+    # resume that takes the run meanwhile (the daemon's recovery, wf resume)
+    # leaves it to the resume, and none starts while clean works.
     def clean_run(run, force:, dry_run:)
+      return left_alone_live(run, force) if @store.live?(run)
+      return clean_unheld(run, force: force, dry_run: true) if dry_run
+
+      @store.hold_run(run) { clean_unheld(run, force: force, dry_run: false) }
+    rescue Store::Locked
+      left_alone_live(run, force)
+    end
+
+    def left_alone_live(run, force)
+      say run, "left alone: running#{"; --force cleans only an ended or stale run" if force}"
+      !force
+    end
+
+    # A run no runner holds.
+    def clean_unheld(run, force:, dry_run:)
       events = @store.events(run)
       s = Projection.fold(events)
-      # The live run first: the runner appends run.ended before it releases
-      # the lock, so an ended log can still be the live run's.
-      live = @store.live?(run)
       # --force <run> abandons a stale run: its runner is gone, so it ends as
-      # abandoned once its cleanup has run (cycle mvp-closeout 01).
+      # abandoned once its cleanup has run (cycle mvp-closeout 01). A paused
+      # run is not over and not stale: it waits for wf daemon resume (cycle
+      # daemon D4), so nothing cleans it.
       ended = events.reverse_each.find { |e| e["type"] == "run.ended" }
-      stale = !live && ended.nil? && s.running?
-      if live || !(ended || (stale && force))
-        why = live ? "running" : "stale (no run.ended and no runner holds it)"
-        hint = live ? ("--force cleans only an ended or stale run" if force) : force_cleans(run)
-        say run, "left alone: #{why}#{"; #{hint}" if hint}"
+      stale = ended.nil? && s.running?
+      unless ended || (stale && force)
+        if s.state == :paused
+          say run, "left alone: paused (wf daemon resume #{run} carries it on)" \
+                   "#{"; --force cleans only an ended or stale run" if force}"
+        else
+          say run, "left alone: stale (no run.ended and no runner holds it); #{force_cleans(run)}"
+        end
         return !force
       end
 
@@ -129,24 +151,23 @@ module Wf
       [(script if events.any? { |e| e["type"] == "step.entered" }), nil]
     end
 
-    # Runs the due cleanup under the run's lock. [true, nil] when it worked,
-    # else [false, why].
+    # Runs the due cleanup; clean_run holds the run's lock. [true, nil] when
+    # it worked, else [false, why].
     def run_cleanup(run, events, script, ending)
       raise LateCleanup::NotRun, "this wf clean cannot run scripts" unless @cleanup
 
       ending ||= events.reverse_each.find { |e| e["type"] == "run.ended" }["payload"].slice("cause", "reason", "message")
-      ended = @store.hold_run(run) { @cleanup.call(@store, run, ending) }
+      ended = @cleanup.call(@store, run, ending)
       ended["ok"] ? [true, nil] : [false, failure(run, ended)]
     rescue LateCleanup::NotRun => e
       [false, "cleanup #{script} not run (#{e.message})"]
     end
 
     # Ends a stale run nobody can resume now, so it leaves the inbox.
+    # clean_run holds the run's lock.
     def abandon(run)
-      @store.hold_run(run) { @store.append(run, type: "run.ended", author: Projection::RUNNER, payload: ABANDONED.merge("rc" => 1)) }
+      @store.append(run, type: "run.ended", author: Projection::RUNNER, payload: ABANDONED.merge("rc" => 1))
       true
-    rescue Store::Error
-      false
     end
 
     def failure(run, ended) = "cleanup #{ended["script"]} failed (#{Executors::Cleanup.why(ended)}; wf show #{run})"
