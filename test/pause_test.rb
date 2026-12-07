@@ -80,13 +80,15 @@ class PauseTest < Minitest::Test
   def stage(at) = Wf::Daemon::StopFlag.new({}, dir: File.join(at.tmp, "staged"), boot_id: "boot-a", clock: at.clock)
                                       .write!(why: "kernel update", id: "s-0001")
 
-  def script_run(&)
+  def script_run(workflow: SCRIPT_WF, files: {}, &)
     with_tmp do |tmp|
       dir = File.join(tmp, "at")
       FileUtils.mkdir_p(File.join(dir, "bin"))
-      File.write(File.join(dir, "workflow.rb"), SCRIPT_WF)
-      File.write(File.join(dir, "bin", "test"), STOPPING_TEST)
-      File.chmod(0o755, File.join(dir, "bin", "test"))
+      File.write(File.join(dir, "workflow.rb"), workflow)
+      { "bin/test" => STOPPING_TEST, **files }.each do |path, text|
+        File.write(File.join(dir, path), text)
+        File.chmod(0o755, File.join(dir, path))
+      end
       File.write(File.join(dir, "script.yml"),
                  { "run" => { "workflow" => "fix", "request" => "do it" },
                    "roles" => roles(dev: [turn_with(done("built"))]) }.to_yaml)
@@ -132,6 +134,27 @@ class PauseTest < Minitest::Test
       assert_equal 1, types(events).count("script.started")
       assert_equal "done", events.last["payload"]["cause"]
       assert_includes at.log.string, "wf: run #{RUN} resumed after its pause (kernel update)\n"
+    end
+  end
+
+  # A pause is not the run's end (mvp-closeout's cleanup runs once a run is
+  # over): the paused run runs no cleanup, and runs it once when the resumed
+  # run ends.
+  def test_a_paused_run_runs_its_cleanup_only_when_the_resumed_run_ends
+    workflow = SCRIPT_WF.sub("script :tests", "script :teardown, run: \"bin/teardown\"\ncleanup :teardown\nscript :tests")
+    script_run(workflow: workflow, files: { "bin/teardown" => "#!/bin/sh\necho torn >> \"$WF_STATE_DIR/../torn\"\n" }) do |at, flag|
+      assert_equal 75, at.rc
+      assert_empty types(at.events).grep(/cleanup/)
+      refute File.exist?(File.join(at.tmp, "torn"))
+
+      flag.clear!
+      assert_equal 0, at.resume_again
+      events = at.events
+      assert_equal %w[cleanup.started cleanup.ended run.ended], types(events).last(3)
+      assert_operator types(events).index("cleanup.started"), :>, types(events).index("run.resumed")
+      assert_equal "done", events.last["payload"]["cause"]
+      assert_equal 1, types(events).count("cleanup.ended")
+      assert_equal "torn\n", File.read(File.join(at.tmp, "torn"))
     end
   end
 

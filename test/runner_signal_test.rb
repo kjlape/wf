@@ -16,8 +16,11 @@ class RunnerSignalTest < Minitest::Test
 
   CHILD = File.expand_path("fixtures/wf-daemon-child", __dir__)
 
+  # Its cleanup (cycle mvp-closeout 01) would touch torn: a signal is no end.
   WORKFLOW = <<~RUBY
     agent :dev, launch: "claude"
+    script :teardown, run: "bin/teardown"
+    cleanup :teardown
 
     workflow :fix do
       step :build, by: :dev, prompt: "Build it."
@@ -33,6 +36,9 @@ class RunnerSignalTest < Minitest::Test
              "WF_TEST_FAKE_SCRIPT" => File.join(@tmp, "fake.yml"), **AcceptanceRun::GIT_ENV }
     FileUtils.mkdir_p(@work)
     File.write(File.join(@work, "workflow.rb"), WORKFLOW)
+    FileUtils.mkdir_p(File.join(@work, "bin"))
+    File.write(File.join(@work, "bin", "teardown"), "#!/bin/sh\ntouch \"#{@tmp}/torn\"\n")
+    File.chmod(0o755, File.join(@work, "bin", "teardown"))
     git = ->(*args) { Open3.capture3(AcceptanceRun::GIT_ENV, "git", "-C", @work, *args).last.success? or raise }
     git.call("init", "--quiet", "--initial-branch=main")
     git.call("add", "-A")
@@ -85,6 +91,8 @@ class RunnerSignalTest < Minitest::Test
       status, out = signalled_mid_turn(signal)
       assert_equal signal, status.termsig && Signal.signame(status.termsig), out
       refute_includes events.map { |e| e["type"] }, "run.ended", out
+      assert_empty events.map { |e| e["type"] }.grep(/cleanup/), out
+      refute File.exist?(File.join(@tmp, "torn")), "no cleanup ran"
       assert_predicate Wf::Signatures.project(events), :running?
       refute store.live?(run_id), "the run's lock is free: the run is stale"
     end

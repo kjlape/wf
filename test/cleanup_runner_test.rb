@@ -166,4 +166,25 @@ class CleanupRunnerTest < Minitest::Test
       assert_equal "run.ended", events.last["type"]
     end
   end
+
+  # Cycle daemon: a runner whose herdr goes away leaves the run for recovery
+  # (exit 69). The run is not over, so its cleanup waits; the recovered run
+  # runs it once when it ends.
+  def test_a_run_left_for_recovery_runs_no_cleanup_until_the_recovered_run_ends
+    turn = [{ "status" => "busy" }, { "gone" => "herdr agent get: server is shutting down" },
+            { "post" => { "exit" => "done", "text" => "built" } }, { "status" => "idle" }]
+    play({ "on_prompt" => [turn] }, workflow: workflow, files: FILES) do |at, events|
+      assert_equal Wf::Runner::LEFT_RC, at.rc
+      assert_empty types(events).grep(/cleanup/)
+      refute File.exist?(File.join(at.tmp, "cleanups.log"))
+
+      at.adapter.back!
+      at.recover = true
+      assert_equal 0, at.resume_again
+      events = at.normalized_events
+      assert_operator events.index { |e| e["type"] == "cleanup.started" }, :>, events.index { |e| e["type"] == "run.recovered" }
+      assert_cleaned_up(at, events, { "cause" => "done" })
+      assert_empty Wf::Signatures.project(at.events).anomalies
+    end
+  end
 end
