@@ -14,6 +14,11 @@ module Wf
     class Systemd
       UNIT = "wf-daemon.service"
       RUN = ->(*argv) { Open3.capture3(*argv) }
+      # The installer's variables that move where the daemon reads and writes
+      # (its state dir, the project list, config) or which herdr it calls, so
+      # the service and the CLI agree. WF_STATE_DIR is one project's root,
+      # not the daemon's: the daemon sets it per child.
+      CARRIED = %w[XDG_STATE_HOME XDG_CONFIG_HOME HERDR_BIN_PATH].freeze
 
       class Failed < StandardError; end
 
@@ -36,9 +41,11 @@ module Wf
       # [out, err, status] of `systemctl --user start wf-daemon.service`.
       def start = systemctl("start", UNIT)
 
-      # D9's unit. A word with a space is quoted and % is doubled, as systemd
-      # reads them.
+      # D9's unit, with PATH and each CARRIED variable set (not empty) in env.
+      # A word with a space is quoted and % is doubled, as systemd reads them.
       def unit_text(bin_dir:, path:)
+        environment = [["PATH", path], *CARRIED.map { [_1, @env[_1]] }.reject { _2.to_s.empty? }]
+                      .map { |name, value| "Environment=#{word("#{name}=#{value}")}" }.join("\n")
         <<~INI
           [Unit]
           Description=wf daemon: holds wf runs
@@ -50,7 +57,7 @@ module Wf
           Restart=on-failure
           RestartSec=2
           KillMode=control-group
-          Environment=#{word("PATH=#{path}")}
+          #{environment}
 
           [Install]
           WantedBy=default.target

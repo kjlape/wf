@@ -89,6 +89,8 @@ class DaemonInstallTest < Minitest::Test
     RestartSec=2
     KillMode=control-group
     Environment=PATH=%<path>s
+    Environment=XDG_STATE_HOME=%<state>s
+    Environment=XDG_CONFIG_HOME=%<config>s
 
     [Install]
     WantedBy=default.target
@@ -99,7 +101,7 @@ class DaemonInstallTest < Minitest::Test
       recorder(env) do |rec|
         code, out, err = wf(env, "install", run: rec.to_proc)
         assert_equal 0, code, err
-        assert_equal format(UNIT, path: env["PATH"]), File.read(unit_path(env))
+        assert_equal format(UNIT, path: env["PATH"], state: env["XDG_STATE_HOME"], config: env["XDG_CONFIG_HOME"]), File.read(unit_path(env))
         assert_equal [%w[systemctl --user daemon-reload],
                       %w[systemctl --user enable --now wf-daemon.service],
                       %w[loginctl show-user owner --property=Linger],
@@ -231,6 +233,36 @@ class DaemonInstallTest < Minitest::Test
     text = systemd.unit_text(bin_dir: "/opt/my wf/bin", path: "/a b:/c%d")
     assert_includes text, "ExecStart=\"/opt/my wf/bin/wf\" daemon run\n"
     assert_includes text, "Environment=\"PATH=/a b:/c%%d\"\n"
+    assert_equal ["Environment=\"PATH=/a b:/c%%d\""], text.lines(chomp: true).grep(/\AEnvironment=/)
+  end
+
+  # The daemon must read and write where the CLI does: the installer's state
+  # and config homes, and its herdr, go into the unit (quoted as PATH is). An
+  # empty one is left out, as wf reads it as unset.
+  def test_the_unit_carries_the_installers_state_and_config_homes_and_herdr
+    env = { "XDG_STATE_HOME" => "/srv/my state", "XDG_CONFIG_HOME" => "/srv/c%fg", "HERDR_BIN_PATH" => "/opt/herdr/bin/herdr",
+            "WF_STATE_DIR" => "/srv/p/.wf" }
+    text = Wf::Daemon::Systemd.new(env: env).unit_text(bin_dir: "/opt/wf/bin", path: "/usr/bin")
+    assert_equal ["Environment=PATH=/usr/bin", "Environment=\"XDG_STATE_HOME=/srv/my state\"",
+                  "Environment=XDG_CONFIG_HOME=/srv/c%%fg", "Environment=HERDR_BIN_PATH=/opt/herdr/bin/herdr"],
+                 text.lines(chomp: true).grep(/\AEnvironment=/)
+
+    text = Wf::Daemon::Systemd.new(env: env.merge("XDG_STATE_HOME" => "")).unit_text(bin_dir: "/b", path: "/usr/bin")
+    refute_includes text, "XDG_STATE_HOME"
+  end
+
+  def test_install_again_with_another_state_home_says_the_unit_changed
+    with_env do |env, dir|
+      recorder(env) do |rec|
+        assert_equal 0, wf(env, "install", run: rec.to_proc).first
+        first = File.read(unit_path(env))
+        env["HERDR_BIN_PATH"] = File.join(dir, "herdr")
+        code, out, err = wf(env, "install", run: rec.to_proc)
+        assert_equal 0, code, err
+        refute_equal first, File.read(unit_path(env))
+        assert_includes out, "wf: the unit changed; wf daemon restart picks it up\n"
+      end
+    end
   end
 
   # A daemon whose status answers held: the entries given.
