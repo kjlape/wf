@@ -50,6 +50,54 @@ class TuiFormFrameTest < Minitest::Test
     assert(lines.any? { |l| l.start_with?("_") })
   end
 
+  # A reply form for a question with options (cycle structured-questions 04).
+  def offered(question: "Tabs or spaces for the config file?")
+    options = [{ label: "Spaces", description: "matches the rest of the repo" }, { label: "Tabs", description: nil }]
+    entry = E.new(kind: :asked, run: "r-1", step: "build", role: "dev", question: question, waiting: 60,
+                  bound_key_id: "k", read_only: false, options: options)
+    Wf::Tui::App.new(owner_key_id: "k", state_dir: "/s")
+                .update(Wf::Tui::App::Poll.new(entries: [entry], now: NOW)).update(:enter)
+  end
+
+  def test_a_reply_with_options_shows_them_the_picker_and_the_note
+    [80, 40].each do |width|
+      lines = frame(offered, width: width, height: 16).map(&:rstrip)
+      assert_equal ["reply  r-1  build  dev", "Tabs or spaces for the config file?",
+                    "  Spaces — matches the rest of the repo", "  Tabs", "", "pick:  [Spaces]  Tabs   other", "",
+                    "note (optional)", "_"], lines[2, 9], "at #{width} columns"
+    end
+    assert_equal Wf::Tui::Frame::REPLY_PICK_HELP, frame(offered, width: 80).last.rstrip
+  end
+
+  def test_with_other_picked_the_field_is_your_answer
+    lines = frame(offered.update(:left), width: 40).map(&:rstrip)
+    assert_includes lines, "pick:   Spaces   Tabs  [other]"
+    assert_includes lines, "your answer"
+    refute_includes lines, "note (optional)"
+  end
+
+  def test_a_tap_on_an_option_picks_it
+    a = offered
+    lines = frame(a, width: 80)
+    row = lines.index { |l| l.start_with?("pick:") }
+    col = lines[row].index("Tabs")
+    tap = Wf::Tui::Frame.tap(a, Struct.new(:row, :col).new(row, col), width: 80, height: 16)
+    assert_equal Wf::Tui::App::Choose.new(index: 1), tap
+    assert_equal "Tabs", a.update(tap).form.picked
+  end
+
+  def test_a_short_screen_cuts_the_question_and_options_and_keeps_the_picker_and_field
+    a = offered(question: (1..20).map { |i| "q#{i}" }.join("\n"))
+    lines = frame(a, height: 10, width: 80).map(&:rstrip)
+    assert_equal 10, lines.size
+    assert_includes lines, "[ctrl-o reads all 22 lines]"
+    assert(lines.any? { |l| l.start_with?("pick:  [Spaces]") })
+    assert_includes lines, "note (optional)"
+    assert_includes lines, "_"
+    pager = a.update(:open).pager
+    assert_equal "q20\n  Spaces — matches the rest of the repo\n  Tabs", pager.text.lines.last(3).join
+  end
+
   def test_a_notice_replaces_the_help_line_on_the_inbox
     entry = E.new(kind: :blocked, run: "r-2", step: "build", reason: "no_ready")
     a = Wf::Tui::App.new(owner_key_id: "k", state_dir: "/s")

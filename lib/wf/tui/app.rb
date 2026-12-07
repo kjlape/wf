@@ -248,7 +248,7 @@ module Wf
 
       def form_pager
         what = form.kind == :dismiss ? "blocked: #{form.reason}" : "question"
-        with(mode: :pager, pager: App::Pager.new(title: "#{form.run}  #{form.step}  #{what}", text: form.question,
+        with(mode: :pager, pager: App::Pager.new(title: "#{form.run}  #{form.step}  #{what}", text: form.shown,
                                                  back: :form))
       end
 
@@ -482,6 +482,15 @@ module Wf
       def choices = options.empty? ? exits : [*options.map { |o| o[:label] }, App::OTHER]
       def picked = options[choice]&.[](:label)
       def other? = !options.empty? && picked.nil?
+
+      # The question as the form shows it: with options, each under it as
+      # "  label — description" (unnumbered: the picker picks, not a number).
+      def shown
+        return question if options.empty?
+
+        lines = options.map { |o| "  #{o[:label]}#{" — #{o[:description]}" if o[:description]}" }
+        [question.chomp, *lines].join("\n")
+      end
       def pick(by) = choices.empty? ? self : with(choice: (choice + by) % choices.size, field: 0)
       def fields = inputs.fetch(exit, [])
       def in_field? = field < fields.size

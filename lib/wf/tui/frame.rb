@@ -18,6 +18,7 @@ module Wf
       STOP_HELP = Buttons.text(Buttons::STOP)
       FORM_HELP = Buttons.text(Buttons::FORM)
       REPLY_HELP = Buttons.text(Buttons::REPLY)
+      REPLY_PICK_HELP = Buttons.text(Buttons::REPLY_PICK)
       BLOCKED_HELP = Buttons.text(Buttons::BLOCKED)
       DISMISS_HELP = Buttons.text(Buttons::DISMISS)
       START_HELP = Buttons.text(Buttons::START)
@@ -103,7 +104,7 @@ module Wf
       def footer(app, width)
         return [Buttons::Row.new(text: "error: #{app.shown_error}", hits: [[0, width, ACK]])] if app.shown_error
         return [plain(confirm_line(app.confirm)), *Buttons.rows(Buttons::CONFIRM, width)] if app.confirm
-        return Buttons.rows(FORM_BARS.fetch(app.form.kind), width) if app.mode == :form
+        return Buttons.rows(form_bar(app.form), width) if app.mode == :form
         return [Buttons::Row.new(text: app.notice, hits: [[0, width, ACK]])] if app.notice
 
         Buttons.rows(bar(app), width)
@@ -118,6 +119,9 @@ module Wf
         else BARS.fetch(app.mode)
         end
       end
+
+      # A reply with options has a picker, so its bar has tab.
+      def form_bar(f) = f.kind == :reply && !f.options.empty? ? Buttons::REPLY_PICK : FORM_BARS.fetch(f.kind)
 
       def plain(text) = Buttons::Row.new(text: text, hits: [])
 
@@ -242,10 +246,10 @@ module Wf
         picker = exits ? ["", exits.text] : []
         fields = f.kind == :start ? fields(f) : []
         request = f.in_field? ? app.text : "#{app.text}_"
-        rest = [*picker, *(["", *fields] unless fields.empty?), "", *wrap(request, width),
+        rest = [*picker, *(["", *fields] unless fields.empty?), "", *field_label(f), *wrap(request, width),
                 *(["", *wrap(f.message, width)] if f.message), *(["", "submitting…"] if app.submit)]
-        question = cut(wrap(f.question, width), [room - 1 - rest.size, 0].max,
-                       Text.wrap(Text.expand_tabs(f.question), width).size)
+        question = cut(wrap(f.shown, width), [room - 1 - rest.size, 0].max,
+                       Text.wrap(Text.expand_tabs(f.shown), width).size)
         title = case f.kind
                 when :reply then "reply  #{f.run}  #{f.step}  #{f.role}"
                 when :dismiss then "dismiss #{f.run}  #{f.step}  #{f.reason}"
@@ -267,13 +271,22 @@ module Wf
         end
       end
 
-      # A reply or a dismissal has no exits to pick; a start with no
-      # workflows shows none.
-      def picker(f)
-        label = { answer: "exit:  ", start: "workflow:  " }[f.kind]
-        return nil if label.nil? || f.exits.empty? && f.kind == :start
+      # A reply's text field says what it is when the question has options:
+      # a note to the picked option, or the answer outside them (other).
+      def field_label(f)
+        return [] unless f.kind == :reply && !f.options.empty?
 
-        cells = f.exits.each_with_index.map { |x, i| [i == f.choice ? "[#{x}]" : " #{x} ", App::Choose.new(index: i)] }
+        [f.other? ? "your answer" : "note (optional)"]
+      end
+
+      # A dismissal has no exits to pick, nor a reply to a question without
+      # options; a start with no workflows shows none. A reply's choices are
+      # its options, then other.
+      def picker(f)
+        label = { answer: "exit:  ", start: "workflow:  ", reply: "pick:  " }[f.kind]
+        return nil if label.nil? || f.choices.empty? && f.kind != :answer
+
+        cells = f.choices.each_with_index.map { |x, i| [i == f.choice ? "[#{x}]" : " #{x} ", App::Choose.new(index: i)] }
         row = Buttons.row(cells)
         Buttons::Row.new(text: label + row.text, hits: row.hits.map { |from, to, e| [from + label.length, to + label.length, e] })
       end
@@ -328,7 +341,8 @@ module Wf
 
       def kind_text(e, now)
         case e.kind
-        when :waiting, :asked then Views::Inbox.first_line(e.question)
+        when :waiting then Views::Inbox.first_line(e.question)
+        when :asked then [Views::Inbox.first_line(e.question), options_count(e.options.to_a)].compact.join("  ")
         when :blocked then Views::Inbox.first_line(e.text)
         when :stale
           ago = now ? [(now - Time.iso8601(e.last_event_at)).to_i, 0].max : 0
@@ -336,6 +350,9 @@ module Wf
         when :paused then Views::Inbox.paused_text(e.paused_at, e.why, e.waiting)
         end
       end
+
+      # An asked entry's options as a count; the form lists them.
+      def options_count(options) = ("(#{options.size} options)" unless options.empty?)
 
       def fit(line, width) = Text.fit(line, width)
     end

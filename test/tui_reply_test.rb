@@ -94,6 +94,15 @@ class TuiReplyTest < Minitest::Test
     assert_nil a.form.exit
   end
 
+  def test_an_asked_row_with_options_counts_them_on_its_detail
+    assert_includes frame(app(offered), width: 100),
+                    "> asked    r-1  build  dev (3m)  Tabs or spaces for the config file?  (2 options)"
+    narrow = frame(app(offered), width: 59)
+    assert_includes narrow, "> asked    r-1  build  dev (3m)"
+    assert_includes narrow, "    Tabs or spaces for the config file?  (2 options)"
+    refute(narrow.any? { |l| l.include?("Spaces") }, "the list shows the count, not the options")
+  end
+
   def test_tab_and_the_arrows_move_the_pick_and_choose_picks_one
     a = app(offered).update(:enter)
     assert_equal "Tabs", a.update(:tab).form.picked
