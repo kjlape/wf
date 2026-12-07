@@ -1,6 +1,6 @@
 # 02: the owner picks an option
 
-Status: not started.
+Status: done (2026-12-07). `rake test`: 1193 runs, 0 failures, 1 error that is not this slice's (`DaemonCliTest#test_start_without_a_unit_starts_a_detached_daemon_that_status_finds`, which errors the same on 01's last commit in the builder's sandbox). Choices made while building are under "Decisions (made while building)" below.
 
 - **Depends on:** 01. **Parallel with:** 04 (wave 1; 04 merges after this one).
 - **Size:** S, est ~130 LOC (bottom-up ~85 × 1.5; analogues ab1a697, 144, and 5084c7c, 44: `wf reply`'s parsing, `Actions::Reply` and its "name one" listing). **Axis:** operation (answering by pick).
@@ -46,6 +46,19 @@ The owner's CLI half of the pitch's second section and the pick half of its thir
 ## Done when
 
 `wf reply --pick 2 "and fix .editorconfig"` on a question offering Spaces and Tabs records a signed answer whose pick is Tabs, `wf show` displays `picked: Tabs`, the text typed into the fake agent's tab names Tabs and the note, `wf reply --pick other "x"` and `--pick` on a question without options are refused with nothing recorded, AT-12 passes and `rake test` passes.
+
+## Decisions (made while building)
+
+- **A pick without a note** still records `text_ref`, of an empty blob, so every reader that takes `answer_ref` to mean "answered" is unchanged. The payload is `{question, text_ref, pick}`; a plain reply's stays `{question, text_ref}`.
+- **Resolving `pick:`** (`Actions::Reply.resolve`): an Integer or a digit string is a 1-based number (digit-only labels are refused by 01, so it is never a label; `02` is 2); anything else is a full label compared with `casecmp?`. The event records the agent's own label. The fold's question carries `pick: nil` from the ask on.
+- **Order of the checks:** today's refusals first; the empty-answer check applies only without a pick, the size check to the note too; the pick is resolved last, after liveness.
+- **Refusal wording and codes:** `wf: the question in run r-1 offers no options to pick; answer it with wf reply --run r-1 "<text>".` (67); `wf: other is not an option to pick; to answer outside the options, run wf reply --run r-1 "<text>".` (66); `wf: --pick needs an option's number or label.` (66, also for `--pick` with no value on the CLI); `wf: no option 3; the options are:` (or `no option "Tab"`) then the numbered options indented two spaces (66). Each ends `wf: nothing was recorded.`
+- **The CLI's note:** with `--pick` and no note words, `wf reply` reads stdin when it is not a terminal, as a plain reply does; nothing there is no note.
+- **The delivered pick:** `picked: <label>` is the first line of the answer, under `## The owner's answer` and `You asked:`; then `The owner picked option N: <label> (<description>).` (no parentheses without a description), then `Their note: <note>` on one line when there is one.
+- **`picked:` shows once the question is answered**, before delivery too (`asked: …  answered  picked: Tabs`; `…, answered, not yet delivered, picked: Tabs`). `wf show`'s header `asked:` line is `wf status`'s, so it shows there too. `Views.picked(question)` gives the label, `other`, or nil; `Views::Run::Question` gains `picked` (that display value).
+- **The pager:** `The owner picked: Tabs`, then `Their note:` and the note on its own lines if there is one; for other, `The owner picked: other` then `The owner's answer:` and the text.
+- **`wf reply`'s "name one" listing** for a question with options: its `--pick <n> ["<note>"]` command in the command column, and under it `      or: wf reply --run <run> "<text>"`; `Views::Inbox.reply_commands` makes the commands for both the listing and the inbox.
+- **Tests for the run view's `picked:`** went in `test/tui_run_view_test.rb` (on `Views::Run.question_rows`/`question_text`), not `test/tui_reply_test.rb`, which 04 is changing.
 
 ## Deployment
 
