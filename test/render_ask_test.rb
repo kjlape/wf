@@ -7,6 +7,8 @@ class RenderAskTest < Minitest::Test
   STEP = Wf::Step.new(name: "build", kind: :agent, by: "dev", prompt: "Implement it.", exits: %w[done blocked])
   ASK_LINE = 'To ask the owner something without ending this step, run:  wf ask "<question>"  ' \
              "(it also works for a question you can keep working around). " \
+             'Offer choices with --option "<label>: <why>" (2 to 4; your recommendation first, and say so); ' \
+             "the owner can always answer outside them. " \
              "If something only the owner can fix stops you (a locked signing key, a login, a permission prompt, " \
              "a missing secret), run wf ask with what you need and stop; the owner's reply arrives as your next " \
              "message, then carry on."
@@ -97,8 +99,43 @@ class RenderAskTest < Minitest::Test
     refute_includes text, "Their note"
   end
 
-  def test_a_plain_answer_to_a_question_with_options_is_todays_text_until_slice_03
-    assert_equal Wf::Render.answer(question: "q", answer: "Neither.", step: STEP),
-                 Wf::Render.answer(question: "q", answer: "Neither.", step: STEP, options: OPTIONS)
+  # Cycle structured-questions 03, owner decisions 14 and 15.
+  def test_a_plain_answer_to_a_question_with_options_is_none_of_them
+    text = Wf::Render.answer(question: "Tabs or spaces?", answer: "Neither: this file is generated\n", step: STEP,
+                             options: OPTIONS)
+    assert_equal <<~TEXT, text
+      ## The owner's answer
+      You asked: Tabs or spaces?
+
+      picked: other
+      The owner chose none of your options. Their answer: Neither: this file is generated
+      Reconsider how you framed the question before you carry on; if you still need a decision, ask again with wf ask.
+
+      Continue step "build".
+      When you are done, run:  wf done "<one-paragraph summary>"
+      #{BLOCKED_WITH_OWNER}
+      Run exactly one of these, then stop.
+      #{ASK_LINE}
+    TEXT
+  end
+
+  def test_none_of_them_names_the_agents_wf
+    wf = "env WF_RUN=r-1 /opt/wf"
+    text = Wf::Render.answer(question: "q", answer: "Neither.", step: STEP, wf: wf, options: OPTIONS)
+    assert_includes text, "ask again with #{wf} ask.\n"
+  end
+
+  def test_a_question_without_options_is_delivered_as_before
+    assert_equal Wf::Render.answer(question: "q", answer: "Spaces.", step: STEP),
+                 Wf::Render.answer(question: "q", answer: "Spaces.", step: STEP, options: [])
+    refute_includes Wf::Render.answer(question: "q", answer: "Spaces.", step: STEP), "picked:"
+  end
+
+  def test_the_turn_prompt_tells_agents_to_offer_options
+    wf = "env WF_RUN=r-1 /opt/wf"
+    prompt = Wf::Render.turn(request: "r", step: STEP, owner: true, wf: wf)
+    assert_includes prompt, 'Offer choices with --option "<label>: <why>" (2 to 4; your recommendation first, and say so); ' \
+                            "the owner can always answer outside them."
+    assert_includes prompt, %(run:  #{wf} ask "<question>")
   end
 end

@@ -57,7 +57,7 @@ class AskRunnerTest < Minitest::Test
     end
   end
 
-  def test_the_fake_agent_asks_with_options_and_a_plain_reply_still_answers
+  def test_a_plain_reply_to_a_question_with_options_is_typed_in_as_none_of_them
     options = ["Spaces: matches the repo", "Tabs"]
     play({ "on_prompt" => [turn_with({ "ask" => { "text" => "Tabs or spaces?", "options" => options } }), turn_with(done)],
            "owner" => { "on_question" => [[reply]] } }, workflow: OWNED) do |at, events|
@@ -66,7 +66,11 @@ class AskRunnerTest < Minitest::Test
       asked = events.find { |e| e["type"] == "question.asked" }["payload"]
       assert_equal [{ "label" => "Spaces", "description" => "matches the repo" }, { "label" => "Tabs", "description" => nil }],
                    asked["options"]
-      assert_includes at.adapter.prompts.last[:text], "Spaces."
+      text = at.adapter.prompts.last[:text]
+      assert_includes text, "picked: other\nThe owner chose none of your options. Their answer: Spaces.\n" \
+                            "Reconsider how you framed the question before you carry on; " \
+                            "if you still need a decision, ask again with "
+      assert_empty at.normalized_projection["anomalies"]
     end
   end
 
