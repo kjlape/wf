@@ -15,7 +15,7 @@ The agent's half of the pitch's first section and the owner's first look at it. 
 
 ## Behavior
 
-- **`wf ask [--option "<label>[: <description>]"]... "<question>"`.** Repeated `--option` flags before the question's words. Text before the first `: ` is the label, the rest the description (optional). Labels and descriptions are stripped.
+- **`wf ask [--option "<label>[: <description>]"]... "<question>"`.** Repeated `--option` flags anywhere among the question's words (overview decision 19, made after this slice; it was "before the question's words"); `--` ends the flags. Text before the first `: ` is the label, the rest the description (optional). Labels and descriptions are stripped.
 - **Refused, with nothing recorded,** before any other check that records (the same place as the empty-question check, `write_path.rb:78`):
   - exactly one option;
   - more than 4 options (owner decision 1);
@@ -56,7 +56,7 @@ In a run under the fake adapter, `wf ask --option "Spaces: matches the rest of t
 ## Decisions (made while building)
 
 - **An option without a description** is stored `{"label": "Tabs", "description": null}`: both keys always, so readers need not check for one. A description left empty after stripping (`"Tabs: "`) is null too.
-- **Only `--option <spec>` pairs before the question's first word are options;** an `--option` later is part of the question, as the slice says. No `--` terminator was needed. `--option` with no value is refused (66, `wf: --option needs "<label>[: <description>]".`).
+- **Only `--option <spec>` pairs before the question's first word were options;** an `--option` later was part of the question, as the slice said. No `--` terminator was needed. *Superseded by overview decision 19:* `--option` is taken anywhere and `--` ends the flags. `--option` with no value is refused (66, `wf: --option needs "<label>[: <description>]".`).
 - **Order of the checks:** after the env, the owner and the empty or oversize question, and before liveness and the open-question check, so every refusal of a bad set records nothing. Count first (one, then more than 4), then each option in turn (newline, empty label, over 40 characters, digits only, `other`, a description over `Store::INLINE_CAP`), then duplicates.
 - **Refusal wording** (each `wf: <why>.` then `wf: nothing was recorded.`, exit 66): `one option; offer 2 to 4, or none`; `5 options; offer at most 4`; `option 1 has an empty label`; `options 1 and 2 have the same label (tabs)` (the label lower-cased); `option 2 is labelled "Other"; other is reserved for answering outside the options`; `option 1's label is 41 characters; the limit is 40`; `option 1's label "2" is only digits; wf reply --pick takes a number as the option's place`; `option 1 has a newline; keep a label and its description on one line`; `option 1's description is 4097 bytes; the limit is 4096`.
 - **Layout:** the inbox indents the numbered lines two past its detail column (as the pitch shows); `wf show` and the TUI's run view two past `asked:` (six spaces); the pager two spaces, right under the question and before the answer. In the run view they are lines, not rows: the selection still moves from the last step to the question row and no further. `Views.option_lines` makes the numbered lines for all three.

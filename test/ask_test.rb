@@ -168,12 +168,46 @@ class AskTest < Minitest::Test
     assert_equal 5, count
   end
 
-  def test_words_after_the_question_start_are_never_options
+  def test_options_after_the_question_words_are_options
     open_turn
-    assert_equal 0, ask("why", "--option", "A?").first
+    code, out, = ask("Tabs", "or", "spaces?", "--option", "Spaces: matches the repo", "--option", "Tabs")
+    assert_equal [0, "r-1:6\n"], [code, out]
+    p = @store.events("r-1").last["payload"]
+    assert_equal [{ "label" => "Spaces", "description" => "matches the repo" },
+                  { "label" => "Tabs", "description" => nil }], p["options"]
+    assert_equal "Tabs or spaces?", @store.blob(p["text_ref"])
+  end
+
+  def test_options_mixed_in_among_the_question_words
+    open_turn
+    assert_equal 0, ask("Tabs", "--option", "Spaces", "or", "--option", "Tabs", "spaces?").first
+    p = @store.events("r-1").last["payload"]
+    assert_equal %w[Spaces Tabs], p["options"].map { |o| o["label"] }
+    assert_equal "Tabs or spaces?", @store.blob(p["text_ref"])
+  end
+
+  def test_double_dash_ends_the_flags_so_the_question_can_say_option
+    open_turn
+    assert_equal 0, ask("--option", "A", "--option", "B", "--", "Should", "I", "add", "--option", "C?").first
+    p = @store.events("r-1").last["payload"]
+    assert_equal %w[A B], p["options"].map { |o| o["label"] }
+    assert_equal "Should I add --option C?", @store.blob(p["text_ref"])
+  end
+
+  def test_words_before_a_double_dash_stay_in_the_question
+    open_turn
+    assert_equal 0, ask("Why", "--", "--option", "--", "x?").first
     e = @store.events("r-1").last
     refute e["payload"].key?("options")
-    assert_equal "why --option A?", @store.blob(e["payload"]["text_ref"])
+    assert_equal "Why --option -- x?", @store.blob(e["payload"]["text_ref"])
+  end
+
+  def test_a_trailing_option_without_a_value_is_refused
+    open_turn
+    code, _, err = ask("q?", "--option", "A", "--option")
+    assert_equal 66, code
+    assert_match(/--option needs "<label>\[: <description>\]"/, err)
+    assert_equal 5, count
   end
 
   def test_usage_names_the_option_flag

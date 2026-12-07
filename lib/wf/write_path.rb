@@ -51,9 +51,10 @@ module Wf
       e.code
     end
 
-    # `wf ask [--option "<label>[: <description>]"]... [text]`: one
-    # agent-authored question.asked for the open turn, returning at once
-    # (cycle ask-the-owner 01; options, cycle structured-questions 01).
+    # `wf ask [--option "<label>[: <description>]"]... [text]`, the flags
+    # anywhere and `--` ending them: one agent-authored question.asked for
+    # the open turn, returning at once (cycle ask-the-owner 01; options,
+    # cycle structured-questions 01).
     # Returns the exit code.
     def ask(words, stdin: nil, out: $stdout, err: $stderr)
       out.puts record_question(words, stdin)["id"]
@@ -114,19 +115,26 @@ module Wf
       end
     end
 
-    # Leading `--option <spec>` pairs are the options, [{label, description}];
-    # the rest is the question. A spec's label is the text before its first
-    # ": ", its description (or nil) the rest, both stripped.
+    # `--option <spec>` pairs anywhere in argv are the options,
+    # [{label, description}]; the other words, in order, are the question.
+    # `--` ends the flags: every word after it is the question's. A spec's
+    # label is the text before its first ": ", its description (or nil) the
+    # rest, both stripped.
     def split_options(argv)
       words = argv.dup
       options = []
-      while words.first == "--option"
-        words.shift
-        spec = words.shift or reject BAD_SHAPE, 'wf: --option needs "<label>[: <description>]".', "wf: nothing was recorded."
-        label, description = spec.split(": ", 2).map(&:strip)
-        options << { "label" => label.to_s, "description" => (description unless description.to_s.empty?) }
+      question = []
+      while (word = words.shift)
+        case word
+        when "--" then break question.concat(words)
+        when "--option"
+          spec = words.shift or reject BAD_SHAPE, 'wf: --option needs "<label>[: <description>]".', "wf: nothing was recorded."
+          label, description = spec.split(": ", 2).map(&:strip)
+          options << { "label" => label.to_s, "description" => (description unless description.to_s.empty?) }
+        else question << word
+        end
       end
-      [options, words]
+      [options, question]
     end
 
     def check_options!(options)

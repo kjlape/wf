@@ -1,6 +1,6 @@
 # Cycle: structured questions
 
-Status: in progress (5 slices; every owner decision made; 01 done, 02 and 04 next). Written 2026-12-07. `pitches/structured-questions.md` (one small cycle). Built on branch `structured-questions`, one worktree per slice, test-first, a commit per step.
+Status: in progress (5 slices; every owner decision made; 01, 02 and 04 done, 03 next). Written 2026-12-07. `pitches/structured-questions.md` (one small cycle). Built on branch `structured-questions`, one worktree per slice, test-first, a commit per step.
 
 ## Goal
 
@@ -49,6 +49,10 @@ The questions this plan left open. Each slice's "Decided before this slice start
 16. **TUI inbox entries** show a count on the detail line ("(2 options)"), not the list.
 17. **The TUI picker** is labelled `pick:  `; its keys are Tab and ←/→ only, no number keys.
 18. **`picked:` after the step ends:** not shown; the run view shows only the current step's question, as today.
+
+## Decided while building (owner, 2026-12-07)
+
+19. **`--option` anywhere in `wf ask`'s arguments:** before, after or mixed in among the question's words, which are the other words in order (the pitch's own example puts the options after the question). `--` ends the flags: every word after it is question text, so a question can contain `--option`. Nothing else changes: the refusals and their order, a plain ask's event, and an `--option` with no value refused. This replaces 01's "options only before the question's words".
 
 ## How the cycle runs
 
@@ -124,7 +128,7 @@ Departure from `draft-slices`, as in the daemon cycle: there are no PRs to calib
 | Risk | Affects | Mitigation |
 |---|---|---|
 | A new key on a plain ask or reply would change AT-8's expected events and old logs' display | 01, 02 | the AT rule above: no new key unless options or a pick are given; a projection test folds an AT-8 log exactly as before |
-| `wf ask`'s question is its joined words; adding flags means a question that starts with `--option` changes meaning | 01 | flags parse only before the question words (or `--` ends them, if the builder needs it); an agent's question never starts with `--option` in practice |
+| `wf ask`'s question is its joined words; adding flags means a question that contains `--option` changes meaning | 01 | decided 19: `--option` is a flag wherever it stands and `--` ends the flags, so a question that needs the literal text puts it after `--` |
 | The TUI form's field and picker were built for exits (`App::Form#exit`, `#fields`, `field_key`); reusing them for options could make `other` look like an exit | 04 | the pitch's Rabbit Hole: options stay on the question; the form gets its option list from the inbox entry, and `Submit` carries a pick, never an exit |
 | A long description list pushes the text field off a phone's screen | 04 | `form_layout` already cuts the question and points at Ctrl-O; option lines are cut the same way (decided in 04) |
 | 02 and 04 are built at once against `Actions::Reply`'s new `pick:` keyword | 04 | the keyword is named here; 04 merges after 02 and re-runs `rake test` |

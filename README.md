@@ -227,12 +227,12 @@ wf reply --run <id> "Spaces."         # (owner) signed, like wf answer
 When the answer is a choice, the agent can offer 2 to 4 options with `--option`, each `"<label>[: <description>]"` (the text before the first `: ` is the label):
 
 ```sh
-wf ask --option "Spaces: matches the rest of the repo" \
-       --option "Tabs: matches .editorconfig" \
-       "Tabs or spaces for the config file?"
+wf ask "Tabs or spaces for the config file?" \
+  --option "Spaces: matches the rest of the repo" \
+  --option "Tabs: matches .editorconfig"
 ```
 
-The flags come before the question; an `--option` after its first word is part of the question. `wf inbox`, `wf show` and the TUI's run view number the options under the question (`1. Spaces — matches the rest of the repo`). `wf ask` refuses, with exit 66 and nothing recorded, a single option, more than 4, an empty label, a label over 40 characters or only digits, two labels that differ only in case, a newline in a label or description, and the label `other`, which is reserved for answering outside the options. A question without options looks as it always has.
+`--option` can come anywhere in the arguments, before, after or among the question's words, which are the rest in order. `--` ends the flags: everything after it is the question, so a question can say `--option` itself (`wf ask --option A --option B -- "Should I add --option C?"`). `wf inbox`, `wf show` and the TUI's run view number the options under the question (`1. Spaces — matches the rest of the repo`). `wf ask` refuses, with exit 66 and nothing recorded, a single option, more than 4, an empty label, a label over 40 characters or only digits, two labels that differ only in case, a newline in a label or description, and the label `other`, which is reserved for answering outside the options. A question without options looks as it always has.
 
 You answer a question with options by picking one, by number (from 1) or by its full label, ignoring case, with an optional note:
 
