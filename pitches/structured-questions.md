@@ -1,10 +1,10 @@
 ---
-status: pitched
+status: in_progress
 pitched: 2026-12-05
-started: ~
+started: 2026-12-07
 completed: ~
 audited: ~
-slices: ~
+slices: cycles/structured-questions/
 ---
 
 # Structured questions: agents offer options, the owner picks or says otherwise

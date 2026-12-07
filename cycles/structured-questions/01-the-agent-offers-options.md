@@ -1,0 +1,58 @@
+# 01: the agent offers options
+
+Status: not started.
+
+- **Depends on:** none. **Parallel with:** none (wave 0).
+- **Size:** S, est ~120 LOC (bottom-up ~80 × 1.5; analogue ab1a697, ask-the-owner 01's write path and reply, 144). **Axis:** data variant (a question with options).
+- **Files:** `lib/wf/write_path.rb` (`ask`, `record_question`), `lib/wf/projection.rb` (`ask!`), `lib/wf/views/support.rb` (`Asked`, `asked_of_owner`), `lib/wf/views/inbox.rb` (`Entry`, `block`), `lib/wf/views/run.rb` (`Question`, `question`, `question_rows`, `question_text`), `lib/wf/cli.rb` (USAGE line for `wf ask`), `test/support/acceptance.rb` (the ask lambda), README, LEAKS.
+- **Decided before this slice starts** (see the overview's pending owner decisions): the event shape for options, the label rules, the separator, and `wf ask`'s refusal wording and codes.
+
+**Job:** When an agent asks a question that is a choice, it passes the choices with `--option`, and the owner sees them numbered under the question, observed via `wf inbox` and `wf show <run>`.
+
+## Goal
+
+The agent's half of the pitch's first section and the owner's first look at it. Options are recorded once, validated once, and every view reads them from the projection. A plain `wf ask` and its events are unchanged.
+
+## Behavior
+
+- **`wf ask [--option "<label>[: <description>]"]... "<question>"`.** Repeated `--option` flags before the question's words. Text before the first `: ` is the label, the rest the description (optional). Labels and descriptions are stripped.
+- **Refused, with nothing recorded,** before any other check that records (the same place as the empty-question check, `write_path.rb:78`):
+  - exactly one option;
+  - more than 4 options (owner decision 1);
+  - an empty label;
+  - two options with the same label (with or without case, as decided);
+  - a label `other`, any case (reserved, owner decision 2);
+  - a label that breaks the decided label rules (length, digits only, newline).
+  Each refusal says what was wrong and ends `wf: nothing was recorded.`, with the decided exit code.
+- **The event:** `question.asked` carries the options in the decided shape. Without `--option` its payload is exactly today's (`{step, turn, text_ref}`): no new key.
+- **Projection** (`ask!`): `State#question` gains `options` (an array of `{label, description}`, or `[]` when the event has none). Nothing else changes; `closed_question` keeps them.
+- **Views:**
+  - `Views::Asked` and `Views::Inbox::Entry` gain `options`; `asked_of_owner` fills it.
+  - `wf inbox` lists the options under an `asked` entry, numbered from 1, between the question line and the reply line, as the pitch shows:
+    ```
+    asked    r-3f2a  build  dev (4m)  Tabs or spaces for the config file?
+               1. Spaces — matches the rest of the repo
+               2. Tabs — matches .editorconfig
+             reply: wf reply --run r-3f2a "<text>"
+    ```
+    (The reply line is unchanged here; 02 decides what it says for a question with options.) An option without a description is its label alone.
+  - `wf show` (`Views::Run.question_rows`) lists them the same way under its `asked:` row, so the TUI's run view gets them too (`frame.rb:214`); `question_text` (the pager) lists them under the question.
+  - `wf status`'s one-line `asked:` (`Views.asked`) is unchanged.
+- **Test harness:** the fake adapter's `ask` action accepts `options: [...]` and the ask lambda (`test/support/acceptance.rb:117`) passes them as `--option` arguments.
+- **Docs:** README's `wf ask` paragraph and USAGE gain `--option`; LEAKS gets §23 for `question.asked`'s new field (02 adds the pick to it).
+
+## Tests
+
+- `test/ask_test.rb`: two options record the decided payload and print the event id; with and without descriptions; each refusal above records nothing and exits with its code; a plain `wf ask` records exactly today's payload.
+- `test/question_projection_test.rb`: a question with options folds `options`; one without folds `[]`; an AT-8 log folds as before.
+- `test/asked_inbox_test.rb`, `test/inbox_cli_test.rb`: numbered options under the entry; a question without options prints as today.
+- `test/question_show_test.rb`, `test/tui_run_view_test.rb`: the options under the `asked:` row and in the pager text.
+- AT-1 to AT-11 pass unchanged; `rake test` passes.
+
+## Done when
+
+In a run under the fake adapter, `wf ask --option "Spaces: matches the rest of the repo" --option "Tabs: matches .editorconfig" "Tabs or spaces?"` records a question whose options `wf inbox` and `wf show` list as `1. Spaces — ...` and `2. Tabs — ...`; `wf ask --option "Spaces" "..."` is refused with nothing recorded; AT-8 passes unchanged; `rake test` passes.
+
+## Deployment
+
+Not applicable: a local CLI change. A question with options can be answered with a plain `wf reply` until 02 lands; the agent gets today's `## The owner's answer`.
