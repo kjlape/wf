@@ -47,19 +47,29 @@ module Wf
     def ask_line(wf = "wf") = wf == "wf" ? ASK_LINE : ASK_LINE.sub("wf ask \"") { "#{wf} ask \"" }
 
     # What the runner types into the agent's tab once the owner has replied
-    # to its question (cycle ask-the-owner 01).
-    def answer(question:, answer:, step:, wf: "wf")
+    # to its question (cycle ask-the-owner 01). With a pick (cycle
+    # structured-questions 02) the answer names the option the owner picked,
+    # from the question's options, and the answer text is their note.
+    def answer(question:, answer:, step:, wf: "wf", options: [], pick: nil)
       <<~TEXT
         ## The owner's answer
         You asked: #{question.strip}
 
-        #{answer.strip}
+        #{pick ? picked(options, pick, answer) : answer.strip}
 
         Continue step "#{step.name}".
         #{finish_lines(step, owner: true, wf: wf)}
         Run exactly one of these, then stop.
         #{ask_line(wf)}
       TEXT
+    end
+
+    def picked(options, pick, note)
+      n = options.index { |o| o[:label] == pick }
+      description = options[n][:description] if n
+      lines = ["picked: #{pick}", "The owner picked option #{n + 1}: #{pick}#{" (#{description})" if description}."]
+      lines << "Their note: #{note.strip}" unless note.strip.empty?
+      lines.join("\n")
     end
 
     # An owner step with shows: (cycle prompt-shaping 03): its question, then

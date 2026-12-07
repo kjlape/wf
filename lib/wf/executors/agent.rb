@@ -210,7 +210,7 @@ module Wf
 
       def deliver(session, step, question)
         text = Render.answer(question: @r.store.blob(question[:text_ref]), answer: @r.store.blob(question[:answer_ref]),
-                             step: step, wf: @r.agent_wf(session))
+                             step: step, wf: @r.agent_wf(session), options: question[:options], pick: question[:pick])
         @r.adapter.send_text(session.handle, text)
         # Recorded like a turn's prompt, so the log shows what was typed in.
         @r.append("question.delivered", question: question[:id], prompt_ref: @r.blob(text))

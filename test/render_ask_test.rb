@@ -68,4 +68,37 @@ class RenderAskTest < Minitest::Test
     assert_includes text, %(#{wf} blocked "<why>")
     assert_includes text, %(run:  #{wf} ask "<question>")
   end
+
+  OPTIONS = [{ label: "Spaces", description: "matches the repo" }, { label: "Tabs", description: nil }].freeze
+
+  # Cycle structured-questions 02, owner decision 13.
+  def test_a_pick_with_a_note
+    text = Wf::Render.answer(question: "Tabs or spaces?", answer: "and fix .editorconfig\n", step: STEP,
+                             options: OPTIONS, pick: "Spaces")
+    assert_equal <<~TEXT, text
+      ## The owner's answer
+      You asked: Tabs or spaces?
+
+      picked: Spaces
+      The owner picked option 1: Spaces (matches the repo).
+      Their note: and fix .editorconfig
+
+      Continue step "build".
+      When you are done, run:  wf done "<one-paragraph summary>"
+      #{BLOCKED_WITH_OWNER}
+      Run exactly one of these, then stop.
+      #{ASK_LINE}
+    TEXT
+  end
+
+  def test_a_pick_without_a_note_or_a_description
+    text = Wf::Render.answer(question: "Tabs or spaces?", answer: " ", step: STEP, options: OPTIONS, pick: "Tabs")
+    assert_includes text, "You asked: Tabs or spaces?\n\npicked: Tabs\nThe owner picked option 2: Tabs.\n\nContinue"
+    refute_includes text, "Their note"
+  end
+
+  def test_a_plain_answer_to_a_question_with_options_is_todays_text_until_slice_03
+    assert_equal Wf::Render.answer(question: "q", answer: "Neither.", step: STEP),
+                 Wf::Render.answer(question: "q", answer: "Neither.", step: STEP, options: OPTIONS)
+  end
 end

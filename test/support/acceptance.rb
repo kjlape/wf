@@ -126,8 +126,9 @@ class AcceptanceRun
     answer = lambda do |exit_name, text|
       Wf::Answer.new(env: owner_env, cwd: tmp, clock: clock).call([exit_name, text], out: StringIO.new, err: StringIO.new)
     end
-    reply = lambda do |text|
-      Wf::Actions::Reply.call(store: Wf::Store.new(store.root, clock: clock), run: RUN, text: text, key: owner_key)
+    reply = lambda do |text, pick = nil|
+      Wf::Actions::Reply.call(store: Wf::Store.new(store.root, clock: clock), run: RUN, text: text, key: owner_key,
+                              pick: pick)
     end
     @owner = @scripted_owner && FakeOwner.new(script["owner"], clock: clock, events: -> { store.events(RUN) },
                                               answer: answer, reply: reply)
@@ -225,6 +226,7 @@ end
 #       - [ {wait: 2}, {post: {as: owner, exit: changes, text: "..."}} ]
 #     on_question:   # played when an agent's question.asked lands, through Actions::Reply
 #       - [ {wait: 1}, {reply: {text: "Spaces."}} ]
+#       - [ {reply: {pick: 2, text: "and fix .editorconfig"}} ]   # pick: a number or a label; text: the note
 class FakeOwner
   attr_reader :results, :reply_results
 
@@ -269,7 +271,7 @@ class FakeOwner
 
       @results << @answer.call(value.fetch("exit").to_s, value.fetch("text", "").to_s)
     when "reply"
-      result = @reply.call(value.fetch("text").to_s)
+      result = @reply.call(value.fetch("text", "").to_s, value["pick"])
       @reply_results << (result.is_a?(Wf::Actions::Reply::Ok) ? 0 : result.code)
     else raise "fake owner: unknown action #{key.inspect}"
     end
