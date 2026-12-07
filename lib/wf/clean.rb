@@ -9,10 +9,10 @@ module Wf
   # worktree has no uncommitted changes, and its branch head is already on
   # the recorded base. `--force <run>` drops one ended run that is not safe,
   # and is the only way to drop one that ended in error or one that is stale
-  # (it then ends the run as abandoned). A live run is never touched. A run
-  # whose workflow has a cleanup, and whose log has none, runs it before
-  # anything is removed (cycle mvp-closeout 01); a run whose cleanup failed
-  # is kept without --force. The log and blobs are kept; only that cleanup
+  # (it then ends the run as abandoned). A live or paused run is never
+  # touched. A run whose workflow has a cleanup, and whose log has none,
+  # runs it before anything is removed (cycle mvp-closeout 01); a run whose
+  # cleanup failed is kept without --force. The log and blobs are kept; only that cleanup
   # and an abandoned run's run.ended write to the log.
   class Clean
     ABANDONED = { "cause" => "error", "reason" => "abandoned" }.freeze
