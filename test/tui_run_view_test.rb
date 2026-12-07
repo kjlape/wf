@@ -153,4 +153,29 @@ class TuiRunViewTest < Minitest::Test
     assert app.update("r").update("q").quit?
     assert a.update(:enter).update(App::Loaded.new(ref: REF, text: "x")).update("q").quit?
   end
+
+  # Cycle structured-questions 02: the run view's question row and its pager
+  # say what the owner picked.
+  def picked_question(picked:, answer:)
+    V::Question.new(step: "build", role: "dev", text: "Tabs or spaces?", answer: answer, status: :delivered, seq: 9,
+                    options: [{ label: "Spaces", description: "matches the repo" }, { label: "Tabs", description: nil }],
+                    picked: picked)
+  end
+
+  def test_the_question_row_says_what_was_picked
+    rows = V.question_rows(picked_question(picked: "Tabs", answer: ""))
+    assert_equal "    asked: Tabs or spaces?  delivered  picked: Tabs", rows.first
+    assert_equal "    asked: Tabs or spaces?  delivered  picked: other",
+                 V.question_rows(picked_question(picked: "other", answer: "Neither.")).first
+  end
+
+  def test_the_pager_says_what_was_picked_and_the_note
+    options = "  1. Spaces — matches the repo\n  2. Tabs\n"
+    assert_equal "dev asked (#9):\nTabs or spaces?\n#{options}\nThe owner picked: Tabs\n",
+                 V.question_text(picked_question(picked: "Tabs", answer: ""))
+    assert_equal "dev asked (#9):\nTabs or spaces?\n#{options}\nThe owner picked: Tabs\nTheir note:\nand fix it\n",
+                 V.question_text(picked_question(picked: "Tabs", answer: "and fix it\n"))
+    assert_equal "dev asked (#9):\nTabs or spaces?\n#{options}\nThe owner picked: other\nThe owner's answer:\nNeither.\n",
+                 V.question_text(picked_question(picked: "other", answer: "Neither."))
+  end
 end

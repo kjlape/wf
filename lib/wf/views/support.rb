@@ -82,7 +82,17 @@ module Wf
       state = if question[:delivered] then ", delivered"
               elsif question[:answer_ref] then ", answered, not yet delivered"
               end
-      "asked:    #{question[:role]}: #{text} (##{question[:seq]})#{state}"
+      picked = (p = picked(question)) && ", picked: #{p}"
+      "asked:    #{question[:role]}: #{text} (##{question[:seq]})#{state}#{picked}"
+    end
+
+    # What the owner's answer picked (cycle structured-questions 02): the
+    # option's label, "other" for a plain answer to a question with options,
+    # or nil (not answered, or a question without options).
+    def picked(question)
+      return unless question[:answer_ref] && question[:options].to_a.any?
+
+      question[:pick] || "other"
     end
 
     # A question's options, numbered from 1, one line each: "1. Spaces — why"
