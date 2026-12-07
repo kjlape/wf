@@ -38,7 +38,8 @@ module Wf
     # A run with a question for the owner: live, with an open question that
     # has no answer yet. A question answered but not yet delivered needs
     # nothing more from the owner.
-    Asked = Struct.new(:run, :step, :role, :question, :bound_key_id, :asked_at, :seq, keyword_init: true)
+    # options: the agent's [{label:, description:}], [] for none.
+    Asked = Struct.new(:run, :step, :role, :question, :bound_key_id, :asked_at, :seq, :options, keyword_init: true)
 
     # Every live run with an open, unanswered question, newest run first. The
     # inbox's asked entries and `wf reply` without --run both come from here.
@@ -49,7 +50,7 @@ module Wf
         next unless live.include?(run) && q && !q[:answer_ref] && !q[:delivered]
 
         Asked.new(run: run, step: q[:step], role: q[:role], question: blob_text(store, q[:text_ref]),
-                  bound_key_id: s.principals[Projection::OWNER], seq: q[:seq],
+                  bound_key_id: s.principals[Projection::OWNER], seq: q[:seq], options: q[:options],
                   asked_at: events.find { |e| e["seq"] == q[:seq] }&.fetch("ts"))
       end
     end
@@ -82,6 +83,13 @@ module Wf
               elsif question[:answer_ref] then ", answered, not yet delivered"
               end
       "asked:    #{question[:role]}: #{text} (##{question[:seq]})#{state}"
+    end
+
+    # A question's options, numbered from 1, one line each: "1. Spaces — why"
+    # (cycle structured-questions 01). The inbox, `wf show` and the pager
+    # indent them.
+    def option_lines(options)
+      options.each.with_index(1).map { |o, n| "#{n}. #{o[:label]}#{" — #{o[:description]}" if o[:description]}" }
     end
 
     # A blocked reason as the header and `wf status` print it: a halt adds the

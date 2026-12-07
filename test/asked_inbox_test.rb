@@ -16,14 +16,15 @@ class AskedInboxTest < Minitest::Test
 
   def append(run, type, payload, author: "runner") = @store.append(run, type: type, author: author, payload: payload)
 
-  def asked(run, question: "Use tabs or spaces?\nOr both?", key_id: @key.key_id, step: "build")
+  def asked(run, question: "Use tabs or spaces?\nOr both?", key_id: @key.key_id, step: "build", options: nil)
     append(run, "workflow.bound", { "workflow" => "fix", "digest" => "d" })
     append(run, "run.started", { "cause" => "start" })
     append(run, "principal.bound", { "role" => "owner", "key_id" => key_id, "public_key" => @key.public_key })
     append(run, "step.entered", { "from" => nil, "to" => step, "trigger" => "start", "turn" => 0, "script" => false })
     append(run, "turn.started", { "role" => "dev", "turn" => 1 })
-    append(run, "question.asked", { "step" => step, "turn" => 1, "text_ref" => @store.put_blob(question) },
-           author: "agent:#{run}/dev")
+    payload = { "step" => step, "turn" => 1, "text_ref" => @store.put_blob(question) }
+    payload["options"] = options if options
+    append(run, "question.asked", payload, author: "agent:#{run}/dev")
   end
 
   def holding(runs, &block)
@@ -79,6 +80,31 @@ class AskedInboxTest < Minitest::Test
     TEXT
   end
 
+  OPTIONS = [{ "label" => "Spaces", "description" => "matches the rest of the repo" },
+             { "label" => "Tabs", "description" => nil }].freeze
+
+  def test_options_are_numbered_under_the_question
+    asked("r-1", question: "Tabs or spaces for the config file?", options: OPTIONS)
+    @clock.sleep(240)
+    a, = asked_of_owner
+    assert_equal [{ label: "Spaces", description: "matches the rest of the repo" }, { label: "Tabs", description: nil }],
+                 a.options
+    e, = inbox
+    assert_equal a.options, e.options
+    assert_equal <<~TEXT, Wf::Views::Inbox.render([e], owner_key_id: @key.key_id, now: @clock.now)
+      asked    r-1  build  dev (4m)  Tabs or spaces for the config file?
+                 1. Spaces — matches the rest of the repo
+                 2. Tabs
+               reply: wf reply --run r-1 "<text>"
+    TEXT
+  end
+
+  def test_a_question_without_options_has_none
+    asked("r-1")
+    assert_equal [], asked_of_owner.first.options
+    assert_equal [], inbox.first.options
+  end
+
   def test_read_only_with_another_key_or_none
     other = Wf::OwnerKey.init!(File.join(@tmp, "other"))
     asked("r-1", key_id: other.key_id)
@@ -97,5 +123,12 @@ class AskedInboxTest < Minitest::Test
     code = @store.hold_run("r-1") { Wf::CLI.start(["inbox"], env: @env, cwd: @tmp, out: out, err: StringIO.new, clock: @clock) }
     assert_equal 1, code
     assert_includes out.string, "asked    r-1  build  dev"
+  end
+
+  def test_wf_inbox_prints_the_options
+    asked("r-1", options: OPTIONS)
+    out = StringIO.new
+    @store.hold_run("r-1") { Wf::CLI.start(["inbox"], env: @env, cwd: @tmp, out: out, err: StringIO.new, clock: @clock) }
+    assert_includes out.string, "\n           1. Spaces — matches the rest of the repo\n           2. Tabs\n"
   end
 end

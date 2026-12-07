@@ -23,7 +23,7 @@ module Wf
     module Inbox
       Entry = Struct.new(:kind, :run, :workflow, :step, :started_at, :question, :exits, :waiting, :bound_key_id,
                          :read_only, :reason, :text, :last_event_at, :role, :decided, :paused_at, :why,
-                         :not_resumed, keyword_init: true)
+                         :not_resumed, :options, keyword_init: true)
 
       module_function
 
@@ -53,6 +53,7 @@ module Wf
                     bound_key_id: bound, read_only: owner_key_id.nil? || bound != owner_key_id)
         elsif asked
           Entry.new(kind: :asked, **base, step: asked.step, role: asked.role, question: asked.question,
+                    options: asked.options,
                     waiting: [(now - Time.iso8601(asked.asked_at)).to_i, 0].max, bound_key_id: asked.bound_key_id,
                     read_only: owner_key_id.nil? || asked.bound_key_id != owner_key_id)
         elsif s.state == :blocked && !s.dismissed
@@ -90,6 +91,7 @@ module Wf
                  INDENT + answer_line(e, owner_key_id)]
               when :asked
                 ["asked    #{e.run}  #{e.step}  #{e.role} (#{age(e.waiting)})  #{first_line(e.question)}",
+                 *Views.option_lines(e.options.to_a).map { |l| "#{INDENT}  #{l}" },
                  INDENT + reply_line(e, owner_key_id)]
               when :blocked
                 ["blocked  #{e.run}  #{e.step}  #{e.reason}", *(INDENT + first_line(e.text) if e.text)]
