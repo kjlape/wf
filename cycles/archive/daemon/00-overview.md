@@ -1,6 +1,6 @@
 # Cycle: the wf daemon
 
-Status: built (15 slices, all done; the real-machine reboot passed 2026-12-05). Written 2026-12-05. Roadmap cycle 3 (`pitches/daemon.md`, M). Built on branch `daemon`, one worktree per slice, test-first, a commit per step. No `wf run` of this repository's workflow: the cycle changes the runner a run of it depends on.
+Status: done (15 slices, all done; the real-machine reboot passed 2026-12-05, r-ebb8 for the hard reset; `rake e2e:reboot` passes all four checks; merged into master with cycle mvp-closeout 2026-12-07, archived). Written 2026-12-05. Roadmap cycle 3 (`pitches/daemon.md`, M). Built on branch `daemon`, one worktree per slice, test-first, a commit per step. No `wf run` of this repository's workflow: the cycle changes the runner a run of it depends on.
 
 Baseline on `daemon` at 16842a7: `rake test` 828 runs, 4811 assertions, 0 failures, 0 errors, 0 skips (30.7 s).
 
@@ -192,7 +192,7 @@ All in two slices, in order, since both touch `lib/wf/tui/app.rb`, `frame.rb` an
 | 12 | [the TUI starts and resumes through the daemon](12-the-tui-starts-and-resumes-through-the-daemon.md) (done) | `n` and stale Enter-`y` via the daemon when it runs | 05 | S ~60 | `lib/wf/cli.rb` (`tui`, `tui_resume`), `lib/wf/tui/start_run.rb`, `lib/wf/tui.rb` (notice text) |
 | 13 | [the TUI pauses, resumes and stops](13-the-tui-pauses-resumes-and-stops.md) (done) | paused Enter-`y`, `S` stop, stopping and version notes on the top line | 09, 10, 12 | M ~150 | `lib/wf/tui/{app,frame,buttons}.rb`, `lib/wf/tui.rb`, `lib/wf/cli.rb` (`tui`) |
 | 14 | [reboots in the simulation](14-reboots-in-the-simulation.md) (done) | the reboot simulation as a repeatable e2e: power cycle, planned reboot, stop timeout, with real agents | 07, 08, 09, 10 | M | `spikes/reboot-sim/` → `e2e/reboot-sim/` (moved), new `e2e/reboot-sim/{checks,workflow.rb,...}`, `Rakefile` (`rake e2e:reboot`, not in `rake test`) |
-| 15 | [a real machine reboot](15-a-real-machine-reboot.md) (done) | the owner's checklist and its result | 14, 11, 13 | owner | `cycles/daemon/15-a-real-machine-reboot.md` only |
+| 15 | [a real machine reboot](15-a-real-machine-reboot.md) (done) | the owner's checklist and its result | 14, 11, 13 | owner | `cycles/archive/daemon/15-a-real-machine-reboot.md` only |
 
 Sizes are non-test LOC, bottom-up × 1.5 (see Calibration).
 
@@ -267,7 +267,7 @@ Departure from `draft-slices`: there are no PRs to calibrate against. Work lands
 
 ## Departures from the draft-slices procedure
 
-- **Layout:** `cycles/daemon/`, not `slices/daemon/`: this repository's cycles live under `cycles/` and `bin/cycle` reads that layout (`cycles/archive/resume/00-overview.md` recorded the same departure). Slice files follow the repository's format (Status line, Goal, Behavior, Tests, Done when) with the skill's Job, size, axis, dependencies and Deployment added; `bin/cycle pick` reads the `Status:` lines.
+- **Layout:** `cycles/daemon/` (now `cycles/archive/daemon/`), not `slices/daemon/`: this repository's cycles live under `cycles/` and `bin/cycle` reads that layout (`cycles/archive/resume/00-overview.md` recorded the same departure). Slice files follow the repository's format (Status line, Goal, Behavior, Tests, Done when) with the skill's Job, size, axis, dependencies and Deployment added; `bin/cycle pick` reads the `Status:` lines.
 - **Parallel waves:** the skill sequences slices strictly; the developer asked for parallel lines of work. Waves are listed with each slice's files so the orchestrator can run disjoint slices in separate worktrees; where two slices in a wave touch one file, the overview names the methods each touches.
 - **No product review:** there is no `pitches/.reviews/daemon.md`. The pitch is roadmap cycle 3, shaped with the owner (the reboot spike and the owner's own herdr check are recorded in it), and planning was asked for by the developer. That is recorded here as an exception, not as a passing review or an approved bet.
 - **Calibration:** no PRs (above); sizes are bottom-up × 1.5.

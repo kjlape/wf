@@ -1,10 +1,10 @@
 ---
-status: in_progress
+status: complete
 pitched: 2026-12-04
 started: 2026-12-05
-completed: ~
+completed: 2026-12-07
 audited: ~
-slices: cycles/daemon/
+slices: cycles/archive/daemon/
 ---
 
 # The wf daemon: runs that outlive the terminal
