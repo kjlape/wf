@@ -146,13 +146,15 @@ module Wf
 
     # An agent asks the owner mid-turn (cycle ask-the-owner 01). The question
     # belongs to the step it was asked in: step.entered and run.ended close
-    # it, a turn ending does not.
+    # it, a turn ending does not. Its options, if the agent offered any, are
+    # [{label, description}] (cycle structured-questions 01); else [].
     def ask!(s, e)
       return s.anomalies << anomaly(e, question_rejection(s, e)) if question_rejection(s, e)
 
       p = e["payload"]
       s.question = { seq: e["seq"], id: e["id"], role: AGENT_AUTHOR.match(e["author"])[:role], step: p["step"],
-                     turn: p["turn"], text_ref: p["text_ref"], answer_ref: nil, answer_seq: nil, delivered: false }
+                     turn: p["turn"], text_ref: p["text_ref"], answer_ref: nil, answer_seq: nil, delivered: false,
+                     options: Array(p["options"]).map { |o| { label: o["label"], description: o["description"] } } }
     end
 
     # Why an agent-authored question.asked would not be accepted in state s,
