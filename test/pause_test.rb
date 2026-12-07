@@ -225,6 +225,32 @@ class PauseTest < Minitest::Test
     end
   end
 
+  # The prompt lets an agent keep working around a `wf ask`: while it is
+  # busy the run does not pause, or its later `wf done` would be refused.
+  def test_a_busy_agent_with_an_open_question_is_not_paused_under_it
+    ask = turn_with({ "ask" => { "text" => "Tabs or spaces?" } }, { "wait" => 3 }, done("Chose tabs myself."))
+    script = { "roles" => roles(dev: [ask]), "owner" => { "on_question" => [[{ "wait" => 50 }]] } }
+    asked = ->(events) { events.any? { |e| e["type"] == "question.asked" } }
+    run_with_stop(ASK_WF, script, stop_when: asked) do |at, flag|
+      assert_equal 0, at.rc
+      refute_includes types(at.events), "run.paused"
+      reported = at.events.find { |e| e["type"] == "step.reported" }
+      assert_equal "done", reported["payload"]["exit"]
+      flag.clear!
+    end
+  end
+
+  def test_a_busy_agent_with_an_open_question_is_paused_once_it_goes_idle
+    ask = turn_with({ "ask" => { "text" => "Tabs or spaces?" } }, { "wait" => 3 })
+    script = { "roles" => roles(dev: [ask]), "owner" => { "on_question" => [[{ "wait" => 50 }]] } }
+    asked = ->(events) { events.any? { |e| e["type"] == "question.asked" } }
+    run_with_stop(ASK_WF, script, stop_when: asked) do |at, flag|
+      assert_equal 75, at.rc
+      assert_equal "question", at.events.last["payload"]["waiting"]
+      flag.clear!
+    end
+  end
+
   def test_nothing_new_starts_while_a_stop_is_requested
     with_tmp do |tmp|
       definition, = trusted_definition(tmp)
