@@ -234,7 +234,17 @@ wf ask --option "Spaces: matches the rest of the repo" \
 
 The flags come before the question; an `--option` after its first word is part of the question. `wf inbox`, `wf show` and the TUI's run view number the options under the question (`1. Spaces — matches the rest of the repo`). `wf ask` refuses, with exit 66 and nothing recorded, a single option, more than 4, an empty label, a label over 40 characters or only digits, two labels that differ only in case, a newline in a label or description, and the label `other`, which is reserved for answering outside the options. A question without options looks as it always has.
 
-A question belongs to the step it was asked in: if the agent reports first, or the run ends, it closes and a late `wf reply` is refused. A run has at most one open question. `wf ask` is refused outside a turn, from a role other than the turn's, in a run that is not live, from a script step (a script exits 2 to escalate instead), and in a run with no owner. Without `--run`, `wf reply` answers the one live run whose open question is bound to your key; with none or several it refuses, listing one `wf reply --run <run> "<text>"` line per run. `wf reply` wraps `Wf::Actions::Reply`, which the TUI uses too.
+You answer a question with options by picking one, by number (from 1) or by its full label, ignoring case, with an optional note:
+
+```sh
+wf reply --run <id> --pick 2                            # Tabs
+wf reply --run <id> --pick tabs "and fix .editorconfig"
+wf reply --run <id> "Neither: this file is generated"   # an answer outside the options
+```
+
+`--run` and `--pick` come before the note, in either order. The answer records the option's label (`question.answered`'s `pick`), and the agent's next message opens with `picked: Tabs`, then `The owner picked option 2: Tabs (matches .editorconfig).` and your note. `wf show` and the TUI's run view add `picked: Tabs` to the question row (`picked: other` after a plain reply), as does `wf status`'s `asked:` line. For such a question `wf inbox` shows both commands (`reply: wf reply --run <id> --pick <n> ["<note>"]`, then `or: wf reply --run <id> "<text>"`). Refused with nothing recorded: `--pick` on a question without options (exit 67), `--pick other` (a plain `wf reply` is how you answer otherwise), and a number or label that matches no option, which lists them (exit 66).
+
+A question belongs to the step it was asked in: if the agent reports first, or the run ends, it closes and a late `wf reply` is refused. A run has at most one open question. `wf ask` is refused outside a turn, from a role other than the turn's, in a run that is not live, from a script step (a script exits 2 to escalate instead), and in a run with no owner. Without `--run`, `wf reply` answers the one live run whose open question is bound to your key; with none or several it refuses, listing one `wf reply --run <run> "<text>"` line per run (for a question with options, its `--pick` line with the plain one under it). `wf reply` wraps `Wf::Actions::Reply`, which the TUI uses too.
 
 ## wf tui
 
