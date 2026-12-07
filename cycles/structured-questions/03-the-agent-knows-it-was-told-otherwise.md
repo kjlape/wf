@@ -5,7 +5,7 @@ Status: not started.
 - **Depends on:** 02 (`Render.answer` gets the options and the pick there). **Parallel with:** 04 (they share only README).
 - **Size:** S, est ~40 LOC (bottom-up ~25 × 1.5; analogue 4fd2624, a `Render` text change, 4, plus the new branch of `answer`). **Axis:** business rule (an answer outside the options).
 - **Files:** `lib/wf/render.rb` (`answer`, `ASK_LINE`), README (the `wf ask` paragraph), `skill/wf-onboard/SKILL.md` (the sentence on `wf ask`, line 84).
-- **Decided before this slice starts** (see the overview's pending owner decisions): the text the agent receives for an answer outside the options; the turn prompt's wording for offering options.
+- **Decided before this slice starts** (overview, "Decided" 14, 15): the text the agent receives for an answer outside the options; the turn prompt's sentence on offering options.
 
 **Job:** When the owner answers an agent's question with options by a plain `wf reply` instead of a pick, the agent is told plainly that none of its options was chosen and to reconsider its framing before carrying on, and agents are told to offer options in the first place, observed via the text typed into the agent's tab and the turn prompt (`prompt_includes`).
 

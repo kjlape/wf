@@ -5,7 +5,7 @@ Status: not started.
 - **Depends on:** none. **Parallel with:** none (wave 0).
 - **Size:** S, est ~120 LOC (bottom-up ~80 × 1.5; analogue ab1a697, ask-the-owner 01's write path and reply, 144). **Axis:** data variant (a question with options).
 - **Files:** `lib/wf/write_path.rb` (`ask`, `record_question`), `lib/wf/projection.rb` (`ask!`), `lib/wf/views/support.rb` (`Asked`, `asked_of_owner`), `lib/wf/views/inbox.rb` (`Entry`, `block`), `lib/wf/views/run.rb` (`Question`, `question`, `question_rows`, `question_text`), `lib/wf/cli.rb` (USAGE line for `wf ask`), `test/support/acceptance.rb` (the ask lambda), README, LEAKS.
-- **Decided before this slice starts** (see the overview's pending owner decisions): the event shape for options, the label rules, the separator, and `wf ask`'s refusal wording and codes.
+- **Decided before this slice starts** (overview, "Decided" 1, 2, 5, 7, 8, 9): options inline on `question.asked`; the label rules; the em dash separator; refusals exit 66, each saying what was wrong.
 
 **Job:** When an agent asks a question that is a choice, it passes the choices with `--option`, and the owner sees them numbered under the question, observed via `wf inbox` and `wf show <run>`.
 
@@ -20,11 +20,11 @@ The agent's half of the pitch's first section and the owner's first look at it. 
   - exactly one option;
   - more than 4 options (owner decision 1);
   - an empty label;
-  - two options with the same label (with or without case, as decided);
+  - two options with the same label, ignoring case (decided 7);
   - a label `other`, any case (reserved, owner decision 2);
-  - a label that breaks the decided label rules (length, digits only, newline).
-  Each refusal says what was wrong and ends `wf: nothing was recorded.`, with the decided exit code.
-- **The event:** `question.asked` carries the options in the decided shape. Without `--option` its payload is exactly today's (`{step, turn, text_ref}`): no new key.
+  - a label over 40 characters, a digit-only label, or a newline in a label or description (decided 7).
+  Each refusal says what was wrong and ends `wf: nothing was recorded.`, exit 66 (decided 9).
+- **The event:** `question.asked` carries `options: [{label, description}]` (decided 5). Without `--option` its payload is exactly today's (`{step, turn, text_ref}`): no new key.
 - **Projection** (`ask!`): `State#question` gains `options` (an array of `{label, description}`, or `[]` when the event has none). Nothing else changes; `closed_question` keeps them.
 - **Views:**
   - `Views::Asked` and `Views::Inbox::Entry` gain `options`; `asked_of_owner` fills it.

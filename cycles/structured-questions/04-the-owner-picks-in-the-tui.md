@@ -5,7 +5,7 @@ Status: not started.
 - **Depends on:** 01 (the inbox entry's options). Built against the `pick:` keyword 02 adds to `Actions::Reply.call`; **merges after 02**. **Parallel with:** 02 (wave 1), 03.
 - **Size:** S, est ~140 LOC (bottom-up ~90 × 1.5; analogue: the mobile TUI's tap-to-pick on the answer form, part 2, 48dad0e..7f06829). **Axis:** entry method (the TUI form).
 - **Files:** `lib/wf/tui/app.rb` (`answer_form`, `form_key`, `App::Form`, `App::Submit`), `lib/wf/tui/frame.rb` (`form_layout`, `picker`), `lib/wf/tui.rb` (`submit`), README (the TUI paragraph).
-- **Decided before this slice starts** (see the overview's pending owner decisions): whether TUI inbox entries show the options; the picker's label and keys.
+- **Decided before this slice starts** (overview, "Decided" 3, 16, 17, 18): the first option preselected; inbox entries show a count ("(2 options)"); the picker labelled `pick:  `, moved with Tab and ←/→ only.
 
 **Job:** When an agent's question has options, the owner opens its reply form in the TUI, picks one with a tap or Tab (the first is already picked) or picks **other** and types an answer, and submits, observed via the bottom line's `replied <run>` and `wf show <run>`'s `picked:`.
 

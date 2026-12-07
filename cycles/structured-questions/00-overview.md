@@ -1,6 +1,6 @@
 # Cycle: structured questions
 
-Status: planned (5 slices; 01 ready to build once the pending owner decisions it names are made). Written 2026-12-07. `pitches/structured-questions.md` (one small cycle). Built on branch `structured-questions`, one worktree per slice, test-first, a commit per step.
+Status: in progress (5 slices; every owner decision made, 01 building). Written 2026-12-07. `pitches/structured-questions.md` (one small cycle). Built on branch `structured-questions`, one worktree per slice, test-first, a commit per step.
 
 ## Goal
 
@@ -27,22 +27,28 @@ Every slice follows these; a slice that finds one wrong stops and asks.
 
 And from the pitch: options exist only when passed with `--option` (never parsed out of the question text); single choice; one open question per run; agents only; owner steps, `wf answer` and exits are unchanged; options are not exits (the TUI picker is shared, nothing else).
 
-## Pending owner decisions
+## Decided after planning (owner, 2026-12-07, on the planner's recommendations)
 
-These are open and listed with the slice that must not start until each is made (the options and a recommendation are with the owner, not in this plan). A slice records the decision it was given in its own "Decisions" section.
+The questions this plan left open. Each slice's "Decided before this slice starts" names the ones it uses.
 
-| Topic | Needed by |
-|---|---|
-| Event shape: where options live in `question.asked`, how a pick (and an answer outside the options) is recorded in `question.answered` | 01 (options), 02 (pick) |
-| Label rules: length limit, a digit-only label, newlines, duplicate check with or without case | 01 |
-| The separator between label and description in the inbox, `wf show` and the TUI (`—` or other) | 01 |
-| Refusal wording and exit codes for `wf ask` and `wf reply --pick` | 01, 02 |
-| What the inbox's reply line and `wf reply`'s "name one" listing say for a question with options | 02 |
-| Where and how `picked:` shows in `wf show`, `wf status`, the run view and its pager | 02 |
-| `wf reply` argument order (`--run` and `--pick` in either order) | 02 |
-| The exact text the agent receives for a pick and for an answer outside the options | 02 (pick), 03 (other) |
-| The turn prompt's wording for offering options | 03 |
-| The TUI: whether inbox entries show the options, the picker's label, keys | 04 |
+5. **Storage.** `question.asked` carries the options inline as `options: [{label, description}]`. A plain ask records no new key, so old logs and AT-1 to AT-11 are unchanged.
+6. **A pick** is recorded in `question.answered` as `pick: <label>`. A plain reply records nothing new; "other" means the question had options and no pick was recorded.
+7. **Label rules** (on top of 1 and 2 and an empty label being refused): at most 40 characters; a digit-only label is refused; duplicates are compared ignoring case; a newline in a label or description is refused.
+8. **Separator.** The views show an option as `label — description` (em dash).
+9. **Refusals** use the existing exit codes: 66 for a malformed ask or an unknown pick, 67 for `--pick` on a question without options. Every message says what was wrong. A refused `--pick other` names `wf reply "<text>"` as the way to answer otherwise; an unknown pick lists the options.
+10. **The reply hint** for a question with options, in the inbox and in `wf reply`'s list when several runs are waiting, is two lines:
+    ```
+    reply: wf reply --run r-x --pick <n> ["<note>"]
+       or: wf reply --run r-x "<text>"
+    ```
+11. **`picked:`** shows on `wf show`'s question row (`asked: … delivered  picked: Tabs`), in the pager text ("The owner picked: Tabs" and the note), and on `wf status`'s `asked:` line (`…, delivered, picked: Tabs`).
+12. **`wf reply`'s arguments:** `--run` and `--pick` in either order, before the note.
+13. **A pick delivered:** a first line `picked: <label>`, then "The owner picked option N: <label> (<description>)." and "Their note: …" if there is one.
+14. **An answer outside the options delivered:** a first line `picked: other`, then "The owner chose none of your options. Their answer: … Reconsider how you framed the question before you carry on; if you still need a decision, ask again with wf ask."
+15. **The turn prompt:** one sentence added to the ask line: `Offer choices with --option "<label>: <why>" (2 to 4; your recommendation first, and say so); the owner can always answer outside them.`
+16. **TUI inbox entries** show a count on the detail line ("(2 options)"), not the list.
+17. **The TUI picker** is labelled `pick:  `; its keys are Tab and ←/→ only, no number keys.
+18. **`picked:` after the step ends:** not shown; the run view shows only the current step's question, as today.
 
 ## How the cycle runs
 
@@ -136,6 +142,6 @@ Departure from `draft-slices`, as in the daemon cycle: there are no PRs to calib
 - **Layout:** `cycles/structured-questions/`, not `slices/structured-questions/`: this repository's cycles live under `cycles/` and `bin/cycle` reads that layout (as `cycles/archive/daemon/00-overview.md` recorded). Slice files follow the repository's format (Status line, Goal, Behavior, Tests, Done when) with the skill's Job, size, axis, dependencies and Deployment added.
 - **Parallel waves:** listed with each slice's files so disjoint slices can run in separate worktrees.
 - **No product review:** there is no `pitches/.reviews/structured-questions.md`. The pitch was shaped with the owner, who settled the four decisions above when asking for this plan. Recorded as an exception, not as a passing review or an approved bet.
-- **Open questions:** the developer asked that open product and design questions go to the owner directly rather than into this plan with recommendations; the plan lists only their topics and the slice each blocks.
+- **Open questions:** the developer asked that open product and design questions go to the owner directly rather than into this plan with recommendations; the owner has since decided them all (5 to 18 above).
 - **Owner slice:** 05 is a dogfood check, like `cycles/archive/ask-the-owner/03-a-real-question.md`; the skill would call it a ship checkpoint. It is a slice here because `bin/cycle pick` stops at a `Status:` that mentions the owner.
 - **Calibration:** no PRs (above).
