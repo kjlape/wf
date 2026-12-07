@@ -1,6 +1,6 @@
 # Cycle: structured questions
 
-Status: in progress (5 slices; every owner decision made; 01, 02 and 04 done, 03 next). Written 2026-12-07. `pitches/structured-questions.md` (one small cycle). Built on branch `structured-questions`, one worktree per slice, test-first, a commit per step.
+Status: in progress (5 slices; every owner decision made; 01 to 04 done, 05 next: the owner's real run). Written 2026-12-07. `pitches/structured-questions.md` (one small cycle). Built on branch `structured-questions`, one worktree per slice, test-first, a commit per step.
 
 ## Goal
 

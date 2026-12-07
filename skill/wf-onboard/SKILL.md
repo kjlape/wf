@@ -81,7 +81,7 @@ end
 
 ### Agents
 
-An agent gets the request, the results its step shows, the step's prompt, and how to finish. It finishes with `wf done "<summary>"`, `wf blocked "<why>"`, or for another exit its step offers, `wf post step.reported exit=<exit> "<text>"`. With an owner bound, it can `wf ask "<question>"` without ending the step. Its environment has `WF_RUN`, `WF_ROLE`, `WF_STATE_DIR`, `WF_WORKTREE`, `WF_BASE` (the commit the run started from), `WF_PROJECT`, `WF_BASE_BRANCH`, `WF_CHECKOUT` and `WF_WORKFLOW_DIR`. A turn ends when the agent posts and herdr reports it idle. If herdr never sees the CLI as an agent, the run ends `agent_unseen` before the first turn, unless the workflow sets `limits turn_timeout:`.
+An agent gets the request, the results its step shows, the step's prompt, and how to finish. It finishes with `wf done "<summary>"`, `wf blocked "<why>"`, or for another exit its step offers, `wf post step.reported exit=<exit> "<text>"`. With an owner bound, it can `wf ask "<question>"` without ending the step, offering 2 to 4 choices with `--option "<label>: <why>"` that the owner picks from or answers outside. Its environment has `WF_RUN`, `WF_ROLE`, `WF_STATE_DIR`, `WF_WORKTREE`, `WF_BASE` (the commit the run started from), `WF_PROJECT`, `WF_BASE_BRANCH`, `WF_CHECKOUT` and `WF_WORKFLOW_DIR`. A turn ends when the agent posts and herdr reports it idle. If herdr never sees the CLI as an agent, the run ends `agent_unseen` before the first turn, unless the workflow sets `limits turn_timeout:`.
 
 ### Scripts
 
