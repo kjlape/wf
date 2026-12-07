@@ -26,7 +26,9 @@ module Wf
                                                     (agent) ask the owner without ending the step;
                                                     2 to 4 options to pick from, or none
         wf answer [--run <id>] <exit> [text]        (owner) answer the run's open owner step
-        wf reply [--run <id>] <text>                (owner) answer an agent's open question
+        wf reply [--run <id>] [--pick <n|label>] [text]
+                                                    (owner) answer an agent's open question;
+                                                    --pick one of its options, the text a note
         wf dismiss <run> [text]                     (owner) take a blocked run out of the inbox
         wf owner init                               create the owner's signing key
         wf inbox                                    list what needs the owner (exit 1 if anything)

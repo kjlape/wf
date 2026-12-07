@@ -44,7 +44,8 @@ class ReplyPickTest < Minitest::Test
     err = StringIO.new
     code = nil
     @store.hold_run("r-1") do
-      code = Wf::CLI.new(env: @env, cwd: @tmp, out: out, err: err, clock: Wf::FakeClock.new).call(["reply", *argv])
+      code = Wf::CLI.new(env: @env, cwd: @tmp, stdin: StringIO.new(""), out: out, err: err, clock: Wf::FakeClock.new)
+                  .call(["reply", *argv])
     end
     [code, out.string, err.string]
   end
@@ -135,5 +136,50 @@ class ReplyPickTest < Minitest::Test
   def test_a_plain_reply_to_a_question_with_options_is_refused_when_empty
     asked
     assert_rejected act(pick: nil, text: " "), 66, "wf: the answer is empty."
+  end
+
+  def test_the_cli_picks_by_number_with_a_note
+    asked
+    code, out, = cli("--run", "r-1", "--pick", "2", "and", "fix", ".editorconfig")
+    assert_equal [0, "r-1:7\n"], [code, out]
+    assert_equal "Tabs", state.question[:pick]
+    assert_equal "and fix .editorconfig", @store.blob(state.question[:answer_ref])
+  end
+
+  def test_the_cli_takes_pick_and_run_in_either_order_or_no_run
+    asked
+    assert_equal 0, cli("--pick", "Tabs", "--run", "r-1", "note").first
+    assert_equal "Tabs", last["payload"]["pick"]
+    assert_equal "note", @store.blob(state.question[:answer_ref])
+  end
+
+  def test_the_cli_picks_without_run_or_note
+    asked
+    assert_equal 0, cli("--pick", "spaces").first
+    assert_equal "Spaces", last["payload"]["pick"]
+    assert_equal "", @store.blob(state.question[:answer_ref])
+  end
+
+  def test_the_cli_refuses_pick_without_a_value
+    asked
+    code, _, err = cli("--run", "r-1", "--pick")
+    assert_equal 66, code
+    assert_equal "wf: --pick needs an option's number or label.\nwf: nothing was recorded.\n", err
+    assert_equal 6, @store.events("r-1").size
+  end
+
+  def test_the_cli_refuses_other_and_an_unknown_pick
+    asked
+    code, _, err = cli("--pick", "other", "x")
+    assert_equal 66, code
+    assert_includes err, 'run wf reply --run r-1 "<text>".'
+    code, _, err = cli("--pick", "5")
+    assert_equal 66, code
+    assert_includes err, "wf: no option 5; the options are:\n  1. Spaces — matches the repo\n"
+    assert_equal 6, @store.events("r-1").size
+  end
+
+  def test_usage_names_the_pick_flag
+    assert_includes Wf::CLI::USAGE, "wf reply [--run <id>] [--pick <n|label>] [text]"
   end
 end

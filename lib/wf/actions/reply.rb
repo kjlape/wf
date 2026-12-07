@@ -23,7 +23,7 @@ module Wf
     module Reply
       Ok = Data.define(:event)
       Rejected = Data.define(:code, :message)
-      USAGE = "usage: wf reply [--run <id>] <text>"
+      USAGE = "usage: wf reply [--run <id>] [--pick <n|label>] <text>"
 
       module_function
 
