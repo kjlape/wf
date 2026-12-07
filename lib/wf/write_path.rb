@@ -22,6 +22,11 @@ module Wf
     BAD_STATE = 67
     STORE_FAILED = 68
 
+    # `wf ask --option` (cycle structured-questions 01).
+    MAX_OPTIONS = 4
+    LABEL_CAP = 40
+    OTHER = "other"
+
     Rejected = Class.new(StandardError) do
       attr_reader :code
 
@@ -46,8 +51,10 @@ module Wf
       e.code
     end
 
-    # `wf ask [text]`: one agent-authored question.asked for the open turn,
-    # returning at once (cycle ask-the-owner 01). Returns the exit code.
+    # `wf ask [--option "<label>[: <description>]"]... [text]`: one
+    # agent-authored question.asked for the open turn, returning at once
+    # (cycle ask-the-owner 01; options, cycle structured-questions 01).
+    # Returns the exit code.
     def ask(words, stdin: nil, out: $stdout, err: $stderr)
       out.puts record_question(words, stdin)["id"]
       OK
@@ -58,7 +65,7 @@ module Wf
 
     private
 
-    def record_question(words, stdin)
+    def record_question(argv, stdin)
       # A script step has the contract but no WF_ROLE (decision D).
       if @env["WF_ROLE"].to_s.empty? && !@env["WF_RUN"].to_s.empty? && !@env["WF_STATE_DIR"].to_s.empty?
         reject ENV_MISSING, "wf: wf ask is for an agent; a script reports through its exit code " \
@@ -74,12 +81,14 @@ module Wf
                "wf: nothing was recorded."
       end
 
+      options, words = split_options(argv)
       text = words.empty? ? read_stdin(stdin) : words.join(" ")
       reject BAD_SHAPE, "wf: the question is empty.", "wf: nothing was recorded." if text.strip.empty?
       if text.bytesize > Store::BLOB_CAP
         reject BAD_SHAPE, "wf: the question is #{text.bytesize} bytes; the limit is #{Store::BLOB_CAP}.",
                "wf: nothing was recorded. Shorten it and run the command again."
       end
+      check_options!(options)
       if (why = store.not_live_reason(run))
         reject BAD_STATE, "wf: #{why}.", "wf: nothing was recorded. Do not retry."
       end
@@ -92,6 +101,7 @@ module Wf
       type = "question.asked"
       author = "agent:#{run}/#{@env["WF_ROLE"]}"
       payload = { "step" => state.step, "turn" => state.turn }
+      payload["options"] = options unless options.empty?
       candidate = { "run" => run, "type" => type, "author" => author, "payload" => payload }
       if (why = Projection.question_rejection(state, candidate))
         reject BAD_STATE, "wf: #{why}.", "wf: nothing was recorded. Do not retry."
@@ -101,6 +111,44 @@ module Wf
         store.append(run, type: type, author: author, payload: payload.merge("text_ref" => store.put_blob(text)))
       rescue Store::Error => e
         reject STORE_FAILED, "wf: could not record the question: #{e.message}", "wf: run the same command again."
+      end
+    end
+
+    # Leading `--option <spec>` pairs are the options, [{label, description}];
+    # the rest is the question. A spec's label is the text before its first
+    # ": ", its description (or nil) the rest, both stripped.
+    def split_options(argv)
+      words = argv.dup
+      options = []
+      while words.first == "--option"
+        words.shift
+        spec = words.shift or reject BAD_SHAPE, 'wf: --option needs "<label>[: <description>]".', "wf: nothing was recorded."
+        label, description = spec.split(": ", 2).map(&:strip)
+        options << { "label" => label.to_s, "description" => (description unless description.to_s.empty?) }
+      end
+      [options, words]
+    end
+
+    def check_options!(options)
+      return if options.empty?
+
+      bad = ->(why) { reject BAD_SHAPE, "wf: #{why}.", "wf: nothing was recorded." }
+      bad.("one option; offer 2 to 4, or none") if options.size == 1
+      bad.("#{options.size} options; offer at most #{MAX_OPTIONS}") if options.size > MAX_OPTIONS
+      options.each.with_index(1) do |o, n|
+        label = o["label"]
+        bad.("option #{n} has a newline; keep a label and its description on one line") if "#{label}#{o["description"]}".include?("\n")
+        bad.("option #{n} has an empty label") if label.empty?
+        bad.("option #{n}'s label is #{label.length} characters; the limit is #{LABEL_CAP}") if label.length > LABEL_CAP
+        bad.("option #{n}'s label #{label.inspect} is only digits; wf reply --pick takes a number as the option's place") if label.match?(/\A\d+\z/)
+        bad.("option #{n} is labelled #{label.inspect}; #{OTHER} is reserved for answering outside the options") if label.casecmp?(OTHER)
+        size = o["description"].to_s.bytesize
+        bad.("option #{n}'s description is #{size} bytes; the limit is #{Store::INLINE_CAP}") if size > Store::INLINE_CAP
+      end
+      labels = options.map { |o| o["label"].downcase }
+      labels.each_with_index do |label, i|
+        first = labels.index(label)
+        bad.("options #{first + 1} and #{i + 1} have the same label (#{label})") if first < i
       end
     end
 

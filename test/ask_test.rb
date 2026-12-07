@@ -111,4 +111,68 @@ class AskTest < Minitest::Test
     assert_match(/wf: this run already has an open question \(asked at #6\); wait for the answer/, err)
     assert_equal 6, count
   end
+
+  def test_options_are_recorded_inline_with_and_without_descriptions
+    open_turn
+    code, out, = ask("--option", " Spaces : matches the rest of the repo ", "--option", "Tabs", "Tabs", "or", "spaces?")
+    assert_equal [0, "r-1:6\n"], [code, out]
+    p = @store.events("r-1").last["payload"]
+    assert_equal [{ "label" => "Spaces", "description" => "matches the rest of the repo" },
+                  { "label" => "Tabs", "description" => nil }], p["options"]
+    assert_equal "Tabs or spaces?", @store.blob(p["text_ref"])
+  end
+
+  def test_only_the_first_colon_space_splits_label_from_description
+    open_turn
+    assert_equal 0, ask("--option", "A: b: c", "--option", "D:E", "q?").first
+    assert_equal [{ "label" => "A", "description" => "b: c" }, { "label" => "D:E", "description" => nil }],
+                 @store.events("r-1").last["payload"]["options"]
+  end
+
+  def test_a_plain_ask_records_no_options_key
+    open_turn
+    assert_equal 0, ask("q?").first
+    refute @store.events("r-1").last["payload"].key?("options")
+  end
+
+  def test_66_a_bad_set_of_options_records_nothing
+    open_turn
+    long = "x" * 41
+    {
+      %w[--option A] => /one option; offer 2 to 4, or none/,
+      %w[--option A --option B --option C --option D --option E] => /5 options; offer at most 4/,
+      ["--option", ": why", "--option", "B"] => /option 1 has an empty label/,
+      %w[--option Tabs --option tabs] => /options 1 and 2 have the same label \(tabs\)/,
+      %w[--option A --option Other] => /option 2 is labelled "Other"; other is reserved for answering outside the options/,
+      ["--option", long, "--option", "B"] => /option 1's label is 41 characters; the limit is 40/,
+      %w[--option 2 --option B] => /option 1's label "2" is only digits/,
+      ["--option", "A\nB", "--option", "C"] => /option 1 has a newline/,
+      ["--option", "A: why\nnot", "--option", "C"] => /option 1 has a newline/
+    }.each do |args, message|
+      code, _, err = ask(*args, "q?")
+      assert_equal 66, code, args.inspect
+      assert_match message, err
+      assert_match(/wf: nothing was recorded\./, err)
+    end
+    code, _, err = ask("--option")
+    assert_equal 66, code
+    assert_match(/--option needs "<label>\[: <description>\]"/, err)
+    assert_equal 5, count
+  end
+
+  def test_66_a_description_over_the_inline_cap
+    open_turn
+    code, _, err = ask("--option", "A: #{"x" * (Wf::Store::INLINE_CAP + 1)}", "--option", "B", "q?")
+    assert_equal 66, code
+    assert_match(/option 1's description is 4097 bytes; the limit is 4096/, err)
+    assert_equal 5, count
+  end
+
+  def test_words_after_the_question_start_are_never_options
+    open_turn
+    assert_equal 0, ask("why", "--option", "A?").first
+    e = @store.events("r-1").last
+    refute e["payload"].key?("options")
+    assert_equal "why --option A?", @store.blob(e["payload"]["text_ref"])
+  end
 end
