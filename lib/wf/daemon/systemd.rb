@@ -30,10 +30,17 @@ module Wf
         @run = run
       end
 
+      # Where the user manager reads units: its own XDG_CONFIG_HOME, else its
+      # HOME's .config (the installer's XDG_CONFIG_HOME does not move it). When
+      # its environment can't be read, $HOME/.config, systemd's default.
       def unit_path
-        base = @env["XDG_CONFIG_HOME"]
-        base = File.join(Config.home(@env), ".config") if base.nil? || base.empty?
-        File.join(base, "systemd", "user", UNIT)
+        @unit_path ||= begin
+          manager = manager_env
+          base = manager["XDG_CONFIG_HOME"].to_s
+          home = manager["HOME"].to_s.empty? ? Config.home(@env) : manager["HOME"]
+          base = File.join(home, ".config") if base.empty?
+          File.join(base, "systemd", "user", UNIT)
+        end
       end
 
       def installed? = File.file?(unit_path)
@@ -98,6 +105,27 @@ module Wf
       private
 
       def systemctl(*args) = @run.call("systemctl", "--user", *args)
+
+      # The user manager's environment (`systemctl --user show-environment`),
+      # {} when it can't be read.
+      def manager_env
+        out, _, status = systemctl("show-environment")
+        return {} unless status&.success?
+
+        out.each_line.filter_map do |line|
+          name, value = line.chomp.split("=", 2)
+          [name, unquote(value)] if value && name.match?(/\A[A-Za-z_][A-Za-z0-9_]*\z/)
+        end.to_h
+      rescue StandardError
+        {}
+      end
+
+      # A value as show-environment prints it: bare, or $'...' / "..." with
+      # backslash escapes when it holds a space or other special character.
+      def unquote(value)
+        body = value[/\A\$'(.*)'\z/m, 1] || value[/\A"(.*)"\z/m, 1] or return value
+        body.gsub(/\\(.)/m) { { "n" => "\n", "t" => "\t" }.fetch(_1, _1) }
+      end
 
       # The command's stdout, or Failed.
       def check!(*argv)

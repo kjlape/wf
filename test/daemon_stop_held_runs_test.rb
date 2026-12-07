@@ -156,10 +156,11 @@ class DaemonStopHeldRunsTest < Minitest::Test
   # `wf daemon start` through the user unit, whose systemctl starts a
   # daemon in this process; [code, out, err].
   def daemon_start
-    unit = File.join(@env["XDG_CONFIG_HOME"], "systemd", "user", "wf-daemon.service")
+    unit = File.join(@env["HOME"], ".config", "systemd", "user", "wf-daemon.service")
     FileUtils.mkdir_p(File.dirname(unit))
     File.write(unit, "[Service]\n")
-    systemctl = lambda do |*_argv|
+    systemctl = lambda do |*argv|
+      next ["", "", Status.new(true)] if argv.last == "show-environment"
       start_daemon
       ["", "", Status.new(true)]
     end

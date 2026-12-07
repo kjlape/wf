@@ -23,7 +23,12 @@ class DaemonInstallTest < Minitest::Test
     end
   end
 
-  def unit_path(env) = File.join(env["XDG_CONFIG_HOME"], "systemd", "user", "wf-daemon.service")
+  SHOW_ENV = %w[systemctl --user show-environment].freeze
+
+  # Where the user manager reads units when its environment names no
+  # XDG_CONFIG_HOME (the recorder answers show-environment with nothing): its
+  # HOME's .config, never the installer's XDG_CONFIG_HOME.
+  def unit_path(env) = File.join(env["HOME"], ".config", "systemd", "user", "wf-daemon.service")
 
   def wf(env, *args, run:, wait: 10)
     out = StringIO.new
@@ -102,7 +107,8 @@ class DaemonInstallTest < Minitest::Test
         code, out, err = wf(env, "install", run: rec.to_proc)
         assert_equal 0, code, err
         assert_equal format(UNIT, path: env["PATH"], state: env["XDG_STATE_HOME"], config: env["XDG_CONFIG_HOME"]), File.read(unit_path(env))
-        assert_equal [%w[systemctl --user daemon-reload],
+        assert_equal [SHOW_ENV,
+                      %w[systemctl --user daemon-reload],
                       %w[systemctl --user enable --now wf-daemon.service],
                       %w[loginctl show-user owner --property=Linger],
                       %w[loginctl enable-linger owner]], rec.calls
@@ -265,6 +271,61 @@ class DaemonInstallTest < Minitest::Test
     end
   end
 
+  # The unit goes where the user manager reads units, which the installer's
+  # XDG_CONFIG_HOME does not move: the manager's own XDG_CONFIG_HOME, else
+  # its HOME's .config. uninstall removes it from there.
+  def test_install_and_uninstall_use_the_user_managers_config_home
+    with_env do |env, dir|
+      manager = { SHOW_ENV => ["HOME=#{dir}/mhome\nXDG_CONFIG_HOME=#{dir}/mcfg\nLANG=C\n", "", OK] }
+      unit = File.join(dir, "mcfg", "systemd", "user", "wf-daemon.service")
+      recorder(env, manager) do |rec|
+        code, _, err = wf(env, "install", run: rec.to_proc)
+        assert_equal 0, code, err
+        assert File.file?(unit)
+        refute File.exist?(File.join(env["XDG_CONFIG_HOME"], "systemd"))
+        refute File.exist?(unit_path(env))
+      end
+      calls = []
+      run = ->(*argv) { calls << argv && (manager[argv] || ["", "", OK]) }
+      code, out, err = wf(env, "uninstall", run: run)
+      assert_equal 0, code, err
+      assert_includes out, "wf: removed;"
+      refute File.exist?(unit)
+    end
+  end
+
+  def test_without_its_own_xdg_config_home_the_unit_goes_under_the_managers_home
+    with_env do |env, dir|
+      recorder(env, { SHOW_ENV => ["HOME=#{dir}/mhome\n", "", OK] }) do |rec|
+        assert_equal 0, wf(env, "install", run: rec.to_proc).first
+        assert File.file?(File.join(dir, "mhome", ".config", "systemd", "user", "wf-daemon.service"))
+      end
+    end
+  end
+
+  # show-environment quotes a value with a space as $'...'.
+  def test_a_quoted_config_home_from_the_manager_is_unquoted
+    with_env do |env, dir|
+      recorder(env, { SHOW_ENV => ["XDG_CONFIG_HOME=$'#{dir}/my cfg'\n", "", OK] }) do |rec|
+        assert_equal 0, wf(env, "install", run: rec.to_proc).first
+        assert File.file?(File.join(dir, "my cfg", "systemd", "user", "wf-daemon.service"))
+      end
+    end
+  end
+
+  # The manager's environment can't be read: $HOME/.config, as systemd's
+  # default, not the installer's XDG_CONFIG_HOME.
+  def test_when_the_managers_environment_cannot_be_read_the_unit_goes_under_home
+    with_env do |env|
+      failed = ["", "Failed to connect to bus: No medium found\n", Status.new(false)]
+      recorder(env, { SHOW_ENV => failed }) do |rec|
+        assert_equal 0, wf(env, "install", run: rec.to_proc).first
+        assert File.file?(unit_path(env))
+        refute File.exist?(File.join(env["XDG_CONFIG_HOME"], "systemd"))
+      end
+    end
+  end
+
   # A daemon whose status answers held: the entries given.
   def with_held(env, held)
     status = Wf::Daemon::Server::OPS["status"]
@@ -301,7 +362,7 @@ class DaemonInstallTest < Minitest::Test
           assert_equal "wf: the daemon holds 1 live run; wf daemon stop first\n", err
         end
       end
-      assert_empty calls
+      assert_equal [SHOW_ENV], calls
       assert File.exist?(unit_path(env))
     end
   end
@@ -315,7 +376,7 @@ class DaemonInstallTest < Minitest::Test
       store.hold_run("fix-1") do
         store.hold_run("fix-2") do
           with_held(env, [one, two]) do
-            code, _, err = wf(env, "uninstall", run: ->(*argv) { flunk "ran #{argv}" })
+            code, _, err = wf(env, "uninstall", run: ->(*argv) { argv == SHOW_ENV ? ["", "", OK] : flunk("ran #{argv}") })
             assert_equal [1, "wf: the daemon holds 2 live runs; wf daemon stop first\n"], [code, err]
           end
         end
@@ -340,7 +401,8 @@ class DaemonInstallTest < Minitest::Test
                      err
         assert_includes out, "wf: removed;"
       end
-      assert_equal [%w[systemctl --user disable --now wf-daemon.service], %w[systemctl --user daemon-reload]], calls
+      assert_equal [SHOW_ENV, %w[systemctl --user disable --now wf-daemon.service], %w[systemctl --user daemon-reload]],
+                   calls
     end
   end
 
@@ -351,7 +413,8 @@ class DaemonInstallTest < Minitest::Test
       calls = []
       code, out, err = wf(env, "uninstall", run: ->(*argv) { calls << argv && ["", "", OK] })
       assert_equal 0, code, err
-      assert_equal [%w[systemctl --user disable --now wf-daemon.service], %w[systemctl --user daemon-reload]], calls
+      assert_equal [SHOW_ENV, %w[systemctl --user disable --now wf-daemon.service], %w[systemctl --user daemon-reload]],
+                   calls
       refute File.exist?(unit_path(env))
       assert_equal "wf: removed; linger is left on (loginctl disable-linger owner turns it off)\n", out
     end
@@ -363,7 +426,7 @@ class DaemonInstallTest < Minitest::Test
       code, out, = wf(env, "uninstall", run: ->(*argv) { calls << argv && ["", "", OK] })
       assert_equal 0, code
       assert_equal "wf: wf-daemon.service is not installed; nothing to remove\n", out
-      assert_empty calls
+      assert_equal [SHOW_ENV], calls
     end
   end
 
