@@ -1,6 +1,6 @@
 # 01: the agent offers options
 
-Status: not started.
+Status: done (2026-12-07). `rake test`: 1161 runs, 0 failures. Choices made while building are under "Decisions (made while building)" below.
 
 - **Depends on:** none. **Parallel with:** none (wave 0).
 - **Size:** S, est ~120 LOC (bottom-up ~80 × 1.5; analogue ab1a697, ask-the-owner 01's write path and reply, 144). **Axis:** data variant (a question with options).
@@ -52,6 +52,15 @@ The agent's half of the pitch's first section and the owner's first look at it. 
 ## Done when
 
 In a run under the fake adapter, `wf ask --option "Spaces: matches the rest of the repo" --option "Tabs: matches .editorconfig" "Tabs or spaces?"` records a question whose options `wf inbox` and `wf show` list as `1. Spaces — ...` and `2. Tabs — ...`; `wf ask --option "Spaces" "..."` is refused with nothing recorded; AT-8 passes unchanged; `rake test` passes.
+
+## Decisions (made while building)
+
+- **An option without a description** is stored `{"label": "Tabs", "description": null}`: both keys always, so readers need not check for one. A description left empty after stripping (`"Tabs: "`) is null too.
+- **Only `--option <spec>` pairs before the question's first word are options;** an `--option` later is part of the question, as the slice says. No `--` terminator was needed. `--option` with no value is refused (66, `wf: --option needs "<label>[: <description>]".`).
+- **Order of the checks:** after the env, the owner and the empty or oversize question, and before liveness and the open-question check, so every refusal of a bad set records nothing. Count first (one, then more than 4), then each option in turn (newline, empty label, over 40 characters, digits only, `other`, a description over `Store::INLINE_CAP`), then duplicates.
+- **Refusal wording** (each `wf: <why>.` then `wf: nothing was recorded.`, exit 66): `one option; offer 2 to 4, or none`; `5 options; offer at most 4`; `option 1 has an empty label`; `options 1 and 2 have the same label (tabs)` (the label lower-cased); `option 2 is labelled "Other"; other is reserved for answering outside the options`; `option 1's label is 41 characters; the limit is 40`; `option 1's label "2" is only digits; wf reply --pick takes a number as the option's place`; `option 1 has a newline; keep a label and its description on one line`; `option 1's description is 4097 bytes; the limit is 4096`.
+- **Layout:** the inbox indents the numbered lines two past its detail column (as the pitch shows); `wf show` and the TUI's run view two past `asked:` (six spaces); the pager two spaces, right under the question and before the answer. In the run view they are lines, not rows: the selection still moves from the last step to the question row and no further. `Views.option_lines` makes the numbered lines for all three.
+- **The fake adapter's `ask`** takes `options:` as a list of `--option` specs (`["Spaces: why", "Tabs"]`); the harness's ask lambda now takes `(env, text, options)`.
 
 ## Deployment
 
