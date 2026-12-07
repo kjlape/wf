@@ -16,14 +16,15 @@ class QuestionShowTest < Minitest::Test
 
   def append(type, payload, author: "runner") = @store.append("r-1", type: type, author: author, payload: payload)
 
-  def asked
+  def asked(options: nil)
     append("workflow.bound", { "workflow" => "fix", "digest" => "d" })
     append("run.started", { "cause" => "start" })
     append("principal.bound", { "role" => "owner", "key_id" => @key.key_id, "public_key" => @key.public_key })
     append("step.entered", { "from" => nil, "to" => "build", "trigger" => "start" })
     append("turn.started", { "role" => "dev", "turn" => 1 })
-    append("question.asked", { "step" => "build", "turn" => 1, "text_ref" => @store.put_blob("Tabs or spaces?\nOr both?") },
-           author: "agent:r-1/dev")
+    payload = { "step" => "build", "turn" => 1, "text_ref" => @store.put_blob("Tabs or spaces?\nOr both?") }
+    payload["options"] = options if options
+    append("question.asked", payload, author: "agent:r-1/dev")
   end
 
   def cli(*argv)
@@ -65,6 +66,14 @@ class QuestionShowTest < Minitest::Test
     assert_includes cli("show", "r-1"), "    asked: Tabs or spaces?…  answered\n"
     append("question.delivered", { "question" => "r-1:6" })
     assert_includes cli("show", "r-1"), "    asked: Tabs or spaces?…  delivered\n"
+  end
+
+  def test_wf_show_numbers_the_options_under_the_question_row_and_status_is_unchanged
+    asked(options: [{ "label" => "Spaces", "description" => "matches the repo" }, { "label" => "Tabs", "description" => nil }])
+    assert_includes cli("show", "r-1"), "    asked: Tabs or spaces?…\n      1. Spaces — matches the repo\n      2. Tabs\n"
+    status = cli("status", "r-1")
+    assert_includes status, "asked:    dev: Tabs or spaces? (#6)\n"
+    refute_includes status, "Spaces"
   end
 
   def test_a_closed_question_is_not_shown
