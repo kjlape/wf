@@ -175,4 +175,8 @@ class AskTest < Minitest::Test
     refute e["payload"].key?("options")
     assert_equal "why --option A?", @store.blob(e["payload"]["text_ref"])
   end
+
+  def test_usage_names_the_option_flag
+    assert_includes Wf::CLI::USAGE, 'wf ask [--option "<label>[: <why>]"]... [text]'
+  end
 end

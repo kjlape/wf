@@ -22,7 +22,9 @@ module Wf
         wf done [text]                              (agent) report success for the current step
         wf blocked [text]                           (agent) report the step cannot proceed
         wf post step.reported exit=<exit> [text]    (agent) the generic write path
-        wf ask [text]                               (agent) ask the owner without ending the step
+        wf ask [--option "<label>[: <why>]"]... [text]
+                                                    (agent) ask the owner without ending the step;
+                                                    2 to 4 options to pick from, or none
         wf answer [--run <id>] <exit> [text]        (owner) answer the run's open owner step
         wf reply [--run <id>] <text>                (owner) answer an agent's open question
         wf dismiss <run> [text]                     (owner) take a blocked run out of the inbox

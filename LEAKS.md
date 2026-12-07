@@ -168,3 +168,9 @@ This iteration replaced parts of the brief, on the owner's direction (see `ITERA
 - **Why the brief did not cover it:** the brief's runs end with their last step; nothing runs on the way out.
 - **Cost later:** low for readers, which ignore it. A daemon that ends runs has to run the cleanup on every way out, as `Runner#finish` does.
 
+
+## 23. `question.asked` carries the agent's `options` (cycle structured-questions 01)
+
+- **What I needed:** an agent offers the owner choices with `wf ask --option "<label>[: <description>]"`. `question.asked` gains `options: [{label, description}]` (description null when none), inline because 2 to 4 short labels fit the payload cap; the write path refuses a description over `Store::INLINE_CAP` before `Store#append` would. A plain ask writes no `options` key, so its payload is `{step, turn, text_ref}` as before. The fold's `question` gains `options` (`[]` without).
+- **Why the brief did not cover it:** the brief has no questions; cycle ask-the-owner's are free text.
+- **Cost later:** low. Readers of an old log see no key and fold `[]`. Slice 02 adds the pick to `question.answered` here.

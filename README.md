@@ -224,6 +224,16 @@ wf reply --run <id> "Spaces."         # (owner) signed, like wf answer
 
 `wf ask` appends one `question.asked` and prints its event id. The agent may stop and wait, or keep working: while the question is open, its going idle is not a missing result, so the runner waits (no reminder, and no `turn_timeout` until the answer is delivered). Once you reply and the agent is idle, the runner types your answer into its tab (`## The owner's answer`, the question, your text, and the finish commands again), records `question.delivered`, and the turn goes on. `wf show` and `wf status` print the open question (`asked:    dev: Use tabs or spaces? (#9)`, then `answered, not yet delivered` or `delivered`).
 
+When the answer is a choice, the agent can offer 2 to 4 options with `--option`, each `"<label>[: <description>]"` (the text before the first `: ` is the label):
+
+```sh
+wf ask --option "Spaces: matches the rest of the repo" \
+       --option "Tabs: matches .editorconfig" \
+       "Tabs or spaces for the config file?"
+```
+
+The flags come before the question; an `--option` after its first word is part of the question. `wf inbox`, `wf show` and the TUI's run view number the options under the question (`1. Spaces — matches the rest of the repo`). `wf ask` refuses, with exit 66 and nothing recorded, a single option, more than 4, an empty label, a label over 40 characters or only digits, two labels that differ only in case, a newline in a label or description, and the label `other`, which is reserved for answering outside the options. A question without options looks as it always has.
+
 A question belongs to the step it was asked in: if the agent reports first, or the run ends, it closes and a late `wf reply` is refused. A run has at most one open question. `wf ask` is refused outside a turn, from a role other than the turn's, in a run that is not live, from a script step (a script exits 2 to escalate instead), and in a run with no owner. Without `--run`, `wf reply` answers the one live run whose open question is bound to your key; with none or several it refuses, listing one `wf reply --run <run> "<text>"` line per run. `wf reply` wraps `Wf::Actions::Reply`, which the TUI uses too.
 
 ## wf tui
