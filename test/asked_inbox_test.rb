@@ -95,7 +95,8 @@ class AskedInboxTest < Minitest::Test
       asked    r-1  build  dev (4m)  Tabs or spaces for the config file?
                  1. Spaces — matches the rest of the repo
                  2. Tabs
-               reply: wf reply --run r-1 "<text>"
+               reply: wf reply --run r-1 --pick <n> ["<note>"]
+                  or: wf reply --run r-1 "<text>"
     TEXT
   end
 

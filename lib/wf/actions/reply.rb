@@ -109,10 +109,11 @@ module Wf
         reject WritePath::BAD_STATE, "wf: no run has a question for the owner in #{store.root}." if asked.empty?
         return asked.first.run if asked.one?
 
-        commands = asked.map { |a| "wf reply --run #{a.run} \"<text>\"" }
-        width = commands.map(&:size).max
-        lines = asked.zip(commands).map do |a, cmd|
-          "  #{cmd.ljust(width)}  # #{a.step}, #{a.role}: #{Views::Inbox.first_line(a.question)}"
+        commands = asked.map { |a| Views::Inbox.reply_commands(a.run, a.options) }
+        width = commands.map { |c| c.first.size }.max
+        lines = asked.zip(commands).flat_map do |a, (cmd, other)|
+          ["  #{cmd.ljust(width)}  # #{a.step}, #{a.role}: #{Views::Inbox.first_line(a.question)}",
+           *("      or: #{other}" if other)]
         end
         reject WritePath::BAD_STATE, "wf: #{asked.size} runs have a question for the owner; name one:", *lines,
                "wf: nothing was recorded."
