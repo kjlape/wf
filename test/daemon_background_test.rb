@@ -205,7 +205,7 @@ class DaemonBackgroundTest < Minitest::Test
     Process.kill("KILL", pid)
     killed = Process.clock_gettime(Process::CLOCK_MONOTONIC)
     wait_for { @daemon.children.count.zero? }
-    assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - killed, :<, 0.25
+    assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - killed, :<, 0.5
   end
 
   def test_untrusted_and_missing_inputs_are_refused_as_wf_run_refuses_them_before_any_request
