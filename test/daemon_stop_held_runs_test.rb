@@ -293,7 +293,7 @@ class DaemonStopHeldRunsTest < Minitest::Test
 
     code, _, err = daemon_start
     assert_equal 0, code, err
-    wait_for { state(run).state == :done && registry.all.empty? }
+    wait_for { state(run).state == :done && registry.all.empty? && @daemons.last.first.recovery&.done? }
     rec = store.events(run).find { |e| e["type"] == "run.recovered" } or flunk("no run.recovered")
     assert_equal ["once", "script", true], rec["payload"].values_at("step", "kind", "rerun")
     assert_equal 2, types(run).count("script.started")

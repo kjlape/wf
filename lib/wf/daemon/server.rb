@@ -12,7 +12,9 @@ module Wf
       OPS = {}
       # Ops refused while a graceful stop is under way (09).
       REFUSED_WHILE_STOPPING = %w[start resume].freeze
-      # How long the loop waits for a connection before its per-tick work.
+      # How long the loop waits for a connection before its per-tick work;
+      # a wake (#stop, #request_stop, a child's exit: ChildWake) ends the
+      # wait early.
       TICK = 1
       MAX_REQUEST = 1024 * 1024
 
@@ -39,7 +41,7 @@ module Wf
         threads.each { |t| t.join(2) }
       end
 
-      # Reads the wake bytes (#stop, #request_stop) so the next select waits
+      # Reads the wake bytes (#stop, #request_stop, ChildWake) so the next select waits
       # again: left unread, they make it return at once on every pass.
       def drain_wake
         loop { break unless @wake.read_nonblock(64, exception: false).is_a?(String) }

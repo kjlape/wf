@@ -95,7 +95,7 @@ module Wf
     end
 
     # A graceful stop was asked for, no child is left (each tick reaps the
-    # children that exited) and recovery (08) has settled: it starts no
+    # children that exited; a child's exit wakes the loop, ChildWake) and recovery (08) has settled: it starts no
     # resume once a stop is asked for, but one under way is let finish, so
     # its child is counted. SIGTERM (#stop) does not wait for them (D9).
     def drained? = !@stop_request.nil? && @children.count.zero? && (@recovery.nil? || @recovery.done?)
@@ -124,11 +124,13 @@ module Wf
       write_json
       socket = bind
       previous = @signals.to_h { |sig| [sig, Signal.trap(sig) { stop }] }
+      ChildWake.add(@wake_w)
       boot
       Server.new(self, socket, @wake_r).serve
       0
     ensure
       @recovery&.stop
+      ChildWake.remove(@wake_w)
       previous&.each { |sig, handler| Signal.trap(sig, handler || "DEFAULT") }
       socket&.close
       [@paths.socket, @paths.json].each { |f| FileUtils.rm_f(f) }
@@ -164,6 +166,7 @@ end
 
 require_relative "daemon/paths"
 require_relative "daemon/server"
+require_relative "daemon/child_wake"
 require_relative "daemon/client"
 require_relative "daemon/systemd"
 require_relative "daemon/command"

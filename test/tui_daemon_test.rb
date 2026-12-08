@@ -132,7 +132,7 @@ class TuiDaemonTest < Minitest::Test
   def test_leading_input_lines_reach_the_daemons_run
     start_daemon
     r = start("ticket", "--input id=7\nx")
-    held(r.run)
+    assert_instance_of Wf::Tui::StartRun::Ok, r
     wait_for { state(r.run).state == :done }
     started = store.events(r.run).find { |e| e["type"] == "run.started" }
     assert_equal({ "id" => "7" }, started["payload"]["inputs"])

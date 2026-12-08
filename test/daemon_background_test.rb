@@ -56,7 +56,7 @@ class DaemonBackgroundTest < Minitest::Test
   def teardown
     @daemon&.stop
     @thread&.join(5)
-    pids = @pids + Wf::Daemon::Registry.new(Wf::Daemon::Paths.new(@env).held_dir).all.filter_map { |e| e["pid"] }
+    pids = @pids.compact + Wf::Daemon::Registry.new(Wf::Daemon::Paths.new(@env).held_dir).all.filter_map { |e| e["pid"] }
     Dir.glob(File.join(@tmp, "*", "slow.pid")).each { |f| pids << File.read(f).to_i }
     pids.uniq.each do |pid|
       Process.kill("KILL", -pid)
@@ -193,6 +193,19 @@ class DaemonBackgroundTest < Minitest::Test
     assert_equal [run], registry.all.map { |e| e["run"] }
     assert_equal :running, state(run).state
     refute store.live?(run)
+  end
+
+  # SIGCHLD wakes the loop: a child that exits is reaped at once, not at the
+  # next tick (Server::TICK, 1 s), so a graceful stop ends as soon as the last
+  # child does.
+  def test_a_child_that_exits_is_reaped_well_within_a_tick
+    start_daemon
+    background("slow", "--background", "x")
+    pid = registry.all.first["pid"]
+    Process.kill("KILL", pid)
+    killed = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    wait_for { @daemon.children.count.zero? }
+    assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - killed, :<, 0.25
   end
 
   def test_untrusted_and_missing_inputs_are_refused_as_wf_run_refuses_them_before_any_request
