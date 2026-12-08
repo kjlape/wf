@@ -146,7 +146,10 @@ class DeliverTest < Minitest::Test
       before = master
       waiting = holding_the_lock do
         t = Thread.new { deliver(env: { "WF_DELIVER_LOCK_WAIT" => "10" }) }
-        sleep 0.5
+        # An unblocked delivery finishes in tens of milliseconds, so one still
+        # running after this sleep is waiting on the lock. The sleep cannot
+        # make the test flake: a slow machine only makes alive? likelier.
+        sleep 0.2
         assert t.alive?, "the delivery waits while the lock is held"
         assert_equal before, master
         t
@@ -162,9 +165,9 @@ class DeliverTest < Minitest::Test
       write(@wt, "app.rb", "v2\n")
       commit(@wt, "change")
       before = master
-      rc, out = holding_the_lock { deliver(env: { "WF_DELIVER_LOCK_WAIT" => "1" }) }
+      rc, out = holding_the_lock { deliver(env: { "WF_DELIVER_LOCK_WAIT" => "0.2" }) }
       assert_equal 1, rc, out
-      assert_equal "not delivered: another delivery held the lock for 1s\n", out
+      assert_equal "not delivered: another delivery held the lock for 0.2s\n", out
       assert_equal before, master
     end
   end
