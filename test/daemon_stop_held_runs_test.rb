@@ -177,7 +177,9 @@ class DaemonStopHeldRunsTest < Minitest::Test
 
     stop = stop_in_thread("--why", "kernel update")
     await_stopping
-    sleep 1.2 # a tick or more: the daemon still holds its child, so it keeps serving
+    # Each answer is a pass of the loop, which ends once drained: the second
+    # comes after a pass that saw the stop and the child, so kept serving.
+    2.times { assert request({ "op" => "status" })["stopping"] }
     assert daemon.alive?, "the daemon exited while its child still held #{run}"
     assert_equal [run], registry.all.map { |e| e["run"] }
 

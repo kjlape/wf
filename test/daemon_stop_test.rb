@@ -31,6 +31,10 @@ class DaemonStopTest < Minitest::Test
     [daemon, thread]
   end
 
+  # What the last child's exit sends: SIGCHLD wakes the loop (ChildWake),
+  # which then finds no child left.
+  def child_exited = Process.kill("CHLD", Process.pid)
+
   def stop_daemon(daemon, thread)
     daemon&.stop
     thread&.join(5)
@@ -152,9 +156,17 @@ class DaemonStopTest < Minitest::Test
     status.exitstatus
   end
 
-  # A clock that never sleeps for long: each poll is a second for the stop,
-  # and a moment for the runs it watches.
-  def fast_clock = Wf::FakeClock.new.tap { |c| c.on_tick { sleep 0.02 } }
+  # A clock that never sleeps for long: each second it sleeps is 20 ms
+  # (a poll of the stop's, POLL), at least 5 ms (a poll for a killed runner's
+  # lock, 0.05 s), so the runs it watches get a moment between polls.
+  def fast_clock
+    Wf::FakeClock.new.tap do |c|
+      c.define_singleton_method(:sleep) do |seconds|
+        super(seconds)
+        Kernel.sleep([seconds * 0.02, 0.005].max)
+      end
+    end
+  end
 
   def types(events) = events.map { |e| e["type"] }
   def paused(events) = events.reverse.find { |e| e["type"] == "run.paused" }&.fetch("payload")
@@ -190,6 +202,7 @@ class DaemonStopTest < Minitest::Test
       assert thread.alive?
 
       children = 0
+      child_exited
       assert_equal 0, thread.join(5)&.value
     ensure
       stop_daemon(daemon, thread)
@@ -228,6 +241,7 @@ class DaemonStopTest < Minitest::Test
       assert_equal stop.request[:id], Wf::Daemon::StopFlag.new(env).request&.fetch(:id)
 
       children = 0
+      child_exited
       assert_equal 0, thread.join(5)&.value
     ensure
       stop_daemon(daemon, thread)
@@ -496,6 +510,7 @@ class DaemonStopTest < Minitest::Test
         waiter&.kill
       end
       children = 0
+      child_exited
       assert_equal 0, thread.join(5)&.value
     ensure
       stop_daemon(daemon, thread)

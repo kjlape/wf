@@ -189,7 +189,7 @@ class DaemonBackgroundTest < Minitest::Test
     wait_for { File.exist?(File.join(@repo, "slow.pid")) }
     Process.kill("KILL", pid)
     wait_for { gone?(pid) }
-    sleep 1.2 # one more tick: the entry is judged after the reap
+    wait_for { @daemon.children.count.zero? } # the entry is judged as its child is reaped
     assert_equal [run], registry.all.map { |e| e["run"] }
     assert_equal :running, state(run).state
     refute store.live?(run)
