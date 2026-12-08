@@ -41,8 +41,9 @@ module Wf
         threads.each { |t| t.join(2) }
       end
 
-      # Reads the wake bytes (#stop, #request_stop, ChildWake) so the next select waits
-      # again: left unread, they make it return at once on every pass.
+      # Reads the wake bytes (#stop, #request_stop, ChildWake) so the next
+      # select waits again: left unread, they make it return at once on
+      # every pass.
       def drain_wake
         loop { break unless @wake.read_nonblock(64, exception: false).is_a?(String) }
       end
