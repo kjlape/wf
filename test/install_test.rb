@@ -20,11 +20,9 @@ class InstallTest < Minitest::Test
   end
 
   # A shell with no Ruby on PATH and a Ruby environment that would break wf.
-  # Its cache is the installs' shared one, so a self-update's `gem install`
-  # finds it warm (InstallFixtures.cache_home).
+  # (InstallFixtures.stubs holds only a `mise`, for a self-update's install.)
   def hostile(tmp)
-    { "PATH" => "/usr/bin:/bin", "HOME" => tmp, "XDG_STATE_HOME" => File.join(tmp, "state"),
-      "XDG_CACHE_HOME" => InstallFixtures.cache_home,
+    { "PATH" => "#{InstallFixtures.stubs}:/usr/bin:/bin", "HOME" => tmp, "XDG_STATE_HOME" => File.join(tmp, "state"),
       "RUBYOPT" => "-rnonexistent_gem", "BUNDLE_GEMFILE" => File.join(tmp, "Gemfile"), "GEM_HOME" => "/nope",
       "RUBYLIB" => "/nope" }
   end
@@ -125,7 +123,7 @@ class InstallTest < Minitest::Test
       FileUtils.mkdir_p(nogit)
       File.write(File.join(nogit, "git"), "#!/bin/sh\necho 'git was run' >&2\nexit 1\n")
       File.chmod(0o755, File.join(nogit, "git"))
-      env = InstallFixtures.install_env(tmp).merge("PATH" => "#{nogit}:#{ENV.fetch("PATH")}")
+      env = InstallFixtures.install_env(tmp).then { |e| e.merge("PATH" => "#{nogit}:#{e.fetch("PATH")}") }
 
       said, err, st = Open3.capture3(env, RbConfig.ruby, File.join(src, "bin", "install-gem"),
                                      InstallFixtures.wf_gem, "--build", "v9", "--local",
