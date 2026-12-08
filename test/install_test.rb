@@ -20,8 +20,11 @@ class InstallTest < Minitest::Test
   end
 
   # A shell with no Ruby on PATH and a Ruby environment that would break wf.
+  # Its cache is the installs' shared one, so a self-update's `gem install`
+  # finds it warm (InstallFixtures.cache_home).
   def hostile(tmp)
     { "PATH" => "/usr/bin:/bin", "HOME" => tmp, "XDG_STATE_HOME" => File.join(tmp, "state"),
+      "XDG_CACHE_HOME" => InstallFixtures.cache_home,
       "RUBYOPT" => "-rnonexistent_gem", "BUNDLE_GEMFILE" => File.join(tmp, "Gemfile"), "GEM_HOME" => "/nope",
       "RUBYLIB" => "/nope" }
   end
