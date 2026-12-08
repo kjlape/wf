@@ -56,6 +56,20 @@ class DaemonChildWakeTest < Minitest::Test
     Signal.singleton_class.send(:define_method, :trap, trap)
   end
 
+  # Ruby's own handlers, given as strings, are put back too. IGNORE makes the
+  # kernel reap every child itself, which would break the other tests' waits,
+  # so it is set only for the add and remove and no child is spawned under it.
+  def test_the_last_daemon_out_puts_a_string_handler_back
+    %w[IGNORE SYSTEM_DEFAULT DEFAULT].each do |previous|
+      Signal.trap("CHLD", previous)
+      Wf::Daemon::ChildWake.add(@pipes.first.last)
+      Wf::Daemon::ChildWake.remove(@pipes.first.last)
+      assert_equal previous, Signal.trap("CHLD", @previous)
+    ensure
+      Signal.trap("CHLD", @previous)
+    end
+  end
+
   def test_a_closed_pipe_does_not_break_the_handler
     read, write = @pipes.first
     Wf::Daemon::ChildWake.add(write)
