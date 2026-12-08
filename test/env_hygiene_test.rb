@@ -30,4 +30,17 @@ class EnvHygieneTest < Minitest::Test
       assert st.success?, err
     end
   end
+
+  # The daemon's real-time polls (a launch waiting for its child's
+  # run.started, start waiting for the daemon to answer) look every 10 ms in
+  # tests, here and in the daemon the wf-daemon-child fixture runs.
+  def test_the_daemons_real_time_polls_are_short
+    [Wf::Daemon::Children, Wf::Daemon::Command::Context].each do |k|
+      assert_operator k.ancestors.index(FastPolls), :<, k.ancestors.index(k), k.name
+    end
+    child = File.expand_path("fixtures/wf-daemon-child", __dir__)
+    out, err, st = Open3.capture3(RbConfig.ruby, "-r", File.expand_path("support/print_fast_polls", __dir__), child, "--version")
+    assert st.success?, err
+    assert_includes out, "fast polls: true"
+  end
 end

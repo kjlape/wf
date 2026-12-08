@@ -35,6 +35,8 @@ module WfTestNoHerdr
 end
 Wf::Daemon.prepend(WfTestNoHerdr)
 
+require_relative "support/fast_polls"
+
 # Where no herdr is, for the env of a wf a test spawns.
 NO_HERDR = File.join(__dir__, "fixtures", "no-herdr")
 
