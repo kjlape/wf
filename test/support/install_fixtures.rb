@@ -1,0 +1,61 @@
+# frozen_string_literal: true
+
+require "fileutils"
+require "monitor"
+require "open3"
+require "rbconfig"
+require "tmpdir"
+
+# What the install tests share within one test process, made once and on
+# first use, and removed when the run ends. Tests only read it.
+module InstallFixtures
+  ROOT = File.expand_path("../..", __dir__)
+  LOCK = Monitor.new
+
+  module_function
+
+  def dir
+    LOCK.synchronize do
+      @dir ||= File.realpath(Dir.mktmpdir("wf-test-install")).tap do |d|
+        Minitest.after_run { FileUtils.rm_rf(d) }
+      end
+    end
+  end
+
+  # One cache directory for every install: a fresh HOME per test would also
+  # mean a cold cache for whatever runs after `gem install` (version managers
+  # like mise reshim then, rebuilding their cache from nothing each time).
+  def cache_home
+    LOCK.synchronize { @cache_home ||= FileUtils.mkdir_p(File.join(dir, "cache")).first }
+  end
+
+  # This checkout's wf.gem, built once.
+  def wf_gem
+    LOCK.synchronize do
+      @wf_gem ||= File.join(dir, "wf.gem").tap do |gem|
+        _, err, st = Open3.capture3(RbConfig.ruby, File.join(RbConfig::CONFIG["bindir"], "gem"), "build",
+                                    "wf.gemspec", "--output", gem, chdir: ROOT)
+        raise "gem build failed:\n#{err}" unless st.success?
+      end
+    end
+  end
+
+  # One wf installed by bin/install --local, for tests that only run it:
+  # [the directory it is in (bin/wf, share/wf), what bin/install said].
+  def installed
+    LOCK.synchronize do
+      @installed ||= begin
+        home = FileUtils.mkdir_p(File.join(dir, "installed")).first
+        out, err, st = Open3.capture3(install_env(home), RbConfig.ruby, File.join(ROOT, "bin", "install"), "--local",
+                                      chdir: ROOT)
+        raise "bin/install failed:\n#{out}\n#{err}" unless st.success?
+        [home, out.freeze]
+      end
+    end
+  end
+
+  def install_env(home)
+    { "WF_PREFIX" => File.join(home, "share", "wf"), "WF_LINK_DIR" => File.join(home, "bin"), "HOME" => home,
+      "XDG_CACHE_HOME" => cache_home }
+  end
+end
