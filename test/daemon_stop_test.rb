@@ -592,7 +592,8 @@ class DaemonStopTest < Minitest::Test
         store.append("r-0001", type: "workflow.bound", author: "runner", payload: { "workflow" => "long" })
         store.append("r-0001", type: "run.started", author: "runner", payload: {})
         request = Wf::Daemon::StopFlag.new(env).write!(why: nil)
-        stop = Wf::Daemon::Stopping.new(env, request: request, daemon: nil, clock: fast_clock, kill: ->(*) { 4242 })
+        # Nothing frees the lock, so the stop's clock need not give it time.
+        stop = Wf::Daemon::Stopping.new(env, request: request, daemon: nil, clock: Wf::FakeClock.new, kill: ->(*) { 4242 })
         out = StringIO.new
         waiter = Thread.new { stop.wait(timeout: 0, out: out) }
         assert waiter.join(10), "the stop waited forever on a lock its killed runner no longer holds"
