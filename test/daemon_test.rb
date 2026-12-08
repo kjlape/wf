@@ -17,9 +17,9 @@ class DaemonTest < Minitest::Test
   # Runs a daemon in a thread until the block returns, then stops it.
   # herdr_up: the probe recovery and status ask (by default test_helper's,
   # herdr not installed).
-  def with_daemon(env, herdr_up: nil)
+  def with_daemon(env, herdr_up: nil, **options)
     out = StringIO.new
-    daemon = Wf::Daemon.new(env: env, out: out, signals: [], herdr_up: herdr_up)
+    daemon = Wf::Daemon.new(env: env, out: out, signals: [], herdr_up: herdr_up, **options)
     thread = Thread.new { daemon.run }
     wait_for { Wf::Daemon::Client.running?(env) }
     yield daemon, out
@@ -143,14 +143,15 @@ class DaemonTest < Minitest::Test
     assert_equal 1, probes
   end
 
-  # A herdr that does not answer does not hold status up past its bound.
+  # A herdr that does not answer does not hold status up past its bound
+  # (HerdrProbe::WAIT, here herdr_probe_wait).
   def test_status_answers_unreachable_when_herdr_hangs
     release = Queue.new
     with_env do |env|
-      with_daemon(env, herdr_up: ->(_env) { release.pop }) do
+      with_daemon(env, herdr_up: ->(_env) { release.pop }, herdr_probe_wait: 0.05) do
         started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
         assert_equal "unreachable", Wf::Daemon::Client.request(env, { "op" => "status" }, timeout: 5)["herdr"]
-        assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - started, :<, 1.9
+        assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - started, :<, 0.5
       ensure
         release << true
       end

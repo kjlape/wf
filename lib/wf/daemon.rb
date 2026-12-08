@@ -40,9 +40,9 @@ module Wf
     # (none in tests, which call #stop). herdr_up: ->(env) { bool }, whether
     # herdr's server answers (recovery waits for it, polling each herdr_poll
     # seconds, for at most herdr_wait; status keeps its answer herdr_ttl
-    # seconds).
+    # seconds and waits at most herdr_probe_wait seconds for one).
     def initialize(env:, clock: Clock.new, out: $stderr, wf_argv: nil, signals: %w[TERM INT], herdr_up: nil,
-                   herdr_poll: 1, herdr_wait: nil, herdr_ttl: HerdrProbe::TTL)
+                   herdr_poll: 1, herdr_wait: nil, herdr_ttl: HerdrProbe::TTL, herdr_probe_wait: HerdrProbe::WAIT)
       @env = env
       @clock = clock
       @out = out
@@ -51,7 +51,7 @@ module Wf
       @paths = Paths.new(env)
       @children = Children.new(self)
       @herdr_up = herdr_up || ->(e) { Adapters::Herdr.new(env: e, invocation_dir: Dir.pwd).server_up? }
-      @herdr_probe = HerdrProbe.new(@herdr_up, env, ttl: herdr_ttl)
+      @herdr_probe = HerdrProbe.new(@herdr_up, env, ttl: herdr_ttl, wait: herdr_probe_wait)
       @herdr_poll = herdr_poll
       @herdr_wait = herdr_wait
       @wake_r, @wake_w = IO.pipe
