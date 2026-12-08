@@ -20,7 +20,7 @@ module Wf
       class << self
         def add(io)
           @mutex.synchronize do
-            @previous = Signal.trap("CHLD") { |signo| notify(signo) } if @pipes.empty?
+            install if @pipes.empty?
             @pipes = [*@pipes, io].freeze
           end
         end
@@ -30,11 +30,23 @@ module Wf
             next unless @pipes.include?(io)
 
             @pipes = (@pipes - [io]).freeze
-            Signal.trap("CHLD", @previous || "DEFAULT") if @pipes.empty?
+            next unless @pipes.empty?
+
+            Signal.trap("CHLD", @previous || "DEFAULT")
+            @previous = nil
           end
         end
 
         private
+
+        # The handler before ours is known before ours goes in, so a CHLD the
+        # moment it does is passed on to the right one. Taking it out puts
+        # SYSTEM_DEFAULT in for that instant, which drops a CHLD then; the
+        # loop still reaps it at the next Server::TICK.
+        def install
+          @previous = Signal.trap("CHLD", "SYSTEM_DEFAULT")
+          Signal.trap("CHLD") { |signo| notify(signo) }
+        end
 
         def notify(signo)
           @pipes.each do |w|

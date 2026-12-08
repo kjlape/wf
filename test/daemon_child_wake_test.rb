@@ -42,6 +42,20 @@ class DaemonChildWakeTest < Minitest::Test
     assert_same @previous, handler
   end
 
+  # A CHLD the moment the trap is in place, before Signal.trap has even
+  # returned, still reaches the handler that was there before: the stubbed
+  # trap runs the new handler as soon as it installs it.
+  def test_a_child_exiting_as_the_trap_goes_in_reaches_the_previous_handler
+    trap = Signal.method(:trap)
+    Signal.singleton_class.send(:define_method, :trap) do |sig, *cmd, &block|
+      trap.call(sig, *cmd, &block).tap { block&.call(Signal.list["CHLD"]) }
+    end
+    Wf::Daemon::ChildWake.add(@pipes.first.last)
+    assert_equal :previous, @seen.pop(timeout: 0), "the previous handler is called"
+  ensure
+    Signal.singleton_class.send(:define_method, :trap, trap)
+  end
+
   def test_a_closed_pipe_does_not_break_the_handler
     read, write = @pipes.first
     Wf::Daemon::ChildWake.add(write)
