@@ -143,9 +143,12 @@ class DaemonCliTest < Minitest::Test
     end
   end
 
+  # systemd is a user manager with no unit in this test's HOME, not the
+  # machine's, whose own wf-daemon unit would send start through systemctl.
   def test_start_without_a_unit_starts_a_detached_daemon_that_status_finds
     with_env do |env|
-      code, out, err = wf(env, "start")
+      run = ->(*argv) { argv.last == "show-environment" ? ["", "", Status.new(true)] : flunk("ran #{argv}") }
+      code, out, err = wf(env, "start", run: run)
       paths = Wf::Daemon::Paths.new(env)
       pid = JSON.parse(File.read(paths.json))["pid"]
       assert_equal 0, code, err

@@ -47,10 +47,13 @@ class DaemonStopTest < Minitest::Test
     end
   end
 
+  # `wf daemon <args>`. No subcommand here calls systemctl: one that does
+  # fails the test rather than reach the machine's user manager.
   def daemon_wf(env, *args, clock: fast_clock)
     out = StringIO.new
     err = StringIO.new
-    code = Wf::CLI.start(["daemon", *args], env: env, cwd: Dir.tmpdir, out: out, err: err, clock: clock)
+    code = Wf::Daemon::Command.new(env: env, cwd: Dir.tmpdir, out: out, err: err, clock: clock,
+                                   bin_dir: Wf::CLI::BIN_DIR, run: ->(*argv) { flunk("ran #{argv}") }).call(args)
     [code, out.string, err.string]
   end
 
