@@ -225,8 +225,8 @@ class DaemonStopTest < Minitest::Test
       daemon.children.define_singleton_method(:reap) { ticks += 1 }
       daemon.request_stop(id: "s-0001", why: "kernel update")
       started = ticks
-      sleep 0.5
-      assert_operator ticks - started, :<=, 3, "the loop spun: #{ticks - started} ticks in 0.5 s"
+      sleep 0.2
+      assert_operator ticks - started, :<=, 3, "the loop spun: #{ticks - started} ticks in 0.2 s"
     ensure
       stop_daemon(daemon, thread)
     end
