@@ -3,6 +3,7 @@
 require "test_helper"
 require "digest"
 require "open3"
+require "support/install_fixtures"
 
 # install.sh, for `curl -fsSL .../install.sh | sh`: a release's wf.gem,
 # checked against its sha256, installed with the Wf::Install inside it, so
@@ -20,9 +21,7 @@ class InstallShTest < Minitest::Test
     dir = File.join(tmp, "releases", at)
     FileUtils.mkdir_p(dir)
     gem = File.join(dir, "wf.gem")
-    _, err, st = Open3.capture3(RbConfig.ruby, File.join(RbConfig::CONFIG["bindir"], "gem"), "build", "wf.gemspec",
-                                "--output", gem, chdir: ROOT)
-    assert st.success?, err
+    FileUtils.cp(InstallFixtures.wf_gem, gem)
     File.write("#{gem}.sha256", "#{Digest::SHA256.file(gem).hexdigest}  wf.gem\n")
     deps = File.join(tmp, "deps")
     FileUtils.mkdir_p(deps)
@@ -33,7 +32,8 @@ class InstallShTest < Minitest::Test
   def env(tmp, extra = {})
     { "HOME" => tmp, "WF_RELEASES" => "file://#{File.join(tmp, "releases")}", "WF_RUBY" => RbConfig.ruby,
       "WF_PREFIX" => File.join(tmp, "share", "wf"), "WF_LINK_DIR" => File.join(tmp, "bin"),
-      "WF_GEM_CACHE" => File.join(tmp, "deps"), "PATH" => ENV.fetch("PATH") }.merge(extra)
+      "WF_GEM_CACHE" => File.join(tmp, "deps"), "PATH" => ENV.fetch("PATH"),
+      "XDG_CACHE_HOME" => InstallFixtures.cache_home }.merge(extra)
   end
 
   # As it runs under curl: the script on stdin.
