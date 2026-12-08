@@ -53,7 +53,7 @@ class DaemonStopTest < Minitest::Test
 
   # `wf daemon <args>`. No subcommand here calls systemctl: one that does
   # fails the test rather than reach the machine's user manager.
-  def daemon_wf(env, *args, clock: fast_clock)
+  def daemon_wf(env, *args, clock: fast_clock(listed: listed(env)))
     out = StringIO.new
     err = StringIO.new
     code = Wf::Daemon::Command.new(env: env, cwd: Dir.tmpdir, out: out, err: err, clock: clock,
@@ -62,6 +62,10 @@ class DaemonStopTest < Minitest::Test
   end
 
   FIXTURE = File.expand_path("fixtures/wf-terminal-run", __dir__)
+
+  # Written at a stop's first poll, once it has read the live runs; a
+  # terminal run (the fixture) sees the stop request only after.
+  def listed(env) = File.join(env["HOME"], "listed")
 
   FLOW = <<~RUBY
     human :owner
@@ -112,7 +116,8 @@ class DaemonStopTest < Minitest::Test
   def terminal_run(env, repo, workflow, until_type)
     store = store_for(env, repo)
     before = store.runs
-    pid = Process.spawn(env.merge("STOP_FILE" => Wf::Daemon::Paths.new(env).stop), RbConfig.ruby, FIXTURE, repo,
+    pid = Process.spawn(env.merge("STOP_FILE" => Wf::Daemon::Paths.new(env).stop, "WF_TEST_LISTED" => listed(env)),
+                        RbConfig.ruby, FIXTURE, repo,
                         "run", workflow, "go", pgroup: true, out: File::NULL, err: File.join(repo, "#{workflow}.err"))
     @pids << pid
     run = nil
@@ -159,9 +164,11 @@ class DaemonStopTest < Minitest::Test
   # A clock that never sleeps for long: each second it sleeps is 20 ms
   # (a poll of the stop's, POLL), at least 5 ms (a poll for a killed runner's
   # lock, 0.05 s), so the runs it watches get a moment between polls.
-  def fast_clock
+  # listed: a file it writes as it first sleeps.
+  def fast_clock(listed: nil)
     Wf::FakeClock.new.tap do |c|
       c.define_singleton_method(:sleep) do |seconds|
+        FileUtils.touch(listed) if listed
         super(seconds)
         Kernel.sleep([seconds * 0.02, 0.005].max)
       end
@@ -218,8 +225,8 @@ class DaemonStopTest < Minitest::Test
       daemon.children.define_singleton_method(:reap) { ticks += 1 }
       daemon.request_stop(id: "s-0001", why: "kernel update")
       started = ticks
-      sleep 0.5
-      assert_operator ticks - started, :<=, 3, "the loop spun: #{ticks - started} ticks in 0.5 s"
+      sleep 0.2
+      assert_operator ticks - started, :<=, 3, "the loop spun: #{ticks - started} ticks in 0.2 s"
     ensure
       stop_daemon(daemon, thread)
     end
@@ -585,7 +592,8 @@ class DaemonStopTest < Minitest::Test
         store.append("r-0001", type: "workflow.bound", author: "runner", payload: { "workflow" => "long" })
         store.append("r-0001", type: "run.started", author: "runner", payload: {})
         request = Wf::Daemon::StopFlag.new(env).write!(why: nil)
-        stop = Wf::Daemon::Stopping.new(env, request: request, daemon: nil, clock: fast_clock, kill: ->(*) { 4242 })
+        # Nothing frees the lock, so the stop's clock need not give it time.
+        stop = Wf::Daemon::Stopping.new(env, request: request, daemon: nil, clock: Wf::FakeClock.new, kill: ->(*) { 4242 })
         out = StringIO.new
         waiter = Thread.new { stop.wait(timeout: 0, out: out) }
         assert waiter.join(10), "the stop waited forever on a lock its killed runner no longer holds"

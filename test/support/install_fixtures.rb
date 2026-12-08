@@ -54,8 +54,41 @@ module InstallFixtures
     end
   end
 
+  # wf's dependencies, the gems an offline install resolves.
+  DEPS = %w[tty-cursor tty-reader tty-screen wisper].freeze
+
+  # A GEM_HOME whose cache holds only wf's dependencies, for the installers
+  # to see as this Ruby's (Gem.dir): `--local` copies every .gem in that
+  # cache beside wf.gem and gem then reads each one, and the machine's may
+  # hold over a hundred.
+  def gem_home
+    LOCK.synchronize do
+      @gem_home ||= File.join(dir, "gem-home").tap do |home|
+        cache = FileUtils.mkdir_p(File.join(home, "cache")).first
+        DEPS.each { |n| FileUtils.cp(Dir[File.join(Gem.dir, "cache", "#{n}-[0-9]*.gem")].max, cache) }
+      end
+    end
+  end
+
+  # A directory holding a `mise` that does nothing, to put first on PATH
+  # wherever wf is installed or updated. A Ruby that mise installed runs
+  # `mise reshim` after each `gem install` (its rubygems plugin), a second
+  # or so with a cold cache; wf's install never needs it.
+  def stubs
+    LOCK.synchronize do
+      @stubs ||= FileUtils.mkdir_p(File.join(dir, "stubs")).first.tap do |stubs|
+        File.write(File.join(stubs, "mise"), "#!/bin/sh\nexit 0\n")
+        File.chmod(0o755, File.join(stubs, "mise"))
+      end
+    end
+  end
+
+  # PATH for the installers: the tests' own, behind the stubs.
+  def path = [stubs, ENV.fetch("PATH")].join(File::PATH_SEPARATOR)
+
   def install_env(home)
     { "WF_PREFIX" => File.join(home, "share", "wf"), "WF_LINK_DIR" => File.join(home, "bin"), "HOME" => home,
-      "XDG_CACHE_HOME" => cache_home }
+      "XDG_CACHE_HOME" => cache_home, "GEM_HOME" => gem_home, "GEM_PATH" => [gem_home, *Gem.path].join(File::PATH_SEPARATOR),
+      "PATH" => path }
   end
 end

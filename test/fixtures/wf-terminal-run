@@ -2,13 +2,24 @@
 # frozen_string_literal: true
 
 # A terminal `wf run` for the daemon stop tests (cycle daemon 09): the
-# ordinary CLI in its own process, with the real clock and the fake adapter
-# (the workflows it runs launch no agent). argv: <dir> <wf args...>; the env
-# is the test's.
+# ordinary CLI in its own process, with real time and the fake adapter (the
+# workflows it runs launch no agent). argv: <dir> <wf args...>; the env is
+# the test's.
+#
+# Its sleeps last at most 10 ms, so a run waiting on the owner (a 1 s poll)
+# sees a stop's request at once rather than up to a second later. So that
+# it does not see it before the stop has read which runs are live, a sleep
+# once STOP_FILE exists lasts until the file $WF_TEST_LISTED names does
+# (the test's clock for the stop writes it at the stop's first poll).
 $LOAD_PATH.unshift File.expand_path("../../lib", __dir__)
 require "wf"
 
 dir, *args = ARGV
 clock = Wf::Clock.new
+listed = ENV.fetch("WF_TEST_LISTED", "")
+clock.define_singleton_method(:sleep) do |seconds|
+  super([seconds, 0.01].min)
+  super(0.01) while !listed.empty? && File.exist?(ENV.fetch("STOP_FILE")) && !File.exist?(listed)
+end
 adapter = Wf::Adapters::Fake.new({}, clock: Wf::FakeClock.new, post: ->(*) { 0 })
 exit Wf::CLI.start(args, env: ENV.to_h, cwd: dir, out: $stdout, err: $stderr, clock: clock, adapter: adapter)

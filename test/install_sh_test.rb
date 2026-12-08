@@ -13,7 +13,7 @@ class InstallShTest < Minitest::Test
 
   ROOT = File.expand_path("..", __dir__)
   SCRIPT = File.join(ROOT, "install.sh")
-  DEPS = %w[tty-cursor tty-reader tty-screen wisper].freeze
+  DEPS = InstallFixtures::DEPS
 
   # A releases page with `at` (latest/download or download/v<x>) holding
   # this checkout's wf.gem and its sha256; and the dependencies' gems.
@@ -32,7 +32,7 @@ class InstallShTest < Minitest::Test
   def env(tmp, extra = {})
     { "HOME" => tmp, "WF_RELEASES" => "file://#{File.join(tmp, "releases")}", "WF_RUBY" => RbConfig.ruby,
       "WF_PREFIX" => File.join(tmp, "share", "wf"), "WF_LINK_DIR" => File.join(tmp, "bin"),
-      "WF_GEM_CACHE" => File.join(tmp, "deps"), "PATH" => ENV.fetch("PATH"),
+      "WF_GEM_CACHE" => File.join(tmp, "deps"), "PATH" => InstallFixtures.path,
       "XDG_CACHE_HOME" => InstallFixtures.cache_home }.merge(extra)
   end
 

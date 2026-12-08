@@ -20,8 +20,9 @@ class InstallTest < Minitest::Test
   end
 
   # A shell with no Ruby on PATH and a Ruby environment that would break wf.
+  # (InstallFixtures.stubs holds only a `mise`, for a self-update's install.)
   def hostile(tmp)
-    { "PATH" => "/usr/bin:/bin", "HOME" => tmp, "XDG_STATE_HOME" => File.join(tmp, "state"),
+    { "PATH" => "#{InstallFixtures.stubs}:/usr/bin:/bin", "HOME" => tmp, "XDG_STATE_HOME" => File.join(tmp, "state"),
       "RUBYOPT" => "-rnonexistent_gem", "BUNDLE_GEMFILE" => File.join(tmp, "Gemfile"), "GEM_HOME" => "/nope",
       "RUBYLIB" => "/nope" }
   end
@@ -122,7 +123,7 @@ class InstallTest < Minitest::Test
       FileUtils.mkdir_p(nogit)
       File.write(File.join(nogit, "git"), "#!/bin/sh\necho 'git was run' >&2\nexit 1\n")
       File.chmod(0o755, File.join(nogit, "git"))
-      env = InstallFixtures.install_env(tmp).merge("PATH" => "#{nogit}:#{ENV.fetch("PATH")}")
+      env = InstallFixtures.install_env(tmp).then { |e| e.merge("PATH" => "#{nogit}:#{e.fetch("PATH")}") }
 
       said, err, st = Open3.capture3(env, RbConfig.ruby, File.join(src, "bin", "install-gem"),
                                      InstallFixtures.wf_gem, "--build", "v9", "--local",
@@ -184,7 +185,7 @@ class InstallTest < Minitest::Test
       gems = File.join(tmp, "vendor")
       FileUtils.mkdir_p(gems)
       cache = File.join(Gem.dir, "cache")
-      %w[tty-cursor tty-reader tty-screen wisper].each do |name|
+      InstallFixtures::DEPS.each do |name|
         FileUtils.cp(Dir[File.join(cache, "#{name}-[0-9]*.gem")].max, gems)
       end
       env = InstallFixtures.install_env(tmp).merge("WF_PREFIX" => File.join(tmp, "libexec"))
