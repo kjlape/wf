@@ -187,7 +187,7 @@ class InstallTest < Minitest::Test
       gems = File.join(tmp, "vendor")
       FileUtils.mkdir_p(gems)
       cache = File.join(Gem.dir, "cache")
-      %w[tty-cursor tty-reader tty-screen wisper].each do |name|
+      InstallFixtures::DEPS.each do |name|
         FileUtils.cp(Dir[File.join(cache, "#{name}-[0-9]*.gem")].max, gems)
       end
       env = InstallFixtures.install_env(tmp).merge("WF_PREFIX" => File.join(tmp, "libexec"))

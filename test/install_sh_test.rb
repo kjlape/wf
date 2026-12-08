@@ -13,7 +13,7 @@ class InstallShTest < Minitest::Test
 
   ROOT = File.expand_path("..", __dir__)
   SCRIPT = File.join(ROOT, "install.sh")
-  DEPS = %w[tty-cursor tty-reader tty-screen wisper].freeze
+  DEPS = InstallFixtures::DEPS
 
   # A releases page with `at` (latest/download or download/v<x>) holding
   # this checkout's wf.gem and its sha256; and the dependencies' gems.
