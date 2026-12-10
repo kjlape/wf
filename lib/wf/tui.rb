@@ -225,10 +225,13 @@ module Wf
 
     # The inbox always (a from the run view needs its entry), plus the run
     # view or the runs list when the App shows one.
+    # machine's held marks the runs a terminal holds.
     def poll(store, owner_key_id, now, app = nil, outdated: false, untrusted: nil, behind: nil, machine: nil)
-      App::Poll.new(entries: Views::Inbox.build(store, owner_key_id: owner_key_id, now: now), now: now,
-                    view: app&.viewing && Views::Run.build(store, run: app.viewing, now: now),
-                    runs: (Views::Runs.build(store, now: now) if app&.mode == :runs), live: store.live_runs.size,
+      held = machine&.held
+      App::Poll.new(entries: Views::Inbox.build(store, owner_key_id: owner_key_id, now: now, held: held), now: now,
+                    view: app&.viewing && Views::Run.build(store, run: app.viewing, now: now, held: held),
+                    runs: (Views::Runs.build(store, now: now, held: held) if app&.mode == :runs),
+                    live: store.live_runs.size,
                     outdated: outdated, untrusted: untrusted, behind: behind, machine: machine)
     rescue Store::Error => e
       App::Poll.new(entries: nil, now: now, error: e.message, outdated: outdated, untrusted: untrusted, behind: behind,
