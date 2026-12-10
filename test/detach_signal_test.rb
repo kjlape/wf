@@ -74,4 +74,40 @@ class DetachSignalTest < Minitest::Test
     after = Signal.trap("USR1", before)
     assert_equal before, after
   end
+  # Cycle detach 08: Ctrl-\ in the run's terminal is SIGQUIT, trapped only
+  # by a runner whose terminal can send it.
+  def test_sigquit_asks_via_the_key_when_the_key_is_trapped
+    flag = Wf::DetachSignal.new(Wf::DetachSignal.signals(key: true)).install
+    Process.kill("QUIT", Process.pid)
+    wait_for { flag.request }
+    assert_equal({ by: "owner", via: "key" }, flag.request)
+  ensure
+    flag&.restore
+  end
+
+  def test_without_the_key_sigquit_is_left_alone
+    assert_equal({ "USR1" => "command" }, Wf::DetachSignal.signals(key: false))
+    assert_equal({ "USR1" => "command", "QUIT" => "key" }, Wf::DetachSignal.signals(key: true))
+  end
+
+  def test_restore_puts_back_sigquit
+    before = Signal.trap("QUIT", "SYSTEM_DEFAULT")
+    Signal.trap("QUIT", before)
+    Wf::DetachSignal.new(Wf::DetachSignal.signals(key: true)).install.restore
+    assert_equal before, Signal.trap("QUIT", before)
+  end
+
+  # The first ask is told to the listener, off the trap, once.
+  def test_the_first_ask_is_told_to_the_listener
+    told = Queue.new
+    flag = Wf::DetachSignal.new(Wf::DetachSignal.signals(key: true))
+    flag.on_ask = ->(via) { told << via }
+    flag.install
+    2.times { Process.kill("QUIT", Process.pid) }
+    assert_equal "key", told.pop(timeout: 5)
+    sleep 0.05
+    assert_empty told
+  ensure
+    flag&.restore
+  end
 end
