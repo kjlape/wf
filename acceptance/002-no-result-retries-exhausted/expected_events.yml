@@ -3,6 +3,8 @@
   payload:
     workflow: fix
     digest: ANY
+    mux:
+      kind: herdr
 - type: run.started
   payload:
     cause: start
@@ -23,7 +25,8 @@
     role: dev
     command: claude
     cwd: TESTDIR
-    tab_id: fake-tab-1
+    mux: herdr
+    window_id: fake-tab-1
     pane_id: fake-pane-1
     label: RUN/dev
     adopted: false

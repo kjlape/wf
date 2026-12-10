@@ -6,7 +6,7 @@ result: Added the button.
 blocked_reason:
 sessions:
   dev:
-    tab_id: fake-tab-1
+    window_id: fake-tab-1
     pane_id: fake-pane-1
     status: idle
 anomalies: []
@@ -14,3 +14,4 @@ worktree:
   path: TESTDIR/.wf/worktrees/RUN
   branch: wf/RUN
   head: ANY
+mux: { kind: herdr, socket: null }
