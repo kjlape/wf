@@ -45,7 +45,7 @@ class HooksStateTest < Minitest::Test
       # A raised block writes nothing.
       assert_raises(RuntimeError) do
         Wf::Hooks::State.with("github", env) do |state|
-          state.ok!("2026-12-10T10:05:00Z")
+          state.ok!
           raise "mid-pass"
         end
       end
@@ -60,7 +60,10 @@ class HooksStateTest < Minitest::Test
       state = Wf::Hooks::State.read("github", env)
       assert_equal ["two", "2026-12-10T10:00:00Z"], [state.error, state.failing_since]
 
-      Wf::Hooks::State.with("github", env) { |s| s.ok!("2026-12-10T10:02:00Z") }
+      Wf::Hooks::State.with("github", env) do |s|
+        s.polled!("2026-12-10T10:02:00Z")
+        s.ok!
+      end
       state = Wf::Hooks::State.read("github", env)
       assert_equal [nil, nil, "2026-12-10T10:02:00Z"], [state.error, state.failing_since, state.last_poll]
     end

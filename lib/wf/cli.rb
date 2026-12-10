@@ -89,7 +89,7 @@ module Wf
       when "agree" then agree(args)
       when "self-update" then self_update(args)
       when "daemon" then Daemon::Command.new(env: @env, cwd: @cwd, out: @out, err: @err, clock: @clock, bin_dir: bin_dir).call(args)
-      when "hooks" then Hooks::Command.new(env: @env, out: @out, err: @err, bundled: @hooks_bundled).call(args)
+      when "hooks" then Hooks::Command.new(env: @env, out: @out, err: @err, clock: @clock, bundled: @hooks_bundled).call(args)
       when "version", "--version", "-v" then @out.puts(Wf.version_line) || 0
       when nil, "help", "-h", "--help" then @out.puts(USAGE) || 0
       else

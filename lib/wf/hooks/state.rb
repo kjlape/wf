@@ -56,10 +56,8 @@ module Wf
         @data["failing_since"] ||= at
       end
 
-      def ok!(at)
-        @data["error"] = @data["failing_since"] = nil
-        @data["last_poll"] = at
-      end
+      def ok! = @data["error"] = @data["failing_since"] = nil
+      def polled!(at) = @data["last_poll"] = at
 
       # Items (slice 02): key (<run>:<seq>@<project>) => {root, ref, url,
       # forwarded_at}. root is the project's state root, the run's real home.
