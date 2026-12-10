@@ -611,6 +611,7 @@ An agent that asks the owner something can offer the likely answers as options; 
 - One `list-panes -F '#{@wf_run}|#{pane_pid}|#{pane_current_command}'` answers the tag, the pid and the existence for `alive?`, `close` and `window_exists?`; a window whose tag differs from `handle.run` counts as gone. "can't find", "no server running" and "error connecting" all mean gone.
 - The ps lookup is injected as `tpgid:` (a lambda, pid → tpgid or nil), beside `shell:`, rather than run through the tmux shell.
 - `CommandError#status` and `#stderr` carry tmux's exit status and stderr; a tmux killed by a signal raises `Unavailable`, as herdr's does.
-- The no-status warning names `adapter.name` when the adapter has one (`respond_to?`, since slice 05 adds the base `name`), else "the adapter".
+- The no-status warning names `adapter.name` (slice 05's `Adapter#name`; tmux's is `tmux`).
 - `test/tmux_smoke_test.rb` uses its own stub, `test/fixtures/stub-agent-tmux.sh` (herdr's reports to herdr); its teardown deletes the socket file `kill-server` leaves behind. The runner tests for the per-run group are in `test/git_worktree_test.rb`, beside the worktree group test whose runner helper they share.
 - The live agent check (SPIKES.md, tmux) kept tmux's default CR (no `-r`) and the 1 s settle.
+- Merged after 01 to 05: the runner writes 02's neutral fields for tmux runs too (`workflow.bound{mux: {kind: tmux, socket}}`, `group.opened{mux}`, `session.opened{mux, window_id}`), and 02's adopted handles carry `run`, which tmux's tag check reads. 04's daemon line and 03's resolver build `Adapters::Tmux` through the registry unchanged; tests in `test/tmux_adapter_test.rb` pin each seam.

@@ -277,4 +277,43 @@ class TmuxAdapterTest < Minitest::Test
     assert adapter(pane_shell(tag: "")).window_exists?(Wf::Adapter::Handle.new("@7", "%9"))
     refute adapter(ScriptedShell.new { fail_with("no server running on /tmp/tmux-1/x") }).window_exists?(H)
   end
+
+  # What the other slices build from the registry gets this adapter.
+
+  def with_path(dir)
+    saved = ENV.fetch("PATH", nil)
+    ENV["PATH"] = dir
+    yield
+  ensure
+    ENV["PATH"] = saved
+  end
+
+  def test_the_daemons_tmux_line_is_the_adapters_health
+    with_tmp do |dir|
+      with_path(dir) { assert_equal "not installed", Wf::Daemon.default_health(:tmux).call({}) }
+      File.write(File.join(dir, "tmux"), "#!/bin/sh\necho 'tmux 9.9z'\n")
+      File.chmod(0o755, File.join(dir, "tmux"))
+      with_path(dir) { assert_equal "installed (9.9z)", Wf::Daemon.default_health(:tmux).call({}) }
+    end
+  end
+
+  def test_the_tuis_rejection_names_tmux_when_it_is_not_installed
+    a = Wf::Adapters::Tmux.new(env: {}, invocation_dir: Dir.pwd, bin: "/nonexistent/tmux")
+    r = Wf::Tui::StartRun.call(workflow: "fix", request: "do it", cwd: "/repo", env: {}, adapter: a, bin: "/w")
+    assert_equal "tmux is not installed; start it in a shell:\ncd '/repo' && '/w/wf' run 'fix' 'do it'\n" \
+                 "(tmux: /nonexistent/tmux not found on PATH)", r.message
+  end
+
+  def test_clean_and_g_build_tmux_on_the_runs_recorded_socket
+    resolver = Wf::CLI.new(env: {}, cwd: Dir.pwd).send(:mux_resolver)
+    a = resolver.call({ kind: :tmux, socket: "work" })
+    assert_instance_of Wf::Adapters::Tmux, a
+    assert_equal "work", a.instance_variable_get(:@socket)
+    assert_same a, resolver.call({ kind: :tmux, socket: "work" })
+    assert_nil resolver.call({ kind: :tmux, socket: nil }).instance_variable_get(:@socket)
+  end
+
+  def test_recovery_does_not_wait_for_tmux
+    refute_includes Wf::Muxes.build(:tmux, env: {}, invocation_dir: Dir.pwd).capabilities, :restore
+  end
 end

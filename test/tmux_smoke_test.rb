@@ -69,7 +69,11 @@ class TmuxSmokeTest < Minitest::Test
       group = events.find { |e| e["type"] == "group.opened" }["payload"]["group_id"]
       opened = events.find { |e| e["type"] == "session.opened" }["payload"]
       adapter = Wf::Adapters::Tmux.new(env: {}, invocation_dir: dir, socket: @socket)
-      handle = Wf::Adapter::Handle.new(opened["tab_id"] || opened["window_id"], opened["pane_id"], run)
+      assert_equal({ "kind" => "tmux", "socket" => @socket },
+                   events.find { |e| e["type"] == "workflow.bound" }.dig("payload", "mux"))
+      assert_equal "tmux", opened["mux"]
+      assert_match(/\A@\d+\z/, opened["window_id"])
+      handle = Wf::Adapter::Handle.new(opened["window_id"], opened["pane_id"], run)
       assert adapter.window_exists?(handle), "the window was closed at run end"
       assert adapter.alive?(handle), "the stub agent still runs"
       assert_equal ["#{run}/dev|#{run}"], tmux("list-windows", "-t", group, "-F", '#{window_name}|#{@wf_run}').lines.map(&:chomp)

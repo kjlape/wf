@@ -348,8 +348,7 @@ module Wf
       return if status_capable? || turn_timeout_chosen?(step) || @warned_status
 
       @warned_status = true
-      who = adapter.respond_to?(:name) ? adapter.name : "the adapter"
-      say "warning: #{who} reports no agent status, so turns end only by a result or turn_timeout " \
+      say "warning: #{adapter.name} reports no agent status, so turns end only by a result or turn_timeout " \
           "(#{limits[:turn_timeout]}s); set limits turn_timeout: explicitly to silence this"
     end
 
