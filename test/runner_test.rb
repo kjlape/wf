@@ -123,6 +123,24 @@ class RunnerTest < Minitest::Test
     end
   end
 
+  # Multiplexers 05 (D24): the hint comes from the adapter, so herdr's text
+  # is unchanged and a mux without one adds none.
+  def test_an_unseen_agents_hint_is_the_adapters
+    unseen = { "status_after_launch" => "unknown", "on_prompt" => [[{ "wait" => 100 }]] }
+    play(unseen) do |_at, events|
+      message = events.last["payload"]["message"]
+      assert_includes message, "so wf cannot tell when its turn ends. To run it anyway"
+      refute_includes message, "herdr"
+    end
+    herdr = Wf::Adapters::Herdr.new(env: {}, invocation_dir: "/").unseen_hint
+    assert_equal "herdr: check `herdr integration status`", herdr
+    play(unseen.merge("unseen_hint" => herdr)) do |_at, events|
+      assert_includes events.last["payload"]["message"],
+                      "so wf cannot tell when its turn ends (herdr: check `herdr integration status`). To run it anyway"
+    end
+    assert_nil Wf::Adapter.new.unseen_hint
+  end
+
   # A long launch command is cut short in the message; the advice never is.
   def test_an_unseen_agent_with_a_long_launch_command_keeps_the_advice
     long = "claude #{"--flag-#{"x" * 20} " * 8}".strip

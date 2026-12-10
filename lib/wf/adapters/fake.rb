@@ -26,6 +26,7 @@ module Wf
     #     - { tab: fake-tab-1, pane: fake-pane-1, status: busy, env: { WF_RUN: ... }, queue: [ ...actions ] }
     #   unreachable: true              # window_exists? and close raise, like a stopped herdr
     #   bind_error: "herdr: ..."       # bind! raises it
+    #   unseen_hint: "herdr: ..."      # the agent_unseen hint (default none)
     #   roles:                         # per-role scripts, keyed by WF_ROLE
     #     reviewer:
     #       status_after_launch: idle
@@ -72,6 +73,8 @@ module Wf
       end
 
       def capabilities = Array(@script.fetch("capabilities", ["status"])).map(&:to_sym)
+
+      def unseen_hint = @script["unseen_hint"]
 
       def launch(command:, env:, cwd:, label:, group: nil)
         gone!

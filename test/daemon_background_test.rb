@@ -221,6 +221,25 @@ class DaemonBackgroundTest < Minitest::Test
     refute_match(/daemon/, err)
   end
 
+  # Multiplexers 05 (D12, D18): a daemon started from inside tmux holds the
+  # caller's TMUX and TMUX_PANE; a child never inherits them, or its plain
+  # tmux would drift to that server. A request's TMUX_TMPDIR, which moves the
+  # default server's socket, reaches the child.
+  def test_a_child_never_inherits_the_daemons_tmux_and_takes_the_requests_tmux_tmpdir
+    with_tmp do |dir|
+      daemon_env = { "PATH" => ENV.fetch("PATH"), "TMUX" => "/tmp/tmux-1/default,1,0", "TMUX_PANE" => "%3" }
+      spawner = Wf::Daemon::Spawner.new(env: daemon_env, wf_argv: ["env"])
+      request = Wf::Daemon.request_env("env" => { "TMUX_TMPDIR" => "/srv/tmux", "TMUX" => "/elsewhere,2,0" })
+      log = File.join(dir, "child.log")
+      _, status = Process.wait2(spawner.spawn([], dir: dir, env: request, root: File.join(dir, ".wf"), log: log))
+      assert status.success?
+      vars = File.read(log).lines(chomp: true).to_h { _1.split("=", 2) }
+      assert_equal "/srv/tmux", vars["TMUX_TMPDIR"]
+      refute vars.key?("TMUX"), vars.inspect
+      refute vars.key?("TMUX_PANE"), vars.inspect
+    end
+  end
+
   def test_no_daemon_is_refused
     code, out, err = wf("run", "fix", "--background", "x")
     assert_equal 1, code

@@ -18,8 +18,10 @@ module Wf
       end
       Rejected = Data.define(:message)
       # What the launched run needs to find the same state, trust and owner
-      # key as the TUI. The agent-only WF_* variables are never passed.
-      ENV_KEYS = %w[PATH WF_STATE_DIR XDG_STATE_HOME XDG_CONFIG_HOME HERDR_BIN_PATH].freeze
+      # key as the TUI, and the same default tmux server (TMUX_TMPDIR moves
+      # its socket). The agent-only WF_* variables are never passed, nor the
+      # caller's TMUX: a run never takes its server from it (multiplexers D18).
+      ENV_KEYS = %w[PATH WF_STATE_DIR XDG_STATE_HOME XDG_CONFIG_HOME HERDR_BIN_PATH TMUX_TMPDIR].freeze
 
       module_function
 
@@ -52,7 +54,7 @@ module Wf
         begin
           adapter.bind!
         rescue Adapter::Error => e
-          return Rejected.new(message: "herdr is not running; start it in a shell:\ncd #{quote(cwd)} && #{cmd}\n(#{e.message})")
+          return unbound(adapter, e, "cd #{quote(cwd)} && #{cmd}")
         end
         handle = adapter.launch(command: cmd, env: env.slice(*ENV_KEYS), cwd: cwd, label: "wf run #{workflow}")
         Ok.new(workflow: workflow, tab: handle.window_id)
@@ -101,12 +103,19 @@ module Wf
         rescue Adapter::Error => e
           root = env["WF_STATE_DIR"].to_s.empty? ? "" : "WF_STATE_DIR=#{quote(env["WF_STATE_DIR"])} "
           hint = "cd #{quote(cwd)} && #{root}#{cmd}"
-          return Rejected.new(message: "herdr is not running; start it in a shell:\n#{hint}\n(#{e.message})")
+          return unbound(adapter, e, hint)
         end
         handle = adapter.launch(command: cmd, env: env.slice(*ENV_KEYS), cwd: cwd, label: "wf resume #{run}")
         ResumeOk.new(run: run, tab: handle.window_id)
       rescue Adapter::Error => e
         Rejected.new(message: "wf: #{e.message}\nwf: #{run} was not resumed.")
+      end
+
+      # The adapter could not bind: its mux is missing or not running (D24).
+      # The owner can still run the command in a shell.
+      def unbound(adapter, error, command)
+        state = error.is_a?(Adapter::Missing) ? "is not installed" : "is not running"
+        Rejected.new(message: "#{adapter.name} #{state}; start it in a shell:\n#{command}\n(#{error.message})")
       end
 
       def quote(s) = "'#{s.to_s.gsub("'", %q('"'"'))}'"
