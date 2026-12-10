@@ -21,6 +21,8 @@ module Wf
 
       STATUS = { "working" => :busy, "blocked" => :busy, "idle" => :idle, "done" => :idle }.freeze
 
+      def unseen_hint = "herdr: check `herdr integration status`"
+
       # Runs one herdr CLI call. Injectable for tests.
       class Shell
         def initialize(bin)

@@ -24,6 +24,13 @@ module Wf
     # itself, so recovery waits for it before resuming runs.
     def capabilities = []
 
+    # The multiplexer's name in messages ("herdr", "tmux"): the class's.
+    def name = self.class.name.split("::").last.downcase
+
+    # The agent_unseen message's advice on why the mux never saw the agent,
+    # or nil when it has none to give.
+    def unseen_hint = nil
+
     # => Handle. env values are non-secret. group is an id from #group, when
     # the adapter has the :group capability and the run has one.
     def launch(command:, env:, cwd:, label:, group: nil) = raise(NotImplementedError)

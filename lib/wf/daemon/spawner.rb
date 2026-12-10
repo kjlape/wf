@@ -11,10 +11,11 @@ module Wf
     # Whoever started the daemon: the agent or script step it ran in (a
     # child is a runner, never an agent), and the herdr pane. Only a request
     # may give a child these, since the daemon serves every pane and project
-    # on the machine.
+    # on the machine. TMUX and TMUX_PANE no request gives either: a run never
+    # takes its tmux server from its caller's (multiplexers D18).
     STARTER_ONLY = %w[WF_ROLE WF_RUN WF_STEP WF_WORKTREE WF_BASE WF_DAEMON_RUN
                       WF_PROJECT WF_BASE_BRANCH WF_CHECKOUT WF_WORKFLOW_DIR
-                      HERDR_ENV HERDR_WORKSPACE_ID HERDR_PANE_ID HERDR_TAB_ID].freeze
+                      HERDR_ENV HERDR_WORKSPACE_ID HERDR_PANE_ID HERDR_TAB_ID TMUX TMUX_PANE].freeze
 
     # A request's env cut to ENV_KEYS, or nil when it is not an object of
     # strings (Process.spawn would raise on anything else).
