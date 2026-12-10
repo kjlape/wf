@@ -1,6 +1,6 @@
 # Cycle: structured questions
 
-Status: in progress (5 slices; every owner decision made; 01 to 04 done, 05 next: the owner's real run). Written 2026-12-07. `pitches/structured-questions.md` (one small cycle). Built on branch `structured-questions`, one worktree per slice, test-first, a commit per step.
+Status: done (5 slices; 01 to 04 done; 05 not done: the owner closed the cycle on 2026-12-10 without the real-run check, deciding to merge and release on 01 to 04 and the full suite, so structured questions are untested against a real agent; archived). Written 2026-12-07. `pitches/structured-questions.md` (one small cycle). Built on branch `structured-questions`, one worktree per slice, test-first, a commit per step.
 
 ## Goal
 
@@ -75,7 +75,7 @@ bin/cycle            # the slices and their Status: lines
 | 02 | [the owner picks an option](02-the-owner-picks-an-option.md) | `wf reply --pick <n\|label> [note]` and its refusals, the pick in `question.answered` and the projection, `Actions::Reply`'s `pick:`, the agent told which option was picked, `picked:` in `wf show`/`wf status`/the run view, AT-12 | 01 | S ~130 | `lib/wf/reply.rb`, `lib/wf/actions/reply.rb`, `lib/wf/projection.rb` (`answer!`), `lib/wf/render.rb` (`answer`), `lib/wf/executors/agent.rb` (`deliver`), `lib/wf/views/{support,inbox,run}.rb`, `test/support/acceptance.rb` (fake owner), `acceptance/012-*`, `lib/wf/cli.rb` (USAGE), README, LEAKS |
 | 03 | [the agent knows it was told otherwise](03-the-agent-knows-it-was-told-otherwise.md) | a plain reply to a question with options is delivered as "none of your options", with the owner's text and the instruction to reconsider; the turn prompt tells agents to offer options | 02 | S ~40 | `lib/wf/render.rb` (`answer`, `ASK_LINE`), README, `skill/wf-onboard/SKILL.md` (one sentence) |
 | 04 | [the owner picks in the TUI](04-the-owner-picks-in-the-tui.md) | the reply form's option picker with **other** last, the first option preselected, "note (optional)" / "your answer", an empty **other** refused in the form, the pick submitted through `Actions::Reply` | 01; merges after 02 | S ~140 | `lib/wf/tui/app.rb`, `lib/wf/tui/frame.rb`, `lib/wf/tui.rb` (`submit`), README (TUI paragraph) |
-| 05 | [a real question with options](05-a-real-question-with-options.md) | a real run's agent asks with options, the owner picks in the TUI (and once answers outside them), the agent acts on it, the run delivers | 02, 03, 04 | owner | this file only |
+| 05 | [a real question with options](05-a-real-question-with-options.md) (not done: skipped by the owner, 2026-12-10) | a real run's agent asks with options, the owner picks in the TUI (and once answers outside them), the agent acts on it, the run delivers | 02, 03, 04 | owner | this file only |
 
 Sizes are non-test LOC, bottom-up × 1.5 (see Calibration).
 
@@ -108,7 +108,7 @@ Without parallel worktrees the order is 01, 02, 03, 04, 05.
 | 7 | `wf show` and the run view display `picked: <label>` (or other) next to the answer | 02 | `test/question_show_test.rb`, `test/tui_run_view_test.rb` |
 | 8 | the TUI reply form shows the picker with **other** last, the first option preselected; with an option the field is an optional note, with **other** it is required and labelled "your answer"; an empty **other** is refused in the form | 04 | `test/tui_reply_test.rb`, `test/tui_form_frame_test.rb` |
 | 9 | old runs' questions display and replay as today | 01, 02 | AT-1 to AT-11 unchanged; projection tests on a log without options |
-| 10 | a real run asks with options and the owner picks from the TUI | 05 | the owner |
+| 10 | a real run asks with options and the owner picks from the TUI | 05 | the owner; not checked: the owner closed the cycle without it, 2026-12-10 |
 
 ## Prerequisites
 
@@ -143,7 +143,7 @@ Departure from `draft-slices`, as in the daemon cycle: there are no PRs to calib
 
 ## Departures from the draft-slices procedure
 
-- **Layout:** `cycles/structured-questions/`, not `slices/structured-questions/`: this repository's cycles live under `cycles/` and `bin/cycle` reads that layout (as `cycles/archive/daemon/00-overview.md` recorded). Slice files follow the repository's format (Status line, Goal, Behavior, Tests, Done when) with the skill's Job, size, axis, dependencies and Deployment added.
+- **Layout:** `cycles/structured-questions/` (now `cycles/archive/structured-questions/`), not `slices/structured-questions/`: this repository's cycles live under `cycles/` and `bin/cycle` reads that layout (as `cycles/archive/daemon/00-overview.md` recorded). Slice files follow the repository's format (Status line, Goal, Behavior, Tests, Done when) with the skill's Job, size, axis, dependencies and Deployment added.
 - **Parallel waves:** listed with each slice's files so disjoint slices can run in separate worktrees.
 - **No product review:** there is no `pitches/.reviews/structured-questions.md`. The pitch was shaped with the owner, who settled the four decisions above when asking for this plan. Recorded as an exception, not as a passing review or an approved bet.
 - **Open questions:** the developer asked that open product and design questions go to the owner directly rather than into this plan with recommendations; the owner has since decided them all (5 to 18 above).

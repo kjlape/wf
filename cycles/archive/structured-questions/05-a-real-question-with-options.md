@@ -1,6 +1,6 @@
 # 05: a real question with options
 
-Status: waits on the owner (after 02, 03 and 04 are merged and installed).
+Status: not done. The owner closed the cycle on 2026-12-10 without the real-run check, deciding to merge and release on 01 to 04 and the full suite, so structured questions are untested against a real agent.
 
 - **Depends on:** 02, 03, 04. **Parallel with:** none.
 - **Size:** owner. **Files:** this file only (the result goes in its Status line, and in ROADMAP's Done row at close-out).
