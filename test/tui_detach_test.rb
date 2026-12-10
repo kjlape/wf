@@ -83,4 +83,43 @@ class TuiDetachTest < Minitest::Test
     assert_includes frame(runs).last(2).join(" "), "[D detach]"
     assert_includes frame(run_screen).last(2).join(" "), "[D detach]"
   end
+
+  class Recorder
+    attr_reader :frames
+
+    def initialize = @frames = []
+    def size = [10, 80]
+    def open = nil
+    def close = nil
+    def paint(lines) = @frames << lines
+  end
+
+  # The loop: D, then y, on a live run the daemon doesn't hold hands the run
+  # to detach (the CLI's `wf detach <run>`), and its line is the notice.
+  def test_the_loop_runs_detach_and_shows_its_line
+    Dir.mktmpdir do |dir|
+      clock = Wf::FakeClock.new
+      store = Wf::Store.new(File.join(dir, ".wf"), clock: clock)
+      store.append("r-1", type: "workflow.bound", author: "runner", payload: { "workflow" => "fix" })
+      store.append("r-1", type: "run.started", author: "runner", payload: {})
+      store.append("r-1", type: "step.entered", author: "runner", payload: { "to" => "build", "trigger" => "start" })
+      r, w = IO.pipe
+      w.write("rDy")
+      w.close
+      painter = Recorder.new
+      asked = []
+      store.hold_run("r-1") do
+        Wf::Tui.run(store: store, owner_key_id: "k", input: Wf::Tui::Input.new(r), painter: painter, clock: clock,
+                    daemon: -> { App::Machine.new(held: Set.new) },
+                    detach: ->(run) { asked << run && "wf: #{run} is now in the daemon (fix, at build)" })
+      end
+      r.close
+      assert_equal ["r-1"], asked
+      assert(painter.frames.any? { |f| f.last.rstrip == "wf: r-1 is now in the daemon (fix, at build)" })
+    end
+  end
+
+  def test_without_detach_the_loop_says_it_cannot
+    assert_equal "wf: cannot detach runs here", Wf::Tui.detach_notice(nil, "r-1")
+  end
 end

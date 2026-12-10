@@ -572,6 +572,20 @@ module Wf
       Tui::StartRun::Rejected.new(message: e.message)
     end
 
+    # The TUI's y on D (cycle detach 10): `wf detach <run>` from bin_dir, as
+    # the owner would type it here, so it is recorded as via: command. Its
+    # first line is the notice: the run moved, it moves after a script, or
+    # why not. It may wait up to about 30 s (Detach::WAIT).
+    def tui_detach(qrun)
+      require "open3"
+      out, err, st = Open3.capture3(@env, File.join(bin_dir, "wf"), "detach", qrun, chdir: @cwd, in: File::NULL,
+                                                                                    unsetenv_others: true)
+      lines = (st.success? ? out : err + out).lines.map(&:strip).reject(&:empty?)
+      lines.first || "wf: wf detach #{qrun} failed (exit #{st.exitstatus})"
+    rescue SystemCallError => e
+      "wf: cannot run wf detach: #{e.message}"
+    end
+
     # The TUI's S: starts a stop of every run on the machine (cycle daemon
     # 09's first half) and returns at once; kills stay in the shell.
     def tui_stop(why)
@@ -691,7 +705,7 @@ module Wf
                 start: ->(workflow, request) { tui_start(workflow, request) },
                 adapter: tui_adapter, resume: ->(run) { tui_resume(st, run) },
                 paused: ->(run) { tui_resume_paused(st, run) }, stop: ->(why) { tui_stop(why) },
-                daemon: -> { tui_machine })
+                daemon: -> { tui_machine }, detach: ->(run) { tui_detach(run) })
     rescue OwnerKey::Error => e
       @err.puts e.message
       1
