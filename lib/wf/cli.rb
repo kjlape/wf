@@ -6,7 +6,7 @@ require "fileutils"
 module Wf
   # `wf <command>`. Each command returns a process exit code.
   class CLI
-    USAGE = (<<~TEXT + Daemon::Command::USAGE.gsub(/^/, "  ")).freeze
+    USAGE = (<<~TEXT + Daemon::Command::USAGE.gsub(/^/, "  ") + Hooks::Command::USAGE.gsub(/^/, "  ")).freeze
       usage:
         wf run <workflow> [--input k=v]... [--background] <request>
                                                     run a workflow from the project's workflow.rb
@@ -51,9 +51,11 @@ module Wf
     def self.start(argv, **opts) = new(**opts).call(argv)
 
     # adapter: the mux wf clean closes tabs through (herdr unless injected).
+    # hooks_bundled: where wf hooks looks for wf's own adapters.
     def initialize(env: ENV.to_h, cwd: Dir.pwd, stdin: $stdin, out: $stdout, err: $stderr, clock: Clock.new,
-                   adapter: nil)
+                   adapter: nil, hooks_bundled: Hooks::BUNDLED)
       @adapter = adapter
+      @hooks_bundled = hooks_bundled
       @env = env
       @cwd = cwd
       @stdin = stdin
@@ -87,6 +89,7 @@ module Wf
       when "agree" then agree(args)
       when "self-update" then self_update(args)
       when "daemon" then Daemon::Command.new(env: @env, cwd: @cwd, out: @out, err: @err, clock: @clock, bin_dir: bin_dir).call(args)
+      when "hooks" then Hooks::Command.new(env: @env, out: @out, err: @err, bundled: @hooks_bundled).call(args)
       when "version", "--version", "-v" then @out.puts(Wf.version_line) || 0
       when nil, "help", "-h", "--help" then @out.puts(USAGE) || 0
       else
