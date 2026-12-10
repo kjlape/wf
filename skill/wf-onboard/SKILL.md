@@ -31,9 +31,14 @@ Ask only what you couldn't read, in one batch:
    ```
    If both places have one, the repository's own wins.
 2. **How does work ship?** Fast-forward the base branch in the main checkout, or push a branch and open a PR that waits on CI?
-3. **Which agents build and review?** Each is a CLI command (`claude --model sonnet`, `codex`, `pi`). A builder and a reviewer from different vendors catch different things. wf tells when an agent's turn ends by asking herdr whether the agent is idle, so the CLI must be one herdr sees (`herdr integration status`).
-4. **What must the owner approve?** Every delivery, only some (a gate on certain paths), or none.
-5. **What counts as verified?** The test command, a focused subset, a build plus a launch smoke test for an app with no tests, or the PR's CI.
+3. **Which agents build and review?** Each is a CLI command (`claude --model sonnet`, `codex`, `pi`). A builder and a reviewer from different vendors catch different things. On herdr, wf tells when an agent's turn ends by asking herdr whether the agent is idle, so the CLI must be one herdr sees (`herdr integration status`).
+4. **Which multiplexer do the agents run in?** herdr (the default) or tmux; check which one the owner works in (`$TMUX` is set inside tmux). Each agent gets a herdr tab, or a window in the run's own tmux session. On tmux:
+   - wf sees no agent status, so a turn ends when the agent posts its result or at the turn timeout (30 minutes by default). Recommend `limits turn_timeout:` (in the workflow block) set to what a turn should take, and ask the owner for the number.
+   - Nothing comes back after a reboot: a resumed run reopens its agent with the log so far.
+   - Ask whether runs go on the owner's default tmux server (`mux :tmux`) or a separate one (`mux :tmux, socket: "agents"`, the server `tmux -L agents` reaches).
+   - For Claude Code, tell the owner to trust the state root once (`wf where` shows it; start `claude` there and accept the dialog), or the project for a workflow without `worktree`. Otherwise its first-run trust dialog, whose default is "No, exit", takes wf's first prompt and Enter and the agent quits.
+5. **What must the owner approve?** Every delivery, only some (a gate on certain paths), or none.
+6. **What counts as verified?** The test command, a focused subset, a build plus a launch smoke test for an app with no tests, or the PR's CI.
 
 ## 3. Write the workflow
 
@@ -41,6 +46,7 @@ A workflow file declares its collaborators at the top, then one or more `workflo
 
 ```ruby
 worktree base: project.base          # each run in its own git worktree, from the base branch
+mux :tmux                            # only on tmux; herdr is the default
 agent  :dev,      launch: "claude --model sonnet"
 agent  :reviewer, launch: "codex"
 script :setup,    run: File.join(project.dir, "bin/setup")    # in the workflow's own directory
@@ -49,6 +55,7 @@ script :deliver,  run: File.join(project.dir, "bin/deliver")
 human  :owner
 
 workflow :fix do
+  limits turn_timeout: 20.minutes     # on tmux, how long a turn may take
   step :setup, by: :setup
   loop do
     halt "#{entries(:build)} rounds without delivery; over to the owner" if entries(:build) >= 3
@@ -71,6 +78,7 @@ end
 - `script :name, run: "<command>"` runs `/bin/sh -c <command>` in the worktree, JSON on stdin. `fallback: :agent` makes it a pre-check that decides what it is sure of and hands the rest to that agent (see Scripts below).
 - `cleanup :name` names a declared script (no `fallback:`) that wf runs once the run is over, however it ended: done, `halt`, blocked, an error or Ctrl-C, after the last step. `wf clean` runs it for a run whose runner never did. **Declare one whenever the workflow sets up anything that outlives a process** (a compose cluster, a database, a background server). It must be safe to run again, and safe when there is nothing to tear down. Its stdin is a script's JSON plus `ending` (`cause`, `reason`, `message`). A failure doesn't change how the run ended, but `wf clean` then keeps the worktree.
 - `human :owner`: the owner answers `by: :owner` steps, from `wf tui` or `wf answer <exit> "<text>"`, signed with their key. With an owner bound, agents can also `wf ask` mid-step.
+- `mux :herdr` (the default, no line needed) or `mux :tmux`, optionally `mux :tmux, socket: "<name>"` for the server `tmux -L <name>` reaches. Once at the top level. Each run records it, so changing it later doesn't move runs already started.
 - `worktree`: each run gets its own worktree on branch `wf/<run>`. `worktree base: "<ref>"` sets where it starts (default `HEAD` of the main checkout). `worktree base: ->(run) { ... }` works it out per run from `run.inputs` and `run.project`, called once at the start. It returns a ref, and the commit it resolves to is recorded.
 - `step :name, by: :who, prompt: "...", exits: [...]` asks a collaborator and returns a `Result` (`.step`, `.exit`, `.text`). `exits:` lists the outcomes your Ruby handles (default `[:done]`). An agent may also report `blocked`, and any exit not listed ends the run blocked. A script's exits are `done` (exit 0), `escalate` (exit 2) and `failed` (anything else). Other options: `turn_timeout:`, `input:` (a hash given to a script), `shows:` (which earlier `Result`s this turn's prompt lists; `[]` for none).
 - `halt "<why>"` ends the run blocked with that message. `entries(:step)` is how many times this run has entered the step, counted from the log, so loops can cap themselves. `limits turn_timeout:, no_result_retries:, start_timeout:, max_step_entries:` applies from where it is called.
@@ -81,7 +89,7 @@ end
 
 ### Agents
 
-An agent gets the request, the results its step shows, the step's prompt, and how to finish. It finishes with `wf done "<summary>"`, `wf blocked "<why>"`, or for another exit its step offers, `wf post step.reported exit=<exit> "<text>"`. With an owner bound, it can `wf ask "<question>"` without ending the step, offering 2 to 4 choices with `--option "<label>: <why>"` that the owner picks from or answers outside. Its environment has `WF_RUN`, `WF_ROLE`, `WF_STATE_DIR`, `WF_WORKTREE`, `WF_BASE` (the commit the run started from), `WF_PROJECT`, `WF_BASE_BRANCH`, `WF_CHECKOUT` and `WF_WORKFLOW_DIR`. A turn ends when the agent posts and herdr reports it idle. If herdr never sees the CLI as an agent, the run ends `agent_unseen` before the first turn, unless the workflow sets `limits turn_timeout:`.
+An agent gets the request, the results its step shows, the step's prompt, and how to finish. It finishes with `wf done "<summary>"`, `wf blocked "<why>"`, or for another exit its step offers, `wf post step.reported exit=<exit> "<text>"`. With an owner bound, it can `wf ask "<question>"` without ending the step, offering 2 to 4 choices with `--option "<label>: <why>"` that the owner picks from or answers outside. Its environment has `WF_RUN`, `WF_ROLE`, `WF_STATE_DIR`, `WF_WORKTREE`, `WF_BASE` (the commit the run started from), `WF_PROJECT`, `WF_BASE_BRANCH`, `WF_CHECKOUT` and `WF_WORKFLOW_DIR`. On herdr, a turn ends when the agent posts and herdr reports it idle, and if herdr never sees the CLI as an agent, the run ends `agent_unseen` before the first turn, unless the workflow sets `limits turn_timeout:`. On tmux, a turn ends when the agent posts, exits, or reaches its turn timeout, and wf warns once when the workflow has not set `limits turn_timeout:`.
 
 ### Scripts
 
