@@ -46,7 +46,8 @@ module Wf
           nil
         end
         held = (status || {}).fetch("held", []).map { |h| [h["root"], h["run"]] }
-        new(env, request: request, daemon: answer, held: held, runs: runs, clock: clock).tap { |s| s.stopping_lock = lock }
+        new(env, request: request, daemon: answer, held: held, runs: runs, clock: clock)
+          .tap { |s| s.stopping_lock = lock }
       rescue StandardError
         lock&.close
         raise
