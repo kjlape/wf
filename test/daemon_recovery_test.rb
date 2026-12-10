@@ -32,6 +32,13 @@ class DaemonRecoveryTest < Minitest::Test
     end
   RUBY
 
+  TMUX_AGENT_WF = "mux :tmux\n#{AGENT_WF}".freeze
+
+  # A multiplexer without :restore, registered as tmux for a test.
+  class NoRestoreMux < Wf::Adapter
+    def initialize(**) = super()
+  end
+
   BUSY_DEV = { "dev" => { "status_after_launch" => "idle", "on_prompt" => [[{ "status" => "busy" }, { "wait" => 100 }]] } }.freeze
 
   def setup
@@ -109,13 +116,21 @@ class DaemonRecoveryTest < Minitest::Test
       @up
     end
     @daemon = Wf::Daemon.new(env: @env, out: @out, signals: [], wf_argv: [RbConfig.ruby, CHILD],
-                             herdr_up: probe, herdr_poll: 0.01, herdr_wait: herdr_wait,
-                             herdr_ttl: herdr_ttl)
+                             herdr_up: probe, mux_poll: 0.01, mux_wait: herdr_wait, mux_ttl: herdr_ttl)
     @thread = Thread.new { @daemon.run }
     wait_for { Wf::Daemon::Client.running?(@env) } if wait
   end
 
   def status = Wf::Daemon::Client.request(@env, { "op" => "status" })
+
+  # Muxes::KINDS[kind] is adapter for the block.
+  def with_kind(kind, adapter)
+    original = Wf::Muxes::KINDS.fetch(kind)
+    Wf::Muxes::KINDS[kind] = adapter
+    yield
+  ensure
+    Wf::Muxes::KINDS[kind] = original
+  end
 
   def wait_for(seconds = 15)
     deadline = Time.now + seconds
@@ -295,6 +310,45 @@ class DaemonRecoveryTest < Minitest::Test
     wait_for { status["herdr"] == "waiting" }
     assert_empty of_type(agent, "run.recovered")
     assert_empty of_type(agent, "run.not_resumed")
+  end
+
+  # Cycle multiplexers 04 (D19): recovery waits only on multiplexers with
+  # :restore. A tmux run is resumed at once, while a herdr run in the same
+  # registry still waits for herdr.
+  def test_a_tmux_run_is_recovered_while_a_herdr_run_still_waits
+    with_kind(:tmux, NoRestoreMux) do
+      herdr = stale_agent("a")
+      tmux = stale_agent("b", TMUX_AGENT_WF)
+      @up = false
+      start_daemon
+      wait_for { state(tmux).state == :done }
+      answer = wait_for { (a = status)["herdr"] == "waiting" && a }
+      assert_equal "waiting", answer["herdr"]
+      assert_equal "waiting", answer["muxes"]["herdr"]
+      refute_equal "waiting", answer["muxes"]["tmux"], "nobody waits for tmux"
+      assert_empty of_type(herdr, "run.recovered")
+      assert_empty of_type(herdr, "run.not_resumed")
+      assert_equal "unknown", @daemon.recovery.state(:tmux)
+    end
+  end
+
+  # A run whose multiplexer has no adapter yet is not waited for either: its
+  # resume is refused, recorded as run.not_resumed, and its entry dropped,
+  # as any refusal that is the run's own.
+  def test_a_run_whose_mux_is_not_built_is_resumed_and_refused
+    with_kind(:tmux, nil) do
+      stale_agent("a")
+      tmux = stale_agent("b", TMUX_AGENT_WF)
+      fake = YAML.safe_load_file(@env["WF_TEST_FAKE_SCRIPT"])
+      fake_script(fake.merge("bind_error" => "wf: workflow.rb:1: mux :tmux is not built yet (known: :herdr)"))
+      @up = false
+      start_daemon
+      wait_for { of_type(tmux, "run.not_resumed").any? }
+      assert_match(/mux :tmux is not built yet/, of_type(tmux, "run.not_resumed").first["payload"]["reason"])
+      wait_for { status["herdr"] == "waiting" } # the herdr run still waits
+      wait_for { registry.all.none? { |e| e["project"] == "b" } }
+      assert(registry.all.any? { |e| e["project"] == "a" })
+    end
   end
 
   # Recovery gave up on herdr and held the run; herdr comes up later. Status

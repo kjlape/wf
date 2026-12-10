@@ -12,31 +12,43 @@ module Wf
     # the reaper; a running run nobody holds is a candidate. Then, in a thread
     # (so status answers meanwhile): resume each candidate with
     # `wf resume <run> --recover` through the resume op, one failure not
-    # stopping the others; those whose workflow has no agent first, then,
-    # once herdr's server answers, those that need it. herdr is waited for
-    # at most HERDR_WAIT; still down then, the runs that need it are held. Nothing outside the registry is
+    # stopping the others. First, at once, those whose workflow has no agent
+    # and those whose multiplexer (Muxes.of_run) lacks :restore (tmux: it
+    # brings nothing back after a reboot, so nothing is worth waiting for);
+    # then, for each multiplexer with :restore (herdr), once it answers, the
+    # runs that use it. Each is waited for at most MUX_WAIT; still down
+    # then, the runs that use it are held. Nothing outside the registry is
     # recovered. A graceful stop (09) ends the wait and starts no further
     # resume; the resume op is called directly, past Server#answer's
     # refusal, so recovery checks for the stop itself.
     class Recovery
-      # Seconds recovery waits for herdr's server before it holds the runs
-      # that need it: long enough for a herdr service started at boot.
-      HERDR_WAIT = 300
+      # Seconds recovery waits for a multiplexer with :restore before it
+      # holds the runs that use it: long enough for a herdr service started
+      # at boot.
+      MUX_WAIT = 300
 
-      attr_reader :herdr
-
-      # herdr_up: ->(env) { true | false }, raising Adapter::Missing when
-      # herdr is not installed, Adapter::Error when its answer can't be read; poll: seconds between its calls while herdr is down;
-      # wait: seconds before giving up on it.
-      def initialize(daemon, herdr_up:, poll:, out:, wait: HERDR_WAIT)
+      # mux_health: {kind => ->(env) { String }}, each multiplexer's health
+      # (Adapter#health): "unreachable" is waited out, "not installed" (or
+      # Adapter::Missing raised) goes on, any other answer is up;
+      # Adapter::Error raised means an answer wf can't read. poll: seconds
+      # between its calls while it is down; wait: seconds before giving up
+      # on it.
+      def initialize(daemon, mux_health:, poll:, out:, wait: MUX_WAIT)
         @daemon = daemon
-        @herdr_up = herdr_up
+        @mux_health = mux_health
         @poll = poll
         @wait = wait
         @out = out
-        @herdr = "unknown"
+        @states = Hash.new("unknown")
+        @unreachable = {}
+        @restores = {}
         @done = false
       end
+
+      # Recovery's state of kind: "unknown" (not waited for, or not
+      # installed), "waiting", "up" or "unreachable".
+      def state(kind) = @states[kind]
+      def herdr = state(:herdr)
 
       def done? = @done
 
@@ -89,19 +101,21 @@ module Wf
       private
 
       def recover_all(candidates)
-        needs, free = candidates.partition { |e| needs_herdr?(e) }
-        free.each do |e|
+        waiting = candidates.group_by { |e| waits_on(e) }
+        (waiting.delete(nil) || []).each do |e|
           break if halted?
 
           recover(e)
         end
-        return if needs.empty? || halted?
+        waiting.each do |kind, entries|
+          return if halted?
 
-        wait_for_herdr(@daemon.env.merge(needs.first["env"] || {}))
-        needs.each do |e|
-          break if halted?
+          wait_for(kind, @daemon.env.merge(entries.first["env"] || {}))
+          entries.each do |e|
+            break if halted?
 
-          @herdr == "unreachable" ? hold(e) : recover(e)
+            @states[kind] == "unreachable" ? hold(e, kind) : recover(e)
+          end
         end
       rescue StandardError => e
         say "recovery stopped: #{e.message}"
@@ -109,48 +123,71 @@ module Wf
         @done = true
       end
 
-      # Whether the run's workflow has an agent, so its resume binds herdr
-      # (Runner#rebuild): read from the bound source, never evaluated. A log
-      # or source that can't be read counts as needing it.
-      def needs_herdr?(entry)
-        st = @daemon.children.store(entry["root"])
-        bound = st.events(entry["run"]).find { |e| e["type"] == "workflow.bound" } or return true
-        Bundle.parse(st.blob(bound.dig("payload", "digest"))).calls?(:agent)
-      rescue StandardError
-        true
+      # The multiplexer the run's resume would wait for: its own
+      # (#mux_for) when that has :restore, else nil.
+      def waits_on(entry)
+        kind = mux_for(entry)
+        kind if kind && restores?(kind)
       end
 
-      # D7: each poll until herdr's server answers, for at most @wait
-      # seconds ("unreachable" then, and at once when herdr answers what wf
-      # can't read; @unreachable says which, for hold); without herdr installed ("unknown"), recovery goes on
-      # (such runs fail at bind, recorded).
-      def wait_for_herdr(env)
+      # The kind of multiplexer the run's resume binds (Runner#rebuild), read
+      # from its log and bound source, never evaluated: nil when its workflow
+      # has no agent. A log or source that can't be read counts as herdr's,
+      # as Muxes.of_run's default.
+      def mux_for(entry)
+        st = @daemon.children.store(entry["root"])
+        bound = st.events(entry["run"]).find { |e| e["type"] == "workflow.bound" } or return Muxes::HERDR[:kind]
+        return unless Bundle.parse(st.blob(bound.dig("payload", "digest"))).calls?(:agent)
+
+        Muxes.of_run(st, entry["run"])[:kind]
+      rescue StandardError
+        Muxes::HERDR[:kind]
+      end
+
+      # Whether kind's multiplexer brings its agents back after a reboot
+      # (:restore); a kind with no adapter built does not.
+      def restores?(kind)
+        @restores.fetch(kind) do
+          @restores[kind] = !Muxes::KINDS[kind].nil? &&
+                            Muxes.build(kind, env: @daemon.env, invocation_dir: Dir.pwd).capabilities.include?(:restore)
+        end
+      end
+
+      # D7: each poll until kind's multiplexer answers, for at most @wait
+      # seconds ("unreachable" then, and at once when it answers what wf
+      # can't read; @unreachable[kind] says which, for hold); not installed
+      # ("unknown"), recovery goes on (such runs fail at bind, recorded).
+      def wait_for(kind, env)
+        health = @mux_health.fetch(kind)
         deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + @wait
-        until @herdr_up.call(env)
-          @herdr = "waiting"
+        loop do
+          said = health.call(env)
+          return @states[kind] = "unknown" if said == "not installed"
+          return @states[kind] = "up" unless said == "unreachable"
+
+          @states[kind] = "waiting"
           return if halted?
           if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
-            @unreachable = "herdr did not answer within #{@wait.round} s; once it is up"
-            return @herdr = "unreachable"
+            @unreachable[kind] = "#{kind} did not answer within #{@wait.round} s; once it is up"
+            return @states[kind] = "unreachable"
           end
 
           sleep @poll
         end
-        @herdr = "up"
       rescue Adapter::Missing
-        @herdr = "unknown"
+        @states[kind] = "unknown"
       rescue Adapter::Error => e
-        @unreachable = "herdr answered what wf can't read (#{e.message.lines.first.to_s.strip}); once it answers"
-        @herdr = "unreachable"
+        @unreachable[kind] = "#{kind} answered what wf can't read (#{e.message.lines.first.to_s.strip}); once it answers"
+        @states[kind] = "unreachable"
       end
 
-      # herdr is unreachable (no answer in time, or one wf can't read): the
-      # run is not resumed, its entry kept for the next start (the machine's
-      # trouble, not the run's), and why is recorded once, so the inbox
-      # shows it.
-      def hold(entry)
+      # kind's multiplexer is unreachable (no answer in time, or one wf
+      # can't read): the run is not resumed, its entry kept for the next
+      # start (the machine's trouble, not the run's), and why is recorded
+      # once, so the inbox shows it.
+      def hold(entry, kind)
         run = entry["run"]
-        why = "#{@unreachable}: wf resume #{run} --background"
+        why = "#{@unreachable[kind]}: wf resume #{run} --background"
         say "not recovered #{run}@#{entry["project"]}: #{why}"
         st = @daemon.children.store(entry["root"])
         last = st.events(run).last
@@ -197,10 +234,10 @@ module Wf
       # when none is there) and the entry is dropped, so no later start tries
       # again; the run stays stale for the owner to resume or clean. Kept
       # instead, for the next start: while a stop is asked for (the refusal
-      # may be the stop's), and when herdr is the cause (the machine's
-      # trouble, not the run's).
+      # may be the stop's), and when a multiplexer recovery waits on is the
+      # cause (the machine's trouble, not the run's).
       def refused(entry, message)
-        return if halted? || herdr_trouble?(entry, message)
+        return if halted? || mux_trouble?(entry, message)
 
         children = @daemon.children
         st = children.store(entry["root"])
@@ -209,15 +246,18 @@ module Wf
         children.release(entry["key"])
       end
 
-      # Whether a refusal is herdr's: a run that needs herdr while herdr is
-      # not up; with herdr not installed, only a refusal that names herdr,
-      # so the run's own (its worktree gone) still drops the entry rather
-      # than being retried on every start.
-      def herdr_trouble?(entry, message)
-        return false if @herdr == "up" || !needs_herdr?(entry)
-        return true unless @herdr == "unknown"
+      # Whether a refusal is the multiplexer's: a run whose multiplexer
+      # recovery waits on (#waits_on) while it is not up; with it not
+      # installed, only a refusal that names it ("herdr: ..."), so the run's
+      # own (its worktree gone) still drops the entry rather than being
+      # retried on every start. A run on a multiplexer without :restore
+      # (tmux) is never held for it.
+      def mux_trouble?(entry, message)
+        kind = waits_on(entry) or return false
+        return false if @states[kind] == "up"
+        return true unless @states[kind] == "unknown"
 
-        message.to_s.delete_prefix("wf: ").start_with?("herdr:")
+        message.to_s.delete_prefix("wf: ").start_with?("#{kind}:")
       end
 
       def say(line) = @out.puts("wf: #{line}")

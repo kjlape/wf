@@ -98,7 +98,7 @@ class DaemonStopHeldRunsTest < Minitest::Test
   def start_daemon
     @out = StringIO.new
     daemon = Wf::Daemon.new(env: @env, out: @out, signals: [], wf_argv: [RbConfig.ruby, CHILD],
-                            herdr_up: ->(_env) { true }, herdr_poll: 0.01)
+                            herdr_up: ->(_env) { true }, mux_poll: 0.01)
     thread = Thread.new { daemon.run }
     @daemons << [daemon, thread]
     wait_for { Wf::Daemon::Client.running?(@env) }
