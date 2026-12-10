@@ -47,6 +47,7 @@ class HooksCommandTest < Minitest::Test
         wf: no hooks configured in ~/config/wf/config.toml
         wf: to add one, see "Inbox hooks" in wf's README
       TEXT
+      assert_includes File.read(File.join(Wf::ROOT, "README.md")), "\n## Inbox hooks\n"
     end
   end
 

@@ -246,6 +246,46 @@ wf reply --run <id> "Neither: this file is generated"   # an answer outside the 
 
 A question belongs to the step it was asked in: if the agent reports first, or the run ends, it closes and a late `wf reply` is refused. A run has at most one open question. `wf ask` is refused outside a turn, from a role other than the turn's, in a run that is not live, from a script step (a script exits 2 to escalate instead), and in a run with no owner. Without `--run`, `wf reply` answers the one live run whose open question is bound to your key; with none or several it refuses, listing one `wf reply --run <run> "<text>"` line per run (for a question with options, its `--pick` line with the plain one under it). `wf reply` wraps `Wf::Actions::Reply`, which the TUI uses too.
 
+## Inbox hooks
+
+An inbox hook sends an agent's open question (an `asked` entry) to a service you already use, such as GitHub Issues or Fizzy, so you can answer it from there. Each hook is a table in `~/.config/wf/config.toml` (`$XDG_CONFIG_HOME`):
+
+```toml
+[hooks.github]
+adapter = "wf-hook-github"      # a command: on PATH first, then wf's own adapters/
+whitelist = ["octocat"]         # the remote identities whose answers count
+default_repo = "example/inbox"  # everything else is the adapter's own settings
+
+[hooks.github.repos]
+"acme/storefront" = "example/inbox"
+```
+
+`adapter` and a non-empty `whitelist` are required. Every other key, and each sub-table (one level, whose keys may be quoted), goes to the adapter as it is. A hook covers every project on the machine. wf refuses a malformed table, naming its line, as it does anything else in the file it does not read.
+
+`wf hooks` lists each hook, its adapter and where the adapter was found, an absolute path, the first on `PATH`, or wf's bundled `adapters/` (your own copy on `PATH` wins):
+
+```
+$ wf hooks
+github  wf-hook-github  ~/.local/bin/wf-hook-github
+fizzy   wf-hook-fizzy   adapter not found on PATH
+```
+
+An adapter is any executable that speaks the protocol in [`adapters/PROTOCOL.md`](adapters/PROTOCOL.md): one process per call, one JSON object in and one out, with the verbs `forward`, `poll` and `close`.
+
+### Forwarding questions
+
+### Answering from the service
+
+### Closing the remote item
+
+### GitHub Issues
+
+### Fizzy
+
+### In the daemon
+
+### When a hook fails
+
 ## wf tui
 
 `wf tui` is where you work with wf: what needs you, live, and the answers to it. Run it in any terminal (a herdr tab of its own works well), in the directory you start runs from or with `WF_STATE_DIR` set:
