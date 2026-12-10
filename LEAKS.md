@@ -61,6 +61,7 @@ These are changes to the core (store, projection, runner loop, event types) that
 - **What I needed:** a way to place a run's tabs in the herdr workspace opened around its worktree.
 - **Why the brief did not cover it:** §10 lists `group` as optional, with no signature.
 - **Cost later:** low. `group:` defaults to nil, and adapters without `:group` ignore it. A tmux adapter could map a group to a session.
+- **Addendum (cycle multiplexers 06, 07):** it does. tmux's `group` is the run's own session, `wf-<project>-<run>`, and `Adapter#group_each_run?` (true for tmux, false by default) makes the runner ask for one for every run, not only a run with a worktree; `group.opened` then records `mux` beside `group_id`. A resumed run reads its `group.opened` with or without a worktree, and tmux reopens the session under the same name when the recorded id is gone or now names another session.
 
 ## 9. The AT harness changed how it compares (no AT file changed)
 
@@ -74,6 +75,7 @@ These are changes to the core (store, projection, runner loop, event types) that
 - **What I needed:** a check in `session_for`, plus a matching check in the herdr adapter. The owner's first worktree run started Claude in `$HOME`, because herdr silently replaces a missing `--cwd`.
 - **Why the brief did not cover it:** §10's `launch(cwd:)` assumes the multiplexer honours the cwd or fails.
 - **Cost later:** none. Every future adapter should do the same post-launch check if its multiplexer can fall back silently (not yet verified for tmux).
+- **Addendum (cycle multiplexers 06):** verified: tmux opens a window or session in `$HOME` with exit 0 when `-c` names a missing directory, and `#{pane_start_path}` echoes the asked path anyway (SPIKES.md, tmux). The tmux adapter compares the realpath of `#{pane_current_path}` from `new-window`'s and `new-session`'s `-P -F` output with the asked cwd, and on a mismatch kills what it opened and refuses. The session's first window, reused for the first agent, `cd`s to the cwd with `&&` before anything else is typed.
 
 # Iteration 3
 
@@ -175,3 +177,14 @@ This iteration replaced parts of the brief, on the owner's direction (see `ITERA
 - **Why the brief did not cover it:** the brief has no questions; cycle ask-the-owner's are free text.
 - **Cost later:** low. Readers of an old log see no key and fold `[]`.
 - **The pick (slice 02):** `wf reply --pick <n|label> [note]` records `question.answered{question, text_ref, pick}`, `pick` the option's own label (resolved from a number or a label in any case by `Actions::Reply`), `text_ref` the note (an empty blob without one). A plain reply writes no `pick` key, so its payload is `{question, text_ref}` as before; "other" is not recorded, only read: a question with options answered without a pick. The fold's `question` gains `pick` (nil without); a pick that names no option of the open question is an anomaly.
+
+## 24. The adapter interface grew `health`, `:restore`, `window_exists?(handle)`, `focus(handle)` and `Handle#run` (cycle multiplexers 01 to 09)
+
+- **What I needed:** a second backend, tmux, with every caller building each run's own adapter through one registry (`Wf::Muxes`). The interface's changes:
+  - `Handle` is `(window_id, pane_id, run)`, was `(tab_id, pane_id)`. `run` is optional; tmux checks it against the window's `@wf_run` tag, since tmux ids restart with its server.
+  - `tab_exists?(id)` became `window_exists?(handle)`, and `focus` takes a handle. tmux's `focus` answers the attach command when it can't switch the client; herdr's and the fake's answer nil.
+  - `health` (was herdr's `server_up?`): the string the daemon's status line shows, `"up"` by default.
+  - `:restore`, an optional capability: the multiplexer brings agents back after a reboot by itself. herdr has it, tmux does not, and recovery waits only on a kind that has it.
+  - `group_each_run?`, `name`, `window_word` and `unseen_hint`, small methods with defaults (false, the class's name, `tab`, nil), so callers word their messages and decide when to group without asking which multiplexer it is.
+- **Why the brief did not cover it:** §10's interface had one adapter in mind, and §10.3's tmux mapping was on paper (see the note there).
+- **Cost later:** low. `health`, `:restore` and the small methods have defaults in `Adapter`, so a later "no multiplexer" kind is one registry entry that overrides only what it can do. `window_exists?` and `focus`, like `launch` and `close`, still raise `NotImplementedError` until an adapter defines them.

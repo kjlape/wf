@@ -1,0 +1,10 @@
+## Request
+add a copy-to-clipboard button
+
+## Your task (step: build)
+Implement the request.
+
+## How to finish
+When you are done, run:  wf done "<one-paragraph summary>"
+If you cannot proceed, run:  wf blocked "<why>"
+Run exactly one of these, then stop.

@@ -6,11 +6,12 @@ result: Ship it.
 blocked_reason:
 sessions:
   dev:
-    tab_id: fake-tab-1
+    window_id: fake-tab-1
     pane_id: fake-pane-1
     status: idle
   reviewer:
-    tab_id: fake-tab-2
+    window_id: fake-tab-2
     pane_id: fake-pane-2
     status: idle
 anomalies: []
+mux: { kind: herdr, socket: null }

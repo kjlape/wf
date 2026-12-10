@@ -331,6 +331,8 @@ Build it after ATs 1 to 3 pass. Facts from the owner's earlier investigation (ve
 
 Mapping exists on paper: `new-window`, `load-buffer` plus `paste-buffer -p` plus `send-keys Enter`, `display-message '#{pane_dead}'` with `remain-on-exit`, `kill-window`; no agent status, so `:unknown`. Keeping `alive?` defined as "process running" and `status` optional is what makes this possible.
 
+> **Built (cycle multiplexers).** The tmux adapter is `lib/wf/adapters/tmux.rb`, and README's "Multiplexers" section says how to use it. SPIKES.md's tmux spike corrects this mapping where marked ⚠ §10.3: there is no `#{pane_dead}` and no `remain-on-exit`. The agent is typed into the window's shell, so the window outlives it, and liveness is whether something other than the shell holds the pane's foreground (`ps -o tpgid=` against `#{pane_pid}`). `display-message -p -t` never checks its target, so existence goes through `list-panes -t`. tmux restores nothing after a reboot and restarts its ids with its server, which this mapping did not cover: each window is tagged with its run (`@wf_run`), and a lost run's session is reopened under its name.
+
 ## 11. Acceptance tests
 
 ### 11.1 Layout and format

@@ -112,8 +112,26 @@ class DslTest < Minitest::Test
   end
 
   def test_mux
-    assert_equal :tmux, load(%(mux :tmux, session: "w"\n#{HELLO})).mux.kind
+    assert_equal :tmux, load(%(mux :tmux\n#{HELLO})).mux.kind
+    m = load(%(mux :tmux, socket: "work_2-b"\n#{HELLO})).mux
+    assert_equal [:tmux, { socket: "work_2-b" }], [m.kind, m.options]
+    assert_equal [:herdr, {}], load(%(mux :herdr\n#{HELLO})).mux.then { |x| [x.kind, x.options] }
     assert_error(%(mux :screen\n#{HELLO}), /\Aworkflow\.rb:1: mux :screen is unknown/)
+    assert_error(%(mux :herdr, socket: "w"\n#{HELLO}), /\Aworkflow\.rb:1: mux :herdr: unknown option :socket/)
+  end
+
+  # tmux's socket: is a -L name and part of a file path, so only [A-Za-z0-9_-].
+  def test_a_tmux_socket_is_a_plain_name
+    ["a b", "", "../x", "a.b", :work, 1].each do |bad|
+      assert_error(%(mux :tmux, socket: #{bad.inspect}\n#{HELLO}),
+                   /\Aworkflow\.rb:1: mux :tmux: socket: must be a non-empty name of letters, digits, _ and -, got /)
+    end
+  end
+
+  # Each run gets its own tmux session (cycle multiplexers, D17).
+  def test_a_tmux_session_is_refused
+    assert_error(%(mux :tmux, session: "x"\n#{HELLO}),
+                 /\Aworkflow\.rb:1: mux :tmux: session: is gone; each run gets its own tmux session \(see wf-migrate\)\z/)
   end
 
   def test_prompt_via_arg_is_not_implemented
