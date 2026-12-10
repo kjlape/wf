@@ -595,7 +595,8 @@ module Wf
     # when there is none, so the TUI offers nothing to start or trust).
     def tui_workflow = project.workflow_path || project.candidates.first
 
-    def tui_adapter = @tui_adapter ||= @adapter || Adapters::Herdr.new(env: @env, invocation_dir: @cwd)
+    # The TUI's own mux (Muxes.host): tmux inside tmux, else herdr.
+    def tui_adapter = @tui_adapter ||= @adapter || Muxes.host(@env, invocation_dir: @cwd)
 
     # The repository a run's worktree belongs to: dir's (the project's
     # checkout), else the state root's.

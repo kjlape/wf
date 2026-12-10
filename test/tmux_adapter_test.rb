@@ -9,17 +9,19 @@ class TmuxAdapterTest < Minitest::Test
 
   # Records each call (args, stdin) and answers [out, err, exit].
   class ScriptedShell
-    attr_reader :calls, :stdins
+    attr_reader :calls, :stdins, :envs
 
     def initialize(&responder)
       @responder = responder
       @calls = []
       @stdins = []
+      @envs = []
     end
 
-    def call(*args, stdin: nil)
+    def call(*args, stdin: nil, env: Wf::Adapters::Tmux::Shell::UNSET)
       @calls << args
       @stdins << stdin
+      @envs << env
       @responder.call(args) || ["", "", 0]
     end
 
@@ -28,16 +30,17 @@ class TmuxAdapterTest < Minitest::Test
 
   def fail_with(text) = ["", "#{text}\n", 1]
 
-  def adapter(shell, socket: nil, tpgid: ->(_pid) { 100 }, env: { "WF_PROJECT" => "acme/storefront" }, clock: nil)
+  def adapter(shell, socket: nil, tpgid: ->(_pid) { 100 }, env: { "WF_PROJECT" => "acme/storefront" }, clock: nil,
+              host: false)
     clock ||= Wf::FakeClock.new
     Wf::Adapters::Tmux.new(env: env, invocation_dir: Dir.pwd, socket: socket, shell: shell, tpgid: tpgid,
-                           sleep: ->(s) { clock.sleep(s) }, now: -> { clock.now.to_f })
+                           sleep: ->(s) { clock.sleep(s) }, now: -> { clock.now.to_f }, host: host)
   end
 
   def test_capabilities_name_bind_and_health
     shell = ScriptedShell.new { ["tmux 3.7b\n", "", 0] }
     a = adapter(shell)
-    assert_equal [:group], a.capabilities
+    assert_equal %i[group notify], a.capabilities
     assert_equal "tmux", a.name
     assert a.group_each_run?
     assert_equal [], a.bind!
@@ -315,5 +318,91 @@ class TmuxAdapterTest < Minitest::Test
 
   def test_recovery_does_not_wait_for_tmux
     refute_includes Wf::Muxes.build(:tmux, env: {}, invocation_dir: Dir.pwd).capabilities, :restore
+  end
+
+  # Cycle multiplexers 08: notify and focus, for the TUI inside tmux.
+
+  INSIDE = { "TMUX" => "/tmp/tmux-1000/default,4242,0", "TMUX_PANE" => "%3" }.freeze
+
+  def test_the_real_shell_keeps_the_tmux_variables_it_is_given
+    with_tmp do |dir|
+      bin = File.join(dir, "tmux")
+      File.write(bin, "#!/bin/sh\necho \"TMUX=${TMUX-unset} PANE=${TMUX_PANE-unset} $*\"\n")
+      File.chmod(0o755, bin)
+      out, = Wf::Adapters::Tmux::Shell.new(bin).call("list-clients", env: INSIDE)
+      assert_equal "TMUX=/tmp/tmux-1000/default,4242,0 PANE=%3 list-clients\n", out
+    end
+  end
+
+  def test_the_host_talks_to_the_tuis_own_server_with_its_tmux_variables
+    shell = ScriptedShell.new { ["tmux 3.7b\n", "", 0] }
+    adapter(shell, socket: "ignored", env: INSIDE, host: true).bind!
+    assert_equal [["-V"]], shell.calls
+    assert_equal [INSIDE], shell.envs
+  end
+
+  def test_notify_shows_one_message_on_every_attached_client
+    shell = ScriptedShell.new { |args| ["/dev/pts/1\n/dev/pts/7\n", "", 0] if args.first == "list-clients" }
+    adapter(shell, env: INSIDE, host: true).notify(title: "wf: r-1 asked", body: "build: 100# done?\nmore")
+    assert_equal [["list-clients", "-F", '#{client_tty}'],
+                  ["display-message", "-c", "/dev/pts/1", "-d", "5000", "wf: r-1 asked: build: 100## done? more"],
+                  ["display-message", "-c", "/dev/pts/7", "-d", "5000", "wf: r-1 asked: build: 100## done? more"]],
+                 shell.calls
+    assert_equal [INSIDE] * 3, shell.envs
+  end
+
+  def test_notify_with_no_client_attached_shows_nothing_and_says_nothing
+    shell = ScriptedShell.new { ["", "", 0] }
+    assert_nil adapter(shell, env: INSIDE, host: true).notify(title: "t", body: "b")
+    assert_equal ["list-clients"], shell.cmds
+  end
+
+  def focus_shell(socket_path)
+    ScriptedShell.new { |args| ["#{socket_path}\n", "", 0] if args.include?("display-message") }
+  end
+
+  def test_focus_on_the_tuis_own_server_switches_its_client_to_the_window
+    shell = focus_shell("/tmp/tmux-1000/default")
+    assert_nil adapter(shell, env: INSIDE).focus(Wf::Adapter::Handle.new("@5", "%9", "r-1"))
+    assert_equal [["display-message", "-p", '#{socket_path}'], ["switch-client", "-t", "@5"]], shell.calls
+    assert_equal [Wf::Adapters::Tmux::Shell::UNSET, INSIDE], shell.envs
+  end
+
+  def test_focus_on_a_recorded_socket_the_tui_sits_in_switches_on_it
+    shell = focus_shell("/tmp/tmux-1000/work")
+    env = INSIDE.merge("TMUX" => "/tmp/tmux-1000/work,77,1")
+    assert_nil adapter(shell, socket: "work", env: env).focus(Wf::Adapter::Handle.new("@5", "%9", "r-1"))
+    assert_equal [["-L", "work", "display-message", "-p", '#{socket_path}'], ["-L", "work", "switch-client", "-t", "@5"]],
+                 shell.calls
+  end
+
+  def test_focus_on_another_server_answers_the_attach_command_and_switches_nothing
+    shell = focus_shell("/tmp/tmux-1000/work")
+    assert_equal "tmux -L work attach -t @5",
+                 adapter(shell, socket: "work", env: INSIDE).focus(Wf::Adapter::Handle.new("@5", "%9", "r-1"))
+    assert_equal ["display-message"], shell.cmds
+    assert_equal 'tmux -L my\\ work attach -t @5',
+                 adapter(focus_shell("x"), socket: "my work", env: INSIDE).focus(Wf::Adapter::Handle.new("@5", nil, "r-1"))
+  end
+
+  def test_focus_outside_tmux_answers_the_attach_command_and_runs_nothing
+    shell = ScriptedShell.new { flunk "ran tmux" }
+    assert_equal "tmux attach -t @5", adapter(shell, env: {}).focus(Wf::Adapter::Handle.new("@5", "%9", "r-1"))
+    assert_equal "tmux attach -t @5", adapter(shell, env: { "TMUX" => "" }).focus(Wf::Adapter::Handle.new("@5", nil, "r-1"))
+  end
+
+  def test_the_tuis_host_is_tmux_inside_tmux_and_herdr_outside
+    host = Wf::Muxes.host(INSIDE, invocation_dir: Dir.pwd)
+    assert_instance_of Wf::Adapters::Tmux, host
+    assert host.host?
+    assert_includes host.capabilities, :notify
+    assert_instance_of Wf::Adapters::Herdr, Wf::Muxes.host({}, invocation_dir: Dir.pwd)
+    assert_instance_of Wf::Adapters::Herdr, Wf::Muxes.host({ "TMUX" => "" }, invocation_dir: Dir.pwd)
+    refute Wf::Muxes.build(:tmux, env: INSIDE, invocation_dir: Dir.pwd).host?
+  end
+
+  def test_the_tuis_adapter_is_the_host
+    assert_instance_of Wf::Adapters::Tmux, Wf::CLI.new(env: INSIDE, cwd: Dir.pwd).send(:tui_adapter)
+    assert_instance_of Wf::Adapters::Herdr, Wf::CLI.new(env: {}, cwd: Dir.pwd).send(:tui_adapter)
   end
 end
