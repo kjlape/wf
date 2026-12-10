@@ -1,6 +1,6 @@
 # 09: the TUI marks runs held by a terminal
 
-Status: not started; ready to build (Q5 decided, 00-overview.md).
+Status: done. `[in a terminal]` on the runs list, the run screen's header and the inbox's waiting and asked rows (and in `wf inbox`), from `Views.in_terminal?` and the daemon's held runs (`App::Machine#held`, from `tui_machine`'s status poll; none when the daemon is not running).
 
 - **Depends on:** none. **Parallel with:** 01 (wave 0), and with everything up to 10.
 - **Size:** S, est ~90 LOC (bottom-up ~60 × 1.5). **Axis:** entry method (the TUI).
