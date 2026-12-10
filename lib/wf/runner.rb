@@ -193,9 +193,12 @@ module Wf
     # blocked, `diverged`: there is never a second history.
     # recover: true when the daemon's recovery started it (cycle daemon 08):
     # run.recovered then records the step the log has open.
-    def resume(run:, recover: false)
+    # kept: the daemon's error when this process takes back a run the daemon
+    # could not take (slice 06): no stop refuses it, as the run was never let
+    # go of for good, and run.started records the error for wf detach.
+    def resume(run:, recover: false, kept: nil)
       conclude do
-        refuse_while_stopping!
+        refuse_while_stopping! unless kept
         events = store.events(run)
         state = Signatures.project(events)
         raise Error, "run #{run} is not stale: it ended" unless state.running? || state.state == :paused
@@ -209,10 +212,12 @@ module Wf
         end
         append("run.recovered", by: "daemon", **@replay.recovered, last_event_at: events.last["ts"]) if recover
         append("run.started", host: Socket.gethostname, pid: Process.pid, cause: "resume", runner_version: VERSION,
-                              request_ref: store.put_blob(@request))
-        say "run #{run} resumed: workflow #{workflow.name}, #{@replay.left} steps from the log" \
-            "#{" (in #{@workspace.subdir}/)" unless @workspace.subdir.empty?}"
-        say detach_hint if @terminal
+                              request_ref: store.put_blob(@request), **(kept ? { daemon_refused: kept } : {}))
+        unless kept
+          say "run #{run} resumed: workflow #{workflow.name}, #{@replay.left} steps from the log" \
+              "#{" (in #{@workspace.subdir}/)" unless @workspace.subdir.empty?}"
+          say detach_hint if @terminal
+        end
         RunContext.new(self, definition).instance_exec(&workflow.block)
         replayed_to_the_end!
         enter(DONE) unless @replay&.done
@@ -362,7 +367,9 @@ module Wf
     # After the run's lock is let go: the daemon's resume op for the run,
     # with this runner's herdr env (overview Q2). The op's ok is the daemon
     # child's run.started{cause: resume}. Writes no event: the lock is not
-    # held. Returns the exit code.
+    # held. Clears the request either way, so a later signal is a new
+    # attempt. Returns nil once the daemon has the run, else the daemon's
+    # error (slice 06: the caller takes the run back).
     def hand_over
       answer = begin
         Daemon::Client.request(@env, { "op" => "resume", "root" => store.root, "dir" => started_dir, "run" => run,
@@ -370,15 +377,15 @@ module Wf
       rescue Daemon::Client::Down => e
         { "ok" => false, "error" => e.message }
       end
+      @detach_check.clear!
       if answer["ok"]
-        @detach_check.clear!
         say "#{run} detached to the daemon; this terminal is free"
-        return 0
+        return nil
       end
 
-      # Slice 06 takes the run back instead.
-      say "the daemon could not take #{run} (#{answer["error"]}); wf resume #{run} --background"
-      LEFT_RC
+      error = answer["error"].to_s.delete_prefix("wf: ")
+      say "the daemon could not take #{run} (#{error}); #{run} stays in this terminal"
+      error
     end
 
     def ordinal(n)

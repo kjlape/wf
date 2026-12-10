@@ -1,6 +1,6 @@
 # 06: the runner keeps a run the daemon cannot take
 
-Status: not started; ready to build after 02 (Q2 decided: release, then resume; take the lock back on a refusal).
+Status: done (2026-12-10, branch `detach-06`). `rake test`: 1203 runs, 0 failures.
 
 - **Depends on:** 02. **Parallel with:** 03, 04, 05; 07 shares `runner.rb` and `cli.rb` in other methods (wave 2).
 - **Size:** S, est ~80 LOC (bottom-up ~55 × 1.5). **Axis:** business rule (the failure path).
