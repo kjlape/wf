@@ -156,7 +156,7 @@ module Wf
         if definition.human?
           append("principal.bound", role: Projection::OWNER, key_id: @owner_key.key_id, public_key: @owner_key.public_key)
         end
-        @workspace = repo ? open_worktree(repo) : Workspace.new(root: @invocation_dir, subdir: "", group: nil)
+        @workspace = repo ? open_worktree(repo) : Workspace.new(root: @invocation_dir, subdir: "", group: run_group)
         pin_scripts
         # The step being left: where the next step.entered comes from.
         @last = { step: nil, exit: "start", cause_ref: bound["id"], turn: 0 }
@@ -348,7 +348,8 @@ module Wf
       return if status_capable? || turn_timeout_chosen?(step) || @warned_status
 
       @warned_status = true
-      say "warning: the adapter reports no agent status, so turns end only by a result or turn_timeout " \
+      who = adapter.respond_to?(:name) ? adapter.name : "the adapter"
+      say "warning: #{who} reports no agent status, so turns end only by a result or turn_timeout " \
           "(#{limits[:turn_timeout]}s); set limits turn_timeout: explicitly to silence this"
     end
 
@@ -634,16 +635,24 @@ module Wf
       path = Git.add_worktree(repo, path: File.join(store.root, "worktrees", run), branch: branch, sha: sha)
       append("worktree.created", path: path, branch: branch, base: base, head: sha)
       say "worktree #{path} (branch #{branch} from #{base})"
-      group = nil
-      if adapter.capabilities.include?(:group)
-        group = adapter.group(path: path, repo: repo, label: run)
-        append("group.opened", mux: mux_kind, group_id: group, path: path, label: run)
-      end
+      group = open_group(path, repo) if adapter.capabilities.include?(:group)
       Workspace.new(root: path, subdir: @subdir, group: group, base: sha, base_ref: base)
     end
 
     # The workflow's multiplexer kind, as the log records it.
     def mux_kind = definition.mux.kind.to_s
+
+    # A run without a worktree gets a group only from an adapter that groups
+    # every run (tmux's session per run, cycle multiplexers D20).
+    def run_group
+      open_group(File.expand_path(@invocation_dir), nil) if adapter.capabilities.include?(:group) && adapter.group_each_run?
+    end
+
+    def open_group(path, repo)
+      group = adapter.group(path: path, repo: repo, label: run)
+      append("group.opened", mux: mux_kind, group_id: group, path: path, label: run)
+      group
+    end
 
     # What a callable worktree base: is given: the run's inputs and project.
     BaseContext = Struct.new(:inputs, :project, :repo_root, keyword_init: true)

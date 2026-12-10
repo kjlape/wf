@@ -21,12 +21,20 @@ class MuxesTest < Minitest::Test
 
   def teardown
     Wf::Muxes::KINDS.delete(:probe)
+    Wf::Muxes::KINDS.delete(:later)
   end
 
   # A kind the DSL accepts but no adapter is registered for yet.
   def test_a_known_kind_without_an_adapter_is_not_built_yet
-    e = assert_raises(Wf::Adapter::Error) { Wf::Muxes.build(:tmux, env: {}, invocation_dir: Dir.pwd) }
-    assert_equal "wf: mux :tmux is not built yet (known: :herdr)", e.message
+    Wf::Muxes::KINDS[:later] = nil
+    e = assert_raises(Wf::Adapter::Error) { Wf::Muxes.build(:later, env: {}, invocation_dir: Dir.pwd) }
+    assert_equal "wf: mux :later is not built yet (known: :herdr, :tmux)", e.message
+  end
+
+  def test_build_tmux_is_a_tmux_adapter_on_the_workflows_socket
+    a = Wf::Muxes.build(:tmux, env: {}, invocation_dir: Dir.pwd, options: { socket: "work" })
+    assert_instance_of Wf::Adapters::Tmux, a
+    assert_equal "work", a.instance_variable_get(:@socket)
   end
 
   def test_build_herdr_is_a_herdr_adapter
@@ -35,7 +43,7 @@ class MuxesTest < Minitest::Test
 
   def test_an_unknown_kind_is_not_built_yet_and_names_the_known_kinds
     e = assert_raises(Wf::Adapter::Error) { Wf::Muxes.build(:nope, env: {}, invocation_dir: Dir.pwd) }
-    assert_equal "wf: mux :nope is not built yet (known: :herdr)", e.message
+    assert_equal "wf: mux :nope is not built yet (known: :herdr, :tmux)", e.message
   end
 
   def test_a_kind_registered_in_one_place_is_what_the_cli_builds
@@ -48,9 +56,10 @@ class MuxesTest < Minitest::Test
   end
 
   def test_the_cli_names_the_workflow_line_for_a_kind_not_built_yet
-    mux = Wf::Mux.new(kind: :tmux, options: {}, location: "workflow.rb:3")
+    Wf::Muxes::KINDS[:later] = nil
+    mux = Wf::Mux.new(kind: :later, options: {}, location: "workflow.rb:3")
     e = assert_raises(Wf::Adapter::Error) { Wf::CLI.new.send(:adapter_for, mux) }
-    assert_equal "wf: workflow.rb:3: mux :tmux is not built yet (known: :herdr)", e.message
+    assert_equal "wf: workflow.rb:3: mux :later is not built yet (known: :herdr, :tmux)", e.message
   end
 
   def test_the_dsls_kinds_are_the_registrys

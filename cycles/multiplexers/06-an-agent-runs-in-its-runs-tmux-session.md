@@ -1,6 +1,6 @@
 # 06: an agent runs in its run's tmux session
 
-Status: not started.
+Status: done (2026-12-10). Choices made while building are in DECISIONS, "Cycle multiplexers 06": notably `Adapter#group_each_run?`, `send_text` waiting for the foreground before every prompt, and a launch without a group refused (07 must give a resumed run without a worktree its session). The live agent check ran with the owner's approval (SPIKES.md, tmux) and kept CR and the 1 s settle.
 
 - **Depends on:** 01.
   - **Parallel with:** 02, 04, 05 (wave 1).
