@@ -30,9 +30,10 @@ class QuestionProjectionTest < Minitest::Test
     ev("question.asked", payload, author: author)
   end
 
-  def answer(question, author: "owner", pick: nil)
+  def answer(question, author: "owner", pick: nil, via: nil)
     payload = { "question" => question, "text_ref" => "a" }
     payload["pick"] = pick if pick
+    payload["via"] = via if via
     ev("question.answered", payload, author: author)
   end
 
@@ -46,7 +47,7 @@ class QuestionProjectionTest < Minitest::Test
     events = started + [q = ask]
     s = fold(events)
     assert_equal({ seq: q["seq"], id: q["id"], role: "dev", step: "build", turn: 1, text_ref: "q", answer_ref: nil,
-                   answer_seq: nil, delivered: false, options: [], pick: nil }, s.question)
+                   answer_seq: nil, delivered: false, options: [], pick: nil, via: nil }, s.question)
     assert_empty s.anomalies
     refute s.to_h.key?(:question), "to_h is unchanged"
   end
@@ -174,5 +175,49 @@ class QuestionProjectionTest < Minitest::Test
     s = fold(plain, verified: [a["seq"]])
     assert_nil s.question[:answer_ref]
     assert_equal ["pick \"Tabs\" is not an option of question #{q["id"]}; ignored"], reasons(s)
+  end
+
+  # Cycle inbox-hooks 04: an answer given through a hook says where it came from.
+  VIA = { "hook" => "github", "author" => "octocat", "url" => "https://example.test/1" }.freeze
+
+  def test_via_folds_and_is_kept_when_the_question_closes
+    events = started + [q = ask, a = answer(q["id"], via: VIA)]
+    s = fold(events, verified: [a["seq"]])
+    assert_equal({ hook: "github", author: "octocat", url: "https://example.test/1" }, s.question[:via])
+    assert_empty s.anomalies
+
+    s = fold(events + [ev("step.entered", "from" => "build", "to" => "review", "trigger" => "done")], verified: [a["seq"]])
+    assert_equal "octocat", s.closed_question[:via][:author]
+  end
+
+  def test_a_via_without_a_url_folds_a_nil_url
+    events = started + [q = ask, a = answer(q["id"], via: { "hook" => "fizzy", "author" => "someone" })]
+    assert_equal({ hook: "fizzy", author: "someone", url: nil }, fold(events, verified: [a["seq"]]).question[:via])
+  end
+
+  def test_an_answer_without_via_folds_as_before
+    events = started + [q = ask, a = answer(q["id"])]
+    s = fold(events, verified: [a["seq"]])
+    assert_nil s.question[:via]
+    assert_equal "a", s.question[:answer_ref]
+    assert_empty s.anomalies
+  end
+
+  def test_an_unsigned_via_answer_is_an_anomaly
+    events = started + [q = ask, answer(q["id"], via: VIA)]
+    s = fold(events)
+    assert_nil s.question[:answer_ref]
+    assert_nil s.question[:via]
+    assert_equal ["the event is not signed by the run's owner key; ignored"], reasons(s)
+  end
+
+  def test_a_malformed_via_is_an_anomaly
+    ["github", { "author" => "octocat" }, { "hook" => "github", "author" => 7 }, VIA.merge("url" => 3)].each do |via|
+      @seq = 0
+      events = started + [q = ask, a = answer(q["id"], via: via)]
+      s = fold(events, verified: [a["seq"]])
+      assert_nil s.question[:answer_ref], via.inspect
+      assert_equal ["via #{via.inspect} is not a hook and an author; ignored"], reasons(s)
+    end
   end
 end
