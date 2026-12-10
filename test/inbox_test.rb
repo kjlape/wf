@@ -261,4 +261,34 @@ class InboxTest < Minitest::Test
     append("r-1", "run.started", { "cause" => "resume" })
     assert_equal [], build
   end
+
+  # held: the [root, run] pairs the daemon holds (Views.in_terminal?).
+  def test_a_waiting_run_the_daemon_does_not_hold_is_in_a_terminal
+    owner_turn("r-1")
+    go = ->(held) { Wf::Views::Inbox.build(@store, owner_key_id: @key.key_id, now: @clock.now, held: held) }
+    assert_equal [[:waiting, true]], @store.hold_run("r-1") { go.call(Set.new) }.map { |e| [e.kind, e.terminal] }
+    assert_equal [[:waiting, false]],
+                 @store.hold_run("r-1") { go.call(Set[[@store.root, "r-1"]]) }.map { |e| [e.kind, e.terminal] }
+    assert_equal [[:waiting, false]], @store.hold_run("r-1") { go.call(nil) }.map { |e| [e.kind, e.terminal] }
+  end
+
+  def test_stale_paused_and_blocked_entries_are_never_in_a_terminal
+    agent_turn("r-1")
+    blocked("r-2")
+    started("r-3")
+    enter("r-3", "build")
+    append("r-3", "run.paused", { "by" => "owner", "why" => nil, "stop" => "s-1a2b", "waiting" => nil })
+    entries = Wf::Views::Inbox.build(@store, owner_key_id: @key.key_id, now: @clock.now, held: Set.new)
+    assert_equal [[:paused, false], [:blocked, false], [:stale, false]], entries.map { |e| [e.kind, !!e.terminal] }
+  end
+
+  def test_wf_inbox_prints_the_tag_before_the_question
+    owner_turn("r-1")
+    @clock.sleep(240)
+    entries = @store.hold_run("r-1") do
+      Wf::Views::Inbox.build(@store, owner_key_id: @key.key_id, now: @clock.now, held: Set.new)
+    end
+    assert_equal "waiting  r-1  approve  (4m)  [in a terminal]  Merge it, or send it back with changes?\n",
+                 render(entries).lines.first
+  end
 end

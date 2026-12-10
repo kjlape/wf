@@ -225,4 +225,23 @@ class RunViewTest < Minitest::Test
                        .map { |e| [e.type, e.summary.split.first] }
     end
   end
+
+  # held: the [root, run] pairs the daemon holds (Views.in_terminal?).
+  def test_a_live_run_the_daemon_does_not_hold_is_in_a_terminal
+    with_store do |store, clock|
+      running(store, "r-1")
+      view = ->(held) { store.hold_run("r-1") { Wf::Views::Run.build(store, run: "r-1", now: clock.now, held: held) } }
+      assert_equal "state:    running  [in a terminal]", Wf::Views::Run.header_lines(view.call(Set.new).header)[1]
+      assert_equal "state:    running", Wf::Views::Run.header_lines(view.call(Set[[store.root, "r-1"]]).header)[1]
+      assert_equal "state:    running", Wf::Views::Run.header_lines(view.call(nil).header)[1]
+    end
+  end
+
+  def test_a_stale_run_is_never_in_a_terminal
+    with_store do |store, clock|
+      running(store, "r-1")
+      view = Wf::Views::Run.build(store, run: "r-1", now: clock.now, held: Set.new)
+      assert_equal [:stale, false], [view.header.state, view.header.terminal]
+    end
+  end
 end

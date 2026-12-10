@@ -17,7 +17,9 @@ module Wf
     #
     #   header     run, workflow, state (stale when no runner holds the run's lock),
     #              step, turns, worktree, blocked reason, times resumed, when
-    #              and why it was paused, why the daemon did not resume it
+    #              and why it was paused, why the daemon did not resume it,
+    #              whether a terminal holds it (terminal; build's held, as
+    #              Views.in_terminal? takes it)
     #   steps      one row per step.entered, oldest first
     #   sessions   one row per agent tab
     #   anomalies  as the projection records them
@@ -31,7 +33,7 @@ module Wf
       Question = Struct.new(:step, :role, :text, :answer, :status, :seq, keyword_init: true)
       # dismissed: { seq:, age:, note: } once the owner dismissed a blocked run.
       Header = Struct.new(:run, :workflow, :state, :step, :turns, :worktree, :blocked_reason, :halt_message,
-                          :dismissed, :asked, :resumed, :inputs, :paused, :not_resumed, keyword_init: true)
+                          :dismissed, :asked, :resumed, :inputs, :paused, :not_resumed, :terminal, keyword_init: true)
       # by: the role, "script <name>", "human <role>", "<role>, after <script>
       # escalated" (fallback:), or nil when nothing performed the step (done,
       # or a step that never opened a turn).
@@ -58,10 +60,11 @@ module Wf
 
       module_function
 
-      def build(store, run:, now:)
+      def build(store, run:, now:, held: nil)
         events = store.events(run)
         s = Signatures.project(events)
-        state = s.running? && !live?(store, run, s) ? :stale : s.state
+        live = live?(store, run, s)
+        state = s.running? && !live ? :stale : s.state
         wt = events.find { |e| e["author"] == Projection::RUNNER && e["type"] == "worktree.created" }&.dig("payload")
         View.new(
           header: Header.new(run: run, workflow: s.workflow, state: state, step: s.step, turns: s.turns,
@@ -70,6 +73,7 @@ module Wf
                              resumed: resumed(events),
                              paused: s.paused,
                              not_resumed: s.not_resumed&.[](:reason),
+                             terminal: live && Views.in_terminal?(store, run, held),
                              inputs: events.find { |e| e["type"] == "run.started" }&.dig("payload", "inputs"),
                              worktree: wt && { path: wt["path"], branch: wt["branch"], base: wt["base"], head: wt["head"] }),
           steps: steps(events, s, now),
@@ -257,7 +261,8 @@ module Wf
       # The header block, as `wf show` prints it and the TUI shows it.
       def header_lines(h)
         lines = ["run:      #{h.run} (workflow #{h.workflow})",
-                 "state:    #{h.state}#{" (no runner holds this run)" if h.state == :stale}#{paused_suffix(h.paused)}",
+                 "state:    #{h.state}#{" (no runner holds this run)" if h.state == :stale}#{paused_suffix(h.paused)}" \
+                 "#{"  [in a terminal]" if h.terminal}",
                  "step:     #{h.step}",
                  "turns:    #{h.turns}"]
         lines.insert(2, "not resumed: #{h.not_resumed}") if h.not_resumed

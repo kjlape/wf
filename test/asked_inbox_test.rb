@@ -98,4 +98,17 @@ class AskedInboxTest < Minitest::Test
     assert_equal 1, code
     assert_includes out.string, "asked    r-1  build  dev"
   end
+
+  def test_an_asked_run_the_daemon_does_not_hold_is_in_a_terminal
+    asked("r-1")
+    @clock.sleep(180)
+    e, = holding(["r-1"]) { Wf::Views::Inbox.build(@store, owner_key_id: @key.key_id, now: @clock.now, held: Set.new) }
+    assert_equal [:asked, true], [e.kind, e.terminal]
+    assert_equal "asked    r-1  build  dev (3m)  [in a terminal]  Use tabs or spaces?…\n",
+                 Wf::Views::Inbox.render([e], owner_key_id: @key.key_id, now: @clock.now).lines.first
+    e, = holding(["r-1"]) do
+      Wf::Views::Inbox.build(@store, owner_key_id: @key.key_id, now: @clock.now, held: Set[[@store.root, "r-1"]])
+    end
+    assert_equal [:asked, false], [e.kind, e.terminal]
+  end
 end
