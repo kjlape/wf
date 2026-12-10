@@ -396,6 +396,6 @@ rake smoke      # real herdr, stub agent, no model; skips when herdr is absent
 rake smoke:tmux # real tmux on its own -L server (killed after), stub agent, no model; skips when tmux is absent
 ```
 
-`rake smoke:tmux` never touches your own tmux server. It uses the `tmux` on `PATH`, which `mise.toml` does not pin: a mise tmux beside a system one could not talk to the system's server, since a tmux client and server must be the same version. Its TUI checks attach a client through `script(1)` and are skipped without it. CI runs only `rake test`, which needs neither herdr nor tmux.
+`rake smoke:tmux` never touches your own tmux server. It uses the `tmux` on `PATH`, which `mise.toml` does not pin: a mise tmux first on `PATH` here would be a different tmux from the one running your server, and tmux refuses a client whose protocol version differs from its server's. Its TUI checks attach a client through `script(1)` and are skipped without it. CI runs only `rake test`, which needs neither herdr nor tmux.
 
 See `wf-dev-brief.md` for the design, and `ITERATION-5.md` for the parts of it (the edge table, `on`/`requires:`/`judge`, the static graph checks) that plain Ruby replaced. `DECISIONS.md`, `LEAKS.md` and `SPIKES.md` record what each iteration decided and found.
