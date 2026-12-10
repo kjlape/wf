@@ -434,8 +434,9 @@ module Wf
 
     def say(message) = @log.puts("wf: #{message}")
 
-    # How the owner moves this terminal's run to the daemon (cycle detach 07).
-    def detach_hint = "wf detach #{run} moves it to the daemon"
+    # How the owner moves this terminal's run to the daemon (cycle detach 07,
+    # 08: the key is Ctrl-\, SIGQUIT).
+    def detach_hint = "wf detach #{run} or Ctrl-\\ moves it to the daemon"
 
     # While a resume replays, the log only up to the step being answered: what
     # `entries`, the step cap and `shows:` saw the first time.
