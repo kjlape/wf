@@ -137,6 +137,7 @@ module Wf
       # Answers #request with the detach request ({by:, via:}) or nil
       # (DetachSignal); nil never detaches.
       @detach_check = detach_check
+      @detach_check.on_ask = method(:asked_to_detach) if @detach_check.respond_to?(:on_ask=)
       # true when wf run or wf resume runs in the owner's terminal, not as a
       # daemon child: its start-up line then says how to detach it.
       @terminal = terminal
@@ -350,8 +351,30 @@ module Wf
     # points as pause_if_stopping! and after it: a stop wins over a detach.
     def detach_if_asked!(waiting: nil)
       request = @detach_check&.request or return
+      return if request[:via] == "key" && !daemon_takes_it?
 
       raise Detach.new(request, waiting: waiting)
+    end
+
+    # Ctrl-\ has no wf detach to check the daemon first (cycle detach 08):
+    # its refusal prints here, the request is dropped, and the run goes on.
+    def daemon_takes_it?
+      Wf::Detach.check_daemon!(@env, run)
+      true
+    rescue Wf::Detach::Refused => e
+      @log.puts e.message
+      @detach_check.clear!
+      false
+    end
+
+    # The first ask, on a thread of its own (DetachSignal#on_ask). Ctrl-\
+    # pressed while a script runs: the terminal says what wf detach says
+    # (slice 04); the run moves at the boundary after the script.
+    def asked_to_detach(via)
+      return unless via == "key" && run
+
+      script = Views::Daemon.open_script(store.events(run)) or return
+      @log.puts Wf::Detach.script_line(run, script)
     end
 
     # True once the run recorded run.detached: its caller leaves Store#hold,

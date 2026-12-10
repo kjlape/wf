@@ -6,7 +6,8 @@ module Wf
   # it at the safe points where it reads the stop flag
   # (Runner#detach_if_asked!), so the handover runs in the runner's own
   # code, never in a signal handler. A sibling of Daemon::StopFlag: #request
-  # answers what was asked, or nil.
+  # answers what was asked, or nil. A listener (#on_ask=) hears of the first
+  # ask on a thread of its own, never in the trap.
   class DetachSignal
     # signal => how the owner asked (run.detached's via).
     SIGNALS = { "USR1" => "command" }.freeze

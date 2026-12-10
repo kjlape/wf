@@ -230,7 +230,7 @@ module Wf
 
       st = store
       Projects.new(@env).note(project)
-      detach = DetachSignal.new.install
+      detach = DetachSignal.new(DetachSignal.signals(key: key?)).install
       runner = Runner.new(store: st, definition: definition, workflow: workflow,
                           adapter: @adapter || adapter_for(definition.mux),
                           clock: @clock, invocation_dir: @cwd, wf_bin_dir: bin_dir, env: @env, log: @err,
@@ -254,6 +254,10 @@ module Wf
 
     # wf run or wf resume in the owner's terminal, not as the daemon's child.
     def terminal? = @env[Daemon::CHILD_MARK].to_s.empty?
+
+    # Ctrl-\ (SIGQUIT) detaches the run (cycle detach 08): a terminal runner
+    # on a tty only, so a daemon child keeps SIGQUIT's default.
+    def key? = terminal? && @stdin.respond_to?(:tty?) && @stdin.tty?
 
     # [--background given?, the rest]: the flag may come anywhere among the
     # leading --input flags, before the request's words.
@@ -338,7 +342,7 @@ module Wf
       Projects.new(@env).note(project)
       plan = Resume.prepare(store: st, run: run, trust: trust_store, cwd: @cwd, project: project.info,
                             load_key: -> { OwnerKey.load(OwnerKey.dir(@env)) })
-      detach = DetachSignal.new.install
+      detach = DetachSignal.new(DetachSignal.signals(key: key?)).install
       runner = Runner.new(store: st, definition: plan.definition, workflow: plan.workflow,
                           adapter: @adapter || adapter_for(plan.definition.mux), clock: @clock, invocation_dir: @cwd,
                           wf_bin_dir: bin_dir, env: @env, log: @err, owner_key: plan.owner_key,
