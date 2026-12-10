@@ -22,7 +22,7 @@ These are the choices I made where the brief was silent, one line each.
 - A later step whose role already has a session reuses that session; there is still one tab per role per run. See LEAKS.md for the stale `WF_STEP` this causes.
 - Durations: `2.hours` and `90.minutes` are available by defining `Numeric#second(s)/minute(s)/hour(s)` only when absent. Durations are plain seconds.
 - Step names `done` and `blocked` are reserved because they are transition targets.
-- `prompt_via: :arg` raises "not implemented" at definition time. `mux :tmux` raises at bind, and `:tmux` accepts only `session:`.
+- `prompt_via: :arg` raises "not implemented" at definition time. `mux :tmux` raises at bind, and `:tmux` accepts only `session:`. (Superseded by cycle multiplexers: `mux :tmux` runs, `session:` is a load error, and `:tmux` accepts only `socket:`; see "Cycle multiplexers 01" and "06".)
 - Each AT's request and workflow name live under a `run:` key in its `script.yml`.
 - AT normalization renders the test directory as `TESTDIR` and an expected `digest: ANY` as "any sha256". The harness also fails if script actions are left unplayed.
 - `rake test` runs unit tests and ATs. `rake at` runs only the ATs. `rake smoke` runs the herdr smoke test, which is kept out of `rake test` so a plain test run never opens tabs in the owner's herdr.
