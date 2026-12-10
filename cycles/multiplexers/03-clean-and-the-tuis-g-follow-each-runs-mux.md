@@ -1,6 +1,6 @@
 # 03: clean and the TUI's g follow each run's mux
 
-Status: not started.
+Status: done (2026-12-10). Choices made while building are in DECISIONS, "Cycle multiplexers 03": notably one resolver in the CLI for clean, `c` and `g`, and `App::Focus` gains `pane:` and `run:` beside `tab:`.
 
 - **Depends on:** 02 (the record, both vocabularies, `Handle#run`).
   - **Parallel with:** 07 (wave 2).
