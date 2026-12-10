@@ -2,6 +2,7 @@
 
 require_relative "adapter"
 require_relative "adapters/herdr"
+require_relative "adapters/tmux"
 require_relative "bundle"
 
 module Wf
@@ -10,7 +11,7 @@ module Wf
   # adapter is built for it. Every adapter wf runs a workflow's agents in is
   # built here.
   module Muxes
-    KINDS = { herdr: Adapters::Herdr, tmux: nil }
+    KINDS = { herdr: Adapters::Herdr, tmux: Adapters::Tmux }
 
     # An adapter for kind. options: the workflow's `mux` options; socket: is
     # passed on (herdr ignores it).

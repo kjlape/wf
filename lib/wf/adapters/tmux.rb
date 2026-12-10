@@ -1,0 +1,249 @@
+# frozen_string_literal: true
+
+require "open3"
+require_relative "../adapter"
+
+module Wf
+  module Adapters
+    # Drives tmux through its CLI (SPIKES.md, "tmux spike"). Each run gets its
+    # own session; each agent a window in it, tagged @wf_run. Sessions,
+    # windows and panes are addressed only by the ids tmux printed ($n, @n,
+    # %n); names are labels for people. tmux reports no agent status: liveness
+    # is whether something other than the pane's shell holds its foreground.
+    class Tmux < Adapter
+      FORMAT = '#{session_id} #{window_id} #{pane_id} #{pane_current_path}' # rubocop:disable Lint/InterpolationCheck
+      PANE = "\#{@wf_run}\t\#{pane_pid}\t\#{pane_current_command}"
+      START_WAIT = 60 # seconds send_text waits for the agent to take the foreground
+      SETTLE = 1.0 # seconds between the agent taking the foreground and its first prompt
+      POLL = 0.2
+      # The target, or its server, is not there: the window is gone.
+      GONE = /can't find|no server running|error connecting/
+
+      # Runs one tmux CLI call, without the caller's TMUX and TMUX_PANE, so a
+      # plain `tmux` never drifts to the server the caller sits in (D18).
+      # Injectable for tests.
+      class Shell
+        UNSET = { "TMUX" => nil, "TMUX_PANE" => nil }.freeze
+
+        def initialize(bin)
+          @bin = bin
+        end
+
+        def call(*args, stdin: nil)
+          out, err, st = Open3.capture3(UNSET, @bin, *args, stdin_data: stdin.to_s)
+          [out, err, st.exitstatus]
+        rescue Errno::ENOENT
+          raise Adapter::Missing, "tmux: #{@bin} not found on PATH"
+        end
+      end
+
+      class CommandError < Adapter::Error
+        attr_reader :status, :stderr
+
+        def initialize(status, stderr, message)
+          @status = status
+          @stderr = stderr
+          super(message)
+        end
+      end
+
+      # The tty's foreground process group, from the pane's shell pid; nil
+      # when the process is gone.
+      TPGID = lambda do |pid|
+        out, = Open3.capture2("ps", "-o", "tpgid=", "-p", pid.to_s)
+        out.strip.empty? ? nil : out.to_i
+      end
+
+      def initialize(env:, invocation_dir:, socket: nil, bin: "tmux", shell: Shell.new(bin), tpgid: TPGID,
+                     sleep: ->(s) { Kernel.sleep(s) }, now: -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) })
+        super()
+        @env = env
+        @invocation_dir = invocation_dir
+        @socket = socket
+        @shell = shell
+        @tpgid = tpgid
+        @sleep = sleep
+        @now = now
+        @firsts = {} # session id => the initial window's [window_id, pane_id], until the first launch
+        @seen_running = {}
+        @settled = {}
+        @sends = 0
+      end
+
+      def capabilities = [:group]
+
+      def name = "tmux"
+
+      # Every run gets its own session, worktree or not (D20).
+      def group_each_run? = true
+
+      # Starts no server: new-session does that on demand.
+      def bind!
+        tmux("-V")
+        []
+      end
+
+      def health
+        "installed (#{tmux("-V").strip.delete_prefix("tmux ")})"
+      rescue Missing
+        "not installed"
+      end
+
+      # The run's session, wf-<project>-<run>; returns its id. Its initial
+      # window is kept for the first launch (D21).
+      def group(path:, repo:, label:) # rubocop:disable Lint/UnusedMethodArgument
+        project = @env["WF_PROJECT"] || File.basename(File.expand_path(@invocation_dir))
+        session = "wf-#{project}-#{label}".gsub(/[^A-Za-z0-9_-]/, "_")
+        begin
+          out = tmux("new-session", "-d", "-s", session, "-c", path, "-x", "200", "-y", "50", "-P", "-F", FORMAT)
+        rescue CommandError => e
+          raise unless e.stderr.start_with?("duplicate session")
+
+          raise Error, "tmux: a tmux session named #{session} already exists; the run was not started"
+        end
+        id, window, pane, actual = out.chomp.split(" ", 4)
+        unless same_dir?(actual, path)
+          tmux("kill-session", "-t", id)
+          raise Error, "tmux: opened the session in #{actual} instead of #{path}; the agent was not started"
+        end
+        @firsts[id] = [window, pane]
+        id
+      end
+
+      # The agent is typed into the window's shell, never given as the
+      # window's command, so the shell stays when it exits (D22).
+      def launch(command:, env:, cwd:, label:, group: nil)
+        raise Error, "tmux: no session to open #{label} in (the run has no group)" unless group
+
+        run = env["WF_RUN"]
+        if (first = @firsts.delete(group))
+          handle = Handle.new(*first, run)
+          tmux("rename-window", "-t", handle.window_id, label)
+          # new-session ran before this agent's env was known; the cd guards
+          # the cwd, as -c's check does for a new window.
+          exports = env.except("PATH").map { |k, v| "export #{k}=#{quote(v)}" }
+          exports << "export PATH=#{quote(env["PATH"])}" if env["PATH"]
+          line = ["cd #{quote(cwd)}", *exports, command].join(" && ")
+        else
+          # -e PATH is ignored (the client's PATH wins), and rc files rebuild
+          # it: it is exported on the typed line instead.
+          vars = env.except("PATH").flat_map { |k, v| ["-e", "#{k}=#{v}"] }
+          out = tmux("new-window", "-d", "-t", "#{group}:", "-n", label, "-c", cwd, *vars, "-P", "-F", FORMAT)
+          _, window, pane, actual = out.chomp.split(" ", 4)
+          handle = Handle.new(window, pane, run)
+          # A missing -c opens the window in $HOME, with exit 0.
+          unless same_dir?(actual, cwd)
+            tmux("kill-window", "-t", window)
+            raise Error, "tmux: opened the window in #{actual} instead of #{cwd}; the agent was not started"
+          end
+          line = env["PATH"] ? "export PATH=#{quote(env["PATH"])}; #{command}" : command
+        end
+        tmux("set-option", "-w", "-t", handle.window_id, "@wf_run", run) if run
+        # Sent at once: the pty buffers it until the shell's prompt.
+        tmux("send-keys", "-t", handle.pane_id, "-l", line)
+        tmux("send-keys", "-t", handle.pane_id, "Enter")
+        handle
+      end
+
+      # Pastes the text as one bracketed paste, then Enter, once the agent
+      # holds the pane's foreground (D27). A uniquely named buffer, deleted
+      # even when the paste fails: buffers are server-global.
+      def send_text(handle, text)
+        await_foreground(handle)
+        buffer = "wf-#{Process.pid}-#{handle.pane_id.delete("%")}-#{@sends += 1}"
+        tmux("load-buffer", "-b", buffer, "-", stdin: text.sub(/\n+\z/, ""))
+        tmux("paste-buffer", "-p", "-d", "-b", buffer, "-t", handle.pane_id)
+        tmux("send-keys", "-t", handle.pane_id, "Enter")
+      ensure
+        begin
+          tmux("delete-buffer", "-b", buffer) if buffer
+        rescue CommandError
+          nil # -d already deleted it
+        end
+      end
+
+      # Something other than the pane's shell holds the foreground. Before the
+      # agent is first seen running (the shell may still be starting) the pane
+      # counts as alive.
+      def alive?(handle)
+        running = agent_running?(handle)
+        return false if running.nil?
+
+        @seen_running[handle.pane_id] = true if running
+        running || !@seen_running[handle.pane_id]
+      end
+
+      # Kills the handle's window, unless it carries another run's tag (ids
+      # are reused after a server restart, D25).
+      def close(handle)
+        return unless window_exists?(handle)
+
+        tmux("kill-window", "-t", handle.window_id)
+      rescue CommandError => e
+        raise unless e.stderr.match?(GONE)
+      end
+
+      def window_exists?(handle) = !pane_info(handle.window_id, handle.run).nil?
+
+      private
+
+      # true or false; nil when the pane is gone or not the handle's run's.
+      def agent_running?(handle)
+        _, pid, = pane_info(handle.pane_id, handle.run)
+        return unless pid
+
+        fg = @tpgid.call(pid)
+        !fg.nil? && fg != pid.to_i
+      end
+
+      # [tag, pane_pid, command] of the target's first pane; nil when it is
+      # gone or tagged for another run.
+      def pane_info(target, run)
+        tag, pid, command = tmux("list-panes", "-t", target, "-F", PANE).lines.first.to_s.chomp.split("\t", 3)
+        return if run && tag != run
+
+        [tag, pid, command]
+      rescue CommandError => e
+        raise unless e.stderr.match?(GONE)
+
+        nil
+      end
+
+      def await_foreground(handle)
+        deadline = @now.call + START_WAIT
+        loop do
+          case agent_running?(handle)
+          when nil then raise Error, "tmux: pane #{handle.pane_id} is gone; the prompt was not sent"
+          when true
+            @sleep.call(SETTLE) unless @settled[handle.pane_id]
+            @settled[handle.pane_id] = @seen_running[handle.pane_id] = true
+            return
+          end
+          if @now.call >= deadline
+            raise Error, "tmux: the agent in pane #{handle.pane_id} did not start within #{START_WAIT}s; " \
+                         "the prompt was not sent"
+          end
+
+          @sleep.call(POLL)
+        end
+      end
+
+      def tmux(*args, stdin: nil)
+        full = @socket ? ["-L", @socket, *args] : args
+        out, err, code = @shell.call(*full, stdin: stdin)
+        raise Unavailable, "tmux went away (tmux #{args.first}: killed by a signal)" if code.nil?
+        raise CommandError.new(code, err.strip, "tmux #{args.first}: #{err.strip}") unless code.zero?
+
+        out
+      end
+
+      def same_dir?(a, b)
+        File.realpath(a.to_s) == File.realpath(b)
+      rescue SystemCallError
+        a == b
+      end
+
+      def quote(s) = "'#{s.to_s.gsub("'", %q('"'"'))}'"
+    end
+  end
+end

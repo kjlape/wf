@@ -1,0 +1,280 @@
+# frozen_string_literal: true
+
+require "test_helper"
+require "tmpdir"
+
+# The tmux adapter against a scripted `tmux` CLI (no tmux needed).
+class TmuxAdapterTest < Minitest::Test
+  include WfTestHelpers
+
+  # Records each call (args, stdin) and answers [out, err, exit].
+  class ScriptedShell
+    attr_reader :calls, :stdins
+
+    def initialize(&responder)
+      @responder = responder
+      @calls = []
+      @stdins = []
+    end
+
+    def call(*args, stdin: nil)
+      @calls << args
+      @stdins << stdin
+      @responder.call(args) || ["", "", 0]
+    end
+
+    def cmds = calls.map { |c| c.first == "-L" ? c[2] : c.first }
+  end
+
+  def fail_with(text) = ["", "#{text}\n", 1]
+
+  def adapter(shell, socket: nil, tpgid: ->(_pid) { 100 }, env: { "WF_PROJECT" => "acme/storefront" }, clock: nil)
+    clock ||= Wf::FakeClock.new
+    Wf::Adapters::Tmux.new(env: env, invocation_dir: Dir.pwd, socket: socket, shell: shell, tpgid: tpgid,
+                           sleep: ->(s) { clock.sleep(s) }, now: -> { clock.now.to_f })
+  end
+
+  def test_capabilities_name_bind_and_health
+    shell = ScriptedShell.new { ["tmux 3.7b\n", "", 0] }
+    a = adapter(shell)
+    assert_equal [:group], a.capabilities
+    assert_equal "tmux", a.name
+    assert a.group_each_run?
+    assert_equal [], a.bind!
+    assert_equal "installed (3.7b)", a.health
+    assert_equal [["-V"], ["-V"]], shell.calls
+
+    missing = ScriptedShell.new { raise Wf::Adapter::Missing, "tmux: tmux not found on PATH" }
+    assert_equal "not installed", adapter(missing).health
+    assert_raises(Wf::Adapter::Missing) { adapter(missing).bind! }
+  end
+
+  def test_a_socket_adds_dash_l_to_every_call
+    shell = ScriptedShell.new { ["tmux 3.7b\n", "", 0] }
+    adapter(shell, socket: "work").bind!
+    assert_equal [["-L", "work", "-V"]], shell.calls
+  end
+
+  def test_the_real_shell_runs_tmux_without_the_callers_tmux_variables
+    with_tmp do |dir|
+      bin = File.join(dir, "tmux")
+      File.write(bin, "#!/bin/sh\necho \"TMUX=${TMUX-unset} PANE=${TMUX_PANE-unset} $*\"; cat\n")
+      File.chmod(0o755, bin)
+      saved = ENV.values_at("TMUX", "TMUX_PANE")
+      ENV["TMUX"] = "/tmp/tmux-1/default,1,0"
+      ENV["TMUX_PANE"] = "%1"
+      out, _err, code = Wf::Adapters::Tmux::Shell.new(bin).call("-L", "x", "load-buffer", stdin: "text")
+      assert_equal 0, code
+      assert_equal "TMUX=unset PANE=unset -L x load-buffer\ntext", out
+    ensure
+      ENV["TMUX"], ENV["TMUX_PANE"] = saved
+    end
+    e = assert_raises(Wf::Adapter::Missing) { Wf::Adapters::Tmux::Shell.new("/nonexistent/tmux").call("-V") }
+    assert_equal "tmux: /nonexistent/tmux not found on PATH", e.message
+  end
+
+  def test_a_failed_command_raises_command_error_with_status_and_stderr
+    a = adapter(ScriptedShell.new { ["", "unknown command: nope\n", 1] })
+    e = assert_raises(Wf::Adapters::Tmux::CommandError) { a.bind! }
+    assert_equal 1, e.status
+    assert_equal "unknown command: nope", e.stderr
+    assert_equal "tmux -V: unknown command: nope", e.message
+  end
+
+  def session_shell(dir, first_path: dir)
+    ScriptedShell.new do |args|
+      case args.first
+      when "new-session" then ["$4 @7 %9 #{first_path}\n", "", 0]
+      when "new-window" then ["$4 @8 %10 #{dir}\n", "", 0]
+      end
+    end
+  end
+
+  def test_group_opens_a_session_named_for_the_project_and_run
+    with_tmp do |dir|
+      shell = session_shell(dir)
+      assert_equal "$4", adapter(shell).group(path: dir, repo: nil, label: "r-c41a")
+      assert_equal ["new-session", "-d", "-s", "wf-acme_storefront-r-c41a", "-c", dir, "-x", "200", "-y", "50",
+                    "-P", "-F", "\#{session_id} \#{window_id} \#{pane_id} \#{pane_current_path}"], shell.calls.last
+    end
+  end
+
+  def test_group_without_wf_project_names_the_session_for_the_invocation_dir
+    with_tmp do |dir|
+      shell = session_shell(dir)
+      a = Wf::Adapters::Tmux.new(env: {}, invocation_dir: File.join(dir, "my.app"), shell: shell)
+      a.group(path: dir, repo: nil, label: "r-1")
+      assert_equal "wf-my_app-r-1", shell.calls.last[3]
+    end
+  end
+
+  def test_group_refuses_a_duplicate_session
+    shell = ScriptedShell.new { fail_with("duplicate session: wf-acme_storefront-r-1") }
+    e = assert_raises(Wf::Adapter::Error) { adapter(shell).group(path: Dir.pwd, repo: nil, label: "r-1") }
+    assert_match(/a tmux session named wf-acme_storefront-r-1 already exists/, e.message)
+  end
+
+  def test_group_refuses_a_session_opened_elsewhere
+    with_tmp do |dir|
+      shell = session_shell(dir, first_path: "/")
+      e = assert_raises(Wf::Adapter::Error) { adapter(shell).group(path: dir, repo: nil, label: "r-1") }
+      assert_equal "tmux: opened the session in / instead of #{dir}; the agent was not started", e.message
+      assert_equal %w[kill-session -t $4], shell.calls.last
+    end
+  end
+
+  ENV1 = { "WF_RUN" => "r-1", "WF_ROLE" => "dev", "WF_DAEMON_RUN" => nil, "PATH" => "/wf/exe:/usr/bin" }.freeze
+
+  def test_the_first_launch_reuses_the_sessions_window_and_later_ones_open_windows
+    with_tmp do |dir|
+      shell = session_shell(dir)
+      a = adapter(shell)
+      group = a.group(path: dir, repo: nil, label: "r-1")
+
+      h = a.launch(command: "claude", env: ENV1, cwd: dir, label: "r-1/dev", group: group)
+      assert_equal ["@7", "%9", "r-1"], h.to_a
+      assert_equal [%w[rename-window -t @7 r-1/dev],
+                    %w[set-option -w -t @7 @wf_run r-1],
+                    ["send-keys", "-t", "%9", "-l",
+                     "cd '#{dir}' && export WF_RUN='r-1' && export WF_ROLE='dev' && export WF_DAEMON_RUN='' && " \
+                     "export PATH='/wf/exe:/usr/bin' && claude"],
+                    %w[send-keys -t %9 Enter]], shell.calls[1..]
+
+      shell.calls.clear
+      h = a.launch(command: "pi", env: ENV1.merge("WF_ROLE" => "rev"), cwd: dir, label: "r-1/rev", group: group)
+      assert_equal ["@8", "%10", "r-1"], h.to_a
+      assert_equal [["new-window", "-d", "-t", "$4:", "-n", "r-1/rev", "-c", dir, "-e", "WF_RUN=r-1",
+                     "-e", "WF_ROLE=rev", "-e", "WF_DAEMON_RUN=", "-P", "-F",
+                     "\#{session_id} \#{window_id} \#{pane_id} \#{pane_current_path}"],
+                    %w[set-option -w -t @8 @wf_run r-1],
+                    ["send-keys", "-t", "%10", "-l", "export PATH='/wf/exe:/usr/bin'; pi"],
+                    %w[send-keys -t %10 Enter]], shell.calls
+    end
+  end
+
+  def test_a_launch_needs_the_runs_session
+    e = assert_raises(Wf::Adapter::Error) do
+      adapter(ScriptedShell.new).launch(command: "claude", env: ENV1, cwd: Dir.pwd, label: "r-1/dev")
+    end
+    assert_match(/no session/, e.message)
+  end
+
+  def test_a_window_opened_elsewhere_is_closed_and_refused
+    with_tmp do |dir|
+      shell = ScriptedShell.new do |args|
+        case args.first
+        when "new-session" then ["$4 @7 %9 #{dir}\n", "", 0]
+        when "new-window" then ["$4 @8 %10 /\n", "", 0]
+        when "list-panes" then ["r-1\n", "", 0]
+        end
+      end
+      a = adapter(shell)
+      group = a.group(path: dir, repo: nil, label: "r-1")
+      a.launch(command: "claude", env: ENV1, cwd: dir, label: "r-1/dev", group: group)
+      e = assert_raises(Wf::Adapter::Error) do
+        a.launch(command: "pi", env: ENV1, cwd: dir, label: "r-1/rev", group: group)
+      end
+      assert_equal "tmux: opened the window in / instead of #{dir}; the agent was not started", e.message
+      assert_equal %w[kill-window -t @8], shell.calls.last
+      assert_equal %w[new-window kill-window], shell.cmds.last(2)
+    end
+  end
+
+  # list-panes answers "<tag>\t<pane_pid>\t<command>"; tpgid is the tty's
+  # foreground group.
+  def pane_shell(tag: "r-1", missing: false, paste_fails: false)
+    ScriptedShell.new do |args|
+      case args.first
+      when "list-panes" then missing ? fail_with("can't find pane: %9") : ["#{tag}\t100\tclaude\n", "", 0]
+      when "paste-buffer" then fail_with("can't find pane: %9") if paste_fails
+      when "delete-buffer" then fail_with("unknown buffer: x")
+      end
+    end
+  end
+
+  H = Wf::Adapter::Handle.new("@7", "%9", "r-1")
+
+  def test_send_text_waits_for_the_agent_settles_once_and_pastes_a_unique_buffer
+    clock = Wf::FakeClock.new
+    pgid = [100, 100, 200]
+    shell = pane_shell
+    a = adapter(shell, clock: clock, tpgid: ->(_) { pgid.size > 1 ? pgid.shift : pgid.first })
+    t0 = clock.now
+    a.send_text(H, "line one\nline two\n\n")
+    assert_operator clock.now - t0, :>=, Wf::Adapters::Tmux::SETTLE
+    bufs = shell.calls.select { |c| c.first == "load-buffer" }.map { |c| c[2] }
+    assert_equal ["load-buffer", "-b", bufs[0], "-"], shell.calls.find { |c| c.first == "load-buffer" }
+    assert_equal "line one\nline two", shell.stdins[shell.calls.index { |c| c.first == "load-buffer" }]
+    assert_equal [["paste-buffer", "-p", "-d", "-b", bufs[0], "-t", "%9"], %w[send-keys -t %9 Enter],
+                  ["delete-buffer", "-b", bufs[0]]], shell.calls.last(3)
+
+    t1 = clock.now
+    a.send_text(H, "again")
+    assert_equal t1, clock.now, "settles only before the first prompt"
+    bufs = shell.calls.select { |c| c.first == "load-buffer" }.map { |c| c[2] }
+    assert_equal 2, bufs.uniq.size
+  end
+
+  def test_send_text_deletes_the_buffer_when_the_paste_fails
+    shell = pane_shell(paste_fails: true)
+    a = adapter(shell, tpgid: ->(_) { 200 })
+    assert_raises(Wf::Adapters::Tmux::CommandError) { a.send_text(H, "hi") }
+    assert_equal "delete-buffer", shell.calls.last.first
+    refute_includes shell.cmds, "send-keys"
+  end
+
+  def test_send_text_gives_up_at_the_start_timeout_without_pasting
+    shell = pane_shell
+    a = adapter(shell, tpgid: ->(_) { 100 })
+    e = assert_raises(Wf::Adapter::Error) { a.send_text(H, "hi") }
+    assert_match(/did not start within 60s; the prompt was not sent/, e.message)
+    refute_includes shell.cmds, "load-buffer"
+  end
+
+  def test_send_text_to_a_missing_pane_is_refused
+    a = adapter(pane_shell(missing: true), tpgid: ->(_) { 200 })
+    assert_match(/is gone/, assert_raises(Wf::Adapter::Error) { a.send_text(H, "hi") }.message)
+  end
+
+  def test_alive
+    a = adapter(pane_shell, tpgid: ->(_) { 100 })
+    assert a.alive?(H), "a shell at its prompt before the agent was seen counts as alive"
+    a = adapter(pane_shell, tpgid: ->(_) { 200 })
+    assert a.alive?(H), "the agent holds the foreground"
+    pgid = [200, 100]
+    a = adapter(pane_shell, tpgid: ->(_) { pgid.shift })
+    assert a.alive?(H)
+    refute a.alive?(H), "back at the shell after the agent was seen"
+    refute adapter(pane_shell(missing: true)).alive?(H)
+    refute adapter(pane_shell(tag: "r-other"), tpgid: ->(_) { 200 }).alive?(H), "someone else's window"
+    shell = pane_shell
+    adapter(shell).alive?(H)
+    assert_equal ["list-panes", "-t", "%9", "-F", "\#{@wf_run}\t\#{pane_pid}\t\#{pane_current_command}"],
+                 shell.calls.first
+  end
+
+  def test_close_kills_only_its_own_window
+    shell = pane_shell(tag: "r-other")
+    adapter(shell).close(H)
+    refute_includes shell.cmds, "kill-window"
+
+    shell = pane_shell
+    adapter(shell).close(H)
+    assert_equal %w[kill-window -t @7], shell.calls.last
+
+    adapter(pane_shell(missing: true)).close(H)
+    gone = ScriptedShell.new { |args| fail_with("can't find window: @7") if args.first == "kill-window" }
+    adapter(gone).close(Wf::Adapter::Handle.new("@7", "%9"))
+  end
+
+  def test_window_exists
+    refute adapter(pane_shell(missing: true)).window_exists?(H)
+    refute adapter(pane_shell(tag: "r-other")).window_exists?(H)
+    shell = pane_shell
+    assert adapter(shell).window_exists?(H)
+    assert_equal ["list-panes", "-t", "@7", "-F", "\#{@wf_run}\t\#{pane_pid}\t\#{pane_current_command}"],
+                 shell.calls.last
+    assert adapter(pane_shell(tag: "")).window_exists?(Wf::Adapter::Handle.new("@7", "%9"))
+    refute adapter(ScriptedShell.new { fail_with("no server running on /tmp/tmux-1/x") }).window_exists?(H)
+  end
+end
