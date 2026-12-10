@@ -177,8 +177,9 @@ class RunnerTest < Minitest::Test
       assert_equal "claude --name dev", opened["command"]
       assert_equal "TESTDIR/sub", opened["cwd"]
       env = at.adapter.launches.first[:env]
-      assert_equal %w[PATH WF_DAEMON_RUN WF_ROLE WF_RUN WF_STATE_DIR WF_WORKTREE], env.keys.sort
+      assert_equal %w[PATH WF_DAEMON_CHILD WF_DAEMON_RUN WF_ROLE WF_RUN WF_STATE_DIR WF_WORKTREE], env.keys.sort
       assert_nil env["WF_DAEMON_RUN"], "the id the daemon handed this run is not the agent's"
+      assert_nil env["WF_DAEMON_CHILD"], "a wf run the agent starts is a terminal's, not the daemon's child"
       assert env["PATH"].start_with?("#{Wf::CLI::BIN_DIR}:")
     end
   end
@@ -408,7 +409,7 @@ class RunnerTest < Minitest::Test
   def test_a_terminal_start_says_how_to_detach_the_run
     run_hello(DONE_TURN, terminal: true) do |at|
       assert_equal 0, at.rc
-      assert_includes at.log.string, "wf: r-0001 started (fix); wf detach r-0001 moves it to the daemon\n"
+      assert_includes at.log.string, "wf: r-0001 started (fix); wf detach r-0001 or Ctrl-\\ moves it to the daemon\n"
       refute_includes at.log.string, "started: workflow"
     end
   end
@@ -421,10 +422,10 @@ class RunnerTest < Minitest::Test
     end
   end
 
-  def test_a_terminal_resume_says_how_to_detach_the_run_after_its_resumed_line
+  def test_a_terminal_resume_says_how_to_detach_the_run_at_the_end_of_its_resumed_line
     run_hello(DONE_TURN.merge("stop_after" => { "type" => "turn.started" }), terminal: true) do |at|
       assert_equal 0, at.rc
-      assert_match(/^wf: run r-0001 resumed: workflow fix, .*\nwf: wf detach r-0001 moves it to the daemon\n/, at.log.string)
+      assert_match(/^wf: run r-0001 resumed: workflow fix, [^\n]*; wf detach r-0001 or Ctrl-\\ moves it to the daemon\n/, at.log.string)
     end
   end
 

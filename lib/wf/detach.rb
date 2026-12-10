@@ -96,11 +96,7 @@ module Wf
       rescue Errno::ESRCH
         check!(store: store, run: run, shown: shown, env: env) # it ended or crashed just now: say which
       end
-      if script
-        p = script["payload"]
-        return ["wf: #{shown} is running a script (#{p["step"]}: #{p["command"]}); " \
-                "it moves to the daemon when the script ends"]
-      end
+      return [script_line(shown, script)] if script
 
       deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + wait
       loop do
@@ -117,6 +113,13 @@ module Wf
 
         sleep POLL
       end
+    end
+
+    # What is said of a run asked to detach while a script runs (slice 04;
+    # the key's too, slice 08).
+    def script_line(shown, script)
+      p = script["payload"]
+      "wf: #{shown} is running a script (#{p["step"]}: #{p["command"]}); it moves to the daemon when the script ends"
     end
 
     # The pitch's two lines, once a run.started{cause: resume} from another

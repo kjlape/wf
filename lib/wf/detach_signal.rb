@@ -6,21 +6,32 @@ module Wf
   # it at the safe points where it reads the stop flag
   # (Runner#detach_if_asked!), so the handover runs in the runner's own
   # code, never in a signal handler. A sibling of Daemon::StopFlag: #request
-  # answers what was asked, or nil.
+  # answers what was asked, or nil. A listener (#on_ask=) hears of the first
+  # ask on a thread of its own, never in the trap.
   class DetachSignal
-    # signal => how the owner asked (run.detached's via). Slice 08 adds the
-    # terminal's key.
+    # signal => how the owner asked (run.detached's via).
     SIGNALS = { "USR1" => "command" }.freeze
+    # Ctrl-\ in the run's own terminal (slice 08): the terminal driver sends
+    # SIGQUIT to its foreground process group; no raw mode.
+    KEY = { "QUIT" => "key" }.freeze
+
+    # The signals a runner traps: the key's only when its terminal can send
+    # it (a terminal runner on a tty, never a daemon child).
+    def self.signals(key:) = key ? SIGNALS.merge(KEY) : SIGNALS
+
+    # Called with via, on a thread of its own, the first time the owner asks.
+    attr_writer :on_ask
 
     def initialize(signals = SIGNALS)
       @signals = signals
       @previous = {}
       @via = nil
+      @on_ask = nil
     end
 
     # Traps each signal; returns self.
     def install
-      @signals.each { |sig, via| @previous[sig] = Signal.trap(sig) { asked!(via) } }
+      @signals.each { |sig, via| @previous[sig] = Signal.trap(sig) { tell(via) if asked!(via) } }
       self
     end
 
@@ -30,14 +41,30 @@ module Wf
       @previous = {}
     end
 
-    # What the trap does. A second ask changes nothing.
+    # What the trap does; true for the first ask. A second ask changes
+    # nothing.
     def asked!(via)
-      @via ||= via
+      return false if @via
+
+      @via = via
+      true
     end
 
     # {by:, via:} once asked, else nil.
     def request = @via && { by: "owner", via: @via }
 
     def clear! = @via = nil
+
+    private
+
+    # Off the trap: the listener may read files and print.
+    def tell(via)
+      listener = @on_ask or return
+      Thread.new do
+        listener.call(via)
+      rescue StandardError
+        nil
+      end
+    end
   end
 end

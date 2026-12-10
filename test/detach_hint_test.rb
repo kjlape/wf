@@ -41,7 +41,7 @@ class DetachHintTest < Minitest::Test
   def test_wf_run_in_a_terminal_starts_with_the_detach_hint
     wf_run do |code, err, run|
       assert_equal 0, code, err
-      assert_equal "wf: #{run} started (fix); wf detach #{run} moves it to the daemon\n", err.lines.first
+      assert_equal "wf: #{run} started (fix); wf detach #{run} or Ctrl-\\ moves it to the daemon\n", err.lines.first
     end
   end
 

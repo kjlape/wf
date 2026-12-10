@@ -137,6 +137,7 @@ module Wf
       # Answers #request with the detach request ({by:, via:}) or nil
       # (DetachSignal); nil never detaches.
       @detach_check = detach_check
+      @detach_check.on_ask = method(:asked_to_detach) if @detach_check.respond_to?(:on_ask=)
       # true when wf run or wf resume runs in the owner's terminal, not as a
       # daemon child: its start-up line then says how to detach it.
       @terminal = terminal
@@ -215,8 +216,7 @@ module Wf
                               request_ref: store.put_blob(@request), **(kept ? { daemon_refused: kept } : {}))
         unless kept
           say "run #{run} resumed: workflow #{workflow.name}, #{@replay.left} steps from the log" \
-              "#{" (in #{@workspace.subdir}/)" unless @workspace.subdir.empty?}"
-          say detach_hint if @terminal
+              "#{" (in #{@workspace.subdir}/)" unless @workspace.subdir.empty?}#{"; #{detach_hint}" if @terminal}"
         end
         RunContext.new(self, definition).instance_exec(&workflow.block)
         replayed_to_the_end!
@@ -356,8 +356,30 @@ module Wf
     # points as pause_if_stopping! and after it: a stop wins over a detach.
     def detach_if_asked!(waiting: nil)
       request = @detach_check&.request or return
+      return if request[:via] == "key" && !daemon_takes_it?
 
       raise Detach.new(request, waiting: waiting)
+    end
+
+    # Ctrl-\ has no wf detach to check the daemon first (cycle detach 08):
+    # its refusal prints here, the request is dropped, and the run goes on.
+    def daemon_takes_it?
+      Wf::Detach.check_daemon!(@env, run)
+      true
+    rescue Wf::Detach::Refused => e
+      @log.puts e.message
+      @detach_check.clear!
+      false
+    end
+
+    # The first ask, on a thread of its own (DetachSignal#on_ask). Ctrl-\
+    # pressed while a script runs: the terminal says what wf detach says
+    # (slice 04); the run moves at the boundary after the script.
+    def asked_to_detach(via)
+      return unless via == "key" && run
+
+      script = Views::Daemon.open_script(store.events(run)) or return
+      @log.puts Wf::Detach.script_line(run, script)
     end
 
     # True once the run recorded run.detached: its caller leaves Store#hold,
@@ -441,8 +463,9 @@ module Wf
 
     def say(message) = @log.puts("wf: #{message}")
 
-    # How the owner moves this terminal's run to the daemon (cycle detach 07).
-    def detach_hint = "wf detach #{run} moves it to the daemon"
+    # How the owner moves this terminal's run to the daemon (cycle detach 07,
+    # 08: the key is Ctrl-\, SIGQUIT).
+    def detach_hint = "wf detach #{run} or Ctrl-\\ moves it to the daemon"
 
     # While a resume replays, the log only up to the step being answered: what
     # `entries`, the step cap and `shows:` saw the first time.
@@ -499,7 +522,8 @@ module Wf
       {
         "WF_STATE_DIR" => store.root, "WF_RUN" => run, "WF_STEP" => step.name, "WF_WORKTREE" => @workspace.root,
         "WF_ROLE" => nil, "WF_BASE" => @workspace.base, "PATH" => [@wf_bin_dir, @env["PATH"]].compact.join(File::PATH_SEPARATOR),
-        "WF_DAEMON_RUN" => nil # this run's id, claimed: a nested wf run picks its own
+        "WF_DAEMON_RUN" => nil, # this run's id, claimed: a nested wf run picks its own
+        Daemon::CHILD_MARK => nil # a nested wf run is a terminal's, not the daemon's child
       }.merge(project_env)
     end
 
@@ -853,7 +877,8 @@ module Wf
       env = {
         "WF_STATE_DIR" => store.root, "WF_RUN" => run, "WF_ROLE" => agent.name,
         "WF_WORKTREE" => @workspace.root, "PATH" => [@wf_bin_dir, @env["PATH"]].compact.join(File::PATH_SEPARATOR),
-        "WF_DAEMON_RUN" => nil # this run's id, claimed: a wf run the agent starts picks its own
+        "WF_DAEMON_RUN" => nil, # this run's id, claimed: a wf run the agent starts picks its own
+        Daemon::CHILD_MARK => nil # a wf run the agent starts is a terminal's, not the daemon's child
       }
       # The recorded worktree.created head; absent for runs without a worktree.
       env["WF_BASE"] = @workspace.base if @workspace.base

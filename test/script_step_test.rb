@@ -111,6 +111,24 @@ class ScriptStepTest < Minitest::Test
     inherited.each { |k, v| ENV[k] = v }
   end
 
+  # A runner that is the daemon's child (cycle detach 08): a wf run the
+  # script starts is a terminal's run, not the daemon's.
+  def test_a_daemon_childs_script_gets_no_daemon_marks
+    probe = "#!/bin/sh\nenv | grep '^WF_' | sort > env.txt\necho ok\n"
+    inherited = ENV.select { |k, _| k.start_with?("WF_") }
+    inherited.each_key { |k| ENV.delete(k) }
+    ENV["WF_DAEMON_CHILD"] = "1"
+    ENV["WF_DAEMON_RUN"] = "r-0001"
+    play(workflow('"bin/probe"', build: false), files: { "bin/probe" => probe }, on_prompt: []) do |at, _ev, work|
+      assert_equal 0, at.rc
+      env = File.read(File.join(work, "env.txt")).lines.map { |l| l.split("=", 2).first }
+      assert_equal %w[WF_RUN WF_STATE_DIR WF_STEP WF_WORKTREE], env
+    end
+  ensure
+    %w[WF_DAEMON_CHILD WF_DAEMON_RUN].each { |k| ENV.delete(k) }
+    inherited.each { |k, v| ENV[k] = v }
+  end
+
   # input: hands a script what the workflow knows (earlier results, the
   # owner's text) under "input"; without it the JSON has no input key.
   def test_input_reaches_the_script_under_input
