@@ -4,7 +4,7 @@ require "rake/testtask"
 
 Rake::TestTask.new(:test) do |t|
   t.libs << "lib" << "test"
-  t.test_files = FileList["test/**/*_test.rb"].exclude("test/herdr_smoke_test.rb")
+  t.test_files = FileList["test/**/*_test.rb"].exclude("test/herdr_smoke_test.rb", "test/adapter_*_smoke_test.rb")
   t.warning = false
 end
 
@@ -18,6 +18,15 @@ desc "Adapter smoke test against a real herdr (skips when herdr is absent)"
 Rake::TestTask.new(:smoke) do |t|
   t.libs << "lib" << "test"
   t.test_files = ["test/herdr_smoke_test.rb"]
+end
+
+namespace :smoke do
+  Rake::TestTask.new(:hooks) do |t|
+    t.description = "Hook adapters against the real services (WF_SMOKE_GITHUB_REPO: a throwaway repo; " \
+                    "skips without credentials)"
+    t.libs << "lib" << "test"
+    t.test_files = FileList["test/adapter_*_smoke_test.rb"]
+  end
 end
 
 task default: :test
