@@ -239,6 +239,32 @@ class CleanTest < Minitest::Test
     assert_empty open_tabs
   end
 
+  # Cycle multiplexers 02: windows recorded as tab_id (before the cycle) and
+  # as window_id are both found, and each is closed by a handle naming its
+  # run, for an adapter that checks its tag (D25).
+  def test_windows_recorded_old_style_and_new_style_are_both_closed_with_their_run
+    append("r-1", "workflow.bound", { "workflow" => "fix", "digest" => "d", "mux" => { "kind" => "herdr" } })
+    append("r-1", "session.opened", { "role" => "dev", "tab_id" => "t1", "pane_id" => "p1" })
+    append("r-1", "session.opened", { "role" => "reviewer", "mux" => "herdr", "window_id" => "t2", "pane_id" => "p2" })
+    append("r-1", "run.ended", { "cause" => "done", "rc" => 0 })
+    @tabs["open_tabs"].push("t1", "t2")
+    closed = []
+    adapter.define_singleton_method(:close) { |handle| closed << handle.to_a && super(handle) }
+    assert_equal [0, "r-1: cleaned: closed 2 tabs\n", ""], clean
+    assert_empty open_tabs
+    assert_equal [["t1", nil, "r-1"], ["t2", nil, "r-1"]], closed
+  end
+
+  def test_the_old_fixture_log_cleans_as_before
+    store = Wf::Store.new(WfTestHelpers::OLD_HERDR_LOG, clock: @clock)
+    @tabs["open_tabs"].push("fake-tab-1", "fake-tab-2")
+    @store = Wf::Store.new(File.join(@tmp, "old"), clock: @clock)
+    FileUtils.cp_r(store.root, @store.root)
+    assert_equal "r-old-done: cleaned: closed 2 tabs",
+                 Wf::Clean.line(store: @store, repo: @repo, adapter: adapter, run: "r-old-done")
+    refute adapter.window_exists?(Wf::Adapter::Handle.new("fake-tab-1"))
+  end
+
   # tui-v2 03: one named run, never --force, for the TUI's c. Same lines as wf clean.
   def one(run) = Wf::Clean.line(store: @store, repo: @repo, adapter: adapter, run: run)
 

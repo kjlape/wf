@@ -19,7 +19,7 @@ module Wf
     #              step, turns, worktree, blocked reason, times resumed, when
     #              and why it was paused, why the daemon did not resume it
     #   steps      one row per step.entered, oldest first
-    #   sessions   one row per agent tab
+    #   sessions   one row per agent window, with the run's mux kind
     #   anomalies  as the projection records them
     #   tail       the last TAIL events
     module Run
@@ -46,7 +46,8 @@ module Wf
         # after precheck escalated)". nil for any other step.
         def decided = (fallback && outcome && outcome != "open" ? "#{step} #{outcome} (#{by})" : nil)
       end
-      Session = Struct.new(:role, :tab, :pane, :status, keyword_init: true)
+      # mux: the run's mux kind ("herdr" for a log that recorded none).
+      Session = Struct.new(:role, :mux, :window, :pane, :status, keyword_init: true)
       Event = Struct.new(:seq, :age, :type, :author, :summary, keyword_init: true)
 
       TAIL = 20
@@ -73,7 +74,10 @@ module Wf
                              inputs: events.find { |e| e["type"] == "run.started" }&.dig("payload", "inputs"),
                              worktree: wt && { path: wt["path"], branch: wt["branch"], base: wt["base"], head: wt["head"] }),
           steps: steps(events, s, now),
-          sessions: s.sessions.map { |role, x| Session.new(role: role, tab: x[:tab_id], pane: x[:pane_id], status: x[:status]) },
+          sessions: s.sessions.map do |role, x|
+            Session.new(role: role, mux: s.mux&.dig(:kind) || "herdr", window: x[:window_id], pane: x[:pane_id],
+                        status: x[:status])
+          end,
           anomalies: s.anomalies,
           tail: events.last(TAIL).map { |e| tail_event(e, now) },
           question: question(store, s.question)
@@ -313,7 +317,7 @@ module Wf
         sections = []
         unless view.sessions.empty?
           sections << ["sessions", *table(view.sessions.map do |x|
-            [x.role, "tab #{x.tab || "-"}", "pane #{x.pane || "-"}", x.status || "-"]
+            [x.role, x.mux, "window #{x.window || "-"}", "pane #{x.pane || "-"}", x.status || "-"]
           end)]
         end
         unless view.anomalies.empty?

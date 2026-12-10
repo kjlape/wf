@@ -23,11 +23,16 @@ module Wf
 
     HERDR = { kind: :herdr, socket: nil }.freeze
 
-    # The multiplexer a run used, {kind:, socket:}: read from its bound
+    # The multiplexer a run used, {kind:, socket:}: what its workflow.bound
+    # recorded (cycle multiplexers 02); in a log from before that, its bound
     # source's `mux` call, never evaluated. Without one, or when the log or
     # source can't be read, herdr.
     def self.of_run(store, run)
       bound = store.events(run).find { |e| e["type"] == "workflow.bound" } or return HERDR
+      if (mux = bound.dig("payload", "mux"))
+        return { kind: mux.fetch("kind").to_sym, socket: mux["socket"] }
+      end
+
       Bundle.parse(store.blob(bound.dig("payload", "digest"))).mux_call || HERDR
     rescue StandardError
       HERDR

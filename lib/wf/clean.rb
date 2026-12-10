@@ -99,7 +99,7 @@ module Wf
       base = created["base"]
       path = created["path"] if created["path"] && Dir.exist?(created["path"])
       branch = created["branch"] if created["branch"] && @repo && Git.branch_head(@repo, created["branch"])
-      tabs, tab_error = open_tabs(events)
+      tabs, tab_error = open_tabs(events, run)
       # With the mux unreachable and no worktree or branch left, there is
       # nothing to do now; its tabs are still recorded for a later clean.
       due, failed = cleanup_of(run, events, created)
@@ -204,7 +204,7 @@ module Wf
       attempt(failures) { Git.delete_branch(@repo, branch, force: force) && done << "deleted branch #{branch}" } if branch
       unless tabs.empty?
         begin
-          tabs.each { |id| @adapter.close(Adapter::Handle.new(id)) }
+          tabs.each { |handle| @adapter.close(handle) }
           done << "closed #{count(tabs.size, "tab")}"
         rescue Adapter::Error => e
           failures << "tabs left open (#{e.message})"
@@ -219,11 +219,13 @@ module Wf
       failures << e.message
     end
 
-    # The tabs its session.opened events recorded that are still open, or
-    # the mux's error when it cannot be asked.
-    def open_tabs(events)
-      ids = events.select { |e| e["type"] == "session.opened" }.map { |e| e.dig("payload", "tab_id") }.compact.uniq
-      [ids.select { |id| @adapter.window_exists?(Adapter::Handle.new(id)) }, nil]
+    # Handles to the windows its session.opened events recorded (window_id,
+    # or tab_id in a log from before cycle multiplexers) that are still open,
+    # or the mux's error when it cannot be asked.
+    def open_tabs(events, run)
+      ids = events.select { |e| e["type"] == "session.opened" }
+                  .map { |e| e.dig("payload", "window_id") || e.dig("payload", "tab_id") }.compact.uniq
+      [ids.map { |id| Adapter::Handle.new(id, nil, run) }.select { |h| @adapter.window_exists?(h) }, nil]
     rescue Adapter::Error => e
       [[], e.message]
     end

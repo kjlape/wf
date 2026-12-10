@@ -179,7 +179,7 @@ class GitWorktreeTest < Minitest::Test
       def adapter.group(path:, repo:, label:) = (@groups ||= []) << [path, repo, label] && "g-1"
       store.claim_run(Wf::SequenceIds.new(["r-0001"])) { |id| r.start("x", run: id) }
       opened = store.events("r-0001").find { |e| e["type"] == "group.opened" }
-      assert_equal({ "group_id" => "g-1", "path" => File.join(dir, ".wf", "worktrees", "r-0001"), "label" => "r-0001" },
+      assert_equal({ "mux" => "herdr", "group_id" => "g-1", "path" => File.join(dir, ".wf", "worktrees", "r-0001"), "label" => "r-0001" },
                    opened["payload"])
       assert_equal "g-1", adapter.launches.first[:group]
     end

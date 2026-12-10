@@ -23,10 +23,10 @@ class ShowCLITest < Minitest::Test
   end
 
   def a_run(run = "r-1")
-    append(run, "workflow.bound", { "workflow" => "fix", "digest" => "d" })
+    append(run, "workflow.bound", { "workflow" => "fix", "digest" => "d", "mux" => { "kind" => "tmux", "socket" => nil } })
     append(run, "run.started", { "cause" => "start", "request_ref" => @store.put_blob("add a button") })
     append(run, "step.entered", { "from" => nil, "to" => "build", "trigger" => "start", "cause_ref" => "#{run}:1" })
-    append(run, "session.opened", { "role" => "dev", "tab_id" => "t1", "pane_id" => "p1" })
+    append(run, "session.opened", { "role" => "dev", "mux" => "tmux", "window_id" => "@3", "pane_id" => "%7" })
     append(run, "turn.started", { "role" => "dev", "turn" => 1, "prompt_ref" => @store.put_blob("Build it.") })
     @clock.sleep(65)
     @text_ref = @store.put_blob("Added the button.\nAnd a test.\n")
@@ -52,13 +52,13 @@ class ShowCLITest < Minitest::Test
         done   -    done   -     0s  -
 
       sessions
-        dev  tab t1  pane p1  -
+        dev  tmux  window @3  pane %7  -
 
       events (last 9)
-        #1  3m  workflow.bound  runner         workflow=fix digest=d
+        #1  3m  workflow.bound  runner         workflow=fix digest=d mux={"kind":"tmux","socket":null}
         #2  3m  run.started     runner         cause=start request_ref=#{@store.put_blob("add a button")[0, 12]}
         #3  3m  step.entered    runner         to=build trigger=start cause_ref=r-1:1
-        #4  3m  session.opened  runner         role=dev tab_id=t1 pane_id=p1
+        #4  3m  session.opened  runner         role=dev mux=tmux window_id=@3 pane_id=%7
         #5  3m  turn.started    runner         role=dev turn=1 prompt_ref=#{@store.put_blob("Build it.")[0, 12]}
         #6  2m  step.reported   agent:r-1/dev  step=build exit=done text_ref=#{@text_ref[0, 12]}
         #7  2m  turn.ended      runner         role=dev turn=1 outcome=reported
@@ -128,6 +128,30 @@ class ShowCLITest < Minitest::Test
 
   def test_an_unknown_run_is_refused
     assert_equal 1, show("r-nope")[0]
+  end
+
+  def status(*args)
+    out = StringIO.new
+    Wf::CLI.start(["status", *args], env: @env, cwd: @tmp, out: out, err: StringIO.new, clock: @clock)
+    out.string
+  end
+
+  # Cycle multiplexers 02 (D24): sessions in neutral words, naming the mux.
+  def test_status_names_the_runs_mux_window_and_pane
+    a_run
+    assert_includes status("r-1"), "session:  dev tmux window @3 pane %7 status -\n"
+  end
+
+  # A log from before the cycle records no mux: it is herdr, its tabs windows.
+  def test_an_old_log_shows_its_sessions_in_neutral_words
+    FileUtils.rm_rf(@env["WF_STATE_DIR"])
+    FileUtils.cp_r(WfTestHelpers::OLD_HERDR_LOG, @env["WF_STATE_DIR"])
+    assert_includes status("r-old-done"), "session:  dev herdr window fake-tab-1 pane fake-pane-1 status idle\n"
+    assert_includes show("r-old-done")[1], <<~TEXT
+      sessions
+        dev       herdr  window fake-tab-1  pane fake-pane-1  idle
+        reviewer  herdr  window fake-tab-2  pane fake-pane-2  idle
+    TEXT
   end
 
   def test_status_and_show_print_a_halt_message_with_the_reason
