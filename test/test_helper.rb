@@ -22,6 +22,12 @@ ENV["GIT_CONFIG_NOSYSTEM"] = "1"
 ENV["GIT_AUTHOR_NAME"] = ENV["GIT_COMMITTER_NAME"] = "wf-test"
 ENV["GIT_AUTHOR_EMAIL"] = ENV["GIT_COMMITTER_EMAIL"] = "wf-test@example.invalid"
 
+# No test reaches the developer's tmux server: no TMUX or TMUX_PANE, a
+# TMUX_TMPDIR of the run's own, and a `tmux` first on PATH that keeps every
+# child there (test/support/no_tmux.rb).
+require_relative "support/no_tmux"
+WfTestNoTmux.suite!
+
 # No test asks the machine's multiplexers: a daemon a test starts finds every
 # kind not installed unless the test injects its own probe (mux_health:, or
 # herdr_up: for herdr). (Daemons a test spawns get the same for herdr from
