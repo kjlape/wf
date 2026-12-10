@@ -1,0 +1,33 @@
+# 04: detach waits for a running script
+
+Status: not started; the wording is the pitch's, and whether `wf detach` returns at once waits on the owner's Q6 (00-overview.md).
+
+- **Depends on:** 02. **Parallel with:** 03, 05, 06, 07 (wave 2).
+- **Size:** S, est ~45 LOC (bottom-up ~30 × 1.5). **Axis:** simple vs complex (the move is deferred, not immediate).
+- **Files:** `lib/wf/detach.rb` (the waiting answer and a second request).
+
+**Job:** When the owner detaches a run whose script step is running, they're told it will move when the script ends and which step and command it is, and a second `wf detach` changes nothing, observed via `wf: r-20d4 is running a script (verify_3: bin/test); it moves to the daemon when the script ends`, then the run moving at the boundary after `script.ended`.
+
+## Goal
+
+The pitch's script case without touching the script. The runner already moves at the next boundary (02's `perform_live` check). A script holds the runner in `t.join` (`lib/wf/script_runner.rb:30`) and nothing interrupts it. What's missing is what `wf detach` says, and that asking twice doesn't hurry or duplicate anything.
+
+## Behavior
+
+- The open script is read from the log: the current step's `script.started` without a `script.ended`. That's `Views::Daemon.open_script` (`lib/wf/views/daemon.rb:35`), reused rather than copied.
+- With a script open, `wf detach` writes the request (02) and `[[OWNER Q6]]`, recommended: prints the line above and exits 0 without waiting.
+- A second `wf detach` while a request for the same runner pid is pending prints the same line and leaves the request as it was (same `id`, same `at`).
+- At the boundary after the script, 02's handover runs. The history event records `step` as the step after the script's (`waiting: null`).
+
+## Tests
+
+- `test/detach_test.rb`: a log with an open `script.started` and a live lock (a held lock file in the test): the line and exit 0. A second call doesn't rewrite the request.
+- `test/detach_handover_test.rb`: a script step that blocks on a file the test releases. After the request, `script.ended` and `step.reported` come first, then the event, then the daemon's `run.started{cause: resume}`.
+
+## Done when
+
+`wf detach` on a run in a script step prints the waiting line with the step and command, a second call changes nothing, the run moves after `script.ended`, and `rake test` passes.
+
+## Deployment
+
+Not applicable. Rollback: revert; `wf detach` then waits silently (02's wait) and may time out on a long script.
