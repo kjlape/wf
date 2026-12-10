@@ -1,6 +1,6 @@
 # 01: every mux comes from one registry
 
-Status: not started.
+Status: done (2026-12-10). Choices made while building are in DECISIONS, "Cycle multiplexers 01": notably `Muxes::KINDS` lists `tmux: nil` until 06, and `Handle#run` is not filled yet.
 
 - **Depends on:** none.
   - **Parallel with:** none (wave 0). Every later slice builds on its names.
