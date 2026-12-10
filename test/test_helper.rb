@@ -7,6 +7,21 @@ require "tmpdir"
 require "stringio"
 require "yaml"
 
+# Every ruby the tests spawn (bin/cycle, bin/precheck, exe/wf, script steps)
+# would inherit bundle exec's env (RUBYOPT=-rbundler/setup, BUNDLE_GEMFILE,
+# ...) and boot bundler, about 130ms a spawn. The gems are loaded by now;
+# give subprocesses the env from before bundle exec, which drops only what
+# bundler added.
+ENV.replace(Bundler.original_env) if defined?(Bundler)
+
+# Git in tests reads no global or system config: the developer's
+# commit.gpgsign, hooks or templates cost time per commit, make the suite
+# depend on gpg-agent, and can change results. Commits get a fixed identity.
+ENV["GIT_CONFIG_GLOBAL"] = File::NULL
+ENV["GIT_CONFIG_NOSYSTEM"] = "1"
+ENV["GIT_AUTHOR_NAME"] = ENV["GIT_COMMITTER_NAME"] = "wf-test"
+ENV["GIT_AUTHOR_EMAIL"] = ENV["GIT_COMMITTER_EMAIL"] = "wf-test@example.invalid"
+
 # No test asks the machine's herdr: a daemon a test starts without its own
 # herdr_up finds herdr not installed. (Daemons a test spawns get the same
 # from HERDR_BIN_PATH: the wf-daemon-child fixture sets it, as does the env
@@ -19,6 +34,8 @@ module WfTestNoHerdr
   end
 end
 Wf::Daemon.prepend(WfTestNoHerdr)
+
+require_relative "support/fast_polls"
 
 # Where no herdr is, for the env of a wf a test spawns.
 NO_HERDR = File.join(__dir__, "fixtures", "no-herdr")

@@ -177,7 +177,9 @@ class DaemonStopHeldRunsTest < Minitest::Test
 
     stop = stop_in_thread("--why", "kernel update")
     await_stopping
-    sleep 1.2 # a tick or more: the daemon still holds its child, so it keeps serving
+    # Each answer is a pass of the loop, which ends once drained: the second
+    # comes after a pass that saw the stop and the child, so kept serving.
+    2.times { assert request({ "op" => "status" })["stopping"] }
     assert daemon.alive?, "the daemon exited while its child still held #{run}"
     assert_equal [run], registry.all.map { |e| e["run"] }
 
@@ -293,7 +295,7 @@ class DaemonStopHeldRunsTest < Minitest::Test
 
     code, _, err = daemon_start
     assert_equal 0, code, err
-    wait_for { state(run).state == :done && registry.all.empty? }
+    wait_for { state(run).state == :done && registry.all.empty? && @daemons.last.first.recovery&.done? }
     rec = store.events(run).find { |e| e["type"] == "run.recovered" } or flunk("no run.recovered")
     assert_equal ["once", "script", true], rec["payload"].values_at("step", "kind", "rerun")
     assert_equal 2, types(run).count("script.started")

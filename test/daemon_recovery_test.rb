@@ -449,7 +449,9 @@ class DaemonRecoveryTest < Minitest::Test
     alive = nil
     pause = lambda do |_|
       @daemon.request_stop(id: "s-0001", why: nil)
-      sleep Wf::Daemon::Server::TICK * 1.5 # the loop ticks with no child yet
+      # Each answer is a pass of the loop, which ends once drained: the second
+      # comes after a pass that saw the stop and no child yet, so kept serving.
+      2.times { Wf::Daemon::Client.request(@env, { "op" => "status" }, timeout: 5) }
       alive = @thread.alive?
     end
     around_resume(before: pause) do

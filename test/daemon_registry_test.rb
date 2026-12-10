@@ -324,7 +324,7 @@ class DaemonRegistryTest < Minitest::Test
                "echo $$ >> #{pids}; while :; do sleep 0.05; done"
       daemon = FakeDaemon.new(Wf::Daemon::Paths.new({ "XDG_STATE_HOME" => File.join(tmp, "s") }),
                               { "PATH" => ENV.fetch("PATH") }, ["sh", "-c", script, "sh"], Wf::Clock.new)
-      children = Wf::Daemon::Children.new(daemon, wait: 0.5, grace: 0.3)
+      children = Wf::Daemon::Children.new(daemon, wait: 0.25, grace: 0.1)
       root = File.join(tmp, ".wf")
       key = children.registry.key(root, "r-0001")
       previous = children.entry(run: "r-0001", root: root, dir: tmp, workflow: "fix", env: {}).merge("pid" => 999_999)
@@ -334,7 +334,7 @@ class DaemonRegistryTest < Minitest::Test
       answer = children.launch(e, ["resume", "r-0001"], env: {}, keep_previous: true)
       assert_equal false, answer["ok"]
       assert_nil answer["refused"], "not the run's refusal"
-      assert_equal "wf: run r-0001 did not start within 0.5 s and was stopped; see #{e["log"]}", answer["error"]
+      assert_equal "wf: run r-0001 did not start within 0.25 s and was stopped; see #{e["log"]}", answer["error"]
       assert_equal 999_999, children.registry.get(key)&.fetch("pid"), "the entry from before is put back"
       assert_equal 0, children.count, "the child was waited for"
       started = File.read(pids).split.map(&:to_i)

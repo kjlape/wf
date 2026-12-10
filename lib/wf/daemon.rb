@@ -40,9 +40,9 @@ module Wf
     # (none in tests, which call #stop). herdr_up: ->(env) { bool }, whether
     # herdr's server answers (recovery waits for it, polling each herdr_poll
     # seconds, for at most herdr_wait; status keeps its answer herdr_ttl
-    # seconds).
+    # seconds and waits at most herdr_probe_wait seconds for one).
     def initialize(env:, clock: Clock.new, out: $stderr, wf_argv: nil, signals: %w[TERM INT], herdr_up: nil,
-                   herdr_poll: 1, herdr_wait: nil, herdr_ttl: HerdrProbe::TTL)
+                   herdr_poll: 1, herdr_wait: nil, herdr_ttl: HerdrProbe::TTL, herdr_probe_wait: HerdrProbe::WAIT)
       @env = env
       @clock = clock
       @out = out
@@ -51,7 +51,7 @@ module Wf
       @paths = Paths.new(env)
       @children = Children.new(self)
       @herdr_up = herdr_up || ->(e) { Adapters::Herdr.new(env: e, invocation_dir: Dir.pwd).server_up? }
-      @herdr_probe = HerdrProbe.new(@herdr_up, env, ttl: herdr_ttl)
+      @herdr_probe = HerdrProbe.new(@herdr_up, env, ttl: herdr_ttl, wait: herdr_probe_wait)
       @herdr_poll = herdr_poll
       @herdr_wait = herdr_wait
       @wake_r, @wake_w = IO.pipe
@@ -95,9 +95,10 @@ module Wf
     end
 
     # A graceful stop was asked for, no child is left (each tick reaps the
-    # children that exited) and recovery (08) has settled: it starts no
-    # resume once a stop is asked for, but one under way is let finish, so
-    # its child is counted. SIGTERM (#stop) does not wait for them (D9).
+    # children that exited; a child's exit wakes the loop, ChildWake) and
+    # recovery (08) has settled: it starts no resume once a stop is asked
+    # for, but one under way is let finish, so its child is counted.
+    # SIGTERM (#stop) does not wait for them (D9).
     def drained? = !@stop_request.nil? && @children.count.zero? && (@recovery.nil? || @recovery.done?)
 
     # What start and resume answer while stopping.
@@ -124,11 +125,13 @@ module Wf
       write_json
       socket = bind
       previous = @signals.to_h { |sig| [sig, Signal.trap(sig) { stop }] }
+      ChildWake.add(@wake_w)
       boot
       Server.new(self, socket, @wake_r).serve
       0
     ensure
       @recovery&.stop
+      ChildWake.remove(@wake_w)
       previous&.each { |sig, handler| Signal.trap(sig, handler || "DEFAULT") }
       socket&.close
       [@paths.socket, @paths.json].each { |f| FileUtils.rm_f(f) }
@@ -164,6 +167,7 @@ end
 
 require_relative "daemon/paths"
 require_relative "daemon/server"
+require_relative "daemon/child_wake"
 require_relative "daemon/client"
 require_relative "daemon/systemd"
 require_relative "daemon/command"

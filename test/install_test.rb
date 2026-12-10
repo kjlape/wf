@@ -3,6 +3,7 @@
 require "test_helper"
 require "open3"
 require "digest"
+require "support/install_fixtures"
 
 # Decoupling 08: bin/install puts wf on the PATH with its own Ruby, so it
 # runs the same in a project with no Ruby and in one that pins another.
@@ -12,24 +13,24 @@ class InstallTest < Minitest::Test
   ROOT = File.expand_path("..", __dir__)
 
   def install(tmp, root: ROOT)
-    env = { "WF_PREFIX" => File.join(tmp, "share", "wf"), "WF_LINK_DIR" => File.join(tmp, "bin"),
-            "HOME" => tmp }
-    out, err, st = Open3.capture3(env, RbConfig.ruby, File.join(root, "bin", "install"), "--local", chdir: root)
+    out, err, st = Open3.capture3(InstallFixtures.install_env(tmp), RbConfig.ruby, File.join(root, "bin", "install"),
+                                  "--local", chdir: root)
     assert st.success?, "#{out}\n#{err}"
     out
   end
 
   # A shell with no Ruby on PATH and a Ruby environment that would break wf.
+  # (InstallFixtures.stubs holds only a `mise`, for a self-update's install.)
   def hostile(tmp)
-    { "PATH" => "/usr/bin:/bin", "HOME" => tmp, "XDG_STATE_HOME" => File.join(tmp, "state"),
+    { "PATH" => "#{InstallFixtures.stubs}:/usr/bin:/bin", "HOME" => tmp, "XDG_STATE_HOME" => File.join(tmp, "state"),
       "RUBYOPT" => "-rnonexistent_gem", "BUNDLE_GEMFILE" => File.join(tmp, "Gemfile"), "GEM_HOME" => "/nope",
       "RUBYLIB" => "/nope" }
   end
 
   def test_installs_a_wf_that_runs_anywhere_with_its_own_ruby
     with_tmp do |tmp|
-      said = install(tmp)
-      link = File.join(tmp, "bin", "wf")
+      home, said = InstallFixtures.installed
+      link = File.join(home, "bin", "wf")
       assert File.executable?(link), said
       assert_match(/installed wf #{Regexp.escape(Wf::VERSION)} /, said)
 
@@ -54,7 +55,7 @@ class InstallTest < Minitest::Test
   # project's `rake` still finds the project's gems.
   def test_scripts_get_the_ruby_environment_wf_was_started_in
     with_tmp do |tmp|
-      install(tmp)
+      link = File.join(InstallFixtures.installed.first, "bin", "wf")
       project = File.join(tmp, "plain")
       FileUtils.mkdir_p(project)
       src = <<~RUBY
@@ -72,7 +73,7 @@ class InstallTest < Minitest::Test
       env = hostile(tmp).merge("HERDR_BIN_PATH" => herdr, "HERDR_ENV" => "1", "HERDR_WORKSPACE_ID" => "w1")
       Wf::Trust.from_env(env).trust!(Wf::Loader.digest(src))
 
-      _, err, st = Open3.capture3(env, File.join(tmp, "bin", "wf"), "run", "fix", "x",
+      _, err, st = Open3.capture3(env, link, "run", "fix", "x",
                                   unsetenv_others: true, chdir: project)
       assert st.success?, err
       seen = File.read(File.join(tmp, "seen")).lines.map(&:chomp)
@@ -84,13 +85,10 @@ class InstallTest < Minitest::Test
   end
 
   def test_agents_get_the_installed_wf_on_their_path
-    with_tmp do |tmp|
-      install(tmp)
-      shim = File.realpath(File.join(tmp, "bin", "wf"))
-      body = File.read(shim)
-      assert_includes body, "export WF_BIN_DIR=#{File.dirname(shim)}"
-      assert_includes body, RbConfig.ruby
-    end
+    shim = File.realpath(File.join(InstallFixtures.installed.first, "bin", "wf"))
+    body = File.read(shim)
+    assert_includes body, "export WF_BIN_DIR=#{File.dirname(shim)}"
+    assert_includes body, RbConfig.ruby
   end
 
   # The gem packages skill/, so a change there makes the build +dirty too.
@@ -113,25 +111,22 @@ class InstallTest < Minitest::Test
 
   # A release is a built wf.gem and the source it came from, with no .git
   # and maybe no git at all: bin/install-gem installs the gem as it is and
-  # labels the build as it is told.
+  # labels the build as it is told. (The gem is this checkout's: the
+  # gemspec globs its files, so built here or in the copy it is the same.)
   def test_installs_a_built_gem_without_git
     with_tmp do |tmp|
       src = File.join(tmp, "src")
       FileUtils.mkdir_p(src)
       %w[lib exe skill bin wf.gemspec].each { |f| FileUtils.cp_r(File.join(ROOT, f), src) }
-      _, err, st = Open3.capture3(RbConfig.ruby, File.join(RbConfig::CONFIG["bindir"], "gem"), "build", "wf.gemspec",
-                                  "--output", File.join(tmp, "wf.gem"), chdir: src)
-      assert st.success?, err
       # A git that fails, ahead of the real one.
       nogit = File.join(tmp, "nogit")
       FileUtils.mkdir_p(nogit)
       File.write(File.join(nogit, "git"), "#!/bin/sh\necho 'git was run' >&2\nexit 1\n")
       File.chmod(0o755, File.join(nogit, "git"))
-      env = { "PATH" => "#{nogit}:#{ENV.fetch("PATH")}", "HOME" => tmp, "WF_PREFIX" => File.join(tmp, "share", "wf"),
-              "WF_LINK_DIR" => File.join(tmp, "bin") }
+      env = InstallFixtures.install_env(tmp).then { |e| e.merge("PATH" => "#{nogit}:#{e.fetch("PATH")}") }
 
       said, err, st = Open3.capture3(env, RbConfig.ruby, File.join(src, "bin", "install-gem"),
-                                     File.join(tmp, "wf.gem"), "--build", "v9", "--local",
+                                     InstallFixtures.wf_gem, "--build", "v9", "--local",
                                      unsetenv_others: true, chdir: tmp)
       assert st.success?, "#{said}\n#{err}"
       assert_match(/installed wf #{Regexp.escape(Wf::VERSION)} \(v9\)/, said)
@@ -187,19 +182,15 @@ class InstallTest < Minitest::Test
   # that wf then leaves updates to brew.
   def test_installs_as_the_homebrew_formula_does
     with_tmp do |tmp|
-      gem = File.join(tmp, "wf.gem")
-      _, err, st = Open3.capture3(RbConfig.ruby, File.join(RbConfig::CONFIG["bindir"], "gem"), "build", "wf.gemspec",
-                                  "--output", gem, chdir: ROOT)
-      assert st.success?, err
       gems = File.join(tmp, "vendor")
       FileUtils.mkdir_p(gems)
       cache = File.join(Gem.dir, "cache")
-      %w[tty-cursor tty-reader tty-screen wisper].each do |name|
+      InstallFixtures::DEPS.each do |name|
         FileUtils.cp(Dir[File.join(cache, "#{name}-[0-9]*.gem")].max, gems)
       end
-      env = { "WF_PREFIX" => File.join(tmp, "libexec"), "WF_LINK_DIR" => File.join(tmp, "bin"), "HOME" => tmp }
+      env = InstallFixtures.install_env(tmp).merge("WF_PREFIX" => File.join(tmp, "libexec"))
 
-      said, err, st = Open3.capture3(env, RbConfig.ruby, File.join(ROOT, "bin", "install-gem"), gem,
+      said, err, st = Open3.capture3(env, RbConfig.ruby, File.join(ROOT, "bin", "install-gem"), InstallFixtures.wf_gem,
                                      "--build", "homebrew", "--local", "--cache", gems, "--ruby", RbConfig.ruby,
                                      chdir: tmp)
       assert st.success?, "#{said}\n#{err}"
