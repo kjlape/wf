@@ -287,6 +287,34 @@ class DaemonStopTest < Minitest::Test
     end
   end
 
+  # A run live when the request is written may see it and pause before the
+  # stop gets to wait: it is still one of the runs the stop paused.
+  def test_a_run_that_pauses_between_the_request_and_the_wait_is_counted
+    with_env do |env, dir|
+      repo = project(env, dir)
+      store = store_for(env, repo)
+      Wf::Projects.new(env).note(Wf::Project.resolve(cwd: repo, env: env))
+      stop = nil
+      store.hold_run("r-0001") do
+        store.append("r-0001", type: "workflow.bound", author: "runner", payload: { "workflow" => "long" })
+        store.append("r-0001", type: "run.started", author: "runner", payload: {})
+        store.append("r-0001", type: "step.entered", author: "runner", payload: { "from" => nil, "to" => "sleep" })
+        stop = Wf::Daemon::Stopping.begin(env, why: "kernel update", clock: fast_clock)
+        store.append("r-0001", type: "run.paused", author: "runner",
+                               payload: { "by" => "owner", "why" => "kernel update", "stop" => stop.request[:id] })
+      end
+      out = StringIO.new
+      assert_equal 0, stop.wait(timeout: nil, out: out)
+      lines = out.string.lines.map(&:chomp)
+      assert_equal "wf: pausing 1 run; no new steps will start", lines.first
+      assert_includes lines, "  r-0001@acme/storefront   long   paused (after sleep)"
+      assert_equal "wf: 1 run paused; the daemon was not running. wf daemon start, then wf daemon resume --all",
+                   lines.last
+    ensure
+      stop&.release
+    end
+  end
+
   # A stop is under way from the moment it writes its request: a start
   # before it gets to wait on runs must not clear the request either, or no
   # run pauses and a stop with no timeout waits forever.

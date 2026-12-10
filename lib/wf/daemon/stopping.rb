@@ -29,13 +29,16 @@ module Wf
       attr_reader :daemon
 
       # Writes the stop request and, when the daemon is running, sends it the
-      # stop op. What the daemon holds is read first, while it still answers.
+      # stop op. What the daemon holds is read first, while it still answers,
+      # and so are the live runs: a run may see the request and pause before
+      # #wait looks, and it is still one this stop paused.
       # The stopping lock is taken before the request is written and held
       # until #wait ends (or #release), so a start never clears the request
       # of a stop under way, even one that has yet to tell the daemon.
       def self.begin(env, why:, clock: Clock.new)
         lock = hold_stopping_lock(env)
         status = daemon_status(env)
+        runs = Stores.machine(env: env, clock: clock).live_runs
         request = StopFlag.new(env, clock: clock).write!(why: why)
         answer = begin
           status && Client.request(env, { "op" => "stop", "id" => request[:id], "why" => why }, timeout: 5)
@@ -43,7 +46,7 @@ module Wf
           nil
         end
         held = (status || {}).fetch("held", []).map { |h| [h["root"], h["run"]] }
-        new(env, request: request, daemon: answer, held: held, clock: clock).tap { |s| s.stopping_lock = lock }
+        new(env, request: request, daemon: answer, held: held, runs: runs, clock: clock).tap { |s| s.stopping_lock = lock }
       rescue StandardError
         lock&.close
         raise
@@ -81,12 +84,15 @@ module Wf
 
       # held: [root, run] of each run the daemon holds (status's held), so a
       # run killed mid-step is said to be recovered rather than stale.
+      # runs: the runs live before the request was written (Stopping.begin);
+      # #wait adds those live when it starts.
       # kill: how a run is killed (Kill.run).
-      def initialize(env, request:, daemon:, held: [], clock: Clock.new, kill: Kill.method(:run))
+      def initialize(env, request:, daemon:, held: [], runs: [], clock: Clock.new, kill: Kill.method(:run))
         @env = env
         @request = request
         @daemon = daemon
         @held = held.to_set
+        @runs = runs
         @clock = clock
         @kill = kill
       end
@@ -102,7 +108,7 @@ module Wf
         @said = {}
         @killed = []
         @unstopped = []
-        runs = @stores.live_runs
+        runs = (@runs | @stores.live_runs).sort
         out.puts "wf: pausing #{count(runs.size, "run")}; no new steps will start"
         runs.each { |run| introduce(run) }
         watch(runs, timeout)
