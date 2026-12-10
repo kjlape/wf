@@ -10,11 +10,11 @@ Status: not started.
 
 ## Goal
 
-Pitch decision 14's CLI half. Both read the hook state files directly, so they work with or without the daemon.
+Pitch decision 15's CLI half. Both read the hook state files directly, so they work with or without the daemon.
 
 ## Behavior
 
-- **`wf hooks`** per hook, after 01's columns: `ok` / `failing since <time>: <error>` / `never polled`; `<n> open` (items without `closed_at`); `last poll <ago>`; and, when the state has ignored replies, a second line `  ignored: octocat on r-3f2a@acme/storefront (not on the whitelist), 4m ago` for the last three. The pitch's example output:
+- **`wf hooks`** per hook, after 01's columns: `ok` / `failing since <time>: <error>` / `never polled`; `<n> open` (items without `closed_at`), and `<n> held` when any item holds a `pending` answer for a run that isn't live (03); `last poll <ago>`; and, when the state has ignored replies, a second line `  ignored: octocat on r-3f2a@acme/storefront (not on the whitelist), 4m ago` for the last three. The pitch's example output:
   ```
   github  wf-hook-github  ok      2 open, last poll 12s ago
   fizzy   wf-hook-fizzy   failing since 10:42: fizzy: not authenticated

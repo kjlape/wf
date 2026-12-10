@@ -3,38 +3,52 @@
 Status: not started.
 
 - **Depends on:** 02, 04. **Parallel with:** 05, 07, 09, 10, 11, 12 (wave 2). **Lane:** A.
-- **Size:** M, est ~180 LOC (bottom-up ~120 × 1.5: the poll phase ~20, the answer rules ~60, recording ~20, ignored notes and refusals ~20; analogue: structured-questions 02, `wf reply --pick`). **Axis:** workflow step (the inbound half).
-- **Files:** new `lib/wf/hooks/answers.rb`, `lib/wf/hooks/pass.rb` (poll phase), `lib/wf/hooks/state.rb` (`ignored`, `refusal`), `adapters/PROTOCOL.md` (only if a signal field must change; its own commit), README (its subsection). Tests: new `test/hooks_answers_test.rb`, new `test/hooks_poll_test.rb`.
-- **Decided before this slice starts** (overview P1, P4; open item O2's default: a pick and a comment count as one answer only when seen in the same poll pass).
+- **Size:** M, est ~195 LOC (bottom-up ~130 × 1.5: the poll phase ~20, the 👍 rules ~65, recording ~20, holding and releasing a pending answer ~10, ignored notes ~15; analogue: structured-questions 02, `wf reply --pick`). **Axis:** workflow step (the inbound half). At the breakpoint: if bottom-up passes 135 once written, split the pending hold (owner answer O4) into its own slice after 05.
+- **Files:** new `lib/wf/hooks/answers.rb`, `lib/wf/hooks/pass.rb` (poll phase), `lib/wf/hooks/state.rb` (`ignored`, `pending`), `adapters/PROTOCOL.md` (only if a signal field must change; its own commit), README (its subsection). Tests: new `test/hooks_answers_test.rb`, new `test/hooks_poll_test.rb`.
+- **Decided before this slice starts** (overview P1, P4; owner answers O2 and O4).
 
-**Job:** When the owner 👍s an option or comments on a forwarded question from their phone, the agent receives the answer as if the owner had typed `wf reply`, observed via the agent's next message in a fake-agent run, and `wf show` reading `answered picked: Spaces  via github (octocat)`.
+**Job:** When the owner 👍s an option, or 👍s a comment of their own, on a forwarded question from their phone, the agent receives the answer as if the owner had typed `wf reply`, observed via the agent's next message in a fake-agent run, and `wf show` reading `answered picked: Spaces  via github (octocat)`.
 
 ## Goal
 
-Pitch decisions 2, 10, 11 and 12 (its refusal half): the rules that turn remote signals into one signed owner answer, applied once, in the core.
+Pitch decisions 2, 10, 11 and 13: the rules that turn remote signals into one signed owner answer, applied once, in the core, and an answer to a run that isn't live held until it is.
 
 ## Behavior
 
-- **The poll phase** (after forwarding): one `poll` call with every open (not closed) item of the hook: `items: [{key, ref}]`. The result's `signals` go to `Hooks::Answers`.
-- **`Hooks::Answers.decide(signals, whitelist:, question:)`**, pure, per key, over the signals of this pass:
-  - a signal whose author is not on the whitelist (compared ignoring case) is ignored, noted `not on the whitelist`;
-  - among whitelisted signals, ordered by `at`: if any is a `pick` (a valid 1-based `option` of the question), the earliest pick wins; the same author's comments in this pass become its note (joined by a blank line, in order); otherwise the earliest comment is the answer;
-  - every other whitelisted signal of the pass is ignored, noted `a reply was already taken`;
-  - a pick on a question without options, or an out-of-range option, is ignored and noted.
-  Returns `{answer: {text, pick, author, url} | nil, ignored: [...]}`.
-- **Recording:** `Actions::Reply.call(store:, run:, text:, key:, pick:, via: {hook, author, url})` on the question's root (from the state entry) and run. `Ok`: the item is done for this slice (05 closes it). `Rejected` because the question was already answered: treated as answered (05 closes it with the local outcome). `Rejected` for anything else (the run is not live, the step moved on): stored as the item's `refusal` (the message's first line) for 05 to close with; not a hook failure.
-- **Ignored notes:** appended to state `ignored` as `{key, author, why, at}`, keeping the last 20, each logged once (a signal already noted, by its `url`, is not noted again).
+- **The poll phase** (after forwarding): one `poll` call with every open (not closed) item of the hook, `items: [{key, ref}]`. The result's `signals` (P1: `comment` and `thumbs_up`) go to `Hooks::Answers`. An item that already holds a `pending` answer is not decided again (see below).
+- **`Hooks::Answers.decide(signals, whitelist:, options:)`**, pure, per key, over every signal the item has (not only this pass's: the service keeps them, and order comes from their `at`). Candidate answers, each completed at a time:
+  - a whitelisted 👍 on one of wf's option comments (`option` N, valid for the question): a **pick** of option N, completed at the 👍's `at`. Its note is the same person's own comments (not option comments) with `at` before the 👍, in order, joined by a blank line; none: no note. Comments after the 👍 are not part of it.
+  - a whitelisted 👍 on a comment the same person wrote: an answer **outside the options**, the comment's text and no pick, completed at the 👍's `at`.
+  - on a question **without options** only: a whitelisted person's comment by itself, completed at its own `at`.
+  The earliest completed candidate is the answer (owner decision 11). Everything else is ignored and noted: a 👍 or comment from someone not on the whitelist (`not on the whitelist`); a whitelisted 👍 on someone else's comment that is not an option (`a 👍 on another person's comment answers nothing`); later candidates (`an answer was already taken`). On a question with options a bare comment is neither an answer nor noted: it may yet be a note or be 👍'd. Authors are compared ignoring case. Returns `{answer: {text, pick, author, url, at} | nil, ignored: [...]}`.
+- **`Actions::Reply` and "other":** a 👍 on one's own comment is recorded with `pick: nil` and the comment as `text`, exactly as `wf reply "<text>"` (`lib/wf/actions/reply.rb:59`, `:69`). On a question with options, `Render.answer` (`lib/wf/render.rb:56`) already delivers that as none of the options, with the instruction to reconsider (structured-questions 03). Nothing in `Actions::Reply` changes for it.
+- **Recording:** if the question's run is live (`Store#live?`), `Actions::Reply.call(store:, run:, text:, key:, pick:, via: {hook, author, url})` on the question's root (from the state entry). `Ok`: done (05 closes the item). `Rejected` because the question was already answered: treated as answered (05 closes it with the local outcome). Any other `Rejected`: noted in `ignored` with the message's first line; the item stays open for 05 to close once the question has ended.
+- **Holding (owner answer O4):** if the run is not live (stale or paused), the answer is stored as the item's `pending: {text, pick, via, at}` and not recorded, and the item stays open. Each pass, an item with `pending` is tried again first: once the run is live and the question is still the open, unanswered one, it is recorded as above and `pending` is cleared. While an answer is held, new signals on that item are ignored and noted (`an answer is already held`). If the question ends first, 05 closes the item and drops the held answer with a note.
+- **Ignored notes:** appended to state `ignored` as `{key, author, why, at}`, keeping the last 20, each signal noted once (by its comment or 👍 identity).
 - **The owner key:** the pass already has it (02). The daemon's copy reads it at the same path; see the overview's Prerequisites.
 
 ## Tests
 
-- `test/hooks_answers_test.rb` (pure): a whitelisted pick; a whitelisted comment; a pick plus the same author's comment in one pass is a pick with a note; a pick plus another whitelisted author's comment: pick wins, comment ignored; two picks: the earliest; a non-whitelisted pick ignored; case-insensitive authors; an out-of-range option ignored.
-- `test/hooks_poll_test.rb` (fake adapter and a fake-agent run, as `test/ask_runner_test.rb`): a scripted pick recorded as a signed `question.answered` with `pick` and `via`, delivered to the agent; a comment recorded without a pick; the same signal in the next pass records nothing twice; a signal for a run that is not live stores the refusal and records nothing; a non-whitelisted signal leaves the question open and adds one `ignored` entry.
+- `test/hooks_answers_test.rb` (pure):
+  - a whitelisted 👍 on option 2 picks it, without a note;
+  - an earlier comment by the same person becomes the note, and a later one is not part of it;
+  - another whitelisted person's earlier comment is not the note;
+  - a 👍 on one's own comment is an answer outside the options;
+  - on a question with options, a bare comment answers nothing; on a question without options, it answers, and a 👍 on one's own comment works there too;
+  - two completed answers: the earlier one wins and the later is noted;
+  - a non-whitelisted 👍 is noted; a whitelisted 👍 on another person's non-option comment is noted;
+  - authors match case-insensitively; an out-of-range option is ignored.
+- `test/hooks_poll_test.rb` (fake adapter and a fake-agent run, as `test/ask_runner_test.rb`):
+  - a scripted 👍 on an option is recorded as a signed `question.answered` with `pick` and `via`, and delivered to the agent;
+  - a 👍 on one's own comment is delivered as none of the options;
+  - the same signals in the next pass record nothing twice;
+  - a 👍 for a run that is not live stores `pending` and records nothing; once the run is live, the next pass records it and clears `pending`;
+  - a non-whitelisted 👍 leaves the question open and adds one `ignored` entry.
 
 ## Done when
 
-A scripted 👍 from `octocat` on option 1 records `question.answered{question, text_ref, pick: "Spaces", via: {hook: "fake", author: "octocat", url}}` signed with the owner key, the fake agent receives `picked: Spaces`, a signal from `mallory` records nothing and is noted in the state's `ignored`, and `rake test` passes.
+A scripted comment then 👍 on option 1 from `octocat` records `question.answered{question, text_ref (the comment), pick: "Spaces", via: {hook: "fake", author: "octocat", url}}` signed with the owner key. The fake agent receives `picked: Spaces` with the note. A bare comment on a question with options records nothing. A 👍 while the run is stale is held and recorded once the run is live. A 👍 from `mallory` is noted in the state's `ignored`. `rake test` passes.
 
 ## Deployment
 
-Not applicable: a local change; answers come in only when the owner has configured a hook and runs a pass.
+Not applicable: a local change. Answers come in only when the owner has configured a hook and runs a pass.

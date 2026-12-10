@@ -11,19 +11,19 @@ Status: not started.
 
 ## Goal
 
-Pitch decision 13, outbound, and the close half of 12, with the same option-comment rule as GitHub (decision 10). A second adapter on a different service is what proves the protocol isn't GitHub-shaped.
+Pitch decision 14, outbound, and the close half of 12, with the same 👍 rule as GitHub (decision 10). A second adapter on a different service is what proves the protocol isn't GitHub-shaped.
 
 ## Behavior
 
 - **Settings:** `board` (name or id, required), optional `column` (name or id). Neither found: `{error}` naming it.
-- **`forward`:** first `fizzy search` (or `card list --board`) for a card whose description carries the marker `wf:key <key>`; found, returns it. Else `fizzy card create --board B --title <first line> --description <body>` with the run, project, step, role, how to answer and the marker; `fizzy card column` into the column if set; one `fizzy comment create` per option, `N. <label> — <description>`. Returns `{ref: <card number or id>, url}`. All calls with `--json` (or `--quiet`) and parsed.
-- **`close`:** `fizzy comment create` with `outcome.text`, then `fizzy card close`.
+- **`forward`:** first `fizzy search` (or `card list --board`) for a card whose description carries the marker `wf:key <key>`; found, returns it. Else `fizzy card create --board B --title <first line> --description <body>` with the run, project, step, role, how to answer (the same wording as 06: the 👍 is the send button) and the marker; `fizzy card column` into the column if set; one `fizzy comment create` per option, `N. <label> — <description>` with the marker `wf:option N` (hidden if Fizzy's rich text keeps an HTML comment, else a short visible suffix; settled by the smoke test and recorded in Decisions). Returns `{ref: <card number or id>, url}`. All calls with `--json` (or `--quiet`) and parsed.
+- **`close`:** `fizzy comment create` with `outcome.text` and the marker `wf:closed`, then `fizzy card close`. As on GitHub, wf's comments are told from the owner's by marker, never by author.
 - **The stub** mirrors 06's (`$FIZZY_STUB_LOG`, `$FIZZY_STUB_ROUTES`).
 - **Smoke (optional, manual):** skips unless `WF_SMOKE_FIZZY_BOARD` names a throwaway board and `fizzy auth status` succeeds.
 
 ## Tests
 
-`test/adapter_fizzy_test.rb` with the stub: forward creates the card on the board, moves it to the column when set, posts one comment per option, returns `{ref, url}`; an existing marker returns that card; an unknown board returns `{error}`; close comments then closes.
+`test/adapter_fizzy_test.rb` with the stub: forward creates the card on the board, moves it to the column when set, posts one comment per option with its marker, returns `{ref, url}`; an existing marker returns that card; an unknown board returns `{error}`; close comments then closes.
 
 ## Done when
 

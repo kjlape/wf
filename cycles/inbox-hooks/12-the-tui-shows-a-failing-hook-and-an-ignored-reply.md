@@ -10,7 +10,7 @@ Status: not started.
 
 ## Goal
 
-Pitch decision 14's TUI half.
+Pitch decision 15's TUI half.
 
 ## Behavior
 

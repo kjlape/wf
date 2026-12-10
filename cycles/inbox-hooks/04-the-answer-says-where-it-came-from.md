@@ -10,7 +10,7 @@ Status: not started.
 
 ## Goal
 
-Pitch decision 15. The owner key signs for someone else when a hook records an answer, so the log says who actually answered and where. This is independent of every hook slice: it is tested by calling `Actions::Reply` directly.
+Pitch decision 16. The owner key signs for someone else when a hook records an answer, so the log says who actually answered and where. This is independent of every hook slice: it is tested by calling `Actions::Reply` directly.
 
 ## Behavior
 
