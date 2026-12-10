@@ -210,7 +210,10 @@ class TuiCLITest < Minitest::Test
   # Cycle multiplexers 09: inside tmux, with no daemon, n and y open their
   # command in a new window of the TUI's own session. tmux is a script on
   # PATH that logs each call (with the TMUX it saw) and answers as tmux 3.7b.
-  FAKE_TMUX = <<~SH
+  # It must come first on this process's PATH, which is where Open3 finds
+  # tmux; TMUX names a socket in the test's own directory, so no real tmux
+  # could reach a server (D14).
+  FAKE_TMUX = <<~'SH'
     #!/bin/sh
     echo "TMUX=$TMUX PANE=$TMUX_PANE | $*" >> "$(dirname "$0")/calls.log"
     case "$1" in
@@ -222,25 +225,33 @@ class TuiCLITest < Minitest::Test
     esac
   SH
 
-  INSIDE = { "TMUX" => "/tmp/tmux-1000/default,4242,0", "TMUX_PANE" => "%3" }.freeze
-
+  # Yields the CLI and -> the logged calls.
   def inside_tmux
     bin = File.join(@tmp, "bin")
     FileUtils.mkdir_p(bin)
     File.write(File.join(bin, "tmux"), FAKE_TMUX)
     File.chmod(0o755, File.join(bin, "tmux"))
-    env = @env.merge(INSIDE, "PATH" => "#{bin}:#{ENV.fetch("PATH")}", "WF_BIN_DIR" => "/opt/wf/exe")
-    [Wf::CLI.new(env: env, cwd: @tmp, out: StringIO.new, err: StringIO.new, clock: @clock),
-     -> { File.readlines(File.join(bin, "calls.log"), chomp: true) }]
+    path = "#{bin}:#{ENV.fetch("PATH")}"
+    env = @env.merge("TMUX" => "#{@tmp}/tmux-socket,4242,0", "TMUX_PANE" => "%3", "PATH" => path,
+                     "WF_BIN_DIR" => "/opt/wf/exe")
+    saved = ENV.fetch("PATH")
+    ENV["PATH"] = path
+    yield Wf::CLI.new(env: env, cwd: @tmp, out: StringIO.new, err: StringIO.new, clock: @clock),
+          -> { File.readlines(File.join(bin, "calls.log"), chomp: true) }
+  ensure
+    ENV["PATH"] = saved if saved
   end
 
   def test_n_inside_tmux_opens_wf_run_in_a_window_of_the_tuis_session
-    cli, calls = inside_tmux
+    inside_tmux { |cli, calls| check_n(cli, calls) }
+  end
+
+  def check_n(cli, calls)
     r = cli.send(:tui_start, "fix", "do it")
     refute_kind_of Wf::Tui::StartRun::Rejected, r, r.respond_to?(:message) && r.message
     assert_equal Wf::Tui::StartRun::Ok.new(workflow: "fix", tab: "@12", word: "window"), r
     log = calls.call
-    assert(log.all? { |l| l.start_with?("TMUX=#{INSIDE["TMUX"]} PANE=%3 | ") }, log.join("\n"))
+    assert(log.all? { |l| l.start_with?("TMUX=#{@tmp}/tmux-socket,4242,0 PANE=%3 | ") }, log.join("\n"))
     cmds = log.map { |l| l.split(" | ", 2).last }
     assert_equal "display-message -p -t %3 \#{session_id}", cmds[1]
     assert_equal "new-window -d -t $7: -n wf run fix -c #{@tmp} -e WF_STATE_DIR=#{@env["WF_STATE_DIR"]} " \
@@ -278,7 +289,10 @@ class TuiCLITest < Minitest::Test
     lines = File.readlines(path)
     File.write(path, lines.take(lines.index { |l| JSON.parse(l)["type"] == "step.entered" } + 1).join)
 
-    cli, calls = inside_tmux
+    inside_tmux { |cli, calls| check_y(cli, calls, run) }
+  end
+
+  def check_y(cli, calls, run)
     stores = Wf::Stores.for(Wf::Project.resolve(cwd: @tmp, env: @env), env: @env, clock: @clock)
     r = cli.send(:tui_resume, stores, run)
     refute_kind_of Wf::Tui::StartRun::Rejected, r, r.respond_to?(:message) && r.message

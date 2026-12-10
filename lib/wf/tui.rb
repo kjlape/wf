@@ -63,7 +63,7 @@ module Wf
     # through WorkflowTrust.
     # workflows: -> App::Workflows, for n; start: (workflow, request) ->
     # StartRun::Ok or Rejected, for its ctrl-s (StartRun.via_daemon while the
-    # daemon runs, else StartRun.call, in a herdr tab).
+    # daemon runs, else StartRun.call, in a tab of the TUI's host mux).
     # resume: run -> StartRun::ResumeOk or Rejected, for y on a stale run.
     # paused: run -> StartRun::ResumeOk or Rejected, for y on a paused run
     # (in the daemon, cycle daemon 13).
@@ -135,7 +135,7 @@ module Wf
       result = resume ? resume.call(run) : StartRun::Rejected.new(message: "wf: cannot resume runs here")
       return result.message unless result.is_a?(StartRun::ResumeOk)
 
-      result.tab ? "resuming #{run} in tab #{result.tab}" : "resuming #{run} in the daemon"
+      result.tab ? "resuming #{run} in #{result.word} #{result.tab}" : "resuming #{run} in the daemon"
     end
 
     # nil once focused, else why not, or the adapter's own notice (tmux's

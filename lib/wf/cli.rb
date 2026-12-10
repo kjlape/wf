@@ -581,7 +581,8 @@ module Wf
     end
 
     # The TUI's n: in the daemon while it runs (cycle daemon 12), else in a
-    # herdr tab as before.
+    # tab of the TUI's host mux: herdr's, or inside tmux a window of the
+    # TUI's session (cycle multiplexers 09).
     def tui_start(workflow, request)
       if Daemon::Client.running?(@env)
         return Tui::StartRun.via_daemon(workflow: workflow, request: request, cwd: @cwd, env: @env,

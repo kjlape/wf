@@ -382,7 +382,7 @@ module Wf
                    when :reply then "replied #{submit.run}"
                    when :dismiss then "dismissed #{submit.run}"
                    when :start
-                     result.run ? "#{result.run} started in the daemon" : "started wf run #{result.workflow} in tab #{result.tab}"
+                     result.run ? "#{result.run} started in the daemon" : "started wf run #{result.workflow} in #{result.word} #{result.tab}"
                    else "answered #{submit&.run}: #{submit&.exit}"
                    end
           with(mode: form&.from || :inbox, notice: notice, form: nil, submit: nil, text: "")
