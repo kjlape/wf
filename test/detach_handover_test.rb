@@ -260,8 +260,8 @@ class DetachHandoverTest < Minitest::Test
   end
 
   # Another runner (a TUI's wf resume, say) takes the lock in the handover's
-  # window: the terminal's runner says so and leaves it; the other carries
-  # the run on.
+  # window: the terminal's runner and wf detach say so, and neither claims
+  # the daemon has it; the other carries the run on.
   def test_a_run_taken_by_another_runner_meanwhile_is_left_to_it
     start_daemon
     other_err = File.join(@tmp, "other.err")
@@ -274,7 +274,8 @@ class DetachHandoverTest < Minitest::Test
     end
     pid, run = terminal_run("fix", "turn.started")
 
-    Process.kill("USR1", pid)
+    code, out, err = detach(run)
+    assert_equal [0, "wf: #{run} is now held by another runner\n", ""], [code, out, err]
     assert_equal 0, exit_status(pid).exitstatus, File.read(err_log)
     assert_equal "wf: #{run} is now held by another runner\n", File.read(err_log).lines.last
     assert_equal "#{other} #{run} detach", File.read(store.run_lock_path(run)).strip
