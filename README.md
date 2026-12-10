@@ -35,7 +35,7 @@ brew install kjlape/tap/wf   # macOS or Linux, with Homebrew; brew upgrade wf to
 curl -fsSL https://github.com/kjlape/wf/releases/latest/download/install.sh | sh
                      # without Homebrew: needs Ruby 3.3+ (or mise); wf self-update to update
 bin/install          # from this checkout: wf at ~/.local/bin/wf, with its own Ruby and gems
-wf --version         # wf 0.5.0 (<commit>, installed <time>)
+wf --version         # wf 0.6.0 (<commit>, installed <time>)
 wf self-update       # the latest release, beside this one (--to <version> to go back)
 wf migrate           # after an upgrade: the steps from the workflow's wf_version to this wf, as a skill
 ```
@@ -319,7 +319,7 @@ sessions                                               # wf show, and the TUI's 
 `wf daemon status` lists every multiplexer wf knows, whether or not a run uses it (`--json` has them under `"muxes"`, and keeps `"herdr"` for older clients):
 
 ```
-daemon    running since 09:12 (wf 0.5.0, pid 41822)
+daemon    running since 09:12 (wf 0.6.0, pid 41822)
 herdr     up
 tmux      installed (3.7b)
 runs      1 live, 0 paused
