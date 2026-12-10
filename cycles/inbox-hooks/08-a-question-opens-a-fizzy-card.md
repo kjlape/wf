@@ -1,6 +1,6 @@
 # 08: a question opens a Fizzy card
 
-Status: not started.
+Status: done.
 
 - **Depends on:** 01. **Parallel with:** 02, 06 (wave 1), then everything in wave 2 but 09. **Lane:** D (Fizzy).
 - **Size:** S, est ~100 LOC (bottom-up ~65 × 1.5: `forward` ~45 with board and column lookup, marker and option comments, `close` ~10, `main` ~5; analogue: 06). **Axis:** operation (forward and close; poll is 09).
@@ -28,6 +28,19 @@ Pitch decision 14, outbound, and the close half of 12, with the same 👍 rule a
 ## Done when
 
 The Fizzy adapter, given a `forward` request with two options and a `column`, makes the stub record `card create`, `card column` and two `comment create` calls, `close` records a comment and `card close`, and `rake test` passes without network.
+
+## Decisions (made while building)
+
+- **Size:** the adapter is 121 lines with comments (about 90 of code), the stub 32; on the estimate.
+- **Markers are visible**, each in its own `<p><code>…</code></p>` line: `wf:key <key>` on the card, `wf:option N` and `wf:closed` on comments. Fizzy's API docs say rich text is sanitized, which in Rails drops HTML comments, and a hidden marker would be missing from the card's plain `description` too, which is what the key lookup reads. `rake smoke:hooks` checks the markers survive in plain text.
+- **Rich text is sent as HTML**, escaped, on one line: the CLI passes markdown or HTML through goldmark, which keeps a raw HTML block only up to a blank line, so a question's own `*` or `1.` is never read as markdown. Lines of the question become `<br>`.
+- **The key lookup** is `fizzy card list --board B --indexed-by all --all` and a match on the description, the key ending at whitespace (so `r-1:1` never matches `r-1:10`). No `--search`: how Fizzy's search tokenizes `:`, `@` and `/` is unknown. This lists the whole board on every forward; fine for an inbox board, slow for a busy one. The smoke test checks a closed card is still found (that `all` includes closed cards).
+- **Board and column** are matched by exact id or exact name, before anything is created. `no board in [hooks.fizzy]: set board = "<name or id>"`, `no board "<name>" on fizzy` and `no column "<name>" on board "<board>"` are `{error}` with exit 0 (this question cannot be forwarded as configured); a failing `fizzy` is the helper's `{error}` with exit 1 and the CLI's last stderr line.
+- **`ref`** is the card number as a string; `url` is the card's `url`.
+- **The title** is the question's first line, cut at 80 with `…`, as 06.
+- **`close`** reads the comments first and skips a second `wf:closed` comment on a retry, then always runs `fizzy card close`. Whether closing a closed card is an error in Fizzy is unchecked by docs; the smoke test closes twice.
+- **The Rakefile** gains `smoke:hooks` (all `test/adapter_*_smoke_test.rb`) and their exclusion from `rake test`, as 06 also does: whichever merges second takes one copy.
+- **For 09:** Fizzy's documented reaction JSON has `id`, `content`, `reacter` (with `email_address`) and `url`, and **no `created_at`**; comments have `created_at`. So the 👍's `at` needs a stand-in (PROTOCOL.md allows the poll's time, documented), unless the smoke test finds an undocumented timestamp. Reactions are free text up to 16 characters, so 09 should decide which contents count as 👍 (`👍`, `👍🏻`…, `+1`?). Comments are read with `fizzy comment list --card N --all --quiet`; the option marker is in `body.plain_text`.
 
 ## Deployment
 
