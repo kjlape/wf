@@ -27,6 +27,11 @@ class TmuxSmokeTest < Minitest::Test
   def teardown
     return unless @socket
 
+    if @client
+      Process.kill("TERM", @client)
+      Process.wait(@client)
+    end
+
     Open3.capture3(NO_TMUX, "tmux", "-L", @socket, "kill-server")
     path = File.join(ENV.fetch("TMUX_TMPDIR", "/tmp"), "tmux-#{Process.uid}", @socket)
     File.delete(path) if File.socket?(path)
@@ -99,6 +104,74 @@ class TmuxSmokeTest < Minitest::Test
       assert_equal 1, tmux("ls").lines.size
       group = events.find { |e| e["type"] == "group.opened" }["payload"]["group_id"]
       assert_equal ["#{run}/dev", "#{run}/reviewer"], tmux("list-windows", "-t", group, "-F", '#{window_name}').lines.map(&:chomp).sort
+    end
+  end
+
+  # Cycle multiplexers 08: a client attached through script(1) in a pty, as
+  # the spike did; what it draws goes to a typescript file.
+
+  def wait_for(what, timeout: 5)
+    deadline = Time.now + timeout
+    until (got = yield)
+      flunk "timed out waiting for #{what}" if Time.now > deadline
+      sleep 0.05
+    end
+    got
+  end
+
+  # A detached session `a` and a client attached to it; returns the
+  # typescript's path.
+  def attach_a_client(dir)
+    skip "script(1) is not installed" unless system("command -v script >/dev/null")
+    tmux("new-session", "-d", "-s", "a", "-x", "80", "-y", "20")
+    typescript = File.join(dir, "typescript")
+    @client = Process.spawn(NO_TMUX, "script", "-qfc", "tmux -L #{@socket} attach -t a", typescript,
+                            in: File::NULL, out: File::NULL, err: File::NULL)
+    wait_for("the client") { !tmux("list-clients").empty? }
+    typescript
+  end
+
+  # The env of a TUI running in session a's pane.
+  def inside_a
+    { "TMUX" => "#{tmux("display-message", "-p", '#{socket_path}').chomp},1,0",
+      "TMUX_PANE" => tmux("list-panes", "-t", "a", "-F", '#{pane_id}').lines.first.chomp }
+  end
+
+  def test_the_tuis_host_notifies_the_attached_client
+    with_tmp do |dir|
+      typescript = attach_a_client(dir)
+      host = Wf::Muxes.host(inside_a, invocation_dir: dir)
+      host.notify(title: "wf: r-1 asked", body: "build: 100# sure?")
+      wait_for("the message") { File.read(typescript).include?("wf: r-1 asked: build: 100# sure?") }
+    end
+  end
+
+  def test_g_switches_the_tuis_client_to_the_runs_window_on_the_same_server
+    with_tmp do |dir|
+      attach_a_client(dir)
+      _, window = tmux("new-session", "-d", "-s", "b", "-P", "-F", '#{session_id} #{window_id}').split
+      tmux("set-option", "-w", "-t", window, "@wf_run", "r-1")
+      run = Wf::Adapters::Tmux.new(env: inside_a, invocation_dir: dir, socket: @socket)
+      handle = Wf::Adapter::Handle.new(window, nil, "r-1")
+      assert run.window_exists?(handle)
+      assert_nil run.focus(handle)
+      assert_equal "b #{window}", tmux("list-clients", "-F", '#{session_name} #{window_id}').chomp
+
+      outside = Wf::Adapters::Tmux.new(env: {}, invocation_dir: dir, socket: @socket)
+      assert_equal "tmux -L #{@socket} attach -t #{window}", outside.focus(handle)
+    end
+  end
+
+  def test_the_attach_command_attaches_and_selects_the_window
+    with_tmp do |dir|
+      tmux("new-session", "-d", "-s", "a", "-x", "80", "-y", "20")
+      window = tmux("new-window", "-d", "-t", "a:", "-P", "-F", '#{window_id}').chomp
+      command = Wf::Adapters::Tmux.new(env: {}, invocation_dir: dir, socket: @socket)
+                                  .focus(Wf::Adapter::Handle.new(window, nil, nil))
+      @client = Process.spawn(NO_TMUX, "script", "-qfc", command, File.join(dir, "typescript"),
+                              in: File::NULL, out: File::NULL, err: File::NULL)
+      wait_for("the client") { !tmux("list-clients").empty? }
+      assert_equal "a #{window}", tmux("list-clients", "-F", '#{session_name} #{window_id}').chomp
     end
   end
 end
