@@ -15,6 +15,7 @@ require_relative "executors/fallback"
 require_relative "executors/cleanup"
 require_relative "executors/human"
 require_relative "daemon/stop_flag"
+require_relative "detach_signal"
 
 module Wf
   # The `wf run` process: binds a workflow, runs its block, performs each
