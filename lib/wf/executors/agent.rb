@@ -147,6 +147,12 @@ module Wf
       # (or its status unknown): an agent may keep working around a `wf ask`,
       # and pausing under it would refuse its `wf done`. An answer not yet
       # delivered is delivered first (cycle daemon 06).
+      #
+      # A detach request (cycle detach 03) lets the run go at any poll the
+      # turn did not end at, busy or idle: the agent keeps working in its tab
+      # and an unanswered question stays open, both for the daemon's runner
+      # to adopt. Only here: a prompt recorded before this loop is always
+      # typed in first.
       def watch_turn(session, step, turn)
         started_at = @r.clock.now
         timeout = @r.turn_timeout_for(step)
@@ -169,8 +175,9 @@ module Wf
               started_at = @r.clock.now
             elsif edge == :idle && (report = accepted_report(step, turn))
               return [:reported, report]
-            elsif !question[:answer_ref] && %i[idle unknown].include?(status)
-              @r.pause_if_stopping!(waiting: "question")
+            elsif !question[:answer_ref]
+              @r.pause_if_stopping!(waiting: "question") if %i[idle unknown].include?(status)
+              @r.detach_if_asked!(waiting: "question")
             end
             next
           end
@@ -180,6 +187,8 @@ module Wf
             return report ? [:reported, report] : [:no_result, nil]
           end
           return [:no_result, nil] if status == :unknown && @r.clock.now - started_at >= timeout
+
+          @r.detach_if_asked!(waiting: "agent")
         end
       end
 

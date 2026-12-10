@@ -3,6 +3,7 @@
 require "test_helper"
 require "open3"
 require "rbconfig"
+require "yaml"
 
 # Cycle detach 02: `wf detach <run>` on a terminal run between steps or
 # waiting on the owner hands it to the daemon (overview Q1, Q2, Q3, Q6). The
@@ -20,11 +21,17 @@ class DetachHandoverTest < Minitest::Test
 
   WORKFLOW = <<~RUBY
     human :owner
+    agent :dev, launch: "claude"
     script :work, run: 'until [ -f "$HOME/release" ]; do sleep 0.02; done'
     script :finish, run: "true"
 
     workflow :fix do
       step :approve, by: :owner, prompt: "Ship it?"
+      step :finish, by: :finish
+    end
+
+    workflow :build do
+      step :build, by: :dev, prompt: "Build it."
       step :finish, by: :finish
     end
 
@@ -203,5 +210,83 @@ class DetachHandoverTest < Minitest::Test
     @pids << registry.all.find { |e| e["run"] == run }&.fetch("pid")
     wait_for { state(run).turn_open && state(run).turn_role == "owner" }
     assert_equal 1, events(run).count { |e| e["type"] == "step.entered" && e.dig("payload", "to") == "work" }
+  end
+
+  # Cycle detach 03: the terminal's fake agent is busy in its tab (it never
+  # finishes there); the daemon child's fake adapter has that same tab open,
+  # its agent still at work, with queue and on_prompt played once a runner
+  # there watches it.
+  def agent_scripts(queue: [], on_prompt: [], status: "busy")
+    @env["WF_TEST_TERMINAL_SCRIPT"] = File.join(@tmp, "terminal.yml")
+    @env["WF_TEST_FAKE_SCRIPT"] = File.join(@tmp, "daemon.yml")
+    File.write(@env["WF_TEST_TERMINAL_SCRIPT"], { "on_prompt" => [[{ "status" => "busy" }, { "wait" => 100_000 }]] }.to_yaml)
+    @daemon_tab = { "tab" => "fake-tab-1", "pane" => "fake-pane-1", "status" => status, "queue" => queue }
+    @daemon_prompts = on_prompt
+  end
+
+  def agent_env(run) = { "WF_STATE_DIR" => store.root, "WF_RUN" => run, "WF_ROLE" => "dev", "PATH" => ENV.fetch("PATH") }
+
+  # Written once the run is known: the tab's env names it.
+  def daemon_tab(run)
+    File.write(@env["WF_TEST_FAKE_SCRIPT"], { "open_tabs" => [@daemon_tab.merge("env" => agent_env(run))],
+                                              "on_prompt" => @daemon_prompts }.to_yaml)
+  end
+
+  def assert_adopted(run, pid)
+    resumed = after(run, "run.detached")[1]
+    assert_equal ["run.started", "resume"], [resumed["type"], resumed.dig("payload", "cause")]
+    refute_equal pid, resumed.dig("payload", "pid")
+    assert_equal [false], @held_at_spawn, "the terminal's runner had let the lock go before the child spawned"
+    opened = events(run).select { |e| e["type"] == "session.opened" }.map { |e| e["payload"].values_at("tab_id", "adopted") }
+    assert_equal [["fake-tab-1", false], ["fake-tab-1", true]], opened
+    child = registry.all.find { |e| e["run"] == run }
+    @pids << child["pid"] if child
+  end
+
+  def test_a_run_whose_agent_is_busy_moves_at_once_and_the_daemon_adopts_its_tab
+    agent_scripts(queue: [{ "wait" => 3 }, { "post" => { "exit" => "done", "text" => "built" } }, { "status" => "idle" }])
+    start_daemon
+    pid, run = terminal_run("build", "agent.signaled")
+    daemon_tab(run)
+
+    code, out, err = detach(run)
+    assert_equal [0, ""], [code, err]
+    assert_equal "wf: #{run} is now in the daemon (notes, build, at build)\n", out.lines.first
+    assert_equal 0, exit_status(pid).exitstatus, File.read(err_log)
+
+    detached = events(run).find { |e| e["type"] == "run.detached" } or flunk("no run.detached")
+    assert_equal({ "by" => "owner", "via" => "command", "step" => "build", "waiting" => "agent" }, detached["payload"])
+    assert_adopted(run, pid)
+
+    wait_for { state(run).state == :done }
+    assert_equal 1, types(run).count("turn.started"), "the daemon watched the same turn, with no new prompt"
+    ended = after(run, "run.detached").find { |e| e["type"] == "turn.ended" } or flunk("no turn.ended in the daemon")
+    assert_equal [1, "reported"], ended["payload"].values_at("turn", "outcome")
+  end
+
+  def test_a_run_with_an_open_question_moves_at_once_and_the_daemon_delivers_the_answer
+    agent_scripts(status: "idle", on_prompt: [[{ "post" => { "exit" => "done", "text" => "built" } }]])
+    start_daemon
+    pid, run = terminal_run("build", "agent.signaled")
+    daemon_tab(run)
+    asked = StringIO.new
+    assert_equal 0, Wf::WritePath.new(env: agent_env(run), clock: Wf::Clock.new)
+                                 .ask(["Which way?"], out: StringIO.new, err: asked), asked.string
+
+    code, out, = detach(run)
+    assert_equal 0, code
+    assert_equal "wf: #{run} is now in the daemon (notes, build, at build)\n", out.lines.first
+    assert_equal 0, exit_status(pid).exitstatus, File.read(err_log)
+
+    detached = events(run).find { |e| e["type"] == "run.detached" } or flunk("no run.detached")
+    assert_equal "question", detached.dig("payload", "waiting")
+    assert_adopted(run, pid)
+    assert state(run).question, "the question is still open"
+    refute_includes types(run), "question.delivered"
+
+    Wf::Actions::Reply.call(store: store, run: run, text: "Left.", key: @key)
+    wait_for { state(run).state == :done }
+    assert_equal 1, after(run, "run.detached").count { |e| e["type"] == "question.delivered" }
+    assert_equal 1, types(run).count("turn.started")
   end
 end
