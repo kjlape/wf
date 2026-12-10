@@ -37,7 +37,8 @@ module Wf
 
       attr_reader :workspace
 
-      def initialize(env:, invocation_dir:, bin: env["HERDR_BIN_PATH"] || "herdr", shell: Shell.new(bin),
+      # socket: is tmux's; herdr has one server and ignores it.
+      def initialize(env:, invocation_dir:, socket: nil, bin: env["HERDR_BIN_PATH"] || "herdr", shell: Shell.new(bin),
                      sleep: ->(s) { Kernel.sleep(s) }, now: -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) })
         super()
         @env = env
@@ -51,7 +52,7 @@ module Wf
         @group_roots = {}
       end
 
-      def capabilities = %i[status group notify]
+      def capabilities = %i[status group notify restore]
 
       # Refuses an incompatible server and finds the workspace to open tabs in.
       def bind!
@@ -89,7 +90,7 @@ module Wf
         env.each { |k, v| args.push("--env", "#{k}=#{v}") unless k == "PATH" }
         res = herdr(*args).fetch("result")
         handle = Handle.new(res.dig("tab", "tab_id"), res.dig("root_pane", "pane_id"))
-        raise Error, "herdr: tab create returned no tab or pane id" unless handle.tab_id && handle.pane_id
+        raise Error, "herdr: tab create returned no tab or pane id" unless handle.window_id && handle.pane_id
 
         # herdr opens the tab in $HOME when --cwd is unusable, without an error.
         # Refuse to start the agent anywhere but where it was asked to run.
@@ -193,7 +194,7 @@ module Wf
       # herdr respawns it (about 1.5 s after its server answers), so that is
       # waited out like the shell.
       def await_agent(handle, command:, grace:)
-        return :lost unless tab_exists?(handle.tab_id)
+        return :lost unless window_exists?(handle)
 
         name = self.class.agent_name(command)
         deadline = @now.call + grace
@@ -220,8 +221,18 @@ module Wf
         false
       end
 
+      # The daemon's status line: "up", "unreachable" (not running, or an
+      # answer wf can't read) or "not installed".
+      def health
+        server_up? ? "up" : "unreachable"
+      rescue Missing
+        "not installed"
+      rescue Error
+        "unreachable"
+      end
+
       def close(handle)
-        herdr("tab", "close", handle.tab_id)
+        herdr("tab", "close", handle.window_id)
       rescue CommandError => e
         raise unless %w[tab_not_found pane_not_found].include?(e.code)
       end
@@ -230,12 +241,13 @@ module Wf
         herdr("notification", "show", title, "--body", body, "--sound", "request")
       end
 
-      def focus(tab_id)
-        herdr("tab", "focus", tab_id)
+      def focus(handle)
+        herdr("tab", "focus", handle.window_id)
       end
 
-      def tab_exists?(tab_id)
-        herdr("tab", "get", tab_id)
+      # herdr calls a window a tab.
+      def window_exists?(handle)
+        herdr("tab", "get", handle.window_id)
         true
       rescue CommandError => e
         raise unless e.code == "tab_not_found"

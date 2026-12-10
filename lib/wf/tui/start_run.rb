@@ -55,7 +55,7 @@ module Wf
           return Rejected.new(message: "herdr is not running; start it in a shell:\ncd #{quote(cwd)} && #{cmd}\n(#{e.message})")
         end
         handle = adapter.launch(command: cmd, env: env.slice(*ENV_KEYS), cwd: cwd, label: "wf run #{workflow}")
-        Ok.new(workflow: workflow, tab: handle.tab_id)
+        Ok.new(workflow: workflow, tab: handle.window_id)
       rescue Adapter::Error => e
         Rejected.new(message: "wf: #{e.message}\nwf: no run was started.")
       end
@@ -104,7 +104,7 @@ module Wf
           return Rejected.new(message: "herdr is not running; start it in a shell:\n#{hint}\n(#{e.message})")
         end
         handle = adapter.launch(command: cmd, env: env.slice(*ENV_KEYS), cwd: cwd, label: "wf resume #{run}")
-        ResumeOk.new(run: run, tab: handle.tab_id)
+        ResumeOk.new(run: run, tab: handle.window_id)
       rescue Adapter::Error => e
         Rejected.new(message: "wf: #{e.message}\nwf: #{run} was not resumed.")
       end

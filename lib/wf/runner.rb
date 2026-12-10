@@ -510,9 +510,9 @@ module Wf
       label = "#{run}/#{agent.name}"
       handle = adapter.launch(command: command, env: agent_env(agent, step, cwd), cwd: cwd, label: label,
                               group: @workspace.group)
-      append("session.opened", role: agent.name, command: command, cwd: cwd, tab_id: handle.tab_id,
+      append("session.opened", role: agent.name, command: command, cwd: cwd, tab_id: handle.window_id,
                                pane_id: handle.pane_id, label: label, adopted: false)
-      say "#{agent.name} launched in tab #{label} (#{handle.tab_id})"
+      say "#{agent.name} launched in tab #{label} (#{handle.window_id})"
       Session.new(role: agent.name, handle: handle, signal: nil)
     end
 

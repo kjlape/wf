@@ -23,7 +23,7 @@ module Wf
     #   open_tabs: [t1, t2]            # tabs some earlier run left open (wf clean)
     #   open_tabs:                     # one an earlier process launched, its agent still at work
     #     - { tab: fake-tab-1, pane: fake-pane-1, status: busy, env: { WF_RUN: ... }, queue: [ ...actions ] }
-    #   unreachable: true              # tab_exists? and close raise, like a stopped herdr
+    #   unreachable: true              # window_exists? and close raise, like a stopped herdr
     #   bind_error: "herdr: ..."       # bind! raises it
     #   roles:                         # per-role scripts, keyed by WF_ROLE
     #     reviewer:
@@ -103,7 +103,7 @@ module Wf
       def close(handle)
         gone!
         unreachable!
-        tab = @tabs.find { |t| t.handle.tab_id == handle.tab_id }
+        tab = @tabs.find { |t| t.handle.window_id == handle.window_id }
         return unless tab
 
         tab.alive = false
@@ -111,18 +111,18 @@ module Wf
       end
 
       def notify(title:, body:) = @notifications << { title: title, body: body }
-      def focus(tab_id) = @focused << tab_id
+      def focus(handle) = @focused << handle.window_id
 
-      def tab_exists?(tab_id)
+      def window_exists?(handle)
         gone!
         unreachable!
-        @tabs.any? { |t| t.handle.tab_id == tab_id && t.alive }
+        @tabs.any? { |t| t.handle.window_id == handle.window_id && t.alive }
       end
 
       # Plays a reboot: herdr has the tab, its agent's process comes back
       # after polls polls of #await_agent, idle and with its turn cut off.
       def restoring(tab_id, polls)
-        tab = @tabs.find { |t| t.handle.tab_id == tab_id } or raise Error, "fake adapter: unknown tab #{tab_id}"
+        tab = @tabs.find { |t| t.handle.window_id == tab_id } or raise Error, "fake adapter: unknown tab #{tab_id}"
         tab.alive = false
         tab.status = :idle
         tab.queue.clear

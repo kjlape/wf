@@ -139,9 +139,10 @@ module Wf
     # nil once focused, else why not.
     def focus(adapter, f)
       return "no herdr here" unless adapter
-      return "#{f.role}'s tab is closed" unless adapter.tab_exists?(f.tab)
+      handle = Adapter::Handle.new(f.tab)
+      return "#{f.role}'s tab is closed" unless adapter.window_exists?(handle)
 
-      adapter.focus(f.tab)
+      adapter.focus(handle)
       nil
     rescue Adapter::Error => e
       e.message

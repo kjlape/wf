@@ -204,7 +204,7 @@ module Wf
       attempt(failures) { Git.delete_branch(@repo, branch, force: force) && done << "deleted branch #{branch}" } if branch
       unless tabs.empty?
         begin
-          tabs.each { |id| @adapter.close(Adapter::Handle.new(id, nil)) }
+          tabs.each { |id| @adapter.close(Adapter::Handle.new(id)) }
           done << "closed #{count(tabs.size, "tab")}"
         rescue Adapter::Error => e
           failures << "tabs left open (#{e.message})"
@@ -223,7 +223,7 @@ module Wf
     # the mux's error when it cannot be asked.
     def open_tabs(events)
       ids = events.select { |e| e["type"] == "session.opened" }.map { |e| e.dig("payload", "tab_id") }.compact.uniq
-      [ids.select { |id| @adapter.tab_exists?(id) }, nil]
+      [ids.select { |id| @adapter.window_exists?(Adapter::Handle.new(id)) }, nil]
     rescue Adapter::Error => e
       [[], e.message]
     end

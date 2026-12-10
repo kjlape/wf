@@ -374,10 +374,9 @@ module Wf
     end
 
     def adapter_for(mux)
-      case mux.kind
-      when :herdr then Adapters::Herdr.new(env: @env, invocation_dir: @cwd)
-      else raise NotImplementedError, "wf: #{mux.location}: mux #{mux.kind.inspect} is not implemented yet (only :herdr)"
-      end
+      Muxes.build(mux.kind, env: @env, invocation_dir: @cwd, options: mux.options)
+    rescue Adapter::Error => e
+      raise Adapter::Error, e.message.sub(/\Awf: /, "wf: #{mux.location}: ")
     end
 
     # `wf dismiss <run> [text]`: parsing, the WF_ROLE refusal and key loading;

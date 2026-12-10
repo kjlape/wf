@@ -36,22 +36,40 @@ module Wf
     # Whether any file calls name with no receiver (`agent :dev, ...`), read
     # without evaluating: the daemon asks whether a run's workflow has an
     # agent, so needs the mux.
-    def calls?(name)
-      @sources.each_value.any? do |source|
-        queue = [Prism.parse(source).value]
-        found = false
-        until found || queue.empty?
-          node = queue.shift
-          next unless node
+    def calls?(name) = !receiverless_calls(name).first.nil?
 
-          found = node.is_a?(Prism::CallNode) && node.name == name && node.receiver.nil?
-          queue.concat(node.compact_child_nodes)
-        end
-        found
-      end
+    # The `mux` call's kind and literal socket:, {kind:, socket:}, read
+    # without evaluating (Muxes.of_run); nil when no file has one or its kind
+    # is not a symbol literal.
+    def mux_call
+      call = receiverless_calls(:mux).first or return
+      kind, *rest = call.arguments&.arguments
+      return unless kind.is_a?(Prism::SymbolNode)
+
+      socket = rest.grep(Prism::KeywordHashNode).flat_map(&:elements).find do |el|
+        el.is_a?(Prism::AssocNode) && el.key.is_a?(Prism::SymbolNode) && el.key.unescaped == "socket"
+      end&.value
+      { kind: kind.unescaped.to_sym, socket: socket.is_a?(Prism::StringNode) ? socket.unescaped : nil }
     end
+
     def main = @sources.values.first
     def main_path = @sources.keys.first
+
+    # Lazily, each receiverless call to name in every file, breadth first.
+    private def receiverless_calls(name)
+      Enumerator.new do |y|
+        @sources.each_value do |source|
+          queue = [Prism.parse(source).value]
+          until queue.empty?
+            node = queue.shift
+            next unless node
+
+            y << node if node.is_a?(Prism::CallNode) && node.name == name && node.receiver.nil?
+            queue.concat(node.compact_child_nodes)
+          end
+        end
+      end.lazy
+    end
 
     # Reads path and, depth first, each file it require_relative's.
     def self.read(path, display: File.basename(path))

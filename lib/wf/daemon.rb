@@ -50,7 +50,12 @@ module Wf
       @signals = signals
       @paths = Paths.new(env)
       @children = Children.new(self)
-      @herdr_up = herdr_up || ->(e) { Adapters::Herdr.new(env: e, invocation_dir: Dir.pwd).server_up? }
+      @herdr_up = herdr_up || lambda do |e|
+        health = Muxes.build(:herdr, env: e, invocation_dir: Dir.pwd).health
+        raise Adapter::Missing, "herdr: not installed" if health == "not installed"
+
+        health == "up"
+      end
       @herdr_probe = HerdrProbe.new(@herdr_up, env, ttl: herdr_ttl, wait: herdr_probe_wait)
       @herdr_poll = herdr_poll
       @herdr_wait = herdr_wait

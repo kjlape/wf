@@ -71,7 +71,7 @@ class CleanTest < Minitest::Test
   end
 
   def branch?(run) = !git("branch", "--list", "wf/#{run}").strip.empty?
-  def open_tabs = %w[t1 t2 t3 t4 t5 t6].select { |t| adapter.tab_exists?(t) }
+  def open_tabs = %w[t1 t2 t3 t4 t5 t6].select { |t| adapter.window_exists?(Wf::Adapter::Handle.new(t)) }
 
   def test_a_delivered_run_is_cleaned_and_a_second_clean_is_quiet
     path = a_run("r-1")
