@@ -1,10 +1,10 @@
 # 04: detach waits for a running script
 
-Status: not started; the wording is the pitch's, and whether `wf detach` returns at once waits on the owner's Q6 (00-overview.md).
+Status: not started; ready to build after 02 (Q6 decided: return at once).
 
 - **Depends on:** 02. **Parallel with:** 03, 05, 06, 07 (wave 2).
 - **Size:** S, est ~45 LOC (bottom-up ~30 × 1.5). **Axis:** simple vs complex (the move is deferred, not immediate).
-- **Files:** `lib/wf/detach.rb` (the waiting answer and a second request).
+- **Files:** `lib/wf/detach.rb` (the waiting answer, and a second `wf detach` that changes nothing).
 
 **Job:** When the owner detaches a run whose script step is running, they're told it will move when the script ends and which step and command it is, and a second `wf detach` changes nothing, observed via `wf: r-20d4 is running a script (verify_3: bin/test); it moves to the daemon when the script ends`, then the run moving at the boundary after `script.ended`.
 
@@ -15,14 +15,14 @@ The pitch's script case without touching the script. The runner already moves at
 ## Behavior
 
 - The open script is read from the log: the current step's `script.started` without a `script.ended`. That's `Views::Daemon.open_script` (`lib/wf/views/daemon.rb:35`), reused rather than copied.
-- With a script open, `wf detach` writes the request (02) and `[[OWNER Q6]]`, recommended: prints the line above and exits 0 without waiting.
-- A second `wf detach` while a request for the same runner pid is pending prints the same line and leaves the request as it was (same `id`, same `at`).
-- At the boundary after the script, 02's handover runs. The history event records `step` as the step after the script's (`waiting: null`).
+- With a script open, `wf detach` signals the runner (02) and, as decided (Q6), prints the line above and exits 0 at once, without waiting for the move.
+- A second `wf detach` prints the same line. Its signal only sets the flag that is already set, so nothing changes: no second `run.detached`, no second handover.
+- At the boundary after the script, 02's handover runs. `run.detached` records `step` as the step after the script's (`waiting: null`).
 
 ## Tests
 
-- `test/detach_test.rb`: a log with an open `script.started` and a live lock (a held lock file in the test): the line and exit 0. A second call doesn't rewrite the request.
-- `test/detach_handover_test.rb`: a script step that blocks on a file the test releases. After the request, `script.ended` and `step.reported` come first, then the event, then the daemon's `run.started{cause: resume}`.
+- `test/detach_test.rb`: a log with an open `script.started` and a live lock (a held lock file in the test, with the `detach` field, whose pid is a process the test spawned): the line and exit 0, without waiting.
+- `test/detach_handover_test.rb`: a script step that blocks on a file the test releases. After two `wf detach` calls, `script.ended` and `step.reported` come first, then one `run.detached`, then the daemon's `run.started{cause: resume}`.
 
 ## Done when
 
@@ -30,4 +30,4 @@ The pitch's script case without touching the script. The runner already moves at
 
 ## Deployment
 
-Not applicable. Rollback: revert; `wf detach` then waits silently (02's wait) and may time out on a long script.
+Not applicable. Rollback: revert; `wf detach` then waits silently (02's wait) and may time out on a long script, while the run still moves after it.

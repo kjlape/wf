@@ -1,6 +1,6 @@
 # Cycle: wf detach
 
-Status: not started; waits on the owner's answers to the open questions below (Q1 to Q8). Written 2026-12-10. Pitch: `pitches/detach.md` (small batch, a few days). Drafted with the `draft-slices` skill; see "Departures" at the end.
+Status: not started; ready to build (questions Q1 to Q8 decided 2026-12-10, see Decisions). Written 2026-12-10. Pitch: `pitches/detach.md` (small batch, a few days). Drafted with the `draft-slices` skill; see "Departures" at the end.
 
 ## Goal
 
@@ -47,99 +47,71 @@ The cycle is complete when:
 - **The inbox lists only runs that need the owner**: waiting, asked, blocked, stale and paused (`lib/wf/views/inbox.rb:14`–`20`, `:43`). A live run mid-agent-turn or in a script has no inbox row. Every run is in the runs list (`r`, `Views::Runs`), where a live run's state is `running`.
 - Markers on rows today are a kind word in the head column (`stale    r-x  step`) and bracketed tags in the detail (`[read-only]`, `[<who decided>]`; `lib/wf/tui/frame.rb:305`–`338`). Footer bars are in `lib/wf/tui/buttons.rb`.
 
-## Open questions for the owner
+## Decisions (owner-decided, 2026-12-10)
 
-The slices that depend on each question say so in their Status line, and carry a visible `[[OWNER Qn]]` placeholder where the answer goes. Recommendations are mine. None of them is decided.
+The owner answered the open questions Q1 to Q8 of the first draft. The slices carry the decided behavior; the numbers are kept so the slices can point here.
 
-### Q1. How `wf detach` reaches the terminal's runner (blocks 02)
+### Q1. How `wf detach` reaches the terminal's runner: a signal
 
-- **A. A per-run request file the runner reads, like the stop flag (recommended).** `wf detach` writes a small JSON request in the run's directory, such as `runs/<run>/detach.json` with `{id, at, by, via, pid}`. The runner gets a `detach_check:` beside `stop_check:` and reads it where it already reads `stop_check` (the boundary, the owner-step loop, and in 03 every poll of `watch_turn`).
-  - For: it's the shape cycle daemon D5 chose and tested (`Daemon::StopFlag`, `Runner#pause_if_stopping!`), and it needs no processes in tests. It carries who, how and when, for the history event. It survives the caller exiting, and an older runner just ignores it.
-  - Against: it takes up to one `poll_interval` (1 s) to notice. The file has to be scoped to the runner it was meant for (its `pid`) and removed by the handover, so it can't detach a later `wf resume` of the same run in a terminal.
-- **B. A signal (such as SIGUSR1) to the pid in the run's lock file**, as `Daemon::Kill` reads it (`lib/wf/daemon/kill.rb:23`). A trap in `CLI#run`/`#resume` sets a flag that the same safe points read.
-  - For: it's instant, leaves no file, and the kernel refuses another user's runner (EPERM).
-  - Against: it carries no data. A runner started by a wf from before this cycle has no trap, and SIGUSR1's default action kills it, leaving the run stale: the crash the pitch wants to stop recording. So `wf detach` would have to refuse by `run.started.runner_version` first. It also needs real processes in tests (the `test/runner_signal_test.rb` pattern).
-- **C. Through the daemon.** `wf detach` sends a new `{"op": "detach"}` over `daemon.sock`, and the daemon reaches the runner by A or B and drives the take-over.
-  - For: one coordinator, and the TUI already talks to the daemon (`Daemon::Client`).
-  - Against: it still needs A or B underneath, and the daemon would be coordinating a process it didn't spawn. The env for the new child should come from the terminal's runner, which the daemon doesn't have.
+- `wf detach` sends **SIGUSR1** to the runner's pid, read from the run's lock file as `Daemon::Kill` reads it (`lib/wf/daemon/kill.rb:23`). No request file.
+- **A runner says it can be detached.** A runner from an older wf has no handler, and SIGUSR1 would kill it and leave the run stale. So a runner that traps the signal advertises it: `Store#hold` writes a third field in the lock file, `<pid> <run> detach` (readers today take only the first field). `wf detach` reads the pid and the field together and refuses a runner without the field (Q7's "older wf" line, with the version from the latest `run.started.runner_version`). It never signals a runner that doesn't advertise.
+- **The trap only sets a flag.** The runner acts on the flag at the safe points that read the stop flag: `Runner#pause_if_stopping!`'s callers (the step boundary in `perform_live`, the owner step's poll loop in `Executors::Human`, and `Executors::Agent#watch_turn`). A stop request wins over a detach.
+- **One signal per route, two routes (owner-decided).** `wf detach` sends SIGUSR1 (`via: "command"`). Ctrl-\ in the run's own terminal is SIGQUIT (`via: "key"`, slice 08). There is no SIGUSR2: the TUI's `D` key, after its confirm, shells out to `wf detach <run>` (slice 10), so a TUI detach is recorded as `via: "command"`. Runners trap SIGUSR1 and SIGQUIT; the `detach` field advertises the SIGUSR1 handler. `by` is always `"owner"`.
 
-### Q2. How the handover is acknowledged, so the lock is never held by two runners or by nobody (blocks 02, shapes 06)
+### Q2. The handover: release, then resume
 
-- **A. The runner lets go, then asks the daemon (recommended).** At a safe point the runner records the move (Q3), leaves `Store#hold`, and sends the existing `resume` op with its own `Daemon::ENV_KEYS` env. The op's answer (a new `run.started{cause: resume}` from the daemon's child) is the agreement. Only then does it print its line and exit 0.
-  - Two holders are impossible, since flock and `Resume.prepare`'s live check stand in the way. Nobody holds the lock only while the child spawns, about a second. The op writes its registry entry before it spawns, so a daemon crash in that window is recovered at the daemon's next start.
-  - If the daemon refuses, the runner takes the lock back and carries on (slice 06).
-  - For: the resume op and its child are reused unchanged.
-  - Against: the lock is briefly held by nobody. Keeping the run on refusal means taking the lock again and resuming in the same process, which reshapes `CLI#run`'s `claim_run` block.
-- **B. The daemon queues on the lock.** A `resume` op flag (`"handover": true`) spawns `wf resume <run> --handover`. That child skips the live check and waits, bounded, for the lock. The daemon answers once the child is waiting, and the runner then exits.
-  - For: no moment with nobody queued. A refusal comes before the runner lets go, so keeping the run is trivial.
-  - Against: it needs `hold_run(wait:)`, a second kind of answer in `Children#launch` (it waits for `run.started` today, which can't come while the terminal holds the lock), and an escape from `Resume.prepare`'s live check. If the child dies after the terminal exited, the run is stale until the daemon next starts. About +60 LOC on 02, which then has to be split.
-- **C. Hand over the lock itself.** The runner sends the lock file's descriptor over `daemon.sock` (`UNIXSocket#send_io`). flock belongs to the open file description, so the lock is held throughout, and the child inherits it.
-  - For: truly atomic.
-  - Against: the most new code (Store, Client, Server, Spawner, and the lock file's `<pid>` rewritten), and the hardest to test.
+The runner records the move (Q3), leaves `Store#hold`, and sends the daemon's existing `resume` op with its own `Daemon::ENV_KEYS` env and the run's root and `run.started.dir`. The daemon's `run.started{cause: resume}` (the op's `ok`) is the agreement; then the runner prints its line and exits 0. Two holders are impossible (flock and `Resume.prepare`'s live check); nobody holds the lock only while the child spawns, and the op writes its registry entry before it spawns. If the daemon refuses or doesn't answer, the runner takes the lock back, carries on, and says `wf: the daemon could not take r-x (<error>); r-x stays in this terminal` (slice 06; owner-approved wording). `Resume.prepare` and the `resume` op are unchanged.
 
-### Q3. The history event: its name, who writes it, and what `wf show` says (blocks 02, 05)
+### Q3. The history event and `wf show`
 
-- **Event:**
-  - **A. A new runner event, `run.detached` (recommended)**, with a payload such as `{"by": "owner", "via": "command" | "key" | "tui", "step": <open step>, "waiting": null | "agent" | "owner" | "question"}`. The terminal's runner writes it under its lock just before it lets go. The daemon's child then writes the usual `run.started{cause: "resume"}`. The projection lists it as changing no state.
-  - **B.** The daemon's child writes it as the first event of its resume, as `run.recovered` is (`lib/wf/runner.rb:189`), through an internal `wf resume --detached` flag. It's only recorded if the daemon really took the run, but nothing marks the gap between.
-  - **C.** Reuse `run.paused` + `run.resumed`. No projection work, but the history says "paused", which the pitch rules out, and the inbox briefly shows a paused row.
-- **`wf show`:** a header line, such as `detached: 2026-12-10 14:02 to the daemon (from a terminal, at build_1)` (05), and whether `resumed: n×` keeps counting a detach's `run.started{cause: resume}` as a resume. I recommend not counting it, since `resumed` reads as "after its runner died".
-- Exact wording: `[[OWNER Q3]]`.
+- A new runner event, `run.detached{by, via: "command" | "key", step, waiting: null | "agent" | "owner" | "question"}`, written by the terminal's runner under its lock just before it lets go. The projection lists it as changing no state.
+- `wf show`'s header gets `detached: <when> to the daemon (via wf detach)` or `detached: <when> to the daemon (via Ctrl-\)`, naming the route (owner-approved wording). A TUI detach goes through `wf detach`, so it reads `via wf detach`.
+- A detach is not counted in `resumed: n×`.
 
-### Q4. The detach key in the run's own terminal, and the terminal setup it needs (blocks 08)
+### Q4. The key in the run's own terminal: Ctrl-\
 
-Today the runner never reads stdin and leaves the terminal cooked.
+Ctrl-\, by trapping SIGQUIT in a terminal runner. No raw mode and no reader thread; the terminal stays cooked. Ctrl-C keeps its meaning.
 
-- **A. Ctrl-\ (SIGQUIT), trapped (recommended).** The terminal driver turns the key into a signal, so it needs no raw mode or reader thread, and it works whatever else is going on.
-  - It reaches only the runner's process group: scripts have their own group, agents are in herdr tabs, and the installed shim `exec`s Ruby (`lib/wf/install.rb:100`), so nothing else in the group dies.
-  - Today Ctrl-\ is in effect the "trick" (an untrapped SIGQUIT leaves the run stale), so giving it a clean meaning fits.
-  - Against: Ctrl-\ means "quit with a core dump" elsewhere. A runner from before this cycle still dies on it.
-- **B. A plain key (such as `d`) read in cbreak mode.** A reader thread on `$stdin.raw(intr: true)` while `$stdin.tty?`.
-  - Probed 2026-12-10 in a pty with this repo's Ruby (4.0.6, io-console 0.8.2): `raw(intr: true)` keeps ISIG, so Ctrl-C still raises `Interrupt` (the trap ran and the child exited 3), and output newlines still come out as CRLF.
-  - Against: the terminal mode has to be restored on every way out, and `kill -9` leaves the terminal raw. It only works for a foreground job on a tty (a background job reading the tty gets SIGTTIN), and it swallows anything typed.
-- **C. A line command (`d` then Enter) in cooked mode.** No terminal setup, but two keys, and the echo lands among the log lines.
-- The key: `[[OWNER Q4]]`. The hint line (07) names it once it's chosen.
+### Q5. The TUI: marker and key
 
-### Q5. The TUI: where the "held by a terminal" marker shows, how it looks, and the key (blocks 09, 10)
+- The marker `[in a terminal]` goes on the runs list (`r`), the run screen's header (`v`), and the inbox's waiting and asked rows of terminal-held runs. There is no new inbox kind.
+- The key is `D`. It asks `detach r-x to the daemon? (y/n)` first, the way resume confirms, and on `y` runs `wf detach <run>`.
 
-- **Where:** the pitch says "its row in the inbox", but the inbox has no row for a live run unless it's waiting or asked (see above). The options:
-  - **A.** The runs list (`r`), where every live run has a row, plus the run screen's header (`v`).
-  - **B.** Also the inbox's waiting and asked rows of terminal-held runs.
-  - **C.** Add a new inbox kind that lists every terminal-held run.
-  - I recommend A + B. C changes what the inbox means ("needs the owner").
-- **Look:** a bracketed tag in the detail, as `[read-only]` is: `[in a terminal]`, which is the words `wf daemon status` already uses (`lib/wf/views/daemon.rb:21`). Or a state word in the runs list, `running (terminal)`. I recommend `[in a terminal]`.
-- **Key:** free in the inbox, runs list and run screen alike: `D`, `b`, `h`, `m`, `x`, among others (`d` is dismiss in the inbox and run screen, `r` is runs or resume, `S` is stop). Should it ask `detach r-x to the daemon? (y/n)` first, as resume does? I recommend yes, through a `ConfirmResume`-like confirm. Key and wording: `[[OWNER Q5]]`.
+### Q6. What `wf detach` does while it waits
 
-### Q6. What `wf detach` does while it waits (shapes 02, 04)
+- Immediate cases (waiting on an agent, on the owner, between steps): `wf detach` waits up to about 30 s for the daemon to take the run, then prints the pitch's two lines.
+- A script running: it returns at once, exit 0, with the "moves to the daemon when the script ends" line.
+- When several refusals apply, the run's own state is reported before "the daemon is not running".
 
-- Immediate cases: `wf detach` waits for the handover (bounded; the resume op itself waits up to 30 s) and then prints the pitch's two lines. Recommended. The alternative is to return once it has asked.
-- Script running: return at once with the pitch's "it moves to the daemon when the script ends" line, exit 0 (recommended), or block until the move.
-- The order of the refusals when more than one applies: the run's own state (ended, stale, in the daemon) first, then "the daemon is not running". Recommended, because the pitch's "daemon not running" example is a live run.
+### Q7. Refusal wording (approved)
 
-### Q7. Refusals the pitch's No Gos imply but doesn't word (shapes 01)
+- paused: `wf: r-x is paused; wf resume r-x --background`
+- another host: `wf: r-x is held by a runner on <host>; detach it there`
+- another user: `wf: r-x is held by another user's runner`
+- older wf: `wf: r-x's runner is from wf <ver>, before detach; it can't be detached`
+- daemon stopping: `wf: the daemon is stopping; try again once it's running`
 
-Wording for: a run held by another user's runner, a run held on another host (the latest `run.started.host` isn't this host), a run whose runner is a wf from before detach (`run.started.runner_version`), a paused run (`wf daemon resume <run>`), and a stopping daemon (`wf daemon stop` under way). 01 writes placeholders, `[[OWNER Q7]]`, in the pitch's style.
+### Q8. Docs, and no migration note
 
-### Q8. A `skill/wf-migrate` note, and docs (shapes the release, not a slice)
-
-Detach changes no workflow DSL, no script contract and nothing an agent is told, so I recommend **no wf-migrate note**. The things that should change are the README (`wf detach` in the commands, the TUI keys table, and the cleanup paragraph at README.md:161, which lists what hasn't ended a run: a detach hasn't either) and `CLI::USAGE`. The owner decides whether `wf-onboard` should mention it.
+- No `skill/wf-migrate` note: detach changes no workflow DSL, script contract or agent instructions. `wf-onboard` is unchanged.
+- `wf detach` is documented in `CLI::USAGE` by slice 01, and in the README by slice 10 (the last slice): the command, the start-up hint and Ctrl-\, the TUI's `D` key and `[in a terminal]` marker, and the cleanup paragraph (README.md:161), which gains "a detach" among the things that have not ended a run.
 
 ## Slices
 
-| # | Slice | Job (actor: observation) | Depends on | Waits on owner | Size | Files touched |
+| # | Slice | Job (actor: observation) | Depends on | Decisions | Size | Files touched |
 |---|---|---|---|---|---|---|
-| 01 | [wf detach refuses runs it cannot move](01-wf-detach-refuses-runs-it-cannot-move.md) | owner: the refusal lines, run untouched | none | Q7 (wording only) | S ~95 | new `lib/wf/detach.rb`; `lib/wf/cli.rb` (dispatch, USAGE) |
-| 02 | [a run waiting on the owner moves to the daemon](02-a-run-waiting-on-the-owner-moves-to-the-daemon.md) | owner: both lines, the run goes on in the daemon | 01 | Q1, Q2, Q3, Q6 | M ~195 | new request file (Q1); `lib/wf/runner.rb`, `lib/wf/executors/human.rb`, `lib/wf/projection.rb`, `lib/wf/detach.rb`, `lib/wf/cli.rb` |
-| 03 | [a run mid agent turn moves to the daemon](03-a-run-mid-agent-turn-moves-to-the-daemon.md) | owner: the agent keeps working, the daemon adopts its tab | 02 | none beyond 02's | S ~40 | `lib/wf/executors/agent.rb` |
+| 01 | [wf detach refuses runs it cannot move](01-wf-detach-refuses-runs-it-cannot-move.md) | owner: the refusal lines, run untouched | none | Q1 (the advertised field), Q6, Q7, Q8 | S ~95 | new `lib/wf/detach.rb`; `lib/wf/cli.rb` (dispatch, USAGE) |
+| 02 | [a run waiting on the owner moves to the daemon](02-a-run-waiting-on-the-owner-moves-to-the-daemon.md) | owner: both lines, the run goes on in the daemon | 01 | Q1, Q2, Q3, Q6 | M ~195 | new `lib/wf/detach_signal.rb` (the traps and the flag); `lib/wf/store.rb` (the lock's `detach` field); `lib/wf/runner.rb`, `lib/wf/executors/human.rb`, `lib/wf/projection.rb`, `lib/wf/detach.rb`, `lib/wf/cli.rb` |
+| 03 | [a run mid agent turn moves to the daemon](03-a-run-mid-agent-turn-moves-to-the-daemon.md) | owner: the agent keeps working, the daemon adopts its tab | 02 | Q1 (`watch_turn` reads the flag) | S ~40 | `lib/wf/executors/agent.rb` |
 | 04 | [detach waits for a running script](04-detach-waits-for-a-running-script.md) | owner: "running a script (...)" line, the move after the script | 02 | Q6 | S ~45 | `lib/wf/detach.rb` |
-| 05 | [wf show says the run moved to the daemon](05-wf-show-says-the-run-moved-to-the-daemon.md) | owner: a header line in `wf show` | 02 | Q3 (wording) | S ~35 | `lib/wf/views/run.rb` |
+| 05 | [wf show says the run moved to the daemon](05-wf-show-says-the-run-moved-to-the-daemon.md) | owner: a header line in `wf show` | 02 | Q3 | S ~35 | `lib/wf/views/run.rb` |
 | 06 | [the runner keeps a run the daemon cannot take](06-the-runner-keeps-a-run-the-daemon-cannot-take.md) | owner: "kept in this terminal" line, run still live | 02 | Q2 | S ~80 | `lib/wf/runner.rb` (handover), `lib/wf/cli.rb` (`run`, `resume`) |
-| 07 | [the run says how to detach it](07-the-run-says-how-to-detach-it.md) | owner: the start-up hint line | 02 | none (Q4 extends it in 08) | S ~30 | `lib/wf/runner.rb` (`start`, `resume` lines), `lib/wf/cli.rb` |
-| 08 | [a key in the run's terminal detaches it](08-a-key-in-the-runs-terminal-detaches-it.md) | owner: key pressed, terminal freed | 02, 07 | Q4 | S ~60 (A) to ~90 (B) | new `lib/wf/detach_key.rb`; `lib/wf/cli.rb` (`run`, `resume`), `lib/wf/runner.rb` (hint text) |
+| 07 | [the run says how to detach it](07-the-run-says-how-to-detach-it.md) | owner: the start-up hint line | 02 | none (08 adds the key) | S ~30 | `lib/wf/runner.rb` (`start`, `resume` lines), `lib/wf/cli.rb` |
+| 08 | [a key in the run's terminal detaches it](08-a-key-in-the-runs-terminal-detaches-it.md) | owner: key pressed, terminal freed | 02, 07 | Q4 | S ~60 | `lib/wf/detach_signal.rb` (the SIGQUIT trap); `lib/wf/cli.rb` (`run`, `resume`), `lib/wf/runner.rb` (hint text) |
 | 09 | [the TUI marks runs held by a terminal](09-the-tui-marks-runs-held-by-a-terminal.md) | owner: `[in a terminal]` on rows | none | Q5 | S ~90 | `lib/wf/views/{runs,inbox,run}.rb`, `lib/wf/tui/frame.rb`, `lib/wf/tui.rb`, `lib/wf/cli.rb` (`tui`) |
-| 10 | [a TUI key detaches a run](10-a-tui-key-detaches-a-run.md) | owner: key, confirm, notice | 02, 09 | Q5 | M ~105 | `lib/wf/tui/{app,buttons,frame}.rb`, `lib/wf/tui.rb`, `lib/wf/cli.rb` (`tui`) |
+| 10 | [a TUI key detaches a run](10-a-tui-key-detaches-a-run.md) | owner: key, confirm, notice | 02, 09 | Q1, Q5, Q8 | S ~90 | `lib/wf/tui/{app,buttons,frame}.rb`, `lib/wf/tui.rb`, `lib/wf/cli.rb` (`tui`: run `wf detach`); `README.md` (docs, not counted) |
 
-Sizes are non-test LOC, bottom-up × 1.5 (see Calibration). 02's estimate assumes Q1 A and Q2 A. Q2 B adds about 60, and 02 would then split its daemon side into a slice of its own before 02.
+Sizes are non-test LOC, bottom-up × 1.5 (see Calibration). 02's estimate is for the decided signal (Q1) and release-then-resume handover (Q2); the signal drops the request file but adds the lock's `detach` field and tests that spawn real runner processes.
 
 ### What can run at once
 
@@ -148,9 +120,9 @@ Sizes are non-test LOC, bottom-up × 1.5 (see Calibration). 02's estimate assume
 | 0 | 01, 09 | 01: new `lib/wf/detach.rb`, `cli.rb` dispatch. 09: views, `tui/frame.rb`, `tui.rb`, `cli.rb#tui`. Both touch `cli.rb`, in different methods (USAGE and `call` vs `tui`) |
 | 1 | 02 | the handover itself. Everything after it needs it |
 | 2 | 03, 04, 05, 06, 07 | 03: `executors/agent.rb`. 04: `detach.rb`. 05: `views/run.rb`. 06: `runner.rb`'s handover and `cli.rb#run`/`#resume` around the hold. 07: `runner.rb#start`/`#resume`'s first lines. 06 and 07 share `runner.rb` and `cli.rb` in different methods, so the second to merge rebases |
-| 3 | 08, 10 | 08: new `detach_key.rb`, `cli.rb#run`/`#resume`. 10: TUI files and `cli.rb#tui` |
+| 3 | 08, 10 | 08: `detach_signal.rb`'s SIGQUIT trap, `cli.rb#run`/`#resume`. 10: TUI files and `cli.rb#tui` |
 
-Critical path: 01 → 02 → 06 (the safety property), with 03 the most-used case. 09 is off the path and can start at once once Q5 is answered.
+Critical path: 01 → 02 → 06 (the safety property), with 03 the most-used case. 09 is off the path and can start at once.
 
 ## Done check (pitch) → slices
 
@@ -168,8 +140,7 @@ Critical path: 01 → 02 → 06 (the safety property), with 03 the most-used cas
 |---|---|---|---|
 | The daemon's `resume` op and child (cycle daemon 05) | 02 | none | present (`lib/wf/daemon/ops/resume.rb`) |
 | Resume adopts an open agent tab and waits on an open owner step or question (cycles resume 02, 03; daemon 04, 06) | 02, 03 | none | present (`lib/wf/runner.rb:247`, `:525`) |
-| `io/console`'s `raw(intr: true)` (only if Q4 B) | 08 | none | present: io-console 0.8.2 on Ruby 4.0.6, probed in a pty 2026-12-10 (ISIG kept, CRLF output kept) |
-| `UNIXSocket#send_io` (only if Q2 C) | 02 | none | Ruby stdlib, not probed |
+| `Signal.trap` for SIGUSR1 and SIGQUIT in the runner's process | 02, 08 | none | Ruby core; the trap pattern is `lib/wf/daemon.rb:126`, and `test/runner_signal_test.rb` signals spawned runners |
 
 No new gems, no new config keys.
 
@@ -181,11 +152,11 @@ No new gems, no new config keys.
 
 | Risk | Affects | Mitigation |
 |---|---|---|
-| A stale request (Q1 A) detaches a later terminal `wf resume` of the same run | 02 | the request names the runner's pid. The handover removes it, and a runner ignores a request for another pid |
-| A run started by an older wf can't be detached, and under Q1 B or Q4 A it dies | 01, 02, 08 | 01 refuses by `run.started.runner_version` (wording in Q7) |
-| The new child opens new tabs in the wrong herdr workspace when the env comes from `wf detach`'s shell | 02 | the runner sends its own `Daemon::ENV_KEYS` env (Q1 A, Q2 A) |
+| The signal reaches the wrong process: the lock-file pid is stale or reused | 01, 02 | `wf detach` signals only while the lock is held (`Store#live?`), reads the pid and the `detach` field from the same lock file, and refuses another user's pid first. The kernel refuses another user's process (EPERM) as well |
+| A runner from an older wf has no trap, so SIGUSR1 or Ctrl-\ kills it and leaves it stale | 01, 02, 08 | `wf detach` signals only a runner whose lock has the `detach` field, and refuses the rest (Q7's older-wf line, the version from `run.started.runner_version`). Ctrl-\ on an older runner kills it, as it does today |
+| The new child opens new tabs in the wrong herdr workspace when the env comes from `wf detach`'s shell | 02 | the runner sends its own `Daemon::ENV_KEYS` env (Q2) |
 | The daemon stops while a handover is under way | 02, 06 | `wf detach` refuses while stopping (01). The resume op refuses while stopping, and the runner keeps the run (06) |
-| A request that arrives during the last step is lost because the run ends | 02 | as with pause: `enter(DONE)` isn't a boundary. `wf detach` then reports `has ended` |
+| A signal that arrives during the last step is lost because the run ends | 02 | as with pause: `enter(DONE)` isn't a boundary. `wf detach` then reports `has ended` |
 | Detaching mid-launch (between `turn.started` and `send_text`) would leave a prompt recorded but never typed | 03 | 03 checks only inside `watch_turn`'s loop, after the prompt is sent. `wait_ready` and `settle` don't check |
 | Tests reaching the owner's real daemon or systemd | all | every test sets `XDG_STATE_HOME` to a temp dir and runs the daemon in a thread (the daemon cycle's rule). Nothing calls `systemctl` |
 
@@ -196,16 +167,16 @@ No new gems, no new config keys.
 
 ## Slice audit
 
-- **Minimal:** every slice traces to a pitch section (table above). Left out: `wf attach`, a Ctrl-C change, moving a running script, job control, starting the daemon (No Gos and Rabbit Holes). 05 (the `wf show` header) is separate from 02 because 02's event already shows in the event tail. The header line is presentation that waits on Q3's wording.
-- **Sufficient:** each slice names its files and the slice it builds on. Call sites touched: `Runner.new` gets a `detach_check:` (Q1 A) only from `CLI#run` and `CLI#resume` (02). The test constructors keep the nil default, as with `stop_check:`. `Runner#pause_if_stopping!`'s three callers get a sibling check (02: boundary and owner loop; 03: `watch_turn`). `Resume.prepare` is unchanged under Q2 A. The `resume` op is unchanged under Q2 A.
-- **No duplication:** one detach entry point (`Wf::Detach`, 01) is used by the CLI (01, 02), the terminal key (08, in process) and the TUI (10).
-- **Right-sized:** every slice is ≤ 200 by estimate. 02 sits at the breakpoint under the recommended answers. If it runs over, the acknowledgement wait in `wf detach` moves to 04.
+- **Minimal:** every slice traces to a pitch section (table above). Left out: `wf attach`, a Ctrl-C change, moving a running script, job control, starting the daemon (No Gos and Rabbit Holes). 05 (the `wf show` header) is separate from 02 because 02's event already shows in the event tail. The header line is presentation on its own.
+- **Sufficient:** each slice names its files and the slice it builds on. Call sites touched: `Runner.new` gets a `detach_check:` (the flag the traps set, Q1) only from `CLI#run` and `CLI#resume` (02), and `Store#hold` an option to write the lock's `detach` field (02). The test constructors keep the nil default, as with `stop_check:`. `Runner#pause_if_stopping!`'s three callers get a sibling check (02: boundary and owner loop; 03: `watch_turn`). `Resume.prepare` and the `resume` op are unchanged (Q2).
+- **No duplication:** one detach entry point (`Wf::Detach`, 01) is used by the CLI (01, 02), and the TUI (10) runs that command. The runner reuses its daemon checks when the terminal key (08) sets the flag in process.
+- **Right-sized:** every slice is ≤ 200 by estimate. 02 sits at the breakpoint. If it runs over, the acknowledgement wait in `wf detach` moves to 04.
 - **Floor:** 05 and 07 are small. Each is something the owner would miss (the history line, the discoverability the pitch's section 2 is about), each is in a different file from its neighbour, and each can be dropped or reordered on its own.
 
 ## Departures from the draft-slices procedure
 
-- **Layout and format:** `cycles/detach/`, not `slices/detach/`. This repository's cycles live under `cycles/`, and `bin/cycle` reads that layout and the `Status:` lines (as in `cycles/archive/daemon/00-overview.md`). Slice files follow the repository's format with the skill's Job, size, axis and dependencies added. A slice whose Status mentions the owner makes `bin/cycle pick` ask the owner.
+- **Layout and format:** `cycles/detach/`, not `slices/detach/`. This repository's cycles live under `cycles/`, and `bin/cycle` reads that layout and the `Status:` lines (as in `cycles/archive/daemon/00-overview.md`). Slice files follow the repository's format with the skill's Job, size, axis and dependencies added. A slice whose Status mentions the owner makes `bin/cycle pick` ask the owner, so no ready slice's Status does.
 - **Parallel waves:** the skill sequences slices strictly. The repository's cycles list waves of disjoint slices, so this one does too.
 - **No product review:** there is no `pitches/.reviews/detach.md`, and `stress-test-pitch` has not been run. Planning was asked for by the developer. That's recorded here as an exception, not as a passing review or an approved bet.
-- **Design decisions left open:** the developer asked that no product, UX or significant design decision be made here. So the overview has no "Decisions" section like the daemon cycle's. It has open questions with recommendations, and the slices carry `[[OWNER Qn]]` placeholders.
+- **Design decisions:** the developer asked that no product, UX or significant design decision be made while planning. The first draft left them as open questions Q1 to Q8; the owner decided them on 2026-12-10 (Decisions, above), and the slices now carry the decided behavior.
 - **Calibration:** no PRs (above). Sizes are bottom-up × 1.5.
