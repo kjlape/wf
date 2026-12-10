@@ -19,7 +19,8 @@ module Wf
     #              step, turns, worktree, blocked reason, times resumed, when
     #              and why it was paused, why the daemon did not resume it,
     #              whether a terminal holds it (terminal; build's held, as
-    #              Views.in_terminal? takes it)
+    #              Views.in_terminal? takes it), when and how it moved to the
+    #              daemon (cycle detach 05)
     #   steps      one row per step.entered, oldest first
     #   sessions   one row per agent tab
     #   anomalies  as the projection records them
@@ -33,7 +34,8 @@ module Wf
       Question = Struct.new(:step, :role, :text, :answer, :status, :seq, keyword_init: true)
       # dismissed: { seq:, age:, note: } once the owner dismissed a blocked run.
       Header = Struct.new(:run, :workflow, :state, :step, :turns, :worktree, :blocked_reason, :halt_message,
-                          :dismissed, :asked, :resumed, :inputs, :paused, :not_resumed, :terminal, keyword_init: true)
+                          :dismissed, :asked, :resumed, :inputs, :paused, :not_resumed, :terminal, :detached,
+                          keyword_init: true)
       # by: the role, "script <name>", "human <role>", "<role>, after <script>
       # escalated" (fallback:), or nil when nothing performed the step (done,
       # or a step that never opened a turn).
@@ -66,11 +68,12 @@ module Wf
         live = live?(store, run, s)
         state = s.running? && !live ? :stale : s.state
         wt = events.find { |e| e["author"] == Projection::RUNNER && e["type"] == "worktree.created" }&.dig("payload")
+        resumed, detached = moves(events)
         View.new(
           header: Header.new(run: run, workflow: s.workflow, state: state, step: s.step, turns: s.turns,
                              blocked_reason: s.blocked_reason, halt_message: s.halt_message,
                              dismissed: dismissed(store, events, s, now), asked: Views.asked(store, s.question),
-                             resumed: resumed(events),
+                             resumed: resumed, detached: detached,
                              paused: s.paused,
                              not_resumed: s.not_resumed&.[](:reason),
                              terminal: live && Views.in_terminal?(store, run, held),
@@ -84,11 +87,34 @@ module Wf
         )
       end
 
-      # How many times a runner took the run back after its own died; nil for none.
-      def resumed(events)
-        n = events.count { |e| e["type"] == "run.started" && e.dig("payload", "cause") == "resume" }
-        n if n.positive?
+      # How the run changed runners: [resumed, detached]. resumed counts the
+      # times a runner took the run back after its own died (nil for none);
+      # the run.started that follows a run.detached is not one of them.
+      # detached: { at:, via: } of the latest run.detached the daemon's child
+      # took, a run.started with another pid than the runner that detached
+      # (a runner that kept the run keeps its pid); nil for none.
+      def moves(events)
+        resumed = 0
+        detached = pending = pid = nil
+        events.each do |e|
+          case e["type"]
+          when "run.detached" then pending = [e, pid]
+          when "run.started"
+            p = e["payload"] || {}
+            if pending
+              detached = { at: pending[0]["ts"], via: pending[0].dig("payload", "via") } if p["pid"] != pending[1]
+            elsif p["cause"] == "resume"
+              resumed += 1
+            end
+            pending = nil
+            pid = p["pid"]
+          end
+        end
+        [(resumed if resumed.positive?), detached]
       end
+
+      # How run.detached's via reads in the header (owner-approved wording).
+      ROUTES = { "command" => "wf detach", "key" => "Ctrl-\\" }.freeze
 
       def question(store, q)
         return unless q
@@ -272,11 +298,17 @@ module Wf
         end
         lines << "blocked:  #{Views.blocked(h.blocked_reason, h.halt_message)}" if h.blocked_reason
         lines << "resumed:  #{h.resumed}×" if h.resumed
+        lines << detached_line(h.detached) if h.detached
         lines << h.asked if h.asked
         if (d = h.dismissed)
           lines << "dismissed: ##{d[:seq]} #{Views.age(d[:age])} ago#{"  #{d[:note]}" unless d[:note].empty?}"
         end
         lines
+      end
+
+      def detached_line(d)
+        stamp = Time.iso8601(d[:at]).getlocal.strftime("%Y-%m-%d %H:%M")
+        "detached: #{stamp} to the daemon (via #{ROUTES.fetch(d[:via], d[:via])})"
       end
 
       def paused_suffix(p) = p ? " #{Inbox.paused_text(p[:at], p[:why], p[:waiting])}" : ""
