@@ -1,0 +1,111 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+# wf's GitHub Issues hook adapter (adapters/PROTOCOL.md), wrapping the gh CLI
+# with its own login. Settings, in the hook's table of wf's config.toml:
+#
+#   [hooks.github]
+#   adapter = "wf-hook-github"
+#   whitelist = ["octocat"]
+#   default_repo = "example/inbox"     # optional: for projects not mapped below
+#
+#   [hooks.github.repos]
+#   "acme/storefront" = "example/inbox"
+#
+# forward opens one issue per question in its project's repository, labelled
+# wf and wf:<project>, with the key's marker in its body, then one comment per
+# option; close comments with the outcome and closes the issue. A ref is
+# "<owner>/<repo>#<number>".
+require_relative "../lib/wf_hook"
+
+module WfHookGithub
+  TITLE_MAX = 80
+  LABEL_COLOR = "5319e7"
+  PROJECT_LABEL_COLOR = "d4c5f9"
+  HOW_WITH_OPTIONS = "👍 the option you pick. To add a note, comment first, then 👍 the option. " \
+                     "To answer in your own words, comment and 👍 your own comment."
+  HOW_WITHOUT_OPTIONS = "Comment to answer."
+
+  module_function
+
+  def forward(req)
+    q = req.fetch("question")
+    settings = req.dig("hook", "settings") || {}
+    repo = (settings["repos"] || {})[q["project"]] || settings["default_repo"]
+    return { "error" => "no repo for #{q["project"]}" } if repo.to_s.empty?
+
+    issue = existing(repo, q["key"]) || open_issue(repo, q)
+    { "ref" => "#{repo}##{issue["number"]}", "url" => issue["url"] }
+  end
+
+  def close(req)
+    repo, number = parse_ref(req.dig("item", "ref"))
+    gh("issue", "comment", number, "--repo", repo, "--body", "#{req.dig("outcome", "text")}\n\n<!-- wf:closed -->")
+    gh("issue", "close", number, "--repo", repo)
+    {}
+  end
+
+  # The issue already carrying the key's marker, open or closed. The search is
+  # GitHub's and loose; the body decides.
+  def existing(repo, key)
+    marker = key_marker(key)
+    found = JSON.parse(gh("issue", "list", "--repo", repo, "--label", "wf", "--state", "all",
+                          "--search", %("wf:key #{key}" in:body), "--json", "number,url,body"))
+    found.find { |i| i["body"].to_s.include?(marker) }
+  end
+
+  def open_issue(repo, q)
+    labels = ["wf", "wf:#{q["project"]}"]
+    ensure_labels(repo, labels, q["project"])
+    url = gh("issue", "create", "--repo", repo, "--title", title(q["text"]), "--body", body(q),
+             *labels.flat_map { |l| ["--label", l] }).strip
+    number = url[%r{/issues/(\d+)\z}, 1] or raise WfHook::Error, "gh issue create: no issue URL in #{url.inspect}"
+    q["options"].to_a.each.with_index(1) do |option, n|
+      gh("issue", "comment", number, "--repo", repo, "--body", option_comment(option, n))
+    end
+    { "number" => number, "url" => url }
+  end
+
+  def ensure_labels(repo, labels, project)
+    have = JSON.parse(gh("label", "list", "--repo", repo, "--search", "wf", "--json", "name", "--limit", "1000"))
+               .map { |l| l["name"] }
+    (labels - have).each do |label|
+      color, description = label == "wf" ? [LABEL_COLOR, "A question from a wf agent"] : [PROJECT_LABEL_COLOR, "wf questions from #{project}"]
+      gh("label", "create", label, "--repo", repo, "--color", color, "--description", description, "--force")
+    end
+  end
+
+  def title(text)
+    line = text.to_s.lines.map(&:strip).find { |l| !l.empty? }.to_s
+    line.length > TITLE_MAX ? "#{line[0, TITLE_MAX - 1]}…" : line
+  end
+
+  def body(q)
+    how = q["options"].to_a.empty? ? HOW_WITHOUT_OPTIONS : HOW_WITH_OPTIONS
+    [q["text"].to_s.strip, "run #{q["run"]} · #{q["project"]} · #{q["step"]} · #{q["role"]}", how,
+     key_marker(q["key"])].join("\n\n")
+  end
+
+  def option_comment(option, n)
+    text = [option["label"], option["description"]].reject { |s| s.to_s.empty? }.join(" — ")
+    "#{n}. #{text}\n\n<!-- wf:option #{n} -->"
+  end
+
+  def key_marker(key) = "<!-- wf:key #{key} -->"
+
+  def parse_ref(ref)
+    m = %r{\A([^/\s#]+/[^/\s#]+)#(\d+)\z}.match(ref.to_s)
+    raise WfHook::Error, %(not a GitHub issue ref: #{ref.to_s.inspect} (want owner/repo#number)) unless m
+
+    [m[1], m[2]]
+  end
+
+  def gh(*argv) = WfHook.sh("gh", *argv.map(&:to_s))
+end
+
+if $PROGRAM_NAME == __FILE__
+  WfHook.run(
+    "forward" => WfHookGithub.method(:forward),
+    "close" => WfHookGithub.method(:close)
+  )
+end

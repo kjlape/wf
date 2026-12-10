@@ -1,0 +1,32 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+# A stand-in for the gh CLI (inbox hooks 06), installed as `gh` first on PATH
+# so adapter tests never reach GitHub. It appends its argv to $GH_STUB_LOG
+# (one JSON array a line) and answers from $GH_STUB_ROUTES, a JSON list of
+# routes read on every call:
+#
+#   [ { "argv": ["issue", "list"], "stdout": "[]" },
+#     { "argv": ["issue", "create"], "stdout": "https://github.com/example/inbox/issues/12\n" },
+#     { "argv": ["issue", "comment"], "stderr": "HTTP 502", "exit": 1 } ]
+#
+# The first route whose argv is a prefix of the call's answers it: stdout and
+# stderr printed as they are, then exit with "exit" (default 0). A call that
+# no route matches says so on stderr and exits 99, so a test sees any call it
+# did not expect.
+require "json"
+
+log = ENV.fetch("GH_STUB_LOG", "")
+File.open(log, "a") { |f| f.puts JSON.generate(ARGV) } unless log.empty?
+
+path = ENV.fetch("GH_STUB_ROUTES", "")
+routes = !path.empty? && File.file?(path) ? JSON.parse(File.read(path)) : []
+route = routes.find { |r| ARGV.first(r["argv"].size) == r["argv"] }
+unless route
+  warn "gh-stub: no route for gh #{ARGV.join(" ")}"
+  exit 99
+end
+
+$stdout.print route["stdout"].to_s
+$stderr.print route["stderr"].to_s
+exit route.fetch("exit", 0)
