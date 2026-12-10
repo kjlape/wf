@@ -1,6 +1,6 @@
 # 06: a question opens a GitHub issue
 
-Status: not started.
+Status: done (2026-12-10). `rake test`: 1282 runs, 0 failures (1269 before). The user-facing text is a draft for the owner's review; it and the other choices made while building are under "Decisions (made while building)" below.
 
 - **Depends on:** 01 (the protocol spec, the helper, the fake request shapes). **Parallel with:** 02, 08 (wave 1), then everything in wave 2 but 07. **Lane:** C (GitHub).
 - **Size:** S, est ~115 LOC (bottom-up ~75 × 1.5: `forward` ~55 with the repository mapping, the marker and option comments, `close` ~15, `main` ~5; analogue: none (greenfield adapter); `lib/wf/adapters/herdr.rb`'s CLI wrapping is the nearest pattern). **Axis:** operation (forward and close; poll is 07).
@@ -28,6 +28,22 @@ Pitch decisions 9 and 10 for GitHub, outbound, and the close half of 12. Built a
 ## Done when
 
 The GitHub adapter, given a `forward` request for a question with two options in a mapped project, makes the stub record `issue create` with labels `wf` and `wf:acme/storefront`, two `issue comment` calls, and returns `{ref, url}`; `close` records a comment and `issue close`; `rake test` passes without network, and `rake smoke:hooks` is skipped without `WF_SMOKE_GITHUB_REPO`.
+
+## Decisions (made while building)
+
+- **Size:** the adapter is ~120 lines with comments (~90 of code), against ~115 estimated.
+- **User-facing text, a draft for the owner's review:**
+  - Title: the question's first non-empty line, stripped; over 80 characters, its first 79 then `…`.
+  - Body, four paragraphs: the question in full; `run <run> · <project> · <step> · <role>`; with options `👍 the option you pick. To add a note, comment first, then 👍 the option. To answer in your own words, comment and 👍 your own comment.`, without `Comment to answer.`; `<!-- wf:key <key> -->`.
+  - Option comment: `N. <label> — <description>` (`N. <label>` when the description is null or empty), a blank line, `<!-- wf:option N -->`.
+  - Closing comment: `<outcome.text>`, a blank line, `<!-- wf:closed -->`.
+  - Labels: `wf`, colour `5319e7`, description `A question from a wf agent`; `wf:<project>`, colour `d4c5f9`, description `wf questions from <project>`.
+- **Labels:** `gh label list --repo R --search wf --json name --limit 1000`, then `gh label create ... --force` for each missing one only, so an owner's own colours and descriptions on existing labels are left alone. This costs one `label list` per forward (no state to remember a repository by).
+- **The marker search** is `--search '"wf:key <key>" in:body'`; GitHub's search is loose, so the issue is the one whose body contains the exact `<!-- wf:key <key> -->`. GitHub's search index can lag a new issue by seconds, so a forward right after another of the same key could miss it; P4's lock and the state file make that unlikely, and the smoke test waits for the index before checking it.
+- **Errors:** an unmapped project answers `{error: "no repo for <project>"}` with exit 0 and calls no `gh`; a failing `gh` is the helper's `{error: "gh: exit <n>: <stderr's last line>"}` with exit 1; a malformed ref is `not a GitHub issue ref: "<ref>" (want owner/repo#number)`, exit 1. Close relies on `gh issue close` exiting 0 for an issue already closed (it warns on stderr); a retried close posts a second closing comment (the protocol's "may skip" is not taken).
+- **Partial forward:** if an option comment fails after the issue is created, forward answers `{error}`; the next forward finds the issue by its marker and returns it without the missing comments (the protocol says a found item posts nothing). Open for the owner: repair missing option comments on a found issue, or leave it.
+- **The stub's routes** are a JSON list of `{argv, stdout, stderr, exit}` matched by argv prefix, first wins; an unmatched call exits 99, so tests see any call they did not expect. Its log is one JSON argv array a line.
+- **For 07:** the adapter is a `WfHookGithub` module with `module_function` verbs and a `gh` wrapper; `poll` is one more method and one more entry in the `WfHook.run` table. `parse_ref` already splits a ref into repo and number.
 
 ## Deployment
 
