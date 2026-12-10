@@ -23,8 +23,13 @@ class TmuxSmokeTest < Minitest::Test
     skip "tmux is not installed"
   end
 
+  # kill-server leaves the socket file behind.
   def teardown
-    Open3.capture3(NO_TMUX, "tmux", "-L", @socket, "kill-server") if @socket
+    return unless @socket
+
+    Open3.capture3(NO_TMUX, "tmux", "-L", @socket, "kill-server")
+    path = File.join(ENV.fetch("TMUX_TMPDIR", "/tmp"), "tmux-#{Process.uid}", @socket)
+    File.delete(path) if File.socket?(path)
   end
 
   def tmux(*args)
