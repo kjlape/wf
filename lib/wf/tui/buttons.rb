@@ -55,6 +55,7 @@ module Wf
       BLOCKED = bar("up", "down", "enter read", "d dismiss", "v run", "r runs", "n new run", "q quit")
       FORM = bar("tab exit", "enter newline", "ctrl-o read all", "ctrl-s submit", "esc cancel")
       REPLY = bar("enter newline", "ctrl-o read all", "ctrl-s submit", "esc cancel")
+      REPLY_PICK = bar("tab pick", "enter newline", "ctrl-o read all", "ctrl-s submit", "esc cancel")
       DISMISS = bar("enter newline", "ctrl-o read all", "ctrl-s dismiss", "esc cancel")
       STOP = bar("enter stop", "esc cancel")
       START = bar("tab workflow", "up down field", "enter newline", "ctrl-s start", "esc cancel")

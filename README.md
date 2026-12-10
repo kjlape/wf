@@ -35,7 +35,7 @@ brew install kjlape/tap/wf   # macOS or Linux, with Homebrew; brew upgrade wf to
 curl -fsSL https://github.com/kjlape/wf/releases/latest/download/install.sh | sh
                      # without Homebrew: needs Ruby 3.3+ (or mise); wf self-update to update
 bin/install          # from this checkout: wf at ~/.local/bin/wf, with its own Ruby and gems
-wf --version         # wf 0.4.0 (<commit>, installed <time>)
+wf --version         # wf 0.5.0 (<commit>, installed <time>)
 wf self-update       # the latest release, beside this one (--to <version> to go back)
 wf migrate           # after an upgrade: the steps from the workflow's wf_version to this wf, as a skill
 ```
@@ -224,7 +224,27 @@ wf reply --run <id> "Spaces."         # (owner) signed, like wf answer
 
 `wf ask` appends one `question.asked` and prints its event id. The agent may stop and wait, or keep working: while the question is open, its going idle is not a missing result, so the runner waits (no reminder, and no `turn_timeout` until the answer is delivered). Once you reply and the agent is idle, the runner types your answer into its tab (`## The owner's answer`, the question, your text, and the finish commands again), records `question.delivered`, and the turn goes on. `wf show` and `wf status` print the open question (`asked:    dev: Use tabs or spaces? (#9)`, then `answered, not yet delivered` or `delivered`).
 
-A question belongs to the step it was asked in: if the agent reports first, or the run ends, it closes and a late `wf reply` is refused. A run has at most one open question. `wf ask` is refused outside a turn, from a role other than the turn's, in a run that is not live, from a script step (a script exits 2 to escalate instead), and in a run with no owner. Without `--run`, `wf reply` answers the one live run whose open question is bound to your key; with none or several it refuses, listing one `wf reply --run <run> "<text>"` line per run. `wf reply` wraps `Wf::Actions::Reply`, which the TUI uses too.
+When the answer is a choice, the agent can offer 2 to 4 options with `--option` (the turn prompt tells it to, with its recommendation first, and that you can always answer outside them), each `"<label>[: <description>]"` (the text before the first `: ` is the label):
+
+```sh
+wf ask "Tabs or spaces for the config file?" \
+  --option "Spaces: matches the rest of the repo" \
+  --option "Tabs: matches .editorconfig"
+```
+
+`--option` can come anywhere in the arguments, before, after or among the question's words, which are the rest in order. `--` ends the flags: everything after it is the question, so a question can say `--option` itself (`wf ask --option A --option B -- "Should I add --option C?"`). `wf inbox`, `wf show` and the TUI's run view number the options under the question (`1. Spaces — matches the rest of the repo`). `wf ask` refuses, with exit 66 and nothing recorded, a single option, more than 4, an empty label, a label over 40 characters or only digits, two labels that differ only in case, a newline in a label or description, and the label `other`, which is reserved for answering outside the options. A question without options looks as it always has.
+
+You answer a question with options by picking one, by number (from 1) or by its full label, ignoring case, with an optional note:
+
+```sh
+wf reply --run <id> --pick 2                            # Tabs
+wf reply --run <id> --pick tabs "and fix .editorconfig"
+wf reply --run <id> "Neither: this file is generated"   # an answer outside the options
+```
+
+`--run` and `--pick` come before the note, in either order. The answer records the option's label (`question.answered`'s `pick`), and the agent's next message opens with `picked: Tabs`, then `The owner picked option 2: Tabs (matches .editorconfig).` and your note. A plain reply to a question with options is an answer outside them: the agent's next message opens with `picked: other`, then `The owner chose none of your options. Their answer:` and your text, and tells it to reconsider how it framed the question before it carries on, asking again with `wf ask` if it still needs a decision. `wf show` and the TUI's run view add `picked: Tabs` to the question row (`picked: other` after a plain reply), as does `wf status`'s `asked:` line. For such a question `wf inbox` shows both commands (`reply: wf reply --run <id> --pick <n> ["<note>"]`, then `or: wf reply --run <id> "<text>"`). Refused with nothing recorded: `--pick` on a question without options (exit 67), `--pick other` (a plain `wf reply` is how you answer otherwise), and a number or label that matches no option, which lists them (exit 66).
+
+A question belongs to the step it was asked in: if the agent reports first, or the run ends, it closes and a late `wf reply` is refused. A run has at most one open question. `wf ask` is refused outside a turn, from a role other than the turn's, in a run that is not live, from a script step (a script exits 2 to escalate instead), and in a run with no owner. Without `--run`, `wf reply` answers the one live run whose open question is bound to your key; with none or several it refuses, listing one `wf reply --run <run> "<text>"` line per run (for a question with options, its `--pick` line with the plain one under it). `wf reply` wraps `Wf::Actions::Reply`, which the TUI uses too.
 
 ## wf tui
 
@@ -237,7 +257,7 @@ wf tui
 
 The top line shows `owner <key_id>`, the state directory and `live <n>`. When wf's own code is newer than the running TUI it says `wf changed on disk; R restarts`; `R` reruns `wf tui` in the same tab on the new code. When `workflow.rb` is not trusted it says `workflow.rb not trusted; t reviews`; `t` opens the digest, the commit that last changed the file and any uncommitted diff in a pager, and `t` there trusts it (as `wf trust <digest>` does). The inbox below is `wf inbox`, re-read every second.
 
-Select a `waiting` entry you own and press Enter to answer: the form shows the question, the exits and a text box. Tab picks the exit, Ctrl-S submits through `Wf::Actions::Answer`, Esc cancels, and Ctrl-O reads a long question in full. An `asked` entry opens the reply form the same way. Enter on a `blocked` entry opens its blocked text in the pager; on a `stale` entry it offers `y` to run `wf resume <run>` in its own herdr tab. Without herdr, the TUI prints the shell command instead.
+Select a `waiting` entry you own and press Enter to answer: the form shows the question, the exits and a text box. Tab picks the exit, Ctrl-S submits through `Wf::Actions::Answer`, Esc cancels, and Ctrl-O reads a long question in full. An `asked` entry opens the reply form the same way. When the agent offered options, the entry counts them (`(2 options)`) and the form lists them under the question, with a picker labelled `pick:` whose last choice is **other**. The first option is picked when the form opens, so Ctrl-S answers with it at once; Tab, ← and → (or a tap) pick another, and the text is an optional note (`note (optional)`). With **other** picked the text is your answer outside the options (`your answer`), and the form refuses it empty. A pick goes through `Wf::Actions::Reply` as `wf reply --pick` does. Enter on a `blocked` entry opens its blocked text in the pager; on a `stale` entry it offers `y` to run `wf resume <run>` in its own herdr tab. Without herdr, the TUI prints the shell command instead.
 
 `v` opens a run view: `wf show`'s screen, polled live. Enter on a step row opens its result in a pager, and `a` answers or replies. `r` lists every run, newest first.
 
@@ -298,7 +318,15 @@ Bump `VERSION` in `lib/wf.rb` (and add `skill/wf-migrate/<version>.md` if workfl
 git tag v0.4.0 && git push origin v0.4.0
 ```
 
-`.github/workflows/release.yml` runs the tests, then `bin/release-assets <tag> dist` (which refuses a tag that is not `v` + `VERSION`) builds `wf.gem` and `wf.gem.sha256` beside a copy of `install.sh`, and all three go on the tag's GitHub release, where `wf self-update` finds them. Then, when the repository has a `HOMEBREW_TAP_TOKEN` secret (a token that can push to the tap), `bin/homebrew-formula` writes the tap's `Formula/wf.rb` for the tag and the workflow pushes it. The tap is the `HOMEBREW_TAP` variable, default `kjlape/homebrew-tap`, which `brew` knows as `kjlape/tap`. The formula installs the tag's source with its own `bin/install-gem`, the dependencies from resources pinned to `Gemfile.lock`'s CHECKSUMS and brew's `opt/ruby`, labelled `homebrew`; `wf self-update` leaves such a wf to `brew upgrade`.
+`.github/workflows/release.yml` installs Ruby and herdr with mise and the gems with `bundle install`, runs the tests (`rake test`, as `bin/test` does), then `bin/release-assets <tag> dist` (which refuses a tag that is not `v` + `VERSION`) builds `wf.gem` and `wf.gem.sha256` beside a copy of `install.sh`, and all three go on the tag's GitHub release, where `wf self-update` finds them. Then, when the repository has a `HOMEBREW_TAP_TOKEN` secret (a token that can push to the tap), `bin/homebrew-formula` writes the tap's `Formula/wf.rb` for the tag and the workflow pushes it. The tap is the `HOMEBREW_TAP` variable, default `kjlape/homebrew-tap`, which `brew` knows as `kjlape/tap`. The formula installs the tag's source with its own `bin/install-gem`, the dependencies from resources pinned to `Gemfile.lock`'s CHECKSUMS and brew's `opt/ruby`, labelled `homebrew`; `wf self-update` leaves such a wf to `brew upgrade`.
+
+To try the workflow before tagging, run it by hand on a branch:
+
+```sh
+gh workflow run release.yml --ref <branch>
+```
+
+That dry run runs the tests and builds the assets for `v` + `VERSION`, and publishes nothing: no release, no tap update.
 
 ## Tests
 

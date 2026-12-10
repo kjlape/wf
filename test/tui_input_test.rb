@@ -31,6 +31,20 @@ class TuiInputTest < Minitest::Test
     assert_equal ["x", " ", "Q", "é"], events("x Q\u00e9")
   end
 
+  # Under a C or POSIX locale (or none, as under systemd or a bare SSH
+  # session) Ruby's default external encoding is US-ASCII, and so is a new
+  # IO's; keypresses are still read as UTF-8.
+  def test_a_non_ascii_key_comes_out_as_itself_under_a_c_locale
+    external = Encoding.default_external
+    Encoding.default_external = Encoding::US_ASCII
+    r, w = IO.pipe
+    w.write("é")
+    assert_equal "é", Wf::Tui::Input.new(r).next_event(0)
+  ensure
+    Encoding.default_external = external
+    [r, w].each { |io| io&.close }
+  end
+
   def test_other_control_keys_are_ignored
     assert_equal [:down], events("\x01\e[B")
   end

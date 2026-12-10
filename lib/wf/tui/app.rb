@@ -248,7 +248,7 @@ module Wf
 
       def form_pager
         what = form.kind == :dismiss ? "blocked: #{form.reason}" : "question"
-        with(mode: :pager, pager: App::Pager.new(title: "#{form.run}  #{form.step}  #{what}", text: form.question,
+        with(mode: :pager, pager: App::Pager.new(title: "#{form.run}  #{form.step}  #{what}", text: form.shown,
                                                  back: :form))
       end
 
@@ -312,7 +312,8 @@ module Wf
 
         kind = e.kind == :asked ? :reply : :answer
         with(mode: :form, text: "", form: App::Form.new(run: e.run, step: e.step, question: e.question.to_s,
-                                                        exits: Array(e.exits), from: from, kind: kind, role: e.role))
+                                                        exits: Array(e.exits), from: from, kind: kind, role: e.role,
+                                                        options: kind == :reply ? e.options.to_a : []))
       end
 
       def form_key(event)
@@ -324,15 +325,16 @@ module Wf
         when :tab, :right then with(form: form.pick(1))
         when :left then with(form: form.pick(-1))
         when :up then with(form: form.move(-1))
-        when App::Choose then with(form: form.with(choice: event.index.clamp(0, [form.exits.size - 1, 0].max)))
+        when App::Choose then with(form: form.with(choice: event.index.clamp(0, [form.choices.size - 1, 0].max)))
         when :enter then form.kind == :stop ? stop_submit : with(text: "#{text}\n")
         when :backspace then with(text: text[0...-1])
         when :open then form_pager
         when :submit
           return start_submit if form.kind == :start
           return stop_submit if form.kind == :stop
+          return with(form: form.with(message: App::OTHER_EMPTY)) if form.other? && text.strip.empty?
 
-          with(submit: App::Submit.new(run: form.run, exit: form.exit, text: text, kind: form.kind))
+          with(submit: App::Submit.new(run: form.run, exit: form.exit, text: text, kind: form.kind, pick: form.picked))
         when String then with(text: text + event)
         else self
         end
@@ -456,19 +458,41 @@ module Wf
       def initialize(stopping: false, why: nil, to_pause: 0, version: nil) = super
     end
 
+    # The reply picker's last choice: an answer outside the options.
+    App::OTHER = "other"
+    # A reply with other picked and nothing typed is refused in the form.
+    App::OTHER_EMPTY = "other needs your answer; type it, or pick an option"
+
     # The answer form's fixed part; the text being typed is App#text. from:
     # the mode Esc and an Ok go back to.
     # kind: :answer (an owner step, with exits) or :reply (a question, none).
     # A start form's inputs: workflow name => the inputs it declares, each
     # a field (values: name => text, kept by name across workflows) above the
     # request. field: the focused one; fields.size is the request.
+    # A reply's options: the question's [{label:, description:}], [] for a
+    # plain question. With options, its picker's choices are their labels
+    # and then other (an answer outside them); choice 0, the first option, is
+    # picked when it opens. An option is never an exit: exit stays nil.
     App::Form = Data.define(:run, :step, :question, :exits, :choice, :message, :from, :kind, :role, :reason,
-                            :inputs, :values, :field) do
+                            :inputs, :values, :field, :options) do
       def initialize(run:, step:, question:, exits:, choice: 0, message: nil, from: :inbox, kind: :answer, role: nil,
-                     reason: nil, inputs: {}, values: {}, field: 0) = super
+                     reason: nil, inputs: {}, values: {}, field: 0, options: []) = super
 
       def exit = exits[choice]
-      def pick(by) = exits.empty? ? self : with(choice: (choice + by) % exits.size, field: 0)
+      def options? = !options.empty?
+      def choices = options? ? [*options.map { |o| o[:label] }, App::OTHER] : exits
+      def picked = options[choice]&.[](:label)
+      def other? = options? && picked.nil?
+
+      # The question as the form shows it: with options, each under it as
+      # "  label — description" (unnumbered: the picker picks, not a number).
+      def shown
+        return question unless options?
+
+        lines = options.map { |o| "  #{o[:label]}#{" — #{o[:description]}" if o[:description]}" }
+        [question.chomp, *lines].join("\n")
+      end
+      def pick(by) = choices.empty? ? self : with(choice: (choice + by) % choices.size, field: 0)
       def fields = inputs.fetch(exit, [])
       def in_field? = field < fields.size
       def move(by) = with(field: (field + by).clamp(0, fields.size))
@@ -501,8 +525,10 @@ module Wf
 
     # What the owner asked to answer; the loop hands it to Actions::Answer,
     # or to Actions::Reply when kind is :reply.
-    App::Submit = Data.define(:run, :exit, :text, :kind) do
-      def initialize(run:, exit:, text:, kind: :answer) = super
+    # pick: the option a reply picked (its label), nil for a plain reply or
+    # other.
+    App::Submit = Data.define(:run, :exit, :text, :kind, :pick) do
+      def initialize(run:, exit:, text:, kind: :answer, pick: nil) = super
     end
     # What Actions::Answer or Actions::Reply returned: Ok or Rejected.
     App::Answered = Data.define(:result)

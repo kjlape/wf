@@ -204,6 +204,8 @@ module Wf
     # An answer goes through Actions::Answer, a reply through Actions::Reply
     # and a dismissal through Actions::Dismiss, exactly as `wf answer`,
     # `wf reply` and `wf dismiss` do.
+    # A reply that picked an option passes it as pick: (`wf reply --pick`);
+    # one without passes exactly what a plain `wf reply` does.
     # A start goes to start (StartRun.call, as the CLI builds it).
     # With Stores (every project's root), the action goes to the run's root.
     def submit(store, s, key, answer: Actions::Answer, reply: Actions::Reply, dismiss: Actions::Dismiss, start: nil)
@@ -216,7 +218,7 @@ module Wf
       when :start
         start ? start.call(s.exit, s.text) : StartRun::Rejected.new(message: "wf: cannot start runs here")
       when :reply
-        reply.call(store: store, run: s.run, text: s.text, key: key)
+        reply.call(store: store, run: s.run, text: s.text, key: key, **({ pick: s.pick } if s.pick))
       when :dismiss
         dismiss.call(store: store, run: s.run, text: s.text, key: key)
       else

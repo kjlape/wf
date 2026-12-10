@@ -168,3 +168,10 @@ This iteration replaced parts of the brief, on the owner's direction (see `ITERA
 - **Why the brief did not cover it:** the brief's runs end with their last step; nothing runs on the way out.
 - **Cost later:** low for readers, which ignore it. A daemon that ends runs has to run the cleanup on every way out, as `Runner#finish` does.
 
+
+## 23. `question.asked` carries the agent's `options`, `question.answered` the owner's `pick` (cycle structured-questions 01, 02)
+
+- **What I needed:** an agent offers the owner choices with `wf ask --option "<label>[: <description>]"`. `question.asked` gains `options: [{label, description}]` (description null when none), inline because 2 to 4 short labels fit the payload cap; the write path refuses a description over `Store::INLINE_CAP` before `Store#append` would. A plain ask writes no `options` key, so its payload is `{step, turn, text_ref}` as before. The fold's `question` gains `options` (`[]` without).
+- **Why the brief did not cover it:** the brief has no questions; cycle ask-the-owner's are free text.
+- **Cost later:** low. Readers of an old log see no key and fold `[]`.
+- **The pick (slice 02):** `wf reply --pick <n|label> [note]` records `question.answered{question, text_ref, pick}`, `pick` the option's own label (resolved from a number or a label in any case by `Actions::Reply`), `text_ref` the note (an empty blob without one). A plain reply writes no `pick` key, so its payload is `{question, text_ref}` as before; "other" is not recorded, only read: a question with options answered without a pick. The fold's `question` gains `pick` (nil without); a pick that names no option of the open question is an anomaly.

@@ -1,0 +1,115 @@
+- type: workflow.bound
+  payload:
+    workflow: fix
+    digest: ANY
+- type: run.started
+  payload:
+    cause: start
+    dir: TESTDIR
+    request: indent the config file
+- type: principal.bound
+  payload:
+    role: owner
+    key_id: ANY
+    public_key: ANY
+- type: step.entered
+  payload:
+    from:
+    to: build
+    trigger: start
+    cause_ref: "#1"
+    guards: []
+    round: 0
+    turn: 0
+    script: false
+- type: session.opened
+  payload:
+    role: dev
+    command: claude
+    cwd: TESTDIR
+    tab_id: fake-tab-1
+    pane_id: fake-pane-1
+    label: RUN/dev
+    adopted: false
+- type: agent.signaled
+  payload:
+    role: dev
+    signal: idle
+- type: turn.started
+  payload:
+    role: dev
+    turn: 1
+    round: 0
+    prompt_includes:
+    - indent the config file
+    - Implement the request.
+    - wf done
+    - wf ask "<question>"
+- type: agent.signaled
+  payload:
+    role: dev
+    signal: busy
+- type: question.asked
+  author: agent:RUN/dev
+  payload:
+    step: build
+    turn: 1
+    text: Tabs or spaces?
+    options:
+    - label: Spaces
+      description: matches the repo
+    - label: Tabs
+      description: matches .editorconfig
+- type: agent.signaled
+  payload:
+    role: dev
+    signal: idle
+- type: question.answered
+  author: owner
+  payload:
+    question: RUN:9
+    text: and fix .editorconfig
+    pick: Tabs
+- type: question.delivered
+  payload:
+    question: RUN:9
+    prompt_includes:
+    - "## The owner's answer"
+    - "You asked: Tabs or spaces?"
+    - "picked: Tabs"
+    - "The owner picked option 2: Tabs (matches .editorconfig)."
+    - "Their note: and fix .editorconfig"
+    - Continue step "build".
+    - wf done
+- type: agent.signaled
+  payload:
+    role: dev
+    signal: busy
+- type: step.reported
+  author: agent:RUN/dev
+  payload:
+    step: build
+    exit: done
+    text: Used tabs.
+- type: agent.signaled
+  payload:
+    role: dev
+    signal: idle
+- type: turn.ended
+  payload:
+    role: dev
+    turn: 1
+    outcome: reported
+- type: step.entered
+  payload:
+    from: build
+    to: done
+    trigger: done
+    cause_ref: "#14"
+    guards: []
+    round: 0
+    turn: 1
+- type: run.ended
+  payload:
+    cause: done
+    rc: 0

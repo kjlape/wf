@@ -16,14 +16,15 @@ class QuestionShowTest < Minitest::Test
 
   def append(type, payload, author: "runner") = @store.append("r-1", type: type, author: author, payload: payload)
 
-  def asked
+  def asked(options: nil)
     append("workflow.bound", { "workflow" => "fix", "digest" => "d" })
     append("run.started", { "cause" => "start" })
     append("principal.bound", { "role" => "owner", "key_id" => @key.key_id, "public_key" => @key.public_key })
     append("step.entered", { "from" => nil, "to" => "build", "trigger" => "start" })
     append("turn.started", { "role" => "dev", "turn" => 1 })
-    append("question.asked", { "step" => "build", "turn" => 1, "text_ref" => @store.put_blob("Tabs or spaces?\nOr both?") },
-           author: "agent:r-1/dev")
+    payload = { "step" => "build", "turn" => 1, "text_ref" => @store.put_blob("Tabs or spaces?\nOr both?") }
+    payload["options"] = options if options
+    append("question.asked", payload, author: "agent:r-1/dev")
   end
 
   def cli(*argv)
@@ -32,11 +33,13 @@ class QuestionShowTest < Minitest::Test
     out.string
   end
 
-  def reply
+  def reply(text: "Spaces.", pick: nil)
     @store.hold_run("r-1") do
-      Wf::Actions::Reply.call(store: @store, run: "r-1", text: "Spaces.", key: @key)
+      Wf::Actions::Reply.call(store: @store, run: "r-1", text: text, key: @key, pick: pick)
     end
   end
+
+  OPTIONS = [{ "label" => "Spaces", "description" => "matches the repo" }, { "label" => "Tabs", "description" => nil }].freeze
 
   def test_an_open_question
     asked
@@ -67,9 +70,46 @@ class QuestionShowTest < Minitest::Test
     assert_includes cli("show", "r-1"), "    asked: Tabs or spaces?…  delivered\n"
   end
 
+  def test_wf_show_numbers_the_options_under_the_question_row_and_status_is_unchanged
+    asked(options: [{ "label" => "Spaces", "description" => "matches the repo" }, { "label" => "Tabs", "description" => nil }])
+    assert_includes cli("show", "r-1"), "    asked: Tabs or spaces?…\n      1. Spaces — matches the repo\n      2. Tabs\n"
+    status = cli("status", "r-1")
+    assert_includes status, "asked:    dev: Tabs or spaces? (#6)\n"
+    refute_includes status, "Spaces"
+  end
+
   def test_a_closed_question_is_not_shown
     asked
     append("step.entered", { "from" => "build", "to" => "review", "trigger" => "done" })
     %w[show status].each { |cmd| refute_includes cli(cmd, "r-1"), "asked:", cmd }
+  end
+
+  # Cycle structured-questions 02, owner decision 11.
+  def test_a_pick_shows_on_the_question_row_and_the_asked_line
+    asked(options: OPTIONS)
+    reply(text: "", pick: 2)
+    assert_includes cli("show", "r-1"), "    asked: Tabs or spaces?…  answered  picked: Tabs\n      1. Spaces"
+    assert_includes cli("status", "r-1"), "asked:    dev: Tabs or spaces? (#6), answered, not yet delivered, picked: Tabs\n"
+    append("question.delivered", { "question" => "r-1:6" })
+    assert_includes cli("show", "r-1"), "    asked: Tabs or spaces?…  delivered  picked: Tabs\n"
+    %w[show status].each do |cmd|
+      assert_includes cli(cmd, "r-1"), "asked:    dev: Tabs or spaces? (#6), delivered, picked: Tabs\n", cmd
+    end
+  end
+
+  def test_a_plain_reply_to_a_question_with_options_is_picked_other
+    asked(options: OPTIONS)
+    reply(text: "Neither.")
+    assert_includes cli("show", "r-1"), "    asked: Tabs or spaces?…  answered  picked: other\n"
+    assert_includes cli("status", "r-1"), "(#6), answered, not yet delivered, picked: other\n"
+  end
+
+  def test_an_open_question_with_options_and_a_reply_without_options_show_no_pick
+    asked(options: OPTIONS)
+    refute_includes cli("show", "r-1"), "picked:"
+    FileUtils.rm_rf(@store.root)
+    asked
+    reply
+    %w[show status].each { |cmd| refute_includes cli(cmd, "r-1"), "picked:", cmd }
   end
 end

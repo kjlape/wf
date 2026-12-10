@@ -28,7 +28,7 @@ module Wf
       # question: the run's open question (Question), or nil.
       View = Struct.new(:header, :steps, :sessions, :anomalies, :tail, :question, keyword_init: true)
       # status: :open, :answered (not yet delivered) or :delivered.
-      Question = Struct.new(:step, :role, :text, :answer, :status, :seq, keyword_init: true)
+      Question = Struct.new(:step, :role, :text, :answer, :status, :seq, :options, :picked, keyword_init: true)
       # dismissed: { seq:, age:, note: } once the owner dismissed a blocked run.
       Header = Struct.new(:run, :workflow, :state, :step, :turns, :worktree, :blocked_reason, :halt_message,
                           :dismissed, :asked, :resumed, :inputs, :paused, :not_resumed, keyword_init: true)
@@ -94,21 +94,33 @@ module Wf
                  else :open
                  end
         Question.new(step: q[:step], role: q[:role], text: Views.blob_text(store, q[:text_ref]).to_s,
-                     answer: q[:answer_ref] && Views.blob_text(store, q[:answer_ref]).to_s, status: status, seq: q[:seq])
+                     answer: q[:answer_ref] && Views.blob_text(store, q[:answer_ref]).to_s, status: status, seq: q[:seq],
+                     options: q[:options], picked: Views.picked(q))
       end
 
       # The question's row, under the step rows (an open question is always
-      # the current step's, the last row), as `wf show` and the TUI show it.
+      # the current step's, the last row), as `wf show` and the TUI show it;
+      # its options, numbered, under it (lines, not rows the TUI selects).
       def question_rows(q)
         return [] unless q
 
-        ["    asked: #{Inbox.first_line(q.text)}#{"  #{q.status}" unless q.status == :open}"]
+        ["    asked: #{Inbox.first_line(q.text)}#{"  #{q.status}" unless q.status == :open}" \
+         "#{"  picked: #{q.picked}" if q.picked}",
+         *Views.option_lines(q.options.to_a).map { |l| "      #{l}" }]
       end
 
-      # The question and its answer, as the TUI's pager shows them.
+      # The question, its options and its answer, as the TUI's pager shows them;
+      # with a pick, what was picked and the note, if any.
       def question_text(q)
-        text = "#{q.role} asked (##{q.seq}):\n#{q.text.chomp}\n"
-        q.answer ? "#{text}\nThe owner's answer:\n#{q.answer.chomp}\n" : text
+        options = Views.option_lines(q.options.to_a).map { |l| "  #{l}\n" }.join
+        text = "#{q.role} asked (##{q.seq}):\n#{q.text.chomp}\n#{options}"
+        return text unless q.answer
+        return "#{text}\nThe owner's answer:\n#{q.answer.chomp}\n" unless q.picked
+
+        text += "\nThe owner picked: #{q.picked}\n"
+        return "#{text}The owner's answer:\n#{q.answer.chomp}\n" if q.picked == "other"
+
+        q.answer.strip.empty? ? text : "#{text}Their note:\n#{q.answer.chomp}\n"
       end
 
       # A running run whose lock no runner holds is stale.

@@ -146,13 +146,17 @@ module Wf
 
     # An agent asks the owner mid-turn (cycle ask-the-owner 01). The question
     # belongs to the step it was asked in: step.entered and run.ended close
-    # it, a turn ending does not.
+    # it, a turn ending does not. Its options, if the agent offered any, are
+    # [{label, description}] (cycle structured-questions 01); else []. pick:
+    # the label of the option the owner's answer picked (02), else nil.
     def ask!(s, e)
       return s.anomalies << anomaly(e, question_rejection(s, e)) if question_rejection(s, e)
 
       p = e["payload"]
       s.question = { seq: e["seq"], id: e["id"], role: AGENT_AUTHOR.match(e["author"])[:role], step: p["step"],
-                     turn: p["turn"], text_ref: p["text_ref"], answer_ref: nil, answer_seq: nil, delivered: false }
+                     turn: p["turn"], text_ref: p["text_ref"], answer_ref: nil, answer_seq: nil, delivered: false,
+                     options: Array(p["options"]).map { |o| { label: o["label"], description: o["description"] } },
+                     pick: nil }
     end
 
     # Why an agent-authored question.asked would not be accepted in state s,
@@ -188,7 +192,8 @@ module Wf
       why = answer_rejection(s, e, verified)
       return s.anomalies << anomaly(e, why) if why
 
-      s.question = s.question.merge(answer_ref: e.dig("payload", "text_ref"), answer_seq: e["seq"])
+      s.question = s.question.merge(answer_ref: e.dig("payload", "text_ref"), answer_seq: e["seq"],
+                                    pick: e.dig("payload", "pick"))
     end
 
     def answer_rejection(s, e, verified)
@@ -197,6 +202,11 @@ module Wf
       id = e.dig("payload", "question")
       return "question #{id} is not the run's open question; ignored" unless s.question && s.question[:id] == id
       return "question #{id} was already answered at ##{s.question[:answer_seq]}; ignored" if s.question[:answer_seq]
+
+      pick = e.dig("payload", "pick")
+      if pick && s.question[:options].none? { |o| o[:label] == pick }
+        return "pick #{pick.to_s.inspect} is not an option of question #{id}; ignored"
+      end
 
       nil
     end
