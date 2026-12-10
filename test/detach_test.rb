@@ -36,7 +36,7 @@ class DetachTest < Minitest::Test
   def a_run(run, store: @store, host: Socket.gethostname, version: "0.9.0")
     store.append(run, type: "workflow.bound", author: "runner", payload: { "workflow" => "fix", "digest" => "d" })
     store.append(run, type: "run.started", author: "runner",
-                      payload: { "cause" => "start", "host" => host, "runner_version" => version, "dir" => @tmp })
+                      payload: { "cause" => "start", "host" => host, "runner_version" => version, "dir" => @tmp }.compact)
     store.append(run, type: "step.entered", author: "runner", payload: { "to" => "build", "trigger" => "start" })
     run
   end
@@ -125,6 +125,12 @@ class DetachTest < Minitest::Test
     a_run("r-1", version: "0.9.0")
     hold("r-1")
     assert_refused "wf: r-1's runner is from wf 0.9.0, before detach; it can't be detached", "r-1"
+  end
+
+  def test_a_runner_with_no_recorded_version_is_from_a_wf_before_detach
+    a_run("r-1", version: nil)
+    hold("r-1")
+    assert_refused "wf: r-1's runner is from a wf before detach; it can't be detached", "r-1"
   end
 
   # Q6: the run's own state is reported before the daemon's.

@@ -61,8 +61,9 @@ module Wf
       raise Refused, "wf: #{shown} is held by another user's runner" if pid && other_user?(pid, proc_dir)
       return if advertised
 
-      raise Refused, "wf: #{shown}'s runner is from wf #{started["runner_version"] || "?"}, before detach; " \
-                     "it can't be detached"
+      version = started["runner_version"]
+      from = version ? "wf #{version}, before detach" : "a wf before detach"
+      raise Refused, "wf: #{shown}'s runner is from #{from}; it can't be detached"
     end
 
     def check_daemon!(env, shown)
