@@ -84,6 +84,8 @@ module Wf
 
       def name = "tmux"
 
+      def window_word = "window"
+
       # Every run gets its own session, worktree or not (D20).
       def group_each_run? = true
 
@@ -120,8 +122,12 @@ module Wf
       end
 
       # The agent is typed into the window's shell, never given as the
-      # window's command, so the shell stays when it exits (D22).
+      # window's command, so the shell stays when it exits (D22). The TUI's
+      # host, given no group, opens its command (`wf run`, `wf
+      # resume`) in a window of the TUI's own session, untagged (cycle
+      # multiplexers 09).
       def launch(command:, env:, cwd:, label:, group: nil)
+        return open_window(tui_session(label), label, cwd, env, command, tag: nil) if @host && !group
         raise Error, "tmux: no session to open #{label} in (the run has no group)" unless group
 
         run = env["WF_RUN"]
@@ -134,24 +140,11 @@ module Wf
           exports = env.except("PATH").map { |k, v| "export #{k}=#{quote(v)}" }
           exports << "export PATH=#{quote(env["PATH"])}" if env["PATH"]
           line = ["cd #{quote(cwd)}", *exports, command].join(" && ")
+          tag(handle)
+          type(handle, line)
         else
-          # -e PATH is ignored (the client's PATH wins), and rc files rebuild
-          # it: it is exported on the typed line instead.
-          vars = env.except("PATH").flat_map { |k, v| ["-e", "#{k}=#{v}"] }
-          out = tmux("new-window", "-d", "-t", "#{group}:", "-n", label, "-c", cwd, *vars, "-P", "-F", FORMAT)
-          _, window, pane, actual = out.chomp.split(" ", 4)
-          handle = Handle.new(window, pane, run)
-          # A missing -c opens the window in $HOME, with exit 0.
-          unless same_dir?(actual, cwd)
-            tmux("kill-window", "-t", window)
-            raise Error, "tmux: opened the window in #{actual} instead of #{cwd}; the agent was not started"
-          end
-          line = env["PATH"] ? "export PATH=#{quote(env["PATH"])}; #{command}" : command
+          handle = open_window(group, label, cwd, env, command, tag: run)
         end
-        tmux("set-option", "-w", "-t", handle.window_id, "@wf_run", run) if run
-        # Sent at once: the pty buffers it until the shell's prompt.
-        tmux("send-keys", "-t", handle.pane_id, "-l", line)
-        tmux("send-keys", "-t", handle.pane_id, "Enter")
         handle
       end
 
@@ -259,6 +252,44 @@ module Wf
       end
 
       private
+
+      # A new window in session, its command typed into the shell. -e PATH is
+      # ignored (the client's PATH wins), and rc files rebuild it: it is
+      # exported on the typed line instead. tag: the run the window is
+      # tagged for (D25), or nil.
+      def open_window(session, label, cwd, env, command, tag:)
+        vars = env.except("PATH").flat_map { |k, v| ["-e", "#{k}=#{v}"] }
+        out = tmux("new-window", "-d", "-t", "#{session}:", "-n", label, "-c", cwd, *vars, "-P", "-F", FORMAT)
+        _, window, pane, actual = out.chomp.split(" ", 4)
+        # A missing -c opens the window in $HOME, with exit 0.
+        unless same_dir?(actual, cwd)
+          tmux("kill-window", "-t", window)
+          raise Error, "tmux: opened the window in #{actual} instead of #{cwd}; the agent was not started"
+        end
+        handle = Handle.new(window, pane, tag)
+        tag(handle)
+        type(handle, env["PATH"] ? "export PATH=#{quote(env["PATH"])}; #{command}" : command)
+        handle
+      end
+
+      def tag(handle)
+        tmux("set-option", "-w", "-t", handle.window_id, "@wf_run", handle.run) if handle.run
+      end
+
+      # Sent at once: the pty buffers it until the shell's prompt.
+      def type(handle, line)
+        tmux("send-keys", "-t", handle.pane_id, "-l", line)
+        tmux("send-keys", "-t", handle.pane_id, "Enter")
+      end
+
+      # The id of the session the TUI's own pane is in. The pane exists, so
+      # display-message (which never checks its target) is safe here.
+      def tui_session(label)
+        pane = @env["TMUX_PANE"].to_s
+        raise Error, "tmux: TMUX_PANE is not set, so there is no session to open #{label} in" if pane.empty?
+
+        tmux("display-message", "-p", "-t", pane, "\#{session_id}").chomp
+      end
 
       # true or false; nil when the pane is gone or not the handle's run's.
       def agent_running?(handle)

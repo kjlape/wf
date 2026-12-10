@@ -267,4 +267,51 @@ class TmuxSmokeTest < Minitest::Test
       assert_equal "a #{window}", tmux("list-clients", "-F", '#{session_name} #{window_id}').chomp
     end
   end
+
+  # Cycle multiplexers 09: the TUI, in session a's pane with no daemon, starts
+  # and resumes runs in windows of session a; each run opens its own session.
+
+  # The env of a TUI in session a's pane, with this process's PATH and HOME.
+  def tui_env = ENV.to_h.except("TMUX", "TMUX_PANE").merge(inside_a)
+
+  def windows_of_a = tmux("list-windows", "-t", "a", "-F", '#{window_id}|#{window_name}|#{@wf_run}').lines.map(&:chomp)
+
+  def test_n_starts_wf_run_in_a_window_of_the_tuis_session_and_the_run_opens_its_own
+    with_tmp do |dir|
+      tmux("new-session", "-d", "-s", "a", "-x", "80", "-y", "20")
+      first = windows_of_a
+      with_workflow(dir, format(GATED, launch: STUB.inspect)) do
+        env = tui_env
+        r = Wf::Tui::StartRun.call(workflow: "fix", request: "smoke test", cwd: dir, env: env,
+                                   adapter: Wf::Muxes.host(env, invocation_dir: dir), bin: File.dirname(WF))
+        assert_instance_of Wf::Tui::StartRun::Ok, r, r.respond_to?(:message) && r.message
+        assert_equal "window", r.word
+        assert_equal first + ["#{r.tab}|wf run fix|"], windows_of_a, "a new untagged window in a"
+        ended = await_events(dir, "run.ended").first
+        assert_equal({ "cause" => "done", "rc" => 0 }, ended["payload"])
+        run = store(dir).latest_run
+        assert_equal ["a", "wf-#{File.basename(dir).gsub(/[^A-Za-z0-9_-]/, "_")}-#{run}"],
+                     tmux("ls", "-F", '#{session_name}').lines.map(&:chomp).sort
+      end
+    end
+  end
+
+  def test_y_resumes_a_stale_run_in_a_window_of_the_tuis_session
+    with_tmp do |dir|
+      gate = File.join(dir, "gate")
+      tmux("new-session", "-d", "-s", "a", "-x", "80", "-y", "20")
+      with_workflow(dir, format(GATED, launch: "#{STUB} #{gate}".inspect)) do
+        run = run_and_kill_the_runner(dir)
+        env = tui_env
+        r = Wf::Tui::StartRun.resume(run: run, cwd: dir, env: env, adapter: Wf::Muxes.host(env, invocation_dir: dir),
+                                     bin: File.dirname(WF))
+        assert_instance_of Wf::Tui::StartRun::ResumeOk, r, r.respond_to?(:message) && r.message
+        assert_includes windows_of_a, "#{r.tab}|wf resume #{run}|"
+        assert await_events(dir, "session.opened", 2).last.dig("payload", "adopted"), "the agent's window was adopted"
+        File.write(gate, "")
+        ended = await_events(dir, "run.ended").first # the killed runner wrote none
+        assert_equal({ "cause" => "done", "rc" => 0 }, ended["payload"])
+      end
+    end
+  end
 end

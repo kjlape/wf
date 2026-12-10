@@ -49,6 +49,10 @@ module Wf
     # The multiplexer's name in messages ("herdr", "tmux"): the class's.
     def name = self.class.name.split("::").last.downcase
 
+    # What the TUI's notices call the place a launch opened: herdr's tabs,
+    # tmux's windows (cycle multiplexers 09).
+    def window_word = "tab"
+
     # The agent_unseen message's advice on why the mux never saw the agent,
     # or nil when it has none to give.
     def unseen_hint = nil

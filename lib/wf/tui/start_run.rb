@@ -7,14 +7,16 @@ require_relative "../run_inputs"
 module Wf
   module Tui
     # The TUI's n (decision B1): the workflows `wf run` would offer here, and
-    # a run started in its own tab of the repo's herdr workspace, running
+    # a run started in its own tab of the TUI's host mux (herdr's workspace,
+    # or inside tmux a window of the TUI's session), running
     # `<bin>/wf run <workflow> <request>`. The TUI does not wait for it; the
     # run outlives the TUI, and its tab stays open after the command exits.
     module StartRun
-      # tab: the herdr tab it runs in, or nil with run: the run the daemon
-      # started (cycle daemon 12).
-      Ok = Data.define(:workflow, :tab, :run) do
-        def initialize(workflow:, tab:, run: nil) = super
+      # tab: the tab or window it runs in, or nil with run: the run the daemon
+      # started (cycle daemon 12). word: what the mux calls tab ("tab",
+      # tmux's "window").
+      Ok = Data.define(:workflow, :tab, :run, :word) do
+        def initialize(workflow:, tab:, run: nil, word: "tab") = super
       end
       Rejected = Data.define(:message)
       # What the launched run needs to find the same state, trust and owner
@@ -57,7 +59,7 @@ module Wf
           return unbound(adapter, e, "cd #{quote(cwd)} && #{cmd}")
         end
         handle = adapter.launch(command: cmd, env: env.slice(*ENV_KEYS), cwd: cwd, label: "wf run #{workflow}")
-        Ok.new(workflow: workflow, tab: handle.window_id)
+        Ok.new(workflow: workflow, tab: handle.window_id, word: adapter.window_word)
       rescue Adapter::Error => e
         Rejected.new(message: "wf: #{e.message}\nwf: no run was started.")
       end
@@ -91,7 +93,9 @@ module Wf
         Rejected.new(message: e.message)
       end
 
-      ResumeOk = Data.define(:run, :tab)
+      ResumeOk = Data.define(:run, :tab, :word) do
+        def initialize(run:, tab:, word: "tab") = super
+      end
 
       # `wf resume <run>` in its own tab, as `n` starts a run: the TUI does not
       # wait, and the resumed run outlives it. env's WF_STATE_DIR names the
@@ -106,7 +110,7 @@ module Wf
           return unbound(adapter, e, hint)
         end
         handle = adapter.launch(command: cmd, env: env.slice(*ENV_KEYS), cwd: cwd, label: "wf resume #{run}")
-        ResumeOk.new(run: run, tab: handle.window_id)
+        ResumeOk.new(run: run, tab: handle.window_id, word: adapter.window_word)
       rescue Adapter::Error => e
         Rejected.new(message: "wf: #{e.message}\nwf: #{run} was not resumed.")
       end

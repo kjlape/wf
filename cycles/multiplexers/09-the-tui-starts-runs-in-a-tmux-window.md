@@ -1,6 +1,6 @@
 # 09: the TUI starts runs in a tmux window
 
-Status: not started.
+Status: done (2026-12-10). Choices made while building are in DECISIONS, "Cycle multiplexers 09": notably only the host launches without a group (in the TUI's own session, untagged), and the notices take their word from `Adapter#window_word` (`window` for tmux, `tab` otherwise).
 
 - **Depends on:** 05 (env and strings in `start_run.rb`), 08 (the host adapter).
   - **Parallel with:** none (wave 4).

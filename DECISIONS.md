@@ -636,3 +636,12 @@ An agent that asks the owner something can offer the likely answers as options; 
 - `App::Focus#tab` is not renamed: the slice did not ask, and the name is internal to the App.
 - `tui_adapter` is the host for `n` and `y` too, as the overview assigns, so until slice 09 a TUI inside tmux, without the daemon, rejects `n` and `y` with tmux's "no session to open … (the run has no group)".
 - `rake smoke:tmux` attaches a `script(1)` client (skipping without `script`) and checks the host's notify in the client's typescript, `switch-client` moving the client to a run's window, and the attach command selecting the window.
+
+## Cycle multiplexers 09 (the TUI starts runs in a tmux window)
+
+- Only the host (`Tmux.new(host: true)`) launches without a group, and only then does it open in the TUI's own session; a run's own tmux adapter still refuses a launch without a group, as 06 decided. The host's window takes the same path as an agent's later window (`new-window -d`, the `#{pane_current_path}` check, `export PATH=…; <command>` typed), shared as `Tmux#open_window`; only the session comes from `display-message -p -t $TMUX_PANE '#{session_id}'`.
+- With `TMUX` set but `TMUX_PANE` empty, the host refuses with `tmux: TMUX_PANE is not set, so there is no session to open <label> in` rather than letting tmux pick a session.
+- The window is untagged because its handle carries no run (`open_window(…, tag: nil)`); `StartRun`'s env slice has no `WF_RUN` anyway. A window opened in the wrong directory keeps 06's refusal text (`…; the agent was not started`), followed by StartRun's `wf: no run was started.`.
+- The notices' word comes from the adapter: `Adapter#window_word`, `tab` by default and `window` for tmux. `StartRun::Ok` and `ResumeOk` gain `word:` (default `tab`), so `started wf run fix in window @12` and `resuming r-c41a in window @12`; herdr's and the fake's notices are unchanged. The `tab:` fields keep their names.
+- The CLI tests in `test/tui_cli_test.rb` put a scripted `tmux` first on the test process's own PATH (Open3 finds the binary on the parent's PATH, not the env's) and set `TMUX` to a socket path in the test's temp dir, so even a real tmux would reach no server.
+- `rake smoke:tmux` runs `n` and `y` through `StartRun` with `Muxes.host`, not through `CLI#tui_start`, so a daemon on the developer's machine can't take the start.
