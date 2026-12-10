@@ -104,6 +104,7 @@ module Wf
         lines = moved(events, seen, pid, store, run, env)
         return lines if lines
 
+        kept!(events, seen, shown, pid)
         left!(events, seen, shown, pid, store, run, env)
         if Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
           raise Refused, "wf: #{shown}'s runner did not hand it to the daemon within #{wait} s; " \
@@ -122,7 +123,14 @@ module Wf
     end
 
     # The pitch's two lines, once a run.started{cause: resume} from another
-    # process follows a run.detached written after seen; else nil.
+    # process follows a run.detached written after seen, and the daemon's
+    # registry names that process for the run (or, with no entry, it no
+    # longer holds the run: the daemon's child has finished it). When that
+    # process holds the run and the registry has no entry for it, another
+    # runner (not the daemon) took it in the handover's window: the runner's
+    # own line (slice 06). The op writes its entry before it spawns, so a
+    # daemon child holding the run always has one. Else nil: a launch may
+    # still be writing its entry.
     def moved(events, seen, pid, store, run, env)
       fresh = events.select { |e| e["seq"] > seen }
       at = fresh.index { |e| e["type"] == "run.detached" } or return
@@ -131,11 +139,33 @@ module Wf
       end
       return unless started
 
+      by = started.dig("payload", "pid")
+      entry = daemon_entry(env, store, run)
+      if entry.nil? && store.live?(run) && lock_holder(store, run).first == by
+        return ["wf: #{run} is now held by another runner"]
+      end
+      return if entry && entry["pid"] != by
+
       workflow = events.find { |e| e["type"] == "workflow.bound" }&.dig("payload", "workflow")
       step = fresh[at].dig("payload", "step")
       project = project_name(env, store, run)
       ["wf: #{run} is now in the daemon (#{[project, workflow, ("at #{step}" if step)].compact.join(", ")})",
        "wf: follow it with: wf show #{run}#{Stores::SEP}#{project}, or wf tui"]
+    end
+
+    # Raises Refused with the runner's line when it took the run back after
+    # its run.detached (slice 06): a run.started{cause: resume} from the same
+    # pid, with the daemon's error.
+    def kept!(events, seen, shown, pid)
+      fresh = events.select { |e| e["seq"] > seen }
+      at = fresh.index { |e| e["type"] == "run.detached" } or return
+      kept = fresh[(at + 1)..].find do |e|
+        e["type"] == "run.started" && e.dig("payload", "cause") == "resume" && e.dig("payload", "pid") == pid
+      end
+      return unless kept
+
+      raise Refused, "wf: the daemon could not take #{shown} (#{kept.dig("payload", "daemon_refused")}); " \
+                     "#{shown} stays in this terminal"
     end
 
     # Raises Refused when the run will not move: it ended or paused (a stop
@@ -173,8 +203,11 @@ module Wf
 
     # The daemon's registry names the run (read from its files, so a daemon
     # that is down still knows its children's runs).
-    def in_daemon?(env, store, run)
-      Daemon::Registry.new(Daemon::Paths.new(env).held_dir).all.any? do |e|
+    def in_daemon?(env, store, run) = !daemon_entry(env, store, run).nil?
+
+    # The daemon's registry entry for the run, or nil.
+    def daemon_entry(env, store, run)
+      Daemon::Registry.new(Daemon::Paths.new(env).held_dir).all.find do |e|
         e["run"] == run && File.expand_path(e["root"].to_s) == store.root
       end
     end

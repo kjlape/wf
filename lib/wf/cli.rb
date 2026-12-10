@@ -240,7 +240,7 @@ module Wf
       # Claimed before the run's first event; the run holds its lock until it
       # ends, or until it is detached (handed over once the lock is let go).
       rc = st.claim_run(run_ids, detach: true) { |id| runner.start(request, run: id, inputs: inputs) }
-      runner.detached? ? runner.hand_over : rc
+      handed_over(st, runner, rc, detach)
     rescue RunInputs::Error => e
       @err.puts "#{e.message}\nusage: wf run <workflow> [--input name=value]... <request>"
       64
@@ -343,13 +343,9 @@ module Wf
       plan = Resume.prepare(store: st, run: run, trust: trust_store, cwd: @cwd, project: project.info,
                             load_key: -> { OwnerKey.load(OwnerKey.dir(@env)) })
       detach = DetachSignal.new(DetachSignal.signals(key: key?)).install
-      runner = Runner.new(store: st, definition: plan.definition, workflow: plan.workflow,
-                          adapter: @adapter || adapter_for(plan.definition.mux), clock: @clock, invocation_dir: @cwd,
-                          wf_bin_dir: bin_dir, env: @env, log: @err, owner_key: plan.owner_key,
-                          stop_check: Daemon::StopFlag.new(@env), detach_check: detach,
-                          terminal: terminal?)
+      runner = resume_runner(st, plan, detach)
       rc = st.hold_run(run, detach: true) { runner.resume(run: run, recover: recover) }
-      runner.detached? ? runner.hand_over : rc
+      handed_over(st, runner, rc, detach)
     rescue Resume::Refused, Store::Error, Loader::Untrusted, DSL::Error, Adapter::Error, Runner::Error, Git::Error,
            OwnerKey::Error, NotImplementedError => e
       # While a stop is requested the refusal may be the stop's (the
@@ -360,6 +356,43 @@ module Wf
       1
     ensure
       detach&.restore
+    end
+
+    def resume_runner(st, plan, detach)
+      Runner.new(store: st, definition: plan.definition, workflow: plan.workflow,
+                 adapter: @adapter || adapter_for(plan.definition.mux), clock: @clock, invocation_dir: @cwd,
+                 wf_bin_dir: bin_dir, env: @env, log: @err, owner_key: plan.owner_key,
+                 stop_check: Daemon::StopFlag.new(@env), detach_check: detach, terminal: terminal?)
+    end
+
+    # rc, unless the runner detached the run: then the daemon takes it, or
+    # (slice 06) this process takes it back and carries it on as wf resume
+    # does, until it ends, pauses or a later detach is taken. A run another
+    # runner took meanwhile is left to it.
+    def handed_over(st, runner, rc, detach)
+      while runner.detached?
+        kept = runner.hand_over or return 0
+        run = runner.run
+        return held_by_another(run) if st.live?(run)
+
+        plan = Resume.prepare(store: st, run: run, trust: trust_store, cwd: @cwd, project: project.info,
+                              load_key: -> { OwnerKey.load(OwnerKey.dir(@env)) })
+        runner = resume_runner(st, plan, detach)
+        rc = st.hold_run(run, detach: true) { runner.resume(run: run, kept: kept) }
+      end
+      rc
+    rescue Store::Locked
+      held_by_another(run)
+    rescue Resume::Refused => e
+      return held_by_another(run) if st.live?(run)
+
+      @err.puts e.message
+      1
+    end
+
+    def held_by_another(run)
+      @err.puts "wf: #{run} is now held by another runner"
+      0
     end
 
     # Another project's run: `wf resume <run>` as if run in that project, from

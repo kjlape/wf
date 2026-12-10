@@ -3,6 +3,7 @@
 require "test_helper"
 require "open3"
 require "rbconfig"
+require "yaml"
 
 # Cycle detach 02: `wf detach <run>` on a terminal run between steps or
 # waiting on the owner hands it to the daemon (overview Q1, Q2, Q3, Q6). The
@@ -20,11 +21,17 @@ class DetachHandoverTest < Minitest::Test
 
   WORKFLOW = <<~RUBY
     human :owner
+    agent :dev, launch: "claude"
     script :work, run: 'until [ -f "$HOME/release" ]; do sleep 0.02; done'
     script :finish, run: "true"
 
     workflow :fix do
       step :approve, by: :owner, prompt: "Ship it?"
+      step :finish, by: :finish
+    end
+
+    workflow :build do
+      step :build, by: :dev, prompt: "Build it."
       step :finish, by: :finish
     end
 
@@ -75,8 +82,8 @@ class DetachHandoverTest < Minitest::Test
 
   # The daemon in a thread. Each child it spawns is checked first: nobody
   # holds the run's lock by then, so the terminal's runner has let it go.
-  def start_daemon
-    @daemon = Wf::Daemon.new(env: @env, out: StringIO.new, signals: [], wf_argv: [RbConfig.ruby, CHILD])
+  def start_daemon(wf_argv: [RbConfig.ruby, CHILD])
+    @daemon = Wf::Daemon.new(env: @env, out: StringIO.new, signals: [], wf_argv: wf_argv)
     @held_at_spawn = []
     spawner = @daemon.children.instance_variable_get(:@spawner)
     held = @held_at_spawn
@@ -110,10 +117,7 @@ class DetachHandoverTest < Minitest::Test
   # run] once the run's log has until_type.
   def terminal_run(workflow, until_type)
     before = store.runs
-    pid = Process.spawn(@env.merge("WF_TEST_DETACH_SEEN" => File.join(@tmp, "seen")), RbConfig.ruby, TERMINAL,
-                        @repo, "run", workflow, "go", pgroup: true, unsetenv_others: true, in: File::NULL,
-                                                      out: File.join(@tmp, "terminal.out"), err: err_log)
-    @pids << pid
+    pid = spawn_terminal("run", workflow, "go", err: err_log)
     run = nil
     wait_for do
       raise "wf run exited: #{File.read(err_log)}" if Process.wait(pid, Process::WNOHANG)
@@ -122,6 +126,14 @@ class DetachHandoverTest < Minitest::Test
       run && types(run).include?(until_type)
     end
     [pid, run]
+  end
+
+  def spawn_terminal(*args, err:)
+    pid = Process.spawn(@env.merge("WF_TEST_DETACH_SEEN" => File.join(@tmp, "seen")), RbConfig.ruby, TERMINAL,
+                        @repo, *args, pgroup: true, unsetenv_others: true, in: File::NULL,
+                                      out: File::NULL, err: err)
+    @pids << pid
+    pid
   end
 
   def exit_status(pid)
@@ -203,5 +215,192 @@ class DetachHandoverTest < Minitest::Test
     @pids << registry.all.find { |e| e["run"] == run }&.fetch("pid")
     wait_for { state(run).turn_open && state(run).turn_role == "owner" }
     assert_equal 1, events(run).count { |e| e["type"] == "step.entered" && e.dig("payload", "to") == "work" }
+  end
+
+  def answer(run) = Wf::Actions::Answer.call(store: store, run: run, exit: "done", text: "ship it", key: @key)
+
+  def started_pids(run) = events(run).select { |e| e["type"] == "run.started" }.map { |e| e.dig("payload", "pid") }
+
+  # Slice 06: the daemon's child refuses (here it exits at once), so the
+  # terminal's runner takes the run back and carries it on to done.
+  def test_a_run_the_daemon_cannot_take_stays_in_its_terminal
+    start_daemon(wf_argv: [RbConfig.ruby, "-e", "exit 1"])
+    pid, run = terminal_run("fix", "turn.started")
+
+    code, out, err = detach(run)
+    line = "wf: the daemon could not take #{run} (the run's process exited before it started); " \
+           "#{run} stays in this terminal\n"
+    assert_equal [1, "", line], [code, out, err]
+    wait_for { File.read(err_log).include?("stays in this terminal") }
+    assert_includes File.read(err_log), line
+    assert store.live?(run), "the terminal's runner holds the run again"
+    assert_equal "#{pid} #{run} detach", File.read(store.run_lock_path(run)).strip
+    assert_equal [pid, pid], started_pids(run), "no run.started from the daemon"
+    assert_equal 1, types(run).count("turn.started"), "the same owner turn is waited on"
+
+    assert_instance_of Wf::Actions::Answer::Ok, answer(run)
+    assert_equal 0, exit_status(pid).exitstatus, File.read(err_log)
+    assert_equal :done, state(run).state
+  end
+
+  # A refused handover clears the request: a later signal starts a new
+  # attempt, which the daemon may take.
+  def test_a_later_detach_after_a_refusal_tries_again
+    start_daemon(wf_argv: [RbConfig.ruby, "-e", "exit 1"])
+    pid, run = terminal_run("fix", "turn.started")
+    assert_equal 1, detach(run)[0]
+    wait_for { store.live?(run) && started_pids(run).size == 2 }
+
+    @daemon.children.instance_variable_get(:@spawner).instance_variable_set(:@wf_argv, [RbConfig.ruby, CHILD])
+    code, out, = detach(run)
+    assert_equal 0, code
+    assert_equal "wf: #{run} is now in the daemon (notes, fix, at approve)\n", out.lines.first
+    assert_equal 0, exit_status(pid).exitstatus, File.read(err_log)
+    assert_equal 2, types(run).count("run.detached")
+  end
+
+  # Another runner (a TUI's wf resume, say) takes the lock in the handover's
+  # window: the terminal's runner and wf detach say so, and neither claims
+  # the daemon has it; the other carries the run on.
+  def test_a_run_taken_by_another_runner_meanwhile_is_left_to_it
+    start_daemon
+    other_err = File.join(@tmp, "other.err")
+    other = nil
+    test = self
+    @daemon.children.define_singleton_method(:launch) do |entry, _argv, **|
+      other = test.spawn_terminal("resume", entry["run"], err: other_err)
+      test.wait_for { test.store.live?(entry["run"]) }
+      { "ok" => false, "error" => "wf: refused by the test" }
+    end
+    pid, run = terminal_run("fix", "turn.started")
+
+    code, out, err = detach(run)
+    assert_equal [0, "wf: #{run} is now held by another runner\n", ""], [code, out, err]
+    assert_equal 0, exit_status(pid).exitstatus, File.read(err_log)
+    assert_equal "wf: #{run} is now held by another runner\n", File.read(err_log).lines.last
+    assert_equal "#{other} #{run} detach", File.read(store.run_lock_path(run)).strip
+    refute_includes started_pids(run).drop(1), pid
+
+    assert_instance_of Wf::Actions::Answer::Ok, answer(run)
+    assert_equal 0, exit_status(other).exitstatus, File.read(other_err)
+    assert_equal :done, state(run).state
+  end
+
+  # A daemon child that gets a stray SIGUSR1 asks its own daemon, which
+  # answers that it already holds the run: the child keeps it.
+  def test_a_daemon_child_sent_the_detach_signal_keeps_its_run
+    start_daemon
+    _, run = terminal_run("fix", "turn.started")
+    assert_equal 0, detach(run)[0]
+    child = registry.all.find { |e| e["run"] == run }&.fetch("pid") or flunk("the daemon does not hold #{run}")
+    @pids << child
+    before = types(run).count("run.started")
+
+    Process.kill("USR1", child)
+    wait_for { types(run).count("run.started") > before }
+    assert_equal [child, child], started_pids(run).last(2)
+    assert_equal "#{child} #{run} detach", File.read(store.run_lock_path(run)).strip
+    assert_equal child, registry.all.find { |e| e["run"] == run }&.fetch("pid")
+
+    assert_instance_of Wf::Actions::Answer::Ok, answer(run)
+    wait_for { state(run).state == :done }
+  end
+
+  # A stop requested during the handover: the daemon refuses, the runner
+  # still takes the run back (never left unheld), and the stop then pauses
+  # it at once, as it pauses every terminal run.
+  def test_a_run_refused_by_a_stopping_daemon_is_taken_back_and_paused
+    start_daemon
+    env = @env
+    @daemon.children.define_singleton_method(:launch) do |*, **|
+      Wf::Daemon::StopFlag.new(env).write!(why: "test")
+      { "ok" => false, "error" => "wf: the daemon is stopping" }
+    end
+    pid, run = terminal_run("fix", "turn.started")
+
+    Process.kill("USR1", pid)
+    assert_equal Wf::Runner::PAUSED_RC, exit_status(pid).exitstatus, File.read(err_log)
+    assert_includes File.read(err_log), "wf: the daemon could not take #{run} (the daemon is stopping); " \
+                                        "#{run} stays in this terminal\n"
+    assert_equal %w[run.detached run.started run.paused], types(run).last(3)
+    assert_equal [pid, pid], started_pids(run)
+  end
+
+  # Cycle detach 03: the terminal's fake agent is busy in its tab (it never
+  # finishes there); the daemon child's fake adapter has that same tab open,
+  # its agent still at work, with queue and on_prompt played once a runner
+  # there watches it.
+  def agent_scripts(queue: [], on_prompt: [], status: "busy")
+    @env["WF_TEST_TERMINAL_SCRIPT"] = File.join(@tmp, "terminal.yml")
+    @env["WF_TEST_FAKE_SCRIPT"] = File.join(@tmp, "daemon.yml")
+    File.write(@env["WF_TEST_TERMINAL_SCRIPT"], { "on_prompt" => [[{ "status" => "busy" }, { "wait" => 100_000 }]] }.to_yaml)
+    @daemon_tab = { "tab" => "fake-tab-1", "pane" => "fake-pane-1", "status" => status, "queue" => queue }
+    @daemon_prompts = on_prompt
+  end
+
+  def agent_env(run) = { "WF_STATE_DIR" => store.root, "WF_RUN" => run, "WF_ROLE" => "dev", "PATH" => ENV.fetch("PATH") }
+
+  # Written once the run is known: the tab's env names it.
+  def daemon_tab(run)
+    File.write(@env["WF_TEST_FAKE_SCRIPT"], { "open_tabs" => [@daemon_tab.merge("env" => agent_env(run))],
+                                              "on_prompt" => @daemon_prompts }.to_yaml)
+  end
+
+  def assert_adopted(run, pid)
+    resumed = after(run, "run.detached")[1]
+    assert_equal ["run.started", "resume"], [resumed["type"], resumed.dig("payload", "cause")]
+    refute_equal pid, resumed.dig("payload", "pid")
+    assert_equal [false], @held_at_spawn, "the terminal's runner had let the lock go before the child spawned"
+    opened = events(run).select { |e| e["type"] == "session.opened" }.map { |e| e["payload"].values_at("tab_id", "adopted") }
+    assert_equal [["fake-tab-1", false], ["fake-tab-1", true]], opened
+    child = registry.all.find { |e| e["run"] == run }
+    @pids << child["pid"] if child
+  end
+
+  def test_a_run_whose_agent_is_busy_moves_at_once_and_the_daemon_adopts_its_tab
+    agent_scripts(queue: [{ "wait" => 3 }, { "post" => { "exit" => "done", "text" => "built" } }, { "status" => "idle" }])
+    start_daemon
+    pid, run = terminal_run("build", "agent.signaled")
+    daemon_tab(run)
+
+    code, out, err = detach(run)
+    assert_equal [0, ""], [code, err]
+    assert_equal "wf: #{run} is now in the daemon (notes, build, at build)\n", out.lines.first
+    assert_equal 0, exit_status(pid).exitstatus, File.read(err_log)
+
+    detached = events(run).find { |e| e["type"] == "run.detached" } or flunk("no run.detached")
+    assert_equal({ "by" => "owner", "via" => "command", "step" => "build", "waiting" => "agent" }, detached["payload"])
+    assert_adopted(run, pid)
+
+    wait_for { state(run).state == :done }
+    assert_equal 1, types(run).count("turn.started"), "the daemon watched the same turn, with no new prompt"
+    ended = after(run, "run.detached").find { |e| e["type"] == "turn.ended" } or flunk("no turn.ended in the daemon")
+    assert_equal [1, "reported"], ended["payload"].values_at("turn", "outcome")
+  end
+
+  def test_a_run_with_an_open_question_moves_at_once_and_the_daemon_delivers_the_answer
+    agent_scripts(status: "idle", on_prompt: [[{ "post" => { "exit" => "done", "text" => "built" } }]])
+    start_daemon
+    pid, run = terminal_run("build", "agent.signaled")
+    daemon_tab(run)
+    asked = StringIO.new
+    assert_equal 0, Wf::WritePath.new(env: agent_env(run), clock: Wf::Clock.new)
+                                 .ask(["Which way?"], out: StringIO.new, err: asked), asked.string
+
+    code, out, = detach(run)
+    assert_equal 0, code
+    assert_equal "wf: #{run} is now in the daemon (notes, build, at build)\n", out.lines.first
+    assert_equal 0, exit_status(pid).exitstatus, File.read(err_log)
+
+    detached = events(run).find { |e| e["type"] == "run.detached" } or flunk("no run.detached")
+    assert_equal "question", detached.dig("payload", "waiting")
+    assert_adopted(run, pid)
+    assert state(run).question, "the question is still open"
+    refute_includes types(run), "question.delivered"
+
+    Wf::Actions::Reply.call(store: store, run: run, text: "Left.", key: @key)
+    wait_for { state(run).state == :done }
+    assert_equal 1, after(run, "run.detached").count { |e| e["type"] == "question.delivered" }
+    assert_equal 1, types(run).count("turn.started")
   end
 end
