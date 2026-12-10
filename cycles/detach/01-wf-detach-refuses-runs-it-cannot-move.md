@@ -1,6 +1,6 @@
 # 01: wf detach refuses runs it cannot move
 
-Status: not started; ready to build (Q1, Q6, Q7 and Q8 decided, 00-overview.md).
+Status: done (2026-12-10, branch `detach-01`). `rake test`: 1171 runs, 0 failures.
 
 - **Depends on:** none. **Parallel with:** 09 (wave 0).
 - **Size:** S, est ~95 LOC (bottom-up ~65 × 1.5). **Axis:** business rule (which runs may move).
