@@ -66,6 +66,9 @@ module Wf
       @roots.find { |r| r.store.equal?(st) }
     end
 
+    # A root's project as run ids spell it after @ (its name, or name#2).
+    def label_of(root) = @labels[root]
+
     def runs = @roots.flat_map { |r| r.store.runs.map { |run| qualify(r, run) } }
     def live_runs = @roots.flat_map { |r| r.store.live_runs.map { |run| qualify(r, run) } }
 

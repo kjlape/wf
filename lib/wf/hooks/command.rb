@@ -8,11 +8,14 @@ module Wf
       USAGE = <<~TEXT
         wf hooks                                    the inbox hooks in the user config, and where
                                                     each one's adapter is
+        wf hooks poll                               one pass of every hook: forward the owner's open
+                                                    questions; exit 1 if any hook failed
       TEXT
 
       # bundled: where wf's own adapters are (tests pass a temp dir).
-      def initialize(env:, out:, err:, bundled: BUNDLED)
+      def initialize(env:, out:, err:, clock: Clock.new, bundled: BUNDLED)
         @env = env
+        @clock = clock
         @out = out
         @err = err
         @bundled = bundled
@@ -20,6 +23,7 @@ module Wf
 
       def call(args)
         return list if args.empty?
+        return poll if args == ["poll"]
 
         @err.puts "usage:\n#{USAGE.gsub(/^/, "  ")}"
         64
@@ -29,11 +33,7 @@ module Wf
 
       def list
         config = Config.load(@env)
-        if config.hooks.empty?
-          @out.puts "wf: no hooks configured in #{Config.tilde(config.path, @env)}"
-          @out.puts %(wf: to add one, see "Inbox hooks" in wf's README)
-          return 0
-        end
+        return none(config) if config.hooks.empty?
 
         rows = config.hooks.map do |h|
           path = Hooks.resolve(h.adapter, @env, bundled: @bundled)
@@ -42,6 +42,37 @@ module Wf
         widths = rows.transpose.take(2).map { |col| col.map(&:length).max }
         rows.each { |name, adapter, where| @out.puts "#{name.ljust(widths[0])}  #{adapter.ljust(widths[1])}  #{where}" }
         0
+      end
+
+      def none(config)
+        @out.puts "wf: no hooks configured in #{Config.tilde(config.path, @env)}"
+        @out.puts %(wf: to add one, see "Inbox hooks" in wf's README)
+        0
+      end
+
+      # One pass per hook (P5), each hook's outcome on a line of its own.
+      def poll
+        key = OwnerKey.load(OwnerKey.dir(@env))
+        unless key
+          @err.puts "wf: there is no owner key in #{OwnerKey.dir(@env)}. Run: wf owner init"
+          return 64
+        end
+        config = Config.load(@env)
+        return none(config) if config.hooks.empty?
+
+        width = config.hooks.map { |h| h.name.length }.max
+        ok = config.hooks.map do |h|
+          pass = Pass.new(h, env: @env, clock: @clock, key: key, bundled: @bundled).run
+          @out.puts "#{h.name.ljust(width)}  #{pass.error ? "failing: #{pass.error}" : "forwarded #{pass.forwarded}"}"
+          !pass.error
+        rescue Failed => e
+          @out.puts "#{h.name.ljust(width)}  failing: #{e.message}"
+          false
+        end
+        ok.all? ? 0 : 1
+      rescue OwnerKey::Error => e
+        @err.puts e.message
+        64
       end
     end
   end
