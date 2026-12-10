@@ -227,6 +227,7 @@ module Wf
 
       def focus(handle)
         herdr("tab", "focus", handle.window_id)
+        nil
       end
 
       # herdr calls a window a tab.

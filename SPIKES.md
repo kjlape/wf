@@ -250,6 +250,11 @@ For the multiplexers pitch: how a tmux adapter does each `Adapter` operation, un
 - A window option expands in `list-panes -F`: `#{@wf_run}` gives the tag, for a window or a pane target, in the same call as `#{pane_pid}`.
 - `kill-server`, and a server exiting with its last session, leave the `-L` socket file behind in `$TMUX_TMPDIR/tmux-<uid>/`.
 
+**Found while building slice 08 (tmux 3.7b).**
+- `attach -t @<window_id>` attaches to the window's session and selects that window, so `tmux [-L <name>] attach -t @<id>` is the whole attach command; no `select-window` is needed.
+- tmux refuses `attach` as nesting only when the calling tty is a pane of the server being attached to, so the attach command also works from a pane on another server.
+- `switch-client` without `-c`, run with stdin a pipe (so the client has no tty to match a pane), finds the calling client through `TMUX_PANE` in its environment, with or without `-L` for the same server.
+
 **Live agent check (2026-12-10, Claude Code 2.1.340, Pi 1.8.0).** On an isolated server (`-L wf-live-<n>`), in a throwaway directory, each agent was started by typing its command into the window's shell, as `launch` does, with no tools (`claude --tools ''`; `pi --no-tools --no-session --no-extensions --no-mcp --no-skills --no-context-files`). `send_text` then sent a two-line prompt ("The secret word is BANANA." / "Reply with the secret word reversed, in capitals, and nothing else.").
 - **Paste, then Enter at once:** both agents received the two lines whole, as one prompt, and submitted it: each answered `ANANAB`.
 - **CR or LF:** both work. With tmux's default (LF becomes CR inside the bracketed paste) and with `-r` (LF kept), each agent showed both lines and answered. wf keeps the default, without `-r`.

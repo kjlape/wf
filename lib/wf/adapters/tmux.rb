@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "open3"
+require "shellwords"
 require_relative "../adapter"
 
 module Wf
@@ -22,7 +23,8 @@ module Wf
       GONE = /can't find|no server running|error connecting/
 
       # Runs one tmux CLI call, without the caller's TMUX and TMUX_PANE, so a
-      # plain `tmux` never drifts to the server the caller sits in (D18).
+      # plain `tmux` never drifts to the server the caller sits in (D18),
+      # unless env: gives them (the TUI's host, and its switch-client).
       # Injectable for tests.
       class Shell
         UNSET = { "TMUX" => nil, "TMUX_PANE" => nil }.freeze
@@ -31,8 +33,8 @@ module Wf
           @bin = bin
         end
 
-        def call(*args, stdin: nil)
-          out, err, st = Open3.capture3(UNSET, @bin, *args, stdin_data: stdin.to_s)
+        def call(*args, stdin: nil, env: UNSET)
+          out, err, st = Open3.capture3(env, @bin, *args, stdin_data: stdin.to_s)
           [out, err, st.exitstatus]
         rescue Errno::ENOENT
           raise Adapter::Missing, "tmux: #{@bin} not found on PATH"
@@ -56,12 +58,16 @@ module Wf
         out.strip.empty? ? nil : out.to_i
       end
 
+      # host: the TUI's own tmux (Muxes.host): every call keeps the env's TMUX
+      # and TMUX_PANE, so it reaches $TMUX's server; socket: is ignored.
       def initialize(env:, invocation_dir:, socket: nil, bin: "tmux", shell: Shell.new(bin), tpgid: TPGID,
-                     sleep: ->(s) { Kernel.sleep(s) }, now: -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) })
+                     sleep: ->(s) { Kernel.sleep(s) }, now: -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) },
+                     host: false)
         super()
         @env = env
         @invocation_dir = invocation_dir
-        @socket = socket
+        @host = host
+        @socket = socket unless host
         @shell = shell
         @tpgid = tpgid
         @sleep = sleep
@@ -74,7 +80,7 @@ module Wf
         @sends = 0
       end
 
-      def capabilities = [:group]
+      def capabilities = %i[group notify]
 
       def name = "tmux"
 
@@ -222,6 +228,36 @@ module Wf
 
       def window_exists?(handle) = !pane_info(handle.window_id, handle.run).nil?
 
+      # --- The TUI inside tmux (cycle multiplexers 08) ---
+
+      NOTIFY_MS = 5000 # how long display-message shows a notification
+
+      def host? = @host
+
+      # A one-line message on every client attached to the server; none
+      # attached, nothing shown and nothing said (D26). The text is a format,
+      # so # is doubled.
+      def notify(title:, body:)
+        text = "#{title}: #{body}".gsub(/\s*\n\s*/, " ").gsub("#", "##")
+        tmux("list-clients", "-F", "\#{client_tty}").lines.map(&:chomp).reject(&:empty?).each do |tty|
+          tmux("display-message", "-c", tty, "-d", NOTIFY_MS.to_s, text)
+        end
+        nil
+      end
+
+      # nil once the TUI's client shows the handle's window: switch-client,
+      # when the TUI sits in tmux on the run's server (a window id selects its
+      # session too). Otherwise the command that attaches to it, which
+      # selects the window as well (probed on tmux 3.7b).
+      def focus(handle)
+        if inside_tmux? && same_server?
+          tmux("switch-client", "-t", handle.window_id, inside: true)
+          return nil
+        end
+
+        ["tmux", *(["-L", Shellwords.escape(@socket)] if @socket), "attach", "-t", handle.window_id].join(" ")
+      end
+
       private
 
       # true or false; nil when the pane is gone or not the handle's run's.
@@ -289,13 +325,26 @@ module Wf
         "wf-#{project}-#{label}".gsub(/[^A-Za-z0-9_-]/, "_")
       end
 
-      def tmux(*args, stdin: nil)
+      # inside: run with the env's TMUX and TMUX_PANE (always, for the host).
+      def tmux(*args, stdin: nil, inside: @host)
         full = @socket ? ["-L", @socket, *args] : args
-        out, err, code = @shell.call(*full, stdin: stdin)
+        out, err, code = @shell.call(*full, stdin: stdin, env: inside ? tmux_vars : Shell::UNSET)
         raise Unavailable, "tmux went away (tmux #{args.first}: killed by a signal)" if code.nil?
         raise CommandError.new(code, err.strip, "tmux #{args.first}: #{err.strip}") unless code.zero?
 
         out
+      end
+
+      def tmux_vars = { "TMUX" => @env["TMUX"], "TMUX_PANE" => @env["TMUX_PANE"] }
+
+      def inside_tmux? = !@env["TMUX"].to_s.empty?
+
+      # $TMUX is <socket_path>,<pid>,<session>; the run's server says its own
+      # socket path (a format, not a target, so it can't miss).
+      def same_server?
+        here = @env["TMUX"].split(",").first
+        there = tmux("display-message", "-p", "\#{socket_path}").chomp
+        same_dir?(here, there)
       end
 
       def same_dir?(a, b)

@@ -175,7 +175,7 @@ class TuiHerdrTest < Minitest::Test
     host = Wf::Adapters::Fake.new({ "open_tabs" => ["t1"] }, clock: @clock, post: ->(*) { 0 })
     theirs = Wf::Adapters::Fake.new({ "open_tabs" => ["t1"] }, clock: @clock, post: ->(*) { 0 })
     handles = []
-    theirs.define_singleton_method(:focus) { |h| handles << h.to_a }
+    theirs.define_singleton_method(:focus) { |h| (handles << h.to_a) && nil }
     g_frames(->(mux) { mux == { kind: :tmux, socket: "wf-x" } ? theirs : host }, adapter: host)
     assert_equal [["t1", "p1", "r-1"]], handles
     assert_empty host.focused
@@ -200,5 +200,65 @@ class TuiHerdrTest < Minitest::Test
     resolver = ->(mux) { Wf::Muxes.build(mux[:kind], env: {}, invocation_dir: @tmp) }
     frames = g_frames(resolver)
     assert(frames.frames.any? { |f| f.last.to_s.start_with?("wf: mux :nope is not built yet") })
+  end
+
+  # Cycle multiplexers 08: the TUI inside tmux, against a scripted tmux.
+
+  # Answers list-panes with pane, list-clients with clients and
+  # display-message -p with socket_path; records every call.
+  class TmuxShell
+    attr_reader :calls
+
+    def initialize(pane: "r-1|123|bash", clients: "", socket_path: "/tmp/tmux-1000/default")
+      @answers = { "list-panes" => "#{pane}\n", "list-clients" => clients, "display-message" => "#{socket_path}\n" }
+      @calls = []
+    end
+
+    def call(*args, stdin: nil, env: nil) # rubocop:disable Lint/UnusedMethodArgument
+      @calls << args
+      [@answers[cmd(args)].to_s, "", 0]
+    end
+
+    def cmd(args) = args.first == "-L" ? args[2] : args.first
+    def cmds = calls.map { |c| cmd(c) }
+  end
+
+  def tmux(shell, env: {}, socket: nil, host: false)
+    Wf::Adapters::Tmux.new(env: env, invocation_dir: @tmp, socket: socket, shell: shell, host: host)
+  end
+
+  def test_g_on_a_tmux_run_outside_tmux_shows_the_attach_command
+    a_run_with_dev(mux: { "kind" => "tmux", "socket" => "wf-x" })
+    shell = TmuxShell.new
+    frames = g_frames(->(mux) { tmux(shell, socket: mux[:socket]) })
+    assert(frames.frames.any? { |f| f.last == "tmux -L wf-x attach -t t1" }, frames.frames.map(&:last).inspect)
+    refute_includes shell.cmds, "switch-client"
+  end
+
+  def test_g_on_a_tmux_run_on_the_tuis_server_switches_and_shows_no_notice
+    a_run_with_dev(mux: { "kind" => "tmux" })
+    shell = TmuxShell.new
+    env = { "TMUX" => "/tmp/tmux-1000/default,1,0", "TMUX_PANE" => "%1" }
+    frames = g_frames(->(_) { tmux(shell, env: env) })
+    assert_includes shell.calls, ["switch-client", "-t", "t1"]
+    refute(frames.frames.any? { |f| f.last.to_s.start_with?("tmux") })
+  end
+
+  def test_g_on_a_tmux_window_tagged_for_another_run_says_it_is_closed
+    a_run_with_dev(mux: { "kind" => "tmux" })
+    shell = TmuxShell.new(pane: "r-other|123|bash")
+    frames = g_frames(->(_) { tmux(shell) })
+    assert(frames.frames.any? { |f| f.last == "dev's window is closed" })
+    assert_equal ["list-panes"], shell.cmds
+  end
+
+  def test_a_tui_inside_tmux_notifies_every_attached_client
+    shell = TmuxShell.new(clients: "/dev/pts/4\n")
+    host = tmux(shell, env: { "TMUX" => "/tmp/tmux-1000/default,1,0" }, host: true)
+    loop_with(host, [[-> { blocked("r-2") }, nil], [nil, nil]])
+    shown = shell.calls.select { |c| c.first == "display-message" }
+    assert_equal 1, shown.size
+    assert_equal ["display-message", "-c", "/dev/pts/4", "-d", "5000"], shown.first[0, 5]
+    assert_match(/\Awf: r-2 blocked: build: /, shown.first.last)
   end
 end

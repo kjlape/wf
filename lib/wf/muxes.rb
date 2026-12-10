@@ -22,6 +22,14 @@ module Wf
       adapter.new(env: env, invocation_dir: invocation_dir, socket: options[:socket])
     end
 
+    # The TUI's own multiplexer, for its notifications (D23): inside tmux
+    # ($TMUX set), tmux in host mode, on $TMUX's server; otherwise herdr.
+    def self.host(env, invocation_dir:)
+      return Adapters::Herdr.new(env: env, invocation_dir: invocation_dir) if env["TMUX"].to_s.empty?
+
+      Adapters::Tmux.new(env: env, invocation_dir: invocation_dir, host: true)
+    end
+
     HERDR = { kind: :herdr, socket: nil }.freeze
 
     # The multiplexer a run used, {kind:, socket:}: what its workflow.bound

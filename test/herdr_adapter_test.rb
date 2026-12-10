@@ -391,7 +391,7 @@ class HerdrAdapterTest < Minitest::Test
     a = adapter(shell)
     assert_includes a.capabilities, :notify
     a.notify(title: "wf: r-1 asked", body: "build: Tabs or spaces?")
-    a.focus(Wf::Adapter::Handle.new("w1:t3", "w1:p3"))
+    assert_nil a.focus(Wf::Adapter::Handle.new("w1:t3", "w1:p3"))
     assert_equal [["notification", "show", "wf: r-1 asked", "--body", "build: Tabs or spaces?", "--sound", "request"],
                   ["tab", "focus", "w1:t3"]], shell.calls
   end
