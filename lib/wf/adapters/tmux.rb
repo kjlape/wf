@@ -12,7 +12,9 @@ module Wf
     # is whether something other than the pane's shell holds its foreground.
     class Tmux < Adapter
       FORMAT = '#{session_id} #{window_id} #{pane_id} #{pane_current_path}' # rubocop:disable Lint/InterpolationCheck
-      PANE = "\#{@wf_run}\t\#{pane_pid}\t\#{pane_current_command}"
+      # tmux prints a tab in -F's output as _, so fields are split on |; the
+      # tag is a run id and the pid a number.
+      PANE = '#{@wf_run}|#{pane_pid}|#{pane_current_command}' # rubocop:disable Lint/InterpolationCheck
       START_WAIT = 60 # seconds send_text waits for the agent to take the foreground
       SETTLE = 1.0 # seconds between the agent taking the foreground and its first prompt
       POLL = 0.2
@@ -199,7 +201,7 @@ module Wf
       # [tag, pane_pid, command] of the target's first pane; nil when it is
       # gone or tagged for another run.
       def pane_info(target, run)
-        tag, pid, command = tmux("list-panes", "-t", target, "-F", PANE).lines.first.to_s.chomp.split("\t", 3)
+        tag, pid, command = tmux("list-panes", "-t", target, "-F", PANE).lines.first.to_s.chomp.split("|", 3)
         return if run && tag != run
 
         [tag, pid, command]

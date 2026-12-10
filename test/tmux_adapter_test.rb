@@ -180,12 +180,12 @@ class TmuxAdapterTest < Minitest::Test
     end
   end
 
-  # list-panes answers "<tag>\t<pane_pid>\t<command>"; tpgid is the tty's
+  # list-panes answers "<tag>|<pane_pid>|<command>"; tpgid is the tty's
   # foreground group.
   def pane_shell(tag: "r-1", missing: false, paste_fails: false)
     ScriptedShell.new do |args|
       case args.first
-      when "list-panes" then missing ? fail_with("can't find pane: %9") : ["#{tag}\t100\tclaude\n", "", 0]
+      when "list-panes" then missing ? fail_with("can't find pane: %9") : ["#{tag}|100|claude\n", "", 0]
       when "paste-buffer" then fail_with("can't find pane: %9") if paste_fails
       when "delete-buffer" then fail_with("unknown buffer: x")
       end
@@ -249,7 +249,7 @@ class TmuxAdapterTest < Minitest::Test
     refute adapter(pane_shell(tag: "r-other"), tpgid: ->(_) { 200 }).alive?(H), "someone else's window"
     shell = pane_shell
     adapter(shell).alive?(H)
-    assert_equal ["list-panes", "-t", "%9", "-F", "\#{@wf_run}\t\#{pane_pid}\t\#{pane_current_command}"],
+    assert_equal ["list-panes", "-t", "%9", "-F", Wf::Adapters::Tmux::PANE],
                  shell.calls.first
   end
 
@@ -272,7 +272,7 @@ class TmuxAdapterTest < Minitest::Test
     refute adapter(pane_shell(tag: "r-other")).window_exists?(H)
     shell = pane_shell
     assert adapter(shell).window_exists?(H)
-    assert_equal ["list-panes", "-t", "@7", "-F", "\#{@wf_run}\t\#{pane_pid}\t\#{pane_current_command}"],
+    assert_equal ["list-panes", "-t", "@7", "-F", Wf::Adapters::Tmux::PANE],
                  shell.calls.last
     assert adapter(pane_shell(tag: "")).window_exists?(Wf::Adapter::Handle.new("@7", "%9"))
     refute adapter(ScriptedShell.new { fail_with("no server running on /tmp/tmux-1/x") }).window_exists?(H)
