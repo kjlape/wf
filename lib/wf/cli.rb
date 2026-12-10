@@ -2,6 +2,7 @@
 
 require "json"
 require "fileutils"
+require_relative "detach"
 
 module Wf
   # `wf <command>`. Each command returns a process exit code.
@@ -18,6 +19,7 @@ module Wf
                                                     to a later one (from: its wf_version; to: this wf),
                                                     as a skill for a coding agent
         wf resume <run> [--background]              carry on a run whose runner died (stale)
+        wf detach <run>                             move a run a terminal holds into the daemon
         wf trust <digest>                           trust a workflow.rb digest
         wf done [text]                              (agent) report success for the current step
         wf blocked [text]                           (agent) report the step cannot proceed
@@ -66,6 +68,7 @@ module Wf
       when "skill" then skill(args)
       when "migrate" then migrate(args)
       when "resume" then resume(args)
+      when "detach" then detach(args)
       when "trust" then trust(args)
       when "done", "blocked" then write_path(["step.reported", "exit=#{cmd}", *args])
       when "post" then write_path(args)
@@ -369,6 +372,22 @@ module Wf
       0
     rescue Resume::Refused, Store::Error, Loader::Untrusted, DSL::Error, Git::Error, OwnerKey::Error,
            Project::NoWorkflow, Config::Error => e
+      @err.puts e.message
+      1
+    end
+
+    # `wf detach <run>`: Detach's refusals, each one line and exit 1.
+    def detach(args)
+      unless args.size == 1 && !args.first.to_s.empty?
+        @err.puts "usage: wf detach <run>"
+        return 64
+      end
+      qrun = args.first
+      st, run = Detach.locate(store: -> { store }, stores: -> { stores }, qrun: qrun)
+      Detach.check!(store: st, run: run, shown: qrun, env: @env)
+      @err.puts Detach::NOT_BUILT
+      1
+    rescue Detach::Refused, Resume::Refused, Store::Error => e
       @err.puts e.message
       1
     end
