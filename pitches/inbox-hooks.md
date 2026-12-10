@@ -1,10 +1,10 @@
 ---
-status: pitched
+status: in_progress
 pitched: 2026-12-10
-started: ~
+started: 2026-12-10
 completed: ~
 audited: ~
-slices: ~
+slices: cycles/inbox-hooks/
 ---
 
 # Inbox hooks: agents' questions go out, the owner's answers come back
