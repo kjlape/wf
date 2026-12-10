@@ -2,6 +2,7 @@
 
 require "test_helper"
 require "socket"
+require "rbconfig"
 
 # Cycle detach 01: `wf detach <run>` refuses a run it cannot move, says why
 # and how to go on, and leaves the run as it was (overview Q6, Q7). Every
@@ -187,6 +188,42 @@ class DetachTest < Minitest::Test
         end
         assert_equal line, err.message
       end
+  end
+
+  # Slice 04: a run in a script step moves when the script ends (Q6). wf
+  # detach signals its runner (a process this test spawned, which traps the
+  # signal and counts it), says so, and exits 0 at once; asking again says
+  # the same and changes nothing.
+  def test_a_run_in_a_script_step_is_asked_and_wf_detach_returns_at_once
+    a_run("r-20d4")
+    @store.append("r-20d4", type: "step.entered", author: "runner", payload: { "to" => "verify_3", "trigger" => "done" })
+    @store.append("r-20d4", type: "script.started", author: "runner",
+                            payload: { "step" => "verify_3", "command" => "bin/test", "cwd" => @tmp })
+    got = File.join(@tmp, "got")
+    runner = Process.spawn(RbConfig.ruby, "-e",
+                           "trap('USR1') { File.write(ARGV[0], 'x', mode: 'a') }; File.write(ARGV[1], ''); sleep",
+                           got, "#{got}.ready", pgroup: true)
+    deadline = Time.now + 10
+    sleep 0.01 until File.exist?("#{got}.ready") || Time.now > deadline
+    hold("r-20d4", pid: runner, advertises: true)
+    start_daemon
+    before = File.binread(@store.events_path("r-20d4"))
+    line = "wf: r-20d4 is running a script (verify_3: bin/test); it moves to the daemon when the script ends\n"
+
+    2.times do
+      started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      assert_equal [0, line, ""], detach("r-20d4")
+      assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - started, :<, 2, "it does not wait for the move"
+    end
+    sleep 0.01 until File.size?(got).to_i >= 2 || Time.now > deadline
+    assert_equal "xx", File.read(got), "each wf detach signals the runner once"
+    assert_equal before, File.binread(@store.events_path("r-20d4"))
+  ensure
+    stop_daemon
+    if runner
+      Process.kill("KILL", runner)
+      Process.wait(runner)
+    end
   end
 
   def test_a_qualified_id_resolves_through_a_noted_root_and_is_echoed_as_typed

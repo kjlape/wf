@@ -1,6 +1,6 @@
 # 04: detach waits for a running script
 
-Status: not started; ready to build after 02 (Q6 decided: return at once).
+Status: done (2026-12-10, branch `detach-04`). `rake test`: 1199 runs, 0 failures.
 
 - **Depends on:** 02. **Parallel with:** 03, 05, 06, 07 (wave 2).
 - **Size:** S, est ~45 LOC (bottom-up ~30 × 1.5). **Axis:** simple vs complex (the move is deferred, not immediate).

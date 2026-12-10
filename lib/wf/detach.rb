@@ -3,6 +3,7 @@
 require "socket"
 require_relative "resume"
 require_relative "signatures"
+require_relative "views/daemon"
 
 module Wf
   # `wf detach <run>` (cycle detach): which runs may move from a terminal's
@@ -82,15 +83,25 @@ module Wf
     # after the runner's run.detached. Returns the lines to print; raises
     # Refused when the run ended or paused first, the runner went away
     # without handing it over, or nothing came within wait seconds (the
-    # runner still moves at its next safe point).
+    # runner still moves at its next safe point). In a script step it does
+    # not wait (Q6, slice 04): the runner moves once the script ends, and
+    # asking again only sets the flag that is already set.
     def move(store:, run:, shown:, env:, wait: WAIT, kill: Process.method(:kill))
-      seen = store.events(run).last&.fetch("seq") || 0
+      events = store.events(run)
+      seen = events.last&.fetch("seq") || 0
+      script = Views::Daemon.open_script(events)
       pid, = lock_holder(store, run)
       begin
         kill.call("USR1", pid)
       rescue Errno::ESRCH
         check!(store: store, run: run, shown: shown, env: env) # it ended or crashed just now: say which
       end
+      if script
+        p = script["payload"]
+        return ["wf: #{shown} is running a script (#{p["step"]}: #{p["command"]}); " \
+                "it moves to the daemon when the script ends"]
+      end
+
       deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + wait
       loop do
         events = store.events(run)
