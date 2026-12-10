@@ -17,12 +17,17 @@ module Wf
   class Clean
     ABANDONED = { "cause" => "error", "reason" => "abandoned" }.freeze
 
-    # cleanup: a LateCleanup.
-    def initialize(store:, repo:, adapter:, out:, err:, cleanup: nil)
+    # cleanup: a LateCleanup. resolver: ->(mux) { adapter }, for the mux
+    # each run recorded (Muxes.of_run, cycle multiplexers 03), asked once per
+    # {kind, socket} in a call; adapter: one adapter for every run instead
+    # (tests).
+    def initialize(store:, repo:, out:, err:, adapter: nil, resolver: nil, cleanup: nil)
       @cleanup = cleanup
       @store = store
       @repo = repo
       @adapter = adapter
+      @resolver = resolver
+      @adapters = {}
       @out = out
       @err = err
     end
@@ -30,10 +35,11 @@ module Wf
     # One named run without --force, as `wf clean` cleans it (the TUI's c):
     # its one line, the line `wf clean` prints for it, or
     # `<run>: nothing to clean` where `wf clean` prints nothing.
-    def self.line(store:, repo:, adapter:, run:, cleanup: nil)
+    def self.line(store:, repo:, run:, adapter: nil, resolver: nil, cleanup: nil)
       out = StringIO.new
       err = StringIO.new
-      new(store: store, repo: repo, adapter: adapter, out: out, err: err, cleanup: cleanup).call(run: run)
+      new(store: store, repo: repo, adapter: adapter, resolver: resolver, out: out, err: err, cleanup: cleanup)
+        .call(run: run)
       (out.string + err.string).lines.last&.chomp || "#{run}: nothing to clean"
     rescue Git::Error, Store::Error => e
       "#{run}: failed: #{e.message}"
@@ -99,7 +105,7 @@ module Wf
       base = created["base"]
       path = created["path"] if created["path"] && Dir.exist?(created["path"])
       branch = created["branch"] if created["branch"] && @repo && Git.branch_head(@repo, created["branch"])
-      tabs, tab_error = open_tabs(events, run)
+      tabs, tab_error, adapter = open_tabs(events, run)
       # With the mux unreachable and no worktree or branch left, there is
       # nothing to do now; its tabs are still recorded for a later clean.
       due, failed = cleanup_of(run, events, created)
@@ -124,7 +130,7 @@ module Wf
       return say(run, "left alone: #{broke}; #{force_cleans(run)}") || false if broke && !force
 
       thrown = thrown_away(branch, base) if force && branch && !dry_run
-      done, failures = dry_run ? plan(path, branch, tabs) : remove(path, branch, tabs, force: force)
+      done, failures = dry_run ? plan(path, branch, tabs) : remove(path, branch, tabs, adapter, force: force)
       done.unshift(dry_run ? "run cleanup #{due}" : "ran cleanup #{due}") if due && (dry_run || ran)
       failures.unshift(broke) if broke
       done << "#{dry_run ? "end" : "ended"} the run (abandoned)" if stale && (dry_run || abandon(run))
@@ -197,14 +203,14 @@ module Wf
       [done, []]
     end
 
-    def remove(path, branch, tabs, force:)
+    def remove(path, branch, tabs, adapter, force:)
       done = []
       failures = []
       attempt(failures) { Git.remove_worktree(@repo, path, force: force) && done << "removed worktree #{path}" } if path
       attempt(failures) { Git.delete_branch(@repo, branch, force: force) && done << "deleted branch #{branch}" } if branch
       unless tabs.empty?
         begin
-          tabs.each { |handle| @adapter.close(handle) }
+          tabs.each { |handle| adapter.close(handle) }
           done << "closed #{count(tabs.size, "tab")}"
         rescue Adapter::Error => e
           failures << "tabs left open (#{e.message})"
@@ -221,13 +227,27 @@ module Wf
 
     # Handles to the windows its session.opened events recorded (window_id,
     # or tab_id in a log from before cycle multiplexers) that are still open,
-    # or the mux's error when it cannot be asked.
+    # or the mux's error when it cannot be asked (or wf has no adapter for
+    # it); then the run's adapter.
     def open_tabs(events, run)
       ids = events.select { |e| e["type"] == "session.opened" }
                   .map { |e| e.dig("payload", "window_id") || e.dig("payload", "tab_id") }.compact.uniq
-      [ids.map { |id| Adapter::Handle.new(id, nil, run) }.select { |h| @adapter.window_exists?(h) }, nil]
+      return [[], nil] if ids.empty?
+
+      adapter = adapter_of(run)
+      [ids.map { |id| Adapter::Handle.new(id, nil, run) }.select { |h| adapter.window_exists?(h) }, nil, adapter]
     rescue Adapter::Error => e
       [[], e.message]
+    end
+
+    # The adapter of the mux run recorded: the injected one, else the
+    # resolver's, built once per {kind, socket}.
+    def adapter_of(run)
+      return @adapter if @adapter
+      raise Adapter::Error, "no multiplexer here" unless @resolver
+
+      mux = Muxes.of_run(@store, run)
+      @adapters[mux] ||= @resolver.call(mux)
     end
 
     def commits(n) = count(n, "commit")

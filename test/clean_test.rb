@@ -265,6 +265,105 @@ class CleanTest < Minitest::Test
     refute adapter.window_exists?(Wf::Adapter::Handle.new("fake-tab-1"))
   end
 
+  # Cycle multiplexers 03: each run's windows go to the adapter of the mux
+  # that run recorded (D3, D18), however many muxes the runs used.
+  def record_mux(run, mux)
+    events = @store.events(run)
+    FileUtils.rm_f(@store.events_path(run))
+    events.each do |e|
+      payload = e["type"] == "workflow.bound" ? e["payload"].merge("mux" => mux) : e["payload"]
+      append(run, e["type"], payload)
+    end
+  end
+
+  def asked_fake(tabs, asked)
+    fake = Wf::Adapters::Fake.new({ "open_tabs" => tabs }, clock: @clock, post: ->(*) { 0 })
+    fake.define_singleton_method(:window_exists?) { |h| (asked << h.to_a) && super(h) }
+    fake
+  end
+
+  def test_each_run_s_windows_go_to_the_adapter_of_the_mux_it_recorded
+    a_run("r-1")
+    deliver("r-1")
+    a_run("r-2")
+    deliver("r-2")
+    record_mux("r-2", { "kind" => "tmux", "socket" => "wf-x" })
+    asked = { herdr: [], tmux: [] }
+    fakes = { herdr: asked_fake(%w[t1 t2], asked[:herdr]), tmux: asked_fake(%w[t3 t4], asked[:tmux]) }
+    built = []
+    resolver = lambda do |mux|
+      built << mux
+      fakes.fetch(mux[:kind])
+    end
+    out = StringIO.new
+    code = Wf::Clean.new(store: @store, repo: @repo, resolver: resolver, out: out, err: StringIO.new).call
+    assert_equal 0, code, out.string
+    assert_equal [{ kind: :herdr, socket: nil }, { kind: :tmux, socket: "wf-x" }], built
+    assert_equal [["t1", nil, "r-1"], ["t2", nil, "r-1"]], asked[:herdr]
+    assert_equal [["t3", nil, "r-2"], ["t4", nil, "r-2"]], asked[:tmux]
+    refute(%w[t1 t2].any? { |t| fakes[:herdr].window_exists?(Wf::Adapter::Handle.new(t)) })
+    refute(%w[t3 t4].any? { |t| fakes[:tmux].window_exists?(Wf::Adapter::Handle.new(t)) })
+  end
+
+  def test_the_resolver_is_asked_once_per_mux_in_a_call
+    %w[r-1 r-2].each do |r|
+      a_run(r)
+      deliver(r)
+    end
+    calls = 0
+    fake = Wf::Adapters::Fake.new({ "open_tabs" => %w[t1 t2 t3 t4] }, clock: @clock, post: ->(*) { 0 })
+    resolver = ->(_mux) { (calls += 1) && fake }
+    Wf::Clean.new(store: @store, repo: @repo, resolver: resolver, out: StringIO.new, err: StringIO.new).call
+    assert_equal 1, calls
+  end
+
+  def test_a_mux_wf_has_not_built_leaves_that_run_s_tabs_open_and_cleans_the_others
+    path1 = a_run("r-1")
+    deliver("r-1")
+    path2 = a_run("r-2")
+    deliver("r-2")
+    record_mux("r-2", { "kind" => "nope" })
+    fake = Wf::Adapters::Fake.new({ "open_tabs" => %w[t1 t2] }, clock: @clock, post: ->(*) { 0 })
+    resolver = ->(mux) { mux[:kind] == :herdr ? fake : raise(Wf::Adapter::Error, "wf: mux :nope is not built yet") }
+    out = StringIO.new
+    code = Wf::Clean.new(store: @store, repo: @repo, resolver: resolver, out: out, err: StringIO.new).call
+    assert_equal 1, code
+    assert_equal "r-1: cleaned: removed worktree #{path1}, deleted branch wf/r-1, closed 2 tabs\n" \
+                 "r-2: cleaned: removed worktree #{path2}, deleted branch wf/r-2; " \
+                 "tabs left open (wf: mux :nope is not built yet)\n", out.string
+  end
+
+  # wf clean builds each run's adapter from the registry, with the run's
+  # recorded kind and socket.
+  class StubMux
+    BUILT = []
+    def self.new(env:, invocation_dir:, socket:)
+      BUILT << socket
+      FAKES.fetch(socket)
+    end
+    FAKES = {}
+  end
+
+  def test_wf_clean_builds_each_run_s_mux_from_the_registry
+    %w[r-1 r-2].each do |r|
+      a_run(r)
+      deliver(r)
+    end
+    record_mux("r-1", { "kind" => "stubmux", "socket" => "one" })
+    record_mux("r-2", { "kind" => "stubmux", "socket" => "two" })
+    StubMux::BUILT.clear
+    StubMux::FAKES.replace("one" => Wf::Adapters::Fake.new({ "open_tabs" => %w[t1 t2] }, clock: @clock, post: ->(*) { 0 }),
+                           "two" => Wf::Adapters::Fake.new({ "open_tabs" => %w[t3 t4] }, clock: @clock, post: ->(*) { 0 }))
+    Wf::Muxes::KINDS[:stubmux] = StubMux
+    out = StringIO.new
+    code = Wf::CLI.start(["clean"], env: @env, cwd: @repo, out: out, err: StringIO.new, clock: @clock)
+    assert_equal 0, code, out.string
+    assert_equal %w[one two], StubMux::BUILT
+    assert_equal 2, out.string.scan("closed 2 tabs").size
+  ensure
+    Wf::Muxes::KINDS.delete(:stubmux)
+  end
+
   # tui-v2 03: one named run, never --force, for the TUI's c. Same lines as wf clean.
   def one(run) = Wf::Clean.line(store: @store, repo: @repo, adapter: adapter, run: run)
 

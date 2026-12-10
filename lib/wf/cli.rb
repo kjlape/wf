@@ -502,7 +502,7 @@ module Wf
       end
 
       st = store
-      Clean.new(store: st, repo: clean_repo(st), adapter: clean_adapter, out: @out, err: @err,
+      Clean.new(store: st, repo: clean_repo(st), resolver: mux_resolver, out: @out, err: @err,
                 cleanup: late_cleanup(@cwd, @err))
            .call(force: force, dry_run: !!dry_run)
     rescue Git::Error, Store::Error => e
@@ -600,7 +600,18 @@ module Wf
     # The repository a run's worktree belongs to: dir's (the project's
     # checkout), else the state root's.
     def clean_repo(st, dir = @cwd) = Git.main_worktree(dir) || Git.main_worktree(st.root)
-    def clean_adapter = @adapter || Adapters::Herdr.new(env: @env, invocation_dir: @cwd)
+
+    # ->(mux) { adapter } for a run's recorded mux ({kind:, socket:}, from
+    # Muxes.of_run), each built once per resolver; an injected adapter (tests)
+    # answers for every mux.
+    def mux_resolver
+      return ->(_mux) { @adapter } if @adapter
+
+      built = {}
+      lambda do |mux|
+        built[mux] ||= Muxes.build(mux[:kind], env: @env, invocation_dir: @cwd, options: { socket: mux[:socket] })
+      end
+    end
 
     # The TUI's c: one run, as wf clean cleans it, never --force.
     def tui_clean(stores, qrun)
@@ -608,7 +619,7 @@ module Wf
       root = stores.root_for(qrun)
       dir = root.home ? @cwd : root.checkout.to_s
       # The TUI owns the terminal: the cleanup's progress lines go nowhere.
-      Clean.line(store: st, repo: clean_repo(st, dir), adapter: clean_adapter, run: run,
+      Clean.line(store: st, repo: clean_repo(st, dir), resolver: mux_resolver, run: run,
                  cleanup: late_cleanup(dir, StringIO.new))
     rescue Git::Error => e
       "#{run}: failed: #{e.message}"
@@ -656,7 +667,7 @@ module Wf
                 workflow: tui_workflow,
                 workflows: -> { Tui::StartRun.workflows(tui_workflow, trust_store, project: project.info) },
                 start: ->(workflow, request) { tui_start(workflow, request) },
-                adapter: tui_adapter, resume: ->(run) { tui_resume(st, run) },
+                adapter: tui_adapter, resolver: mux_resolver, resume: ->(run) { tui_resume(st, run) },
                 paused: ->(run) { tui_resume_paused(st, run) }, stop: ->(why) { tui_stop(why) },
                 daemon: -> { tui_machine })
     rescue OwnerKey::Error => e
