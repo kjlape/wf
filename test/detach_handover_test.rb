@@ -20,7 +20,7 @@ class DetachHandoverTest < Minitest::Test
 
   WORKFLOW = <<~RUBY
     human :owner
-    script :work, run: 'until [ -f "$HOME/seen" ]; do sleep 0.02; done'
+    script :work, run: 'until [ -f "$HOME/release" ]; do sleep 0.02; done'
     script :finish, run: "true"
 
     workflow :fix do
@@ -177,21 +177,29 @@ class DetachHandoverTest < Minitest::Test
     wait_for { state(run).state == :done }
   end
 
-  # Requested during a script step: the script ends, then the run moves at
-  # the boundary, before the next step is entered.
-  def test_a_run_asked_during_a_script_moves_at_the_next_step_boundary
+  # Requested during a script step (slice 04): wf detach says the run moves
+  # when the script ends and returns at once; asking again changes nothing.
+  # The script, released by the test, ends; then the run moves at the
+  # boundary, before the next step is entered, and only once.
+  def test_a_run_asked_during_a_script_moves_once_after_the_script_ends
     start_daemon
     pid, run = terminal_run("between", "script.started")
 
-    code, out, = detach(run)
-    assert_equal 0, code
-    assert_equal "wf: #{run} is now in the daemon (notes, between, at work)\n", out.lines.first
-    assert_equal 0, exit_status(pid).exitstatus, File.read(err_log)
+    line = "wf: #{run} is running a script (work: until [ -f \"$HOME/release\" ]; do sleep 0.02; done); " \
+           "it moves to the daemon when the script ends\n"
+    2.times { assert_equal [0, line, ""], detach(run) }
+    wait_for { File.exist?(File.join(@tmp, "seen")) }
+    refute_includes types(run), "run.detached", "the script is not cut off"
+    File.write(File.join(@tmp, "release"), "")
 
-    detached = after(run, "step.reported").drop(1)
-    assert_equal "run.detached", detached[0]["type"]
+    assert_equal 0, exit_status(pid).exitstatus, File.read(err_log)
+    tail = after(run, "script.started").map { |e| e["type"] }
+    assert_equal %w[script.started script.ended step.reported run.detached run.started], tail.first(5)
+    assert_equal 1, types(run).count("run.detached")
+    assert_equal 1, types(run).count("script.started"), "the script is not run again"
+    detached = after(run, "run.detached")
     assert_equal({ "by" => "owner", "via" => "command", "step" => "work", "waiting" => nil }, detached[0]["payload"])
-    assert_equal ["run.started", "resume"], [detached[1]["type"], detached[1].dig("payload", "cause")]
+    assert_equal "resume", detached[1].dig("payload", "cause")
     @pids << registry.all.find { |e| e["run"] == run }&.fetch("pid")
     wait_for { state(run).turn_open && state(run).turn_role == "owner" }
     assert_equal 1, events(run).count { |e| e["type"] == "step.entered" && e.dig("payload", "to") == "work" }
