@@ -206,4 +206,87 @@ class TuiCLITest < Minitest::Test
   ensure
     r&.close
   end
+
+  # Cycle multiplexers 09: inside tmux, with no daemon, n and y open their
+  # command in a new window of the TUI's own session. tmux is a script on
+  # PATH that logs each call (with the TMUX it saw) and answers as tmux 3.7b.
+  FAKE_TMUX = <<~SH
+    #!/bin/sh
+    echo "TMUX=$TMUX PANE=$TMUX_PANE | $*" >> "$(dirname "$0")/calls.log"
+    case "$1" in
+      -V) echo "tmux 3.7b" ;;
+      display-message) echo '$7' ;;
+      new-window)
+        while [ "$1" != "-c" ]; do shift; done
+        echo "\$7 @12 %20 $2" ;;
+    esac
+  SH
+
+  INSIDE = { "TMUX" => "/tmp/tmux-1000/default,4242,0", "TMUX_PANE" => "%3" }.freeze
+
+  def inside_tmux
+    bin = File.join(@tmp, "bin")
+    FileUtils.mkdir_p(bin)
+    File.write(File.join(bin, "tmux"), FAKE_TMUX)
+    File.chmod(0o755, File.join(bin, "tmux"))
+    env = @env.merge(INSIDE, "PATH" => "#{bin}:#{ENV.fetch("PATH")}", "WF_BIN_DIR" => "/opt/wf/exe")
+    [Wf::CLI.new(env: env, cwd: @tmp, out: StringIO.new, err: StringIO.new, clock: @clock),
+     -> { File.readlines(File.join(bin, "calls.log"), chomp: true) }]
+  end
+
+  def test_n_inside_tmux_opens_wf_run_in_a_window_of_the_tuis_session
+    cli, calls = inside_tmux
+    r = cli.send(:tui_start, "fix", "do it")
+    refute_kind_of Wf::Tui::StartRun::Rejected, r, r.respond_to?(:message) && r.message
+    assert_equal Wf::Tui::StartRun::Ok.new(workflow: "fix", tab: "@12", word: "window"), r
+    log = calls.call
+    assert(log.all? { |l| l.start_with?("TMUX=#{INSIDE["TMUX"]} PANE=%3 | ") }, log.join("\n"))
+    cmds = log.map { |l| l.split(" | ", 2).last }
+    assert_equal "display-message -p -t %3 \#{session_id}", cmds[1]
+    assert_equal "new-window -d -t $7: -n wf run fix -c #{@tmp} -e WF_STATE_DIR=#{@env["WF_STATE_DIR"]} " \
+                 "-e XDG_STATE_HOME=#{@env["XDG_STATE_HOME"]} -P -F \#{session_id} \#{window_id} \#{pane_id} " \
+                 "\#{pane_current_path}", cmds[2]
+    assert_equal "send-keys -t %20 -l export PATH='#{cli.instance_variable_get(:@env)["PATH"]}'; " \
+                 "'/opt/wf/exe/wf' run 'fix' 'do it'", cmds[3]
+    assert_equal "send-keys -t %20 Enter", cmds[4]
+    assert_equal "started wf run fix in window @12",
+                 Wf::Tui::App.new(owner_key_id: "k", state_dir: "/s").update(:noop)
+                   .then { |a| a.with(submit: Wf::Tui::App::Submit.new(run: nil, exit: "fix", text: "x", kind: :start)) }
+                   .update(Wf::Tui::App::Answered.new(r)).notice
+  end
+
+  STALE = <<~RUBY
+    script :check, run: "exit 1"
+    human :owner
+
+    workflow :fix do
+      step :check, by: :check
+    end
+  RUBY
+
+  def test_y_inside_tmux_opens_wf_resume_in_a_window_of_the_tuis_session
+    File.write(File.join(@tmp, "workflow.rb"), STALE)
+    env = @env.merge("XDG_CONFIG_HOME" => File.join(@tmp, "config"), "HOME" => @tmp)
+    @env = env
+    Wf::Trust.from_env(env).trust!(Wf::Loader.digest(STALE))
+    Wf::OwnerKey.init!(Wf::OwnerKey.dir(env))
+    fake = Wf::Adapters::Fake.new({}, clock: Wf::FakeClock.new, post: ->(*) { 0 })
+    assert_equal 1, Wf::CLI.start(%w[run fix two], env: env, cwd: @tmp, out: StringIO.new, err: StringIO.new,
+                                                   clock: Wf::FakeClock.new, adapter: fake)
+    run = @store.runs.first
+    path = @store.events_path(run)
+    lines = File.readlines(path)
+    File.write(path, lines.take(lines.index { |l| JSON.parse(l)["type"] == "step.entered" } + 1).join)
+
+    cli, calls = inside_tmux
+    stores = Wf::Stores.for(Wf::Project.resolve(cwd: @tmp, env: @env), env: @env, clock: @clock)
+    r = cli.send(:tui_resume, stores, run)
+    refute_kind_of Wf::Tui::StartRun::Rejected, r, r.respond_to?(:message) && r.message
+    assert_equal Wf::Tui::StartRun::ResumeOk.new(run: run, tab: "@12", word: "window"), r
+    cmds = calls.call.map { |l| l.split(" | ", 2).last }
+    assert_equal "display-message -p -t %3 \#{session_id}", cmds[1]
+    assert cmds[2].start_with?("new-window -d -t $7: -n wf resume #{run} -c #{@tmp} -e WF_STATE_DIR="), cmds[2]
+    assert cmds[3].end_with?("; '/opt/wf/exe/wf' resume '#{run}'"), cmds[3]
+    assert_equal "resuming #{run} in window @12", Wf::Tui.resume_notice(->(_) { r }, run)
+  end
 end

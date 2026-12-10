@@ -525,4 +525,55 @@ class TmuxAdapterTest < Minitest::Test
     assert_instance_of Wf::Adapters::Tmux, Wf::CLI.new(env: INSIDE, cwd: Dir.pwd).send(:tui_adapter)
     assert_instance_of Wf::Adapters::Herdr, Wf::CLI.new(env: {}, cwd: Dir.pwd).send(:tui_adapter)
   end
+
+  # Cycle multiplexers 09: the TUI's n and y open `wf run` and `wf resume` in
+  # a window of the TUI's own session.
+
+  def test_the_host_launches_without_a_group_in_a_window_of_the_tuis_own_session
+    with_tmp do |dir|
+      shell = ScriptedShell.new do |args|
+        case args.first
+        when "display-message" then ["$7\n", "", 0]
+        when "new-window" then ["$7 @12 %20 #{dir}\n", "", 0]
+        end
+      end
+      env = { "PATH" => "/wf/exe:/usr/bin", "WF_STATE_DIR" => "/s", "TMUX_TMPDIR" => "/t" }
+      h = adapter(shell, env: INSIDE, host: true).launch(command: "'/w/wf' run 'fix' 'x'", env: env, cwd: dir,
+                                                          label: "wf run fix")
+      assert_equal ["@12", "%20", nil], h.to_a
+      assert_equal [["display-message", "-p", "-t", "%3", '#{session_id}'],
+                    ["new-window", "-d", "-t", "$7:", "-n", "wf run fix", "-c", dir, "-e", "WF_STATE_DIR=/s",
+                     "-e", "TMUX_TMPDIR=/t", "-P", "-F", "\#{session_id} \#{window_id} \#{pane_id} \#{pane_current_path}"],
+                    ["send-keys", "-t", "%20", "-l", "export PATH='/wf/exe:/usr/bin'; '/w/wf' run 'fix' 'x'"],
+                    %w[send-keys -t %20 Enter]], shell.calls
+      assert_equal [INSIDE] * 4, shell.envs
+    end
+  end
+
+  def test_the_hosts_window_opened_elsewhere_is_closed_and_refused
+    shell = ScriptedShell.new do |args|
+      case args.first
+      when "display-message" then ["$7\n", "", 0]
+      when "new-window" then ["$7 @12 %20 /\n", "", 0]
+      end
+    end
+    e = assert_raises(Wf::Adapter::Error) do
+      adapter(shell, env: INSIDE, host: true).launch(command: "wf", env: {}, cwd: "/nonexistent/x", label: "wf run fix")
+    end
+    assert_match(/opened the window in \/ instead of \/nonexistent\/x/, e.message)
+    assert_equal %w[kill-window -t @12], shell.calls.last
+  end
+
+  def test_the_host_needs_the_tuis_pane_to_find_its_session
+    e = assert_raises(Wf::Adapter::Error) do
+      adapter(ScriptedShell.new { flunk "ran tmux" }, env: { "TMUX" => INSIDE["TMUX"] }, host: true)
+        .launch(command: "wf", env: {}, cwd: Dir.pwd, label: "wf run fix")
+    end
+    assert_equal "tmux: TMUX_PANE is not set, so there is no session to open wf run fix in", e.message
+  end
+
+  def test_tmux_says_window_and_the_others_tab
+    assert_equal "window", adapter(ScriptedShell.new).window_word
+    assert_equal "tab", Wf::Adapters::Herdr.new(env: {}, invocation_dir: Dir.pwd).window_word
+  end
 end
