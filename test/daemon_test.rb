@@ -121,12 +121,43 @@ class DaemonTest < Minitest::Test
     end
   end
 
+  # Cycle multiplexers 04 (D6, D19): one answer per registered multiplexer,
+  # in registry order; "herdr" is kept for older clients, equal to
+  # muxes["herdr"].
+  def test_status_answers_every_mux_and_keeps_herdr
+    with_env do |env|
+      health = { tmux: ->(_env) { "installed (3.7b)" } }
+      with_daemon(env, herdr_up: ->(_env) { true }, mux_health: health) do
+        answer = Wf::Daemon::Client.request(env, { "op" => "status" })
+        assert_equal({ "herdr" => "up", "tmux" => "installed (3.7b)" }, answer["muxes"])
+        assert_equal Wf::Muxes::KINDS.keys.map(&:to_s), answer["muxes"].keys
+        assert_equal answer["muxes"]["herdr"], answer["herdr"]
+      end
+      with_daemon(env, mux_health: { herdr: ->(_env) { "unreachable" } }) do
+        answer = Wf::Daemon::Client.request(env, { "op" => "status" })
+        assert_equal({ "herdr" => "unreachable", "tmux" => "not installed" }, answer["muxes"])
+        assert_equal "unreachable", answer["herdr"]
+      end
+    end
+  end
+
+  # A kind the registry names but has no adapter for yet answers so, not
+  # "unreachable" (cycle multiplexers 04).
+  def test_the_default_probe_of_a_kind_not_built_says_not_built
+    with_env do |env|
+      assert_equal "not built", Wf::Daemon.default_health(:none_such).call(env)
+      assert_equal "not installed", Wf::Daemon.default_health(:herdr).call(env.merge("HERDR_BIN_PATH" => NO_HERDR))
+    end
+  end
+
   # Guard: a daemon a test starts without its own probe never asks the
-  # machine's herdr (test_helper's default says it is not installed).
-  def test_a_test_daemon_never_asks_the_machines_herdr
+  # machine's multiplexers (test_helper's default says none is installed).
+  def test_a_test_daemon_never_asks_the_machines_muxes
     with_env do |env|
       with_daemon(env) do
-        assert_equal "not installed", Wf::Daemon::Client.request(env, { "op" => "status" })["herdr"]
+        answer = Wf::Daemon::Client.request(env, { "op" => "status" })
+        assert_equal "not installed", answer["herdr"]
+        assert_equal(Wf::Muxes::KINDS.keys.to_h { |k| [k.to_s, "not installed"] }, answer["muxes"])
       end
     end
   end
@@ -144,11 +175,11 @@ class DaemonTest < Minitest::Test
   end
 
   # A herdr that does not answer does not hold status up past its bound
-  # (HerdrProbe::WAIT, here herdr_probe_wait).
+  # (MuxProbe::WAIT, here mux_probe_wait).
   def test_status_answers_unreachable_when_herdr_hangs
     release = Queue.new
     with_env do |env|
-      with_daemon(env, herdr_up: ->(_env) { release.pop }, herdr_probe_wait: 0.05) do
+      with_daemon(env, herdr_up: ->(_env) { release.pop }, mux_probe_wait: 0.05) do
         started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
         assert_equal "unreachable", Wf::Daemon::Client.request(env, { "op" => "status" }, timeout: 5)["herdr"]
         assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - started, :<, 0.5

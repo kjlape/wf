@@ -36,13 +36,25 @@ module Wf
       false
     end
 
+    # The health probe of kind when no test injects one: its adapter's
+    # health, or "not built" for a kind the registry names without an
+    # adapter.
+    def self.default_health(kind)
+      lambda do |env|
+        Muxes::KINDS[kind] ? Muxes.build(kind, env: env, invocation_dir: Dir.pwd).health : "not built"
+      end
+    end
+
     # out: where the daemon's own lines go. signals: the ones that stop it
-    # (none in tests, which call #stop). herdr_up: ->(env) { bool }, whether
-    # herdr's server answers (recovery waits for it, polling each herdr_poll
-    # seconds, for at most herdr_wait; status keeps its answer herdr_ttl
-    # seconds and waits at most herdr_probe_wait seconds for one).
-    def initialize(env:, clock: Clock.new, out: $stderr, wf_argv: nil, signals: %w[TERM INT], herdr_up: nil,
-                   herdr_poll: 1, herdr_wait: nil, herdr_ttl: HerdrProbe::TTL, herdr_probe_wait: HerdrProbe::WAIT)
+    # (none in tests, which call #stop). mux_health: {kind => ->(env) {
+    # String }}, each multiplexer's health (Adapter#health) where the
+    # default (Daemon.default_health) is not wanted; herdr_up: ->(env) {
+    # bool }, the older form of herdr's: true is "up", false "unreachable".
+    # Recovery waits for a multiplexer with :restore, polling each mux_poll
+    # seconds, for at most mux_wait; status keeps each answer mux_ttl
+    # seconds and waits at most mux_probe_wait seconds for one.
+    def initialize(env:, clock: Clock.new, out: $stderr, wf_argv: nil, signals: %w[TERM INT], mux_health: {},
+                   herdr_up: nil, mux_poll: 1, mux_wait: nil, mux_ttl: MuxProbe::TTL, mux_probe_wait: MuxProbe::WAIT)
       @env = env
       @clock = clock
       @out = out
@@ -50,15 +62,12 @@ module Wf
       @signals = signals
       @paths = Paths.new(env)
       @children = Children.new(self)
-      @herdr_up = herdr_up || lambda do |e|
-        health = Muxes.build(:herdr, env: e, invocation_dir: Dir.pwd).health
-        raise Adapter::Missing, "herdr: not installed" if health == "not installed"
-
-        health == "up"
-      end
-      @herdr_probe = HerdrProbe.new(@herdr_up, env, ttl: herdr_ttl, wait: herdr_probe_wait)
-      @herdr_poll = herdr_poll
-      @herdr_wait = herdr_wait
+      health = Muxes::KINDS.keys.to_h { |kind| [kind, Daemon.default_health(kind)] }.merge(mux_health)
+      health[:herdr] = ->(e) { herdr_up.call(e) ? "up" : "unreachable" } if herdr_up
+      @mux_health = health
+      @mux_probes = health.to_h { |kind, h| [kind, MuxProbe.new(h, env, ttl: mux_ttl, wait: mux_probe_wait)] }
+      @mux_poll = mux_poll
+      @mux_wait = mux_wait
       @wake_r, @wake_w = IO.pipe
       @stopping = false
     end
@@ -112,12 +121,18 @@ module Wf
       why.to_s.empty? ? "the daemon is stopping" : "the daemon is stopping (#{why})"
     end
 
-    # herdr as status reports it: "waiting" while recovery waits for it;
-    # otherwise as herdr answers now (HerdrProbe, recovery's polls among its
-    # answers): "up", "unreachable" or "not installed". Recovery's own state,
-    # which decides holding runs, is its own.
-    def herdr
-      @recovery&.herdr == "waiting" ? "waiting" : @herdr_probe.state
+    # Each registered multiplexer as status reports it, {"herdr" => "up",
+    # "tmux" => "installed (3.7b)"}, in registry order: "waiting" while
+    # recovery waits for it; otherwise as it answers now (MuxProbe,
+    # recovery's polls among its answers). Recovery's own state, which
+    # decides holding runs, is its own.
+    def muxes = @mux_probes.keys.to_h { |kind| [kind.to_s, mux(kind)] }
+
+    # herdr's line, kept for clients from before cycle multiplexers.
+    def herdr = mux(:herdr)
+
+    def mux(kind)
+      @recovery&.state(kind) == "waiting" ? "waiting" : @mux_probes.fetch(kind).state
     end
 
     private
@@ -144,10 +159,10 @@ module Wf
 
     # What the daemon does before it serves. Slices add a line each:
     # 08 recovers the runs it held: the registry is swept here, and the wait
-    # for herdr and the resumes run in a thread, so status answers meanwhile.
+    # for each multiplexer with :restore and the resumes run in a thread, so status answers meanwhile.
     def boot
-      @recovery = Recovery.new(self, herdr_up: @herdr_probe.observing(@herdr_up), poll: @herdr_poll, wait: @herdr_wait || Recovery::HERDR_WAIT,
-                                     out: @out)
+      health = @mux_health.to_h { |kind, h| [kind, @mux_probes.fetch(kind).observing(h)] }
+      @recovery = Recovery.new(self, mux_health: health, poll: @mux_poll, wait: @mux_wait || Recovery::MUX_WAIT, out: @out)
       @recovery.start
     end
 
@@ -187,4 +202,4 @@ require_relative "daemon/ops/start"
 require_relative "daemon/ops/resume"
 require_relative "daemon/ops/stop"
 require_relative "daemon/recovery"
-require_relative "daemon/herdr_probe"
+require_relative "daemon/mux_probe"

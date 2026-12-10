@@ -1,6 +1,6 @@
 # 04: the daemon reports and waits on each mux
 
-Status: not started.
+Status: done (2026-12-10). Choices made while building are in DECISIONS, "Cycle multiplexers 04": notably probes answer health strings (`mux_health:`, `herdr_up:` kept), and a kind with no adapter yet reads `not built` and is never waited on.
 
 - **Depends on:** 01 (the registry, `health`, `:restore`, `Muxes.of_run` from the bound source).
   - **Parallel with:** 02, 05, 06 (wave 1).
