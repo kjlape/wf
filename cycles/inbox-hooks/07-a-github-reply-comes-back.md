@@ -1,6 +1,6 @@
 # 07: a GitHub reply comes back
 
-Status: not started.
+Status: done (2026-12-10). `rake test`: 1288 runs, 0 failures (1282 before). The choices made while building are under "Decisions (made while building)" below; the 👍 smoke check has not been run against the real GitHub.
 
 - **Depends on:** 06. **Parallel with:** 03, 05, 09, 10, 11, 12 (wave 2). **Lane:** C.
 - **Size:** S, est ~105 LOC (bottom-up ~70 × 1.5: listing comments per issue ~25, reactions on every comment ~25, normalizing signals ~20; analogue: 06). **Axis:** operation (poll).
@@ -26,6 +26,16 @@ The GitHub half of pitch decision 10's inbound side. The rules that turn signals
 ## Done when
 
 Given canned comments where `octocat` commented and then 👍'd the second option comment, `poll` returns both option comments (`option` 1 and 2), `octocat`'s comment (`option: null`) and one `thumbs_up` on option 2's comment, each with author, time and URL, and `rake test` passes without network.
+
+## Decisions (made while building)
+
+- **Size:** `poll` is ~45 lines with comments, against ~105 estimated; no stub change was needed (its argv-prefix routes match `gh api <path>`).
+- **Paging:** `gh api <path> --paginate --slurp`, which prints one array per page, flattened; one call per issue for comments and one per comment for reactions. `--slurp` needs gh 2.48 or later (the owner's is 2.106.1).
+- **Reactions are fetched only for comments whose `reactions["+1"]` count is not 0**, tighter than the slice's `total_count`, so a comment with only a heart costs no call. A comment without a `reactions` rollup is asked anyway. The `+1` filter still applies to what comes back.
+- **The closing comment** (`<!-- wf:closed -->`) is dropped before its reactions are asked for, so a 👍 on it is not reported either (the protocol's 👍s are on reported comments only).
+- **Errors:** any `gh` failure on an item, a 404 included, answers `{error: "<ref>: gh: exit <n>: <stderr's last line>"}` with exit 0 (the protocol's `{error}` for items that cannot be read), and the whole poll fails; a malformed ref is the same `<ref>: not a GitHub issue ref: ...`.
+- **Signals come in GitHub's order:** per item, each comment followed by its 👍s. The protocol allows any order; wf orders by `at`.
+- **Smoke:** after the second forward it polls the real issue and checks the two option comments come back (numeric string id, `#issuecomment-<id>` URL, author, ISO 8601 time), so the real comment shape is checked without a person. `WF_SMOKE_WAIT=<seconds>` adds the wait for a human 👍 on an option.
 
 ## Deployment
 

@@ -198,6 +198,117 @@ class AdapterGithubTest < Minitest::Test
     assert_equal [0, {}], [status, result]
   end
 
+  # Inbox hooks 07: poll. Canned gh api JSON in the shape of GitHub's REST
+  # responses (issue comments and their reactions), as `gh api --paginate
+  # --slurp` prints it: one array per page.
+  COMMENTS_PATH = "repos/example/inbox/issues/12/comments"
+  OCTOCAT = { "login" => "octocat", "id" => 583_231, "type" => "User" }.freeze
+  HUBOT = { "login" => "hubot", "id" => 480_938, "type" => "User" }.freeze
+
+  def poll_request(items = [{ "key" => KEY, "ref" => "example/inbox#12" }])
+    { "protocol" => 1, "verb" => "poll", "hook" => { "name" => "github", "settings" => SETTINGS }, "items" => items }
+  end
+
+  def gh_comment(id, body, at, user: OCTOCAT, issue: URL, plus_one: 0, total: plus_one)
+    { "id" => id, "node_id" => "IC_#{id}", "html_url" => "#{issue}#issuecomment-#{id}",
+      "issue_url" => issue.sub("https://github.com/", "https://api.github.com/repos/"), "user" => user,
+      "body" => body, "created_at" => at, "updated_at" => at, "author_association" => "OWNER",
+      "reactions" => { "url" => "https://api.github.com/repos/example/inbox/issues/comments/#{id}/reactions",
+                       "total_count" => total, "+1" => plus_one, "-1" => 0, "laugh" => 0, "hooray" => 0,
+                       "confused" => 0, "heart" => total - plus_one, "rocket" => 0, "eyes" => 0 } }
+  end
+
+  def gh_reaction(id, content, at, user: OCTOCAT)
+    { "id" => id, "node_id" => "REA_#{id}", "user" => user, "content" => content, "created_at" => at }
+  end
+
+  # The issue of the slice's "done when": two option comments, octocat's own
+  # note from the same account, a 👍 by octocat on option 2 (beside hubot's
+  # heart), hubot's heart on option 1, and wf's closing comment.
+  def thread_routes
+    comments = [
+      gh_comment(2001, "1. Spaces — matches the rest of the repo\n\n<!-- wf:option 1 -->", "2026-12-10T10:41:09Z",
+                 total: 1),
+      gh_comment(2002, "2. Tabs\n\n<!-- wf:option 2 -->", "2026-12-10T10:41:10Z", plus_one: 1, total: 2),
+      gh_comment(2003, "and fix .editorconfig while you are there", "2026-12-10T11:02:30Z"),
+      gh_comment(2004, "Answered via github (octocat): picked Tabs.\n\n<!-- wf:closed -->", "2026-12-10T11:04:00Z")
+    ]
+    [{ "argv" => ["api", COMMENTS_PATH], "stdout" => JSON.generate([comments.first(2), comments.drop(2)]) },
+     { "argv" => ["api", "repos/example/inbox/issues/comments/2001/reactions"],
+       "stdout" => JSON.generate([[gh_reaction(91, "heart", "2026-12-10T11:00:00Z", user: HUBOT)]]) },
+     { "argv" => ["api", "repos/example/inbox/issues/comments/2002/reactions"],
+       "stdout" => JSON.generate([[gh_reaction(92, "heart", "2026-12-10T11:01:00Z", user: HUBOT),
+                                   gh_reaction(93, "+1", "2026-12-10T11:03:12Z")]]) }]
+  end
+
+  def test_poll_reports_every_comment_and_every_thumbs_up_with_author_time_and_url
+    status, result, err, calls = run_adapter(poll_request, thread_routes)
+    assert_equal [0, ""], [status, err]
+    assert_equal [
+      { "key" => KEY, "kind" => "comment", "id" => "2001", "author" => "octocat",
+        "text" => "1. Spaces — matches the rest of the repo\n\n<!-- wf:option 1 -->", "at" => "2026-12-10T10:41:09Z",
+        "url" => "#{URL}#issuecomment-2001", "option" => 1 },
+      { "key" => KEY, "kind" => "comment", "id" => "2002", "author" => "octocat",
+        "text" => "2. Tabs\n\n<!-- wf:option 2 -->", "at" => "2026-12-10T10:41:10Z",
+        "url" => "#{URL}#issuecomment-2002", "option" => 2 },
+      { "key" => KEY, "kind" => "comment", "id" => "2003", "author" => "octocat",
+        "text" => "and fix .editorconfig while you are there", "at" => "2026-12-10T11:02:30Z",
+        "url" => "#{URL}#issuecomment-2003", "option" => nil },
+      { "key" => KEY, "kind" => "thumbs_up", "comment_id" => "2002", "by" => "octocat", "at" => "2026-12-10T11:03:12Z" }
+    ], result["signals"].sort_by { |s| [s["kind"], s["id"].to_s] }
+    list = calls.first
+    assert_equal ["api", COMMENTS_PATH], list.first(2)
+    assert_includes list, "--paginate"
+    assert_includes list, "--slurp"
+  end
+
+  def test_poll_asks_for_reactions_only_on_comments_with_a_thumbs_up
+    _, _, _, calls = run_adapter(poll_request, thread_routes)
+    asked = calls_of(calls, "api").map { |c| c[1] }.grep(/reactions/)
+    assert_equal %w[2002], asked.map { |p| p[%r{comments/(\d+)/reactions}, 1] }
+    calls_of(calls, "api").each { |c| assert_includes c, "--paginate" }
+  end
+
+  def test_poll_reports_a_thumbs_up_on_the_owners_own_comment
+    comments = [gh_comment(2003, "Neither: use the repo's .editorconfig", "2026-12-10T11:02:30Z", plus_one: 1)]
+    routes = [{ "argv" => ["api", COMMENTS_PATH], "stdout" => JSON.generate([comments]) },
+              { "argv" => ["api", "repos/example/inbox/issues/comments/2003/reactions"],
+                "stdout" => JSON.generate([[gh_reaction(93, "+1", "2026-12-10T11:02:40Z")],
+                                           [gh_reaction(94, "+1", "2026-12-10T11:05:00Z", user: HUBOT)]]) }]
+    _, result, = run_adapter(poll_request, routes)
+    thumbs = result["signals"].select { |s| s["kind"] == "thumbs_up" }
+    assert_equal [%w[2003 octocat 2026-12-10T11:02:40Z], %w[2003 hubot 2026-12-10T11:05:00Z]],
+                 thumbs.map { |s| s.values_at("comment_id", "by", "at") }
+    assert_nil result["signals"].find { |s| s["kind"] == "comment" }["option"]
+  end
+
+  def test_poll_covers_every_item_in_one_call
+    other = "https://github.com/example/inbox/issues/13"
+    routes = thread_routes + [
+      { "argv" => ["api", "repos/example/inbox/issues/13/comments"],
+        "stdout" => JSON.generate([[gh_comment(3001, "ship it", "2026-12-10T12:00:00Z", user: HUBOT, issue: other)]]) }
+    ]
+    items = [{ "key" => KEY, "ref" => "example/inbox#12" },
+             { "key" => "r-77c0:4@example/app", "ref" => "example/inbox#13" }]
+    status, result, = run_adapter(poll_request(items), routes)
+    assert_equal 0, status
+    assert_equal({ KEY => 4, "r-77c0:4@example/app" => 1 }, result["signals"].map { |s| s["key"] }.tally)
+    hubot = result["signals"].find { |s| s["key"] == "r-77c0:4@example/app" }
+    assert_equal ["3001", "hubot", "#{other}#issuecomment-3001"], hubot.values_at("id", "author", "url")
+  end
+
+  def test_poll_with_no_items_calls_nothing
+    status, result, _, calls = run_adapter(poll_request([]), [])
+    assert_equal [0, { "signals" => [] }], [status, result]
+    assert_empty calls
+  end
+
+  def test_poll_of_an_issue_that_is_gone_is_an_error_naming_it
+    routes = [{ "argv" => ["api", COMMENTS_PATH], "stderr" => "gh: Not Found (HTTP 404)\n", "exit" => 1 }]
+    status, result, = run_adapter(poll_request, routes)
+    assert_equal [0, { "error" => "example/inbox#12: gh: exit 1: gh: Not Found (HTTP 404)" }], [status, result]
+  end
+
   def test_a_ref_that_is_not_repo_hash_number_is_an_error
     status, result, _, calls = run_adapter(close_request(ref: "example/inbox"), fresh_routes)
     assert_equal [1, { "error" => %(not a GitHub issue ref: "example/inbox" (want owner/repo#number)) }],

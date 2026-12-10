@@ -10,8 +10,13 @@ require "time"
 # Skips unless WF_SMOKE_GITHUB_REPO is set and `gh auth status` succeeds. It
 # forwards a question with two options through the real adapter and gh,
 # checks the issue, its labels, its marker and its option comments, forwards
-# it again (the same issue comes back), then closes it. It leaves a closed
-# issue and the wf labels in that repository.
+# it again (the same issue comes back), polls it (inbox hooks 07: its option
+# comments come back as signals), then closes it. It leaves a closed issue and
+# the wf labels in that repository.
+#
+# With WF_SMOKE_WAIT=<seconds> it also prints the issue's URL and waits up to
+# that long for a person to 👍 an option comment there, then checks that poll
+# reports the 👍 with who gave it and when. The default, 0, skips the wait.
 class AdapterGithubSmokeTest < Minitest::Test
   ADAPTER = File.expand_path("../adapters/github-issues/wf-hook-github", __dir__)
   PROJECT = "example/smoke"
@@ -72,10 +77,40 @@ class AdapterGithubSmokeTest < Minitest::Test
     end
     assert_equal forwarded, again, "a second forward of the same key did not find the issue"
 
+    item = { "key" => key, "ref" => forwarded["ref"] }
+    comments = call("poll", "items" => [item])["signals"].select { |s| s["kind"] == "comment" }
+    assert_equal [1, 2], comments.map { |c| c["option"] }
+    comments.each do |c|
+      assert_equal key, c["key"]
+      assert_match(/\A\d+\z/, c["id"])
+      assert_match(/\A#{Regexp.escape(forwarded["url"])}#issuecomment-#{c["id"]}\z/, c["url"])
+      refute_empty c["author"]
+      Time.iso8601(c["at"])
+    end
+    wait_for_a_thumbs_up(item, forwarded["url"], comments.map { |c| c["id"] })
+
     assert_equal({}, call("close", "item" => { "key" => key, "ref" => forwarded["ref"] },
                                    "outcome" => { "kind" => "run_ended", "text" => "wf smoke test done." }))
     closed = gh_json("issue", "view", number, "--repo", @repo, "--json", "state,comments")
     assert_equal "CLOSED", closed["state"]
     assert_includes closed["comments"].last["body"], "<!-- wf:closed -->"
+  end
+
+  def wait_for_a_thumbs_up(item, url, option_ids)
+    wait = ENV.fetch("WF_SMOKE_WAIT", "0").to_i
+    return if wait <= 0
+
+    puts "\n  👍 an option comment on #{url} within #{wait}s"
+    deadline = Time.now + wait
+    thumbs = []
+    while thumbs.empty? && Time.now < deadline
+      sleep 5
+      thumbs = call("poll", "items" => [item])["signals"].select { |s| s["kind"] == "thumbs_up" }
+    end
+    refute_empty thumbs, "no 👍 reported within #{wait}s"
+    thumb = thumbs.first
+    assert_includes option_ids, thumb["comment_id"]
+    refute_empty thumb["by"]
+    Time.iso8601(thumb["at"])
   end
 end

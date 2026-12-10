@@ -14,8 +14,9 @@
 #
 # forward opens one issue per question in its project's repository, labelled
 # wf and wf:<project>, with the key's marker in its body, then one comment per
-# option; close comments with the outcome and closes the issue. A ref is
-# "<owner>/<repo>#<number>".
+# option; poll reports every comment on each issue but wf's closing one, and
+# every 👍 on those comments, as they are now; close comments with the outcome
+# and closes the issue. A ref is "<owner>/<repo>#<number>".
 require_relative "../lib/wf_hook"
 
 module WfHookGithub
@@ -25,6 +26,8 @@ module WfHookGithub
   HOW_WITH_OPTIONS = "👍 the option you pick. To add a note, comment first, then 👍 the option. " \
                      "To answer in your own words, comment and 👍 your own comment."
   HOW_WITHOUT_OPTIONS = "Comment to answer."
+  OPTION_MARKER = /<!-- wf:option (\d+) -->/
+  CLOSED_MARKER = "<!-- wf:closed -->"
 
   module_function
 
@@ -37,6 +40,46 @@ module WfHookGithub
     issue = existing(repo, q["key"]) || open_issue(repo, q)
     { "ref" => "#{repo}##{issue["number"]}", "url" => issue["url"] }
   end
+
+  # Raw signals only: wf's comments are told apart by marker, never by author,
+  # and the whitelist and the 👍 rules are wf's, not the adapter's.
+  def poll(req)
+    signals = req["items"].to_a.flat_map do |item|
+      repo, number = parse_ref(item["ref"])
+      issue_signals(item["key"], repo, number)
+    rescue WfHook::Error => e
+      return { "error" => "#{item["ref"]}: #{e.message}" }
+    end
+    { "signals" => signals }
+  end
+
+  def issue_signals(key, repo, number)
+    comments = api("repos/#{repo}/issues/#{number}/comments").reject { |c| c["body"].to_s.include?(CLOSED_MARKER) }
+    comments.flat_map do |c|
+      id = c["id"].to_s
+      option = c["body"].to_s[OPTION_MARKER, 1]
+      comment = { "key" => key, "kind" => "comment", "id" => id, "author" => c.dig("user", "login"),
+                  "text" => c["body"], "at" => c["created_at"], "url" => c["html_url"],
+                  "option" => option&.to_i }
+      [comment, *thumbs_up(key, repo, c)]
+    end
+  end
+
+  # The comment's +1 reactions. GitHub's per-comment counts spare a call for
+  # each comment without a +1.
+  def thumbs_up(key, repo, comment)
+    counts = comment["reactions"]
+    return [] if counts && counts["+1"].to_i.zero?
+
+    api("repos/#{repo}/issues/comments/#{comment["id"]}/reactions").select { |r| r["content"] == "+1" }.map do |r|
+      { "key" => key, "kind" => "thumbs_up", "comment_id" => comment["id"].to_s, "by" => r.dig("user", "login"),
+        "at" => r["created_at"] }
+    end
+  end
+
+  # Every page of a GitHub REST list, flattened (gh api --paginate --slurp
+  # prints one array per page).
+  def api(path) = JSON.parse(gh("api", path, "--paginate", "--slurp")).flatten(1)
 
   def close(req)
     repo, number = parse_ref(req.dig("item", "ref"))
@@ -106,6 +149,7 @@ end
 if $PROGRAM_NAME == __FILE__
   WfHook.run(
     "forward" => WfHookGithub.method(:forward),
+    "poll" => WfHookGithub.method(:poll),
     "close" => WfHookGithub.method(:close)
   )
 end
