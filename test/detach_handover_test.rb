@@ -1,0 +1,199 @@
+# frozen_string_literal: true
+
+require "test_helper"
+require "open3"
+require "rbconfig"
+
+# Cycle detach 02: `wf detach <run>` on a terminal run between steps or
+# waiting on the owner hands it to the daemon (overview Q1, Q2, Q3, Q6). The
+# terminal's runner is a process this test spawns (the wf-terminal-run
+# fixture), and the daemon runs in a thread with the wf-daemon-child
+# fixture, under a temp XDG_STATE_HOME. Every process signalled is one this
+# test spawned, and each is killed in teardown.
+class DetachHandoverTest < Minitest::Test
+  include WfTestHelpers
+
+  CHILD = File.expand_path("fixtures/wf-daemon-child", __dir__)
+  TERMINAL = File.expand_path("fixtures/wf-terminal-run", __dir__)
+  GIT_ENV = { "GIT_AUTHOR_NAME" => "t", "GIT_AUTHOR_EMAIL" => "t@example.invalid",
+              "GIT_COMMITTER_NAME" => "t", "GIT_COMMITTER_EMAIL" => "t@example.invalid" }.freeze
+
+  WORKFLOW = <<~RUBY
+    human :owner
+    script :work, run: 'until [ -f "$HOME/seen" ]; do sleep 0.02; done'
+    script :finish, run: "true"
+
+    workflow :fix do
+      step :approve, by: :owner, prompt: "Ship it?"
+      step :finish, by: :finish
+    end
+
+    workflow :between do
+      step :work, by: :work
+      step :approve, by: :owner, prompt: "Ship it?"
+      step :finish, by: :finish
+    end
+  RUBY
+
+  def setup
+    # A short prefix: a unix socket path is limited to 107 bytes.
+    @tmp = File.realpath(Dir.mktmpdir("wfd"))
+    @env = { "XDG_STATE_HOME" => File.join(@tmp, "s"), "XDG_CONFIG_HOME" => File.join(@tmp, "c"),
+             "HOME" => @tmp, "PATH" => ENV.fetch("PATH"), "HERDR_BIN_PATH" => NO_HERDR, **GIT_ENV }
+    @key = Wf::OwnerKey.init!(Wf::OwnerKey.dir(@env))
+    @repo = File.join(@tmp, "notes")
+    FileUtils.mkdir_p(@repo)
+    git("init", "--quiet", "--initial-branch=main")
+    File.write(File.join(@repo, "workflow.rb"), WORKFLOW)
+    git("add", "-A")
+    git("commit", "--quiet", "-m", "init")
+    Wf::Trust.from_env(@env).trust!(Wf::Loader.digest(WORKFLOW))
+    @pids = []
+  end
+
+  def teardown
+    @daemon&.stop
+    @thread&.join(5)
+    pids = @pids + registry.all.filter_map { |e| e["pid"] }
+    pids.uniq.each do |pid|
+      Process.kill("KILL", -pid)
+    rescue Errno::ESRCH, Errno::EPERM
+      nil
+    end
+    pids.each do |pid|
+      Process.wait(pid)
+    rescue Errno::ECHILD
+      nil
+    end
+    FileUtils.rm_rf(@tmp)
+  end
+
+  def git(*args)
+    _, err, st = Open3.capture3(GIT_ENV, "git", "-C", @repo, *args)
+    raise err unless st.success?
+  end
+
+  # The daemon in a thread. Each child it spawns is checked first: nobody
+  # holds the run's lock by then, so the terminal's runner has let it go.
+  def start_daemon
+    @daemon = Wf::Daemon.new(env: @env, out: StringIO.new, signals: [], wf_argv: [RbConfig.ruby, CHILD])
+    @held_at_spawn = []
+    spawner = @daemon.children.instance_variable_get(:@spawner)
+    held = @held_at_spawn
+    st = store
+    spawner.define_singleton_method(:spawn) do |argv, **opts|
+      held << st.live?(argv[1])
+      super(argv, **opts)
+    end
+    @thread = Thread.new { @daemon.run }
+    wait_for { Wf::Daemon::Client.running?(@env) }
+  end
+
+  def wait_for(seconds = 20)
+    deadline = Time.now + seconds
+    until (got = yield)
+      raise "timed out" if Time.now > deadline
+
+      sleep 0.02
+    end
+    got
+  end
+
+  def registry = Wf::Daemon::Registry.new(Wf::Daemon::Paths.new(@env).held_dir)
+  def store = Wf::Store.new(Wf::Project.resolve(cwd: @repo, env: @env).state_root, clock: Wf::Clock.new)
+  def events(run) = store.events(run)
+  def types(run) = events(run).map { |e| e["type"] }
+  def state(run) = Wf::Signatures.project(events(run))
+  def err_log = File.join(@tmp, "terminal.err")
+
+  # A terminal `wf run <workflow>` in its own process group; returns [pid,
+  # run] once the run's log has until_type.
+  def terminal_run(workflow, until_type)
+    before = store.runs
+    pid = Process.spawn(@env.merge("WF_TEST_DETACH_SEEN" => File.join(@tmp, "seen")), RbConfig.ruby, TERMINAL,
+                        @repo, "run", workflow, "go", pgroup: true, unsetenv_others: true, in: File::NULL,
+                                                      out: File.join(@tmp, "terminal.out"), err: err_log)
+    @pids << pid
+    run = nil
+    wait_for do
+      raise "wf run exited: #{File.read(err_log)}" if Process.wait(pid, Process::WNOHANG)
+
+      run ||= (store.runs - before).find { |r| File.exist?(store.events_path(r)) }
+      run && types(run).include?(until_type)
+    end
+    [pid, run]
+  end
+
+  def exit_status(pid)
+    _, status = Process.wait2(pid)
+    @pids.delete(pid)
+    status
+  end
+
+  def detach(run)
+    out = StringIO.new
+    err = StringIO.new
+    code = Wf::CLI.start(["detach", run], env: @env, cwd: @repo, out: out, err: err, clock: Wf::FakeClock.new)
+    [code, out.string, err.string]
+  end
+
+  def after(run, type) = events(run).drop_while { |e| e["type"] != type }
+
+  def test_a_terminal_runner_advertises_detach_in_its_lock
+    pid, run = terminal_run("fix", "turn.started")
+    assert_equal "#{pid} #{run} detach", File.read(store.run_lock_path(run)).strip
+  end
+
+  def test_a_run_waiting_on_the_owner_moves_to_the_daemon_and_ends_done_there
+    start_daemon
+    pid, run = terminal_run("fix", "turn.started")
+
+    code, out, err = detach(run)
+    assert_equal [0, ""], [code, err]
+    assert_equal "wf: #{run} is now in the daemon (notes, fix, at approve)\n" \
+                 "wf: follow it with: wf show #{run}@notes, or wf tui\n", out
+
+    status = exit_status(pid)
+    terminal = File.read(err_log)
+    assert_equal 0, status.exitstatus, terminal
+    assert_equal "wf: #{run} detached to the daemon; this terminal is free\n", terminal.lines.last
+
+    detached = events(run).find { |e| e["type"] == "run.detached" } or flunk("no run.detached")
+    assert_equal({ "by" => "owner", "via" => "command", "step" => "approve", "waiting" => "owner" },
+                 detached["payload"])
+    resumed = after(run, "run.detached")[1]
+    assert_equal ["run.started", "resume"], [resumed["type"], resumed.dig("payload", "cause")]
+    refute_equal pid, resumed.dig("payload", "pid")
+    assert_equal [false], @held_at_spawn, "the terminal's runner had let the lock go before the child spawned"
+    refute_includes types(run), "run.ended"
+    assert_equal 1, types(run).count("turn.started"), "the daemon waits on the same owner turn"
+
+    child = registry.all.find { |e| e["run"] == run } or flunk("the daemon does not hold #{run}")
+    @pids << child["pid"]
+    assert_equal "#{child["pid"]} #{run} detach", File.read(store.run_lock_path(run)).strip
+
+    assert_instance_of Wf::Actions::Answer::Ok,
+                       Wf::Actions::Answer.call(store: store, run: run, exit: "done", text: "ship it", key: @key)
+    wait_for { state(run).state == :done }
+  end
+
+  # Requested during a script step: the script ends, then the run moves at
+  # the boundary, before the next step is entered.
+  def test_a_run_asked_during_a_script_moves_at_the_next_step_boundary
+    start_daemon
+    pid, run = terminal_run("between", "script.started")
+
+    code, out, = detach(run)
+    assert_equal 0, code
+    assert_equal "wf: #{run} is now in the daemon (notes, between, at work)\n", out.lines.first
+    assert_equal 0, exit_status(pid).exitstatus, File.read(err_log)
+
+    detached = after(run, "step.reported").drop(1)
+    assert_equal "run.detached", detached[0]["type"]
+    assert_equal({ "by" => "owner", "via" => "command", "step" => "work", "waiting" => nil }, detached[0]["payload"])
+    assert_equal ["run.started", "resume"], [detached[1]["type"], detached[1].dig("payload", "cause")]
+    @pids << registry.all.find { |e| e["run"] == run }&.fetch("pid")
+    wait_for { state(run).turn_open && state(run).turn_role == "owner" }
+    assert_equal 1, events(run).count { |e| e["type"] == "step.entered" && e.dig("payload", "to") == "work" }
+  end
+end
