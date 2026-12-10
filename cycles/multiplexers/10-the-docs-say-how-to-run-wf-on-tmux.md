@@ -1,6 +1,6 @@
 # 10: the docs say how to run wf on tmux
 
-Status: not started.
+Status: done (2026-12-10). Choices made while building are in DECISIONS, "Cycle multiplexers 10": notably the wf-migrate draft waits in `cycles/multiplexers/wf-migrate-0.6.0.md` until `VERSION` is bumped (the migrate test refuses a step past it), and mise pins no tmux. The release offer is the owner's to answer.
 
 - **Depends on:** 02, 03, 04, 05, 06, 07, 08, 09.
 - **Size:** docs, plus a toolchain pin.
