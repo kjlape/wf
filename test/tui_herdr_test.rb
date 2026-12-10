@@ -27,9 +27,11 @@ class TuiHerdrTest < Minitest::Test
 
   def test_g_on_an_agent_step_asks_to_focus_its_tab
     a = run_view([step("build", "dev"), step("review", "reviewer")],
-                 [V::Session.new(role: "dev", window: "w1:t2"), V::Session.new(role: "reviewer", window: "w1:t3")])
-    assert_equal Wf::Tui::App::Focus.new(tab: "w1:t2", role: "dev"), a.update("g").focus
-    assert_equal Wf::Tui::App::Focus.new(tab: "w1:t3", role: "reviewer"), a.update(:down).update("g").focus
+                 [V::Session.new(role: "dev", window: "w1:t2", pane: "w1:p2"),
+                  V::Session.new(role: "reviewer", window: "w1:t3")])
+    assert_equal Wf::Tui::App::Focus.new(tab: "w1:t2", pane: "w1:p2", run: "r-1", role: "dev"), a.update("g").focus
+    assert_equal Wf::Tui::App::Focus.new(tab: "w1:t3", pane: nil, run: "r-1", role: "reviewer"),
+                 a.update(:down).update("g").focus
   end
 
   def test_g_on_a_human_or_script_step_or_one_without_a_session_gives_the_notice
@@ -42,10 +44,10 @@ class TuiHerdrTest < Minitest::Test
     assert_nil a.update("g").focus
   end
 
-  def test_focused_and_a_closed_tab
+  def test_focused_and_a_closed_window
     a = run_view([step("build", "dev")], [V::Session.new(role: "dev", window: "w1:t2")]).update("g")
     assert_nil a.update(Wf::Tui::App::Focused.new(text: nil)).focus
-    assert_equal "dev's tab is closed", a.update(Wf::Tui::App::Focused.new(text: "dev's tab is closed")).notice
+    assert_equal "dev's window is closed", a.update(Wf::Tui::App::Focused.new(text: "dev's window is closed")).notice
   end
 
   def test_the_run_view_help_says_g_tab
@@ -101,9 +103,9 @@ class TuiHerdrTest < Minitest::Test
     a.call("run.ended", { "cause" => "blocked", "reason" => "no_ready", "message" => "first\nsecond" })
   end
 
-  def loop_with(adapter, turns, frames: Recorder.new)
+  def loop_with(adapter, turns, frames: Recorder.new, resolver: nil)
     Wf::Tui.run(store: @store, owner_key_id: "k", input: Turns.new(@clock, turns), painter: frames, clock: @clock,
-                adapter: adapter)
+                adapter: adapter, resolver: resolver)
     frames
   end
 
@@ -138,20 +140,65 @@ class TuiHerdrTest < Minitest::Test
     refute called
   end
 
-  def test_the_loop_focuses_through_the_adapter_or_says_the_tab_is_closed
+  # A run at an agent step, its dev in window t1 (pane p1); mux: what its
+  # workflow.bound records.
+  def a_run_with_dev(mux: nil)
     a = ->(type, payload) { @store.append("r-1", type: type, author: "runner", payload: payload) }
-    a.call("workflow.bound", { "workflow" => "fix", "digest" => "d" })
+    a.call("workflow.bound", { "workflow" => "fix", "digest" => "d", "mux" => mux }.compact)
     a.call("run.started", { "cause" => "start" })
     a.call("step.entered", { "from" => nil, "to" => "build" })
     a.call("session.opened", { "role" => "dev", "tab_id" => "t1", "pane_id" => "p1" })
     a.call("turn.started", { "role" => "dev", "turn" => 1 })
     a.call("run.ended", { "cause" => "blocked", "reason" => "no_ready" })
+  end
+
+  def g_frames(resolver, adapter: nil) = loop_with(adapter, [[nil, "v"], [nil, nil], [nil, "g"], [nil, nil]], resolver: resolver)
+
+  def test_the_loop_focuses_through_the_run_s_mux_or_says_the_window_is_closed
+    a_run_with_dev
     fake = Wf::Adapters::Fake.new({ "capabilities" => %w[status notify], "open_tabs" => ["t1"] }, clock: @clock, post: ->(*) { 0 })
-    loop_with(fake, [[nil, "v"], [nil, nil], [nil, "g"]])
+    asked = []
+    resolver = ->(mux) { (asked << mux) && fake }
+    g_frames(resolver)
     assert_equal ["t1"], fake.focused
+    assert_equal [{ kind: :herdr, socket: nil }], asked
     fake.close(Wf::Adapter::Handle.new("t1", nil))
-    frames = loop_with(fake, [[nil, "v"], [nil, nil], [nil, "g"], [nil, nil]])
+    frames = g_frames(resolver)
     assert_equal ["t1"], fake.focused
-    assert(frames.frames.any? { |f| f.last == "dev's tab is closed" })
+    assert(frames.frames.any? { |f| f.last == "dev's window is closed" })
+  end
+
+  # Cycle multiplexers 03: g follows the run's own mux and server, not the
+  # TUI's adapter, with the run in the handle.
+  def test_g_on_a_run_recorded_with_another_mux_asks_that_mux_with_the_run_in_the_handle
+    a_run_with_dev(mux: { "kind" => "tmux", "socket" => "wf-x" })
+    host = Wf::Adapters::Fake.new({ "open_tabs" => ["t1"] }, clock: @clock, post: ->(*) { 0 })
+    theirs = Wf::Adapters::Fake.new({ "open_tabs" => ["t1"] }, clock: @clock, post: ->(*) { 0 })
+    handles = []
+    theirs.define_singleton_method(:focus) { |h| handles << h.to_a }
+    g_frames(->(mux) { mux == { kind: :tmux, socket: "wf-x" } ? theirs : host }, adapter: host)
+    assert_equal [["t1", "p1", "r-1"]], handles
+    assert_empty host.focused
+  end
+
+  def test_g_without_a_resolver_says_there_is_no_multiplexer_here
+    a_run_with_dev
+    frames = g_frames(nil, adapter: adapter)
+    assert(frames.frames.any? { |f| f.last == "no multiplexer here" })
+  end
+
+  def test_g_on_a_mux_that_cannot_focus_yet_says_so
+    a_run_with_dev(mux: { "kind" => "tmux" })
+    stub = Wf::Adapters::Fake.new({ "open_tabs" => ["t1"] }, clock: @clock, post: ->(*) { 0 })
+    stub.define_singleton_method(:focus) { |_| raise NotImplementedError }
+    frames = g_frames(->(_) { stub })
+    assert(frames.frames.any? { |f| f.last == "wf: mux :tmux can't focus yet" })
+  end
+
+  def test_g_on_a_mux_wf_has_not_built_shows_the_registry_s_error
+    a_run_with_dev(mux: { "kind" => "nope" })
+    resolver = ->(mux) { Wf::Muxes.build(mux[:kind], env: {}, invocation_dir: @tmp) }
+    frames = g_frames(resolver)
+    assert(frames.frames.any? { |f| f.last.to_s.start_with?("wf: mux :nope is not built yet") })
   end
 end

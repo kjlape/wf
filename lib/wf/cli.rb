@@ -667,7 +667,7 @@ module Wf
                 workflow: tui_workflow,
                 workflows: -> { Tui::StartRun.workflows(tui_workflow, trust_store, project: project.info) },
                 start: ->(workflow, request) { tui_start(workflow, request) },
-                adapter: tui_adapter, resume: ->(run) { tui_resume(st, run) },
+                adapter: tui_adapter, resolver: mux_resolver, resume: ->(run) { tui_resume(st, run) },
                 paused: ->(run) { tui_resume_paused(st, run) }, stop: ->(why) { tui_stop(why) },
                 daemon: -> { tui_machine })
     rescue OwnerKey::Error => e

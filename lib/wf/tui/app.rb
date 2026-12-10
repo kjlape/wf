@@ -262,7 +262,7 @@ module Wf
         session = view.sessions.find { |x| x.role == role } if role && !step.human && !role.start_with?("script")
         return with(notice: "no tab for #{step.step}") unless session&.window
 
-        with(focus: App::Focus.new(tab: session.window, role: role))
+        with(focus: App::Focus.new(tab: session.window, pane: session.pane, run: viewing, role: role))
       end
 
       def answer_from_run
@@ -558,8 +558,9 @@ module Wf
       def initialize(names:, error:, untrusted: false, inputs: {}) = super
     end
     # g asks to Focus an agent's tab; the loop answers Focused, with why not
-    # (its tab is closed, or herdr's error) or nil.
-    App::Focus = Data.define(:tab, :role)
+    # (its window is closed, or the mux's error) or nil. run: the run viewed,
+    # whose recorded mux g goes through.
+    App::Focus = Data.define(:tab, :pane, :run, :role)
     App::Focused = Data.define(:text)
     # Enter on a stale run asks to resume it (y/n). y sets App::Resume; the
     # loop starts `wf resume <run>` in its own tab and answers Resumed with
