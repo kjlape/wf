@@ -51,7 +51,8 @@ class ConfigTest < Minitest::Test
   end
 
   def test_an_unknown_section_is_refused_by_line
-    assert_match(/\Awf: .*config\.toml:1: unknown section \[daemond\] \(known: daemon\)\z/, refused(%([daemond]\nstop_timeout = "1m"\n)))
+    assert_match(/\Awf: .*config\.toml:1: unknown section \[daemond\] \(known: daemon, hooks\.<name>\)\z/,
+                 refused(%([daemond]\nstop_timeout = "1m"\n)))
   end
 
   def test_an_unknown_key_names_its_sections_known_keys
@@ -73,5 +74,110 @@ class ConfigTest < Minitest::Test
       err = assert_raises(Wf::Config::Error, bad.inspect) { Wf::Config.duration(bad) }
       assert_equal %(must be "none" or a duration like "15m"), err.message
     end
+  end
+
+  # Inbox hooks 01: [hooks.<name>] tables, one level of sub-table with quoted
+  # keys; adapter and whitelist are wf's, the rest is the adapter's settings.
+  HOOKS = <<~TOML
+    workflow_repos = ["~/flows"]
+
+    [daemon]
+    stop_timeout = "15m"
+
+    [hooks.github]
+    adapter = "wf-hook-github" # on PATH, else bundled
+    whitelist = ["octocat"]
+    default_repo = "example/inbox"
+    labels = ["wf", "extra"]
+
+    [hooks.github.repos]
+    "acme/storefront" = "example/inbox"
+    plain_key = "example/other"
+
+    [ hooks . fizzy ]
+    adapter = "wf-hook-fizzy"
+    whitelist = ["owner@example.com", "other@example.com"]
+    board = "Agent questions"
+  TOML
+
+  def test_hook_tables_are_read_in_file_order
+    load(HOOKS) do |c, tmp|
+      assert_equal [File.join(tmp, "flows")], c.workflow_repos
+      assert_equal 900, c.daemon_stop_timeout
+      github, fizzy = c.hooks
+      assert_equal 2, c.hooks.size
+      assert_equal Wf::Hooks::Hook.new(name: "github", adapter: "wf-hook-github", whitelist: ["octocat"],
+                                       settings: { "default_repo" => "example/inbox", "labels" => %w[wf extra],
+                                                   "repos" => { "acme/storefront" => "example/inbox",
+                                                                "plain_key" => "example/other" } }),
+                   github
+      assert_equal "fizzy", fizzy.name
+      assert_equal %w[owner@example.com other@example.com], fizzy.whitelist
+      assert_equal({ "board" => "Agent questions" }, fizzy.settings)
+    end
+  end
+
+  def test_no_hooks_is_an_empty_list
+    load(%([daemon]\nstop_timeout = "1m"\n)) { |c| assert_equal [], c.hooks }
+    with_tmp { |tmp| assert_equal [], Wf::Config.load(env_for(tmp)).hooks }
+  end
+
+  def test_a_hook_without_adapter_or_whitelist_is_refused_naming_its_header
+    assert_match(/config\.toml:2: \[hooks\.github\] has no adapter\z/,
+                 refused(%(# hooks\n[hooks.github]\nwhitelist = ["octocat"]\n[hooks.github.repos]\n"a/b" = "c/d"\n)))
+    assert_match(/config\.toml:1: \[hooks\.github\] has no whitelist\z/,
+                 refused(%([hooks.github]\nadapter = "wf-hook-github"\n[daemon]\n)))
+  end
+
+  def test_an_empty_or_malformed_whitelist_or_adapter_is_refused_by_line
+    assert_match(/config\.toml:3: whitelist must be a non-empty list of strings\z/,
+                 refused(%([hooks.github]\nadapter = "a"\nwhitelist = []\n)))
+    assert_match(/config\.toml:3: whitelist must be a non-empty list of strings\z/,
+                 refused(%([hooks.github]\nadapter = "a"\nwhitelist = "octocat"\n)))
+    assert_match(/config\.toml:2: adapter must be a string\z/, refused(%([hooks.github]\nadapter = ["a"]\nwhitelist = ["o"]\n)))
+    assert_match(/config\.toml:2: adapter must be a string\z/, refused(%([hooks.github]\nadapter = ""\nwhitelist = ["o"]\n)))
+  end
+
+  def test_hooks_alone_is_refused_by_line
+    assert_match(/config\.toml:1: \[hooks\] needs a name: \[hooks\.<name>\]\z/, refused(%([hooks]\nadapter = "a"\n)))
+  end
+
+  def test_a_bad_hook_name_is_refused_by_line
+    assert_match(/config\.toml:1: hook name GitHub must match \[a-z\]\[a-z0-9_-\]\*\z/,
+                 refused(%([hooks.GitHub]\nadapter = "a"\nwhitelist = ["o"]\n)))
+  end
+
+  def test_a_sub_table_of_an_unknown_hook_is_refused_by_line
+    assert_match(/config\.toml:4: \[hooks\.gitlab\.repos\] is under no \[hooks\.gitlab\] above it\z/,
+                 refused(%([hooks.github]\nadapter = "a"\nwhitelist = ["o"]\n[hooks.gitlab.repos]\n)))
+  end
+
+  def test_a_sub_sub_table_is_refused_by_line
+    assert_match(/config\.toml:4: \[hooks\.github\.repos\.more\] nests too deep \(one level under a hook\)\z/,
+                 refused(%([hooks.github]\nadapter = "a"\nwhitelist = ["o"]\n[hooks.github.repos.more]\n)))
+    assert_match(/config\.toml:1: unknown section \[daemon\.x\]/, refused(%([daemon.x]\n)))
+  end
+
+  def test_a_quoted_key_outside_a_hooks_sub_table_is_refused_by_line
+    assert_match(/config\.toml:3: a quoted key is read only in a hook's sub-table, such as \[hooks\.<name>\.repos\]\z/,
+                 refused(%([hooks.github]\nadapter = "a"\n"x/y" = "z"\nwhitelist = ["o"]\n)))
+    assert_match(/config\.toml:1: a quoted key/, refused(%("workflow_repos" = []\n)))
+    assert_match(/config\.toml:2: a quoted key/, refused(%([daemon]\n"stop_timeout" = "1m"\n)))
+  end
+
+  def test_a_sub_table_holds_only_strings
+    assert_match(/config\.toml:5: a hook's sub-table holds only strings\z/,
+                 refused(%([hooks.github]\nadapter = "a"\nwhitelist = ["o"]\n[hooks.github.repos]\n"a/b" = ["c"]\n)))
+  end
+
+  def test_a_repeated_hook_or_sub_table_or_key_is_refused_by_line
+    hook = %([hooks.github]\nadapter = "a"\nwhitelist = ["o"]\n)
+    assert_match(/config\.toml:4: \[hooks\.github\] appears twice\z/, refused(hook + %([hooks.github]\n)))
+    assert_match(/config\.toml:6: \[hooks\.github\.repos\] appears twice\z/,
+                 refused(hook + %([hooks.github.repos]\n"a" = "b"\n[hooks.github.repos]\n)))
+    assert_match(/config\.toml:5: \[hooks\.github\.repos\] appears twice\z/,
+                 refused(hook + %(repos = "x"\n[hooks.github.repos]\n)))
+    assert_match(/config\.toml:4: \[hooks\.github\.whitelist\]: adapter and whitelist are wf's keys, not tables\z/,
+                 refused(hook + %([hooks.github.whitelist]\n)))
   end
 end

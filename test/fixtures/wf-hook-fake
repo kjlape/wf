@@ -1,0 +1,58 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+# A wf hook adapter for tests (inbox hooks 01), built on the shared helper as
+# the real ones are. It appends every request it gets to $WF_HOOK_FAKE_LOG
+# (JSON lines; requests refused for their protocol or verb are not logged)
+# and answers from $WF_HOOK_FAKE_SCRIPT, a JSON file read on every call:
+#
+#   { "forward": { "ref": "example/inbox#12", "url": "https://..." },
+#     "poll":    { "signals": [ ... ] },
+#     "close":   { "error": "no such item" } }
+#
+# A verb's entry is the result to answer with, except for these, which
+# answer otherwise (and may be combined with "stderr", a line for stderr):
+#   { "exit": 3 }        exit 3, nothing on stdout
+#   { "raw": "text" }    print text as is instead of JSON (exit 0)
+#   { "raise": "why" }   raise, so the helper answers {error} with exit 1
+#   { "sleep": 2, ... }  wait that many seconds first, then go on as above
+# A verb with no entry (or no script file) answers harmlessly: forward with
+# {ref: "fake:<key>", url: "https://example.invalid/fake/<key>"}, poll with
+# {signals: []}, close with {}.
+require_relative "../../adapters/lib/wf_hook"
+
+def script
+  path = ENV.fetch("WF_HOOK_FAKE_SCRIPT", "")
+  !path.empty? && File.file?(path) ? JSON.parse(File.read(path)) : {}
+end
+
+DEFAULTS = {
+  "forward" => lambda do |req|
+    key = req.dig("question", "key")
+    { "ref" => "fake:#{key}", "url" => "https://example.invalid/fake/#{key}" }
+  end,
+  "poll" => ->(_req) { { "signals" => [] } },
+  "close" => ->(_req) { {} }
+}.freeze
+
+handlers = DEFAULTS.to_h do |verb, default|
+  [verb, lambda do |req|
+    log = ENV.fetch("WF_HOOK_FAKE_LOG", "")
+    File.open(log, "a") { |f| f.puts JSON.generate(req) } unless log.empty?
+
+    entry = script[verb]
+    return default.call(req) unless entry
+
+    sleep entry["sleep"] if entry["sleep"]
+    warn entry["stderr"] if entry["stderr"]
+    raise entry["raise"] if entry["raise"]
+    exit entry["exit"] if entry["exit"]
+    if entry.key?("raw")
+      print entry["raw"]
+      exit 0
+    end
+    entry.except("sleep", "stderr")
+  end]
+end
+
+WfHook.run(handlers)
