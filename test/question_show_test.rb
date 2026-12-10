@@ -33,9 +33,9 @@ class QuestionShowTest < Minitest::Test
     out.string
   end
 
-  def reply(text: "Spaces.", pick: nil)
+  def reply(text: "Spaces.", pick: nil, via: nil)
     @store.hold_run("r-1") do
-      Wf::Actions::Reply.call(store: @store, run: "r-1", text: text, key: @key, pick: pick)
+      Wf::Actions::Reply.call(store: @store, run: "r-1", text: text, key: @key, pick: pick, via: via)
     end
   end
 
@@ -111,5 +111,35 @@ class QuestionShowTest < Minitest::Test
     asked
     reply
     %w[show status].each { |cmd| refute_includes cli(cmd, "r-1"), "picked:", cmd }
+  end
+
+  # Cycle inbox-hooks 04: an answer given through a hook says where it came from.
+  VIA = { hook: "github", author: "octocat", url: "https://example.test/1" }.freeze
+
+  def test_via_shows_on_the_question_row_and_the_asked_line
+    asked(options: OPTIONS)
+    reply(text: "", pick: 1, via: VIA)
+    assert_includes cli("show", "r-1"), "    asked: Tabs or spaces?…  answered  picked: Spaces  via github (octocat)
+"
+    append("question.delivered", { "question" => "r-1:6" })
+    %w[show status].each do |cmd|
+      assert_includes cli(cmd, "r-1"), "asked:    dev: Tabs or spaces? (#6), delivered, picked: Spaces, via github (octocat)
+", cmd
+    end
+  end
+
+  def test_via_without_a_pick_follows_the_answer_state
+    asked
+    reply(via: VIA)
+    assert_includes cli("show", "r-1"), "    asked: Tabs or spaces?…  answered  via github (octocat)
+"
+    assert_includes cli("status", "r-1"), "(#6), answered, not yet delivered, via github (octocat)
+"
+  end
+
+  def test_no_via_without_one
+    asked(options: OPTIONS)
+    reply(text: "", pick: 1)
+    %w[show status].each { |cmd| refute_includes cli(cmd, "r-1"), "via", cmd }
   end
 end
