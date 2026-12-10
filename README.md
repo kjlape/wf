@@ -280,6 +280,10 @@ An adapter is any executable that speaks the protocol in [`adapters/PROTOCOL.md`
 
 ### GitHub Issues
 
+`adapter = "wf-hook-github"` (bundled, in `adapters/github-issues/`) talks to GitHub through the `gh` CLI and its login, so `gh auth status` must succeed for the user wf runs as. Its settings are `repos`, a sub-table mapping each project to the `owner/repo` its questions go to, and an optional `default_repo` for every other project. Without `default_repo`, a question from an unmapped project is not forwarded and the hook reports `no repo for <project>`.
+
+Each question opens one issue in its project's repository, labelled `wf` and `wf:<project>` (the labels are created when missing). The title is the question's first line, cut at 80 characters; the body has the question in full, `run <run> · <project> · <step> · <role>`, how to answer, and a hidden `<!-- wf:key <key> -->` that lets a later forward find the issue instead of opening another. A question with options gets one comment per option (`1. Spaces — matches the rest of the repo`), each with a hidden `<!-- wf:option N -->`. When the question ends, wf comments how (marked `<!-- wf:closed -->`) and closes the issue. wf tells its own comments from yours by those markers, not by author, so the adapter may use your own GitHub account.
+
 ### Fizzy
 
 ### In the daemon
@@ -376,6 +380,7 @@ The dev toolchain (Ruby and herdr) is pinned to exact versions in `mise.toml` an
 rake            # unit tests + acceptance tests (fake adapter, fake clock, no network)
 rake at         # acceptance tests only (acceptance/NNN-*/)
 rake smoke      # real herdr, stub agent, no model; skips when herdr is absent
+rake smoke:hooks  # hook adapters against the real services; WF_SMOKE_GITHUB_REPO=<throwaway repo>, skips without it or gh auth
 ```
 
 See `wf-dev-brief.md` for the design, and `ITERATION-5.md` for the parts of it (the edge table, `on`/`requires:`/`judge`, the static graph checks) that plain Ruby replaced. `DECISIONS.md`, `LEAKS.md` and `SPIKES.md` record what each iteration decided and found.
