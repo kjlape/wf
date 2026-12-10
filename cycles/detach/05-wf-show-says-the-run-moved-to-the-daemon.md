@@ -1,6 +1,6 @@
 # 05: wf show says the run moved to the daemon
 
-Status: not started; ready to build after 02 (Q3 decided, 00-overview.md).
+Status: done (2026-12-10, branch `detach-05`). `rake test`: 1202 runs, 0 failures.
 
 - **Depends on:** 02. **Parallel with:** 03, 04, 06, 07 (wave 2).
 - **Size:** S, est ~35 LOC (bottom-up ~20 × 1.5). **Axis:** entry method (reading the history).
