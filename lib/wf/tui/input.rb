@@ -25,7 +25,11 @@ module Wf
                page_up: :page_up, page_down: :page_down, home: :home, end: :end }.freeze
       CHARS = { "\u0003" => :quit, "\r" => :enter, "\n" => :enter, "\b" => :backspace, "\u007F" => :backspace }.freeze
 
+      # Keypresses are read as UTF-8 whatever the locale: under C or POSIX
+      # (or no LANG, as under systemd or a bare SSH session) the IO's
+      # external encoding would be US-ASCII, and a non-ASCII key would raise.
       def initialize(io)
+        io.set_encoding(Encoding::UTF_8)
         @io = io
         @reader = TTY::Reader.new(input: io, interrupt: :noop, track_history: false)
       end
