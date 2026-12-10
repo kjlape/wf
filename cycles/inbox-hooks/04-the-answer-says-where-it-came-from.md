@@ -1,6 +1,6 @@
 # 04: the answer says where it came from
 
-Status: not started.
+Status: done (2026-12-10). `rake test`: 1241 runs, 0 failures, 0 errors under a UTF-8 locale; under `LC_CTYPE=C` 1 error that is not this slice's (`TuiInputTest#test_printable_characters_come_out_as_themselves`, invalid byte sequence in US-ASCII: the same on `inbox-hooks` before this slice, fixed on master by the TUI input UTF-8 commit, which `inbox-hooks` does not have yet). Choices made while building are under "Decisions (made while building)" below.
 
 - **Depends on:** none. **Parallel with:** 01, then 02, 06, 08 (waves 0–1). **Lane:** B (event).
 - **Size:** S, est ~60 LOC (bottom-up ~40 × 1.5: `Actions::Reply` ~15, the fold ~5, views ~20; analogue: structured-questions 02's `pick` on the same event). **Axis:** data variant (an answer given through a hook).
@@ -33,3 +33,11 @@ An answer recorded with `via: {hook: "github", author: "octocat", url: "https://
 ## Deployment
 
 Not applicable: an additive, optional event field. Old logs replay unchanged; an older wf reading a newer log ignores the key.
+
+## Decisions (made while building)
+
+- **The payload's `via`** is always the three keys, `{"hook", "author", "url"}`, `url` null when the caller gave none; any other key the caller passes is dropped. `Actions::Reply.call(via:)` takes a hash with symbol or string keys, so slice 03 can pass `{hook:, author:, url:}`.
+- **Refusals** (66, each ending `wf: nothing was recorded.`): `wf: the answer's via needs a hook and an author.` (not a hash, or `hook`/`author` missing, not a string, or blank); `wf: the answer's via url is not a string.`; `wf: the answer's via author is N bytes; the limit is 4096.` (any field over `Store::INLINE_CAP`). They come last, after today's refusals and the pick.
+- **The fold** keeps `via` as `{hook:, author:, url:}` (symbol keys, as `options`); the question carries `via: nil` from the ask on, as it does `pick`. A malformed `via` (not a hash, `hook` or `author` not a non-empty string, `url` neither null nor a string) is the anomaly `via <inspect> is not a hook and an author; ignored`, checked after the pick.
+- **`Views::Run::Question#via`** is the fold's hash, not the string `"github (octocat)"` the slice named, because the pager also needs the URL; `Views.via(via)` renders `github (octocat)` for the row and the `asked:` line.
+- **The pager's line** comes last, after the answer or the note: `Answered via github by octocat: <url>`, or `Answered via github by octocat` without a URL.
