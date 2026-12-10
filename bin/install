@@ -3,7 +3,7 @@
 
 # Installs wf from this checkout onto the owner's PATH, with its own Ruby
 # (cycle decoupling-core 08): builds the gem from the checkout and installs
-# it with Wf::Install, labelled with the commit (+dirty when lib/, exe/,
+# it with Wf::Install, labelled with the commit (+dirty when lib/, exe/, adapters/,
 # skill/ or the gemspec have uncommitted changes). A release, with no
 # checkout, goes through bin/install-gem instead.
 #
@@ -31,7 +31,7 @@ def capture!(*cmd)
 end
 
 sha = capture!("git", "rev-parse", "--short", "HEAD").strip
-dirty = !capture!("git", "status", "--porcelain", "--", "lib", "exe", "skill", "wf.gemspec").strip.empty?
+dirty = !capture!("git", "status", "--porcelain", "--", "lib", "exe", "skill", "adapters", "wf.gemspec").strip.empty?
 home = ENV.fetch("HOME")
 
 Dir.mktmpdir("wf-build") do |tmp|
