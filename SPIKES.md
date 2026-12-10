@@ -195,7 +195,7 @@ For the multiplexers pitch: how a tmux adapter does each `Adapter` operation, un
 - 1 MB (10,000 lines) arrived intact. The tmux calls took under 10 ms.
 - `send-keys -l` (literal) sends LF as `\n`, adds no bracketed paste, and passes ESC raw. It is unsafe for multi-line prompts.
 - Buffers are server-global, so use a unique name for each send. `-d` deletes the buffer after a successful paste. A paste to a missing pane fails (exit 1, `can't find pane: %999`) **and leaves the buffer behind**, so run `delete-buffer -b` in an `ensure`. A second `delete-buffer` fails with `unknown buffer: <name>`.
-- Not checked: whether a real Claude Code or Pi accepts the paste followed at once by Enter, and whether -r (LF) or CR suits them better. This needs a live agent.
+- Whether a real Claude Code or Pi accepts the paste followed at once by Enter, and whether -r (LF) or CR suits them better: see "Live agent check" below.
 
 **Liveness, the equivalent of herdr's `process-info`.**
 - tmux has no format for the foreground process group. These formats are available:
@@ -244,3 +244,14 @@ For the multiplexers pitch: how a tmux adapter does each `Adapter` operation, un
 - **`$TMUX`'s socket** when inside tmux: this equals the default socket unless the user runs `-L`/`-S` servers. A daemon or systemd unit has no `$TMUX`, so a run started inside a custom-socket tmux and resumed by the daemon would need the socket path recorded.
 - **A dedicated `-L wf` socket:** it is isolated, but `g`/`switch-client` from the user's tmux cannot reach it (see the socket mismatch above). The user would need `tmux -L wf attach`.
 - The `-P -F` output and all ids are per server, so whichever server is used, the event should record the socket path along with the ids.
+
+**Found while building slice 06 (tmux 3.7b).**
+- `list-panes -F` prints a tab in its format as `_`, so fields are split on another character (`|`).
+- A window option expands in `list-panes -F`: `#{@wf_run}` gives the tag, for a window or a pane target, in the same call as `#{pane_pid}`.
+- `kill-server`, and a server exiting with its last session, leave the `-L` socket file behind in `$TMUX_TMPDIR/tmux-<uid>/`.
+
+**Live agent check (2026-12-10, Claude Code 2.1.340, Pi 1.8.0).** On an isolated server (`-L wf-live-<n>`), in a throwaway directory, each agent was started by typing its command into the window's shell, as `launch` does, with no tools (`claude --tools ''`; `pi --no-tools --no-session --no-extensions --no-mcp --no-skills --no-context-files`). `send_text` then sent a two-line prompt ("The secret word is BANANA." / "Reply with the secret word reversed, in capitals, and nothing else.").
+- **Paste, then Enter at once:** both agents received the two lines whole, as one prompt, and submitted it: each answered `ANANAB`.
+- **CR or LF:** both work. With tmux's default (LF becomes CR inside the bracketed paste) and with `-r` (LF kept), each agent showed both lines and answered. wf keeps the default, without `-r`.
+- **Settle:** pasting at once when the agent first holds the foreground (about 0.2 s after the line was typed) failed for both. Claude Code showed the prompt in its input box but never submitted it; Pi's terminal echoed the text before Pi took the terminal, and nothing was submitted. A settle of 0.3 s, 0.5 s and 1 s each worked (Claude Code 4 of 4 at 1 s). The failure is silent: the turn waits for its timeout. wf settles 1 s (`Tmux::SETTLE`) before a pane's first prompt; a cold start on a slower machine may need more.
+- **Claude Code's folder trust:** in a directory it has not been told to trust, Claude Code opens with "Is this a project you created or one you trust?", whose default answer is "No, exit". A prompt pasted then, with its Enter, would choose it and end the agent. wf's agents need a trusted directory; this check accepted the dialog by hand before timing the settle.
