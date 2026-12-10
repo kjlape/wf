@@ -32,6 +32,10 @@ module Wf
     # Returns an opaque group id.
     def group(path:, repo:, label:) = raise(NotImplementedError)
 
+    # With :group, true when every run gets a group, worktree or not; false
+    # when only a run's worktree does.
+    def group_each_run? = false
+
     # Paste-aware; the agent receives text as one prompt.
     def send_text(handle, text) = raise(NotImplementedError)
 

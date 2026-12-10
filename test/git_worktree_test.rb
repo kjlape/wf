@@ -184,4 +184,35 @@ class GitWorktreeTest < Minitest::Test
       assert_equal "g-1", adapter.launches.first[:group]
     end
   end
+
+  # tmux opens a session for every run, worktree or not (cycle multiplexers, D20).
+  def test_an_adapter_that_groups_every_run_gets_a_group_without_a_worktree
+    with_tmp do |dir|
+      r, store, adapter = runner(dir, HELLO, script: { "capabilities" => %w[group],
+                                                       "on_prompt" => [[{ "post" => { "exit" => "done", "text" => "ok" } }]] })
+      def adapter.group_each_run? = true
+      def adapter.group(path:, repo:, label:) = (@grouped = [path, repo, label]) && "$3"
+      def adapter.name = "tmux"
+      store.claim_run(Wf::SequenceIds.new(["r-0001"])) { |id| r.start("x", run: id) }
+      events = store.events("r-0001")
+      assert_equal [dir, nil, "r-0001"], adapter.instance_variable_get(:@grouped)
+      assert_equal({ "group_id" => "$3", "path" => dir, "label" => "r-0001" },
+                   events.find { |e| e["type"] == "group.opened" }["payload"])
+      refute(events.any? { |e| e["type"] == "worktree.created" })
+      assert_equal "$3", adapter.launches.first[:group]
+      assert_includes r.instance_variable_get(:@log).string,
+                      "wf: warning: tmux reports no agent status, so turns end only by a result or turn_timeout"
+    end
+  end
+
+  def test_a_group_capable_adapter_that_groups_only_worktrees_gets_none_without_one
+    with_tmp do |dir|
+      r, store, adapter = runner(dir, HELLO, script: { "capabilities" => %w[status group],
+                                                       "on_prompt" => [[{ "post" => { "exit" => "done", "text" => "ok" } }]] })
+      def adapter.group(**) = raise("no group without a worktree")
+      store.claim_run(Wf::SequenceIds.new(["r-0001"])) { |id| r.start("x", run: id) }
+      refute(store.events("r-0001").any? { |e| e["type"] == "group.opened" })
+      assert_nil adapter.launches.first[:group]
+    end
+  end
 end
