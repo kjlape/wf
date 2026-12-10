@@ -34,7 +34,9 @@ module Wf
     # locks holds <state>/lock, so old and new runners never mix. A block
     # that raises before the run's first event (a refusal) takes the
     # directory with it.
-    def claim_run(ids)
+    # detach: the runner traps the detach signal, and its lock says so
+    # (#hold).
+    def claim_run(ids, detach: false)
       prepare_root
       raise Locked, "wf: a run is already live in this directory" if held?(lock_path)
       10.times do
@@ -49,7 +51,7 @@ module Wf
         # The directory is ours, so only a reader's brief shared lock can be
         # in the way: wait for it rather than fail.
         begin
-          return hold(id, wait: true) { yield id }
+          return hold(id, wait: true, detach: detach) { yield id }
         rescue StandardError
           FileUtils.rm_rf(run_dir(id)) unless File.exist?(events_path(id))
           raise
@@ -60,9 +62,9 @@ module Wf
 
     # Holds an existing run's lock for the block, as its runner would.
     # Raises Locked when some process already holds it.
-    def hold_run(run, &)
+    def hold_run(run, detach: false, &)
       FileUtils.mkdir_p(run_dir(run))
-      hold(run, wait: false, &)
+      hold(run, wait: false, detach: detach, &)
     end
 
     # True while some process holds the run's lock (or, for a runner from
@@ -210,13 +212,19 @@ module Wf
       end
     end
 
-    def hold(run, wait:)
+    # The lock file's third field: its runner can be detached (cycle detach
+    # Q1: wf detach signals no other runner).
+    DETACH_FIELD = "detach"
+
+    # The lock file reads `<pid> <run>`, with DETACH_FIELD after it when the
+    # runner can be detached.
+    def hold(run, wait:, detach: false)
       File.open(run_lock_path(run), File::RDWR | File::CREAT, 0o644) do |f|
         got = wait ? f.flock(File::LOCK_EX) : Store.take_lock(f)
         raise Locked, "wf: run #{run} is already live" unless got
 
         f.truncate(0)
-        f.write("#{Process.pid} #{run}\n")
+        f.write("#{Process.pid} #{run}#{" #{DETACH_FIELD}" if detach}\n")
         f.flush
         yield
       end

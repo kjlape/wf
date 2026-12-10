@@ -15,7 +15,7 @@ module Wf
     NOT_BUILT = "wf: detaching a live run is not built yet"
 
     # The lock file's third field: the runner traps SIGUSR1 (overview Q1).
-    ADVERTISED = "detach"
+    ADVERTISED = Store::DETACH_FIELD
 
     module_function
 
