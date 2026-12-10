@@ -282,6 +282,18 @@ An adapter is any executable that speaks the protocol in [`adapters/PROTOCOL.md`
 
 ### Fizzy
 
+`wf-hook-fizzy`, bundled, puts each question on one card on a Fizzy board, through the [`fizzy` CLI](https://github.com/basecamp/fizzy-cli) and its login (`fizzy auth status`):
+
+```toml
+[hooks.fizzy]
+adapter = "wf-hook-fizzy"
+whitelist = ["owner@example.com"]  # Fizzy users' email addresses
+board = "Inbox"                    # a board's name or id (required)
+column = "Asked"                   # a column on it, name or id (optional)
+```
+
+The card holds the question, its run, project, step and role, and how to answer; each option is a comment below it. An unknown board or column is the hook's error, and nothing is created. wf's markers are visible, as short code lines: `wf:key <key>` on the card, `wf:option N` on an option's comment, `wf:closed` on the comment wf leaves when the question ends, when it also closes the card. `rake smoke:hooks` with `WF_SMOKE_FIZZY_BOARD` set to a throwaway board tries the adapter against real Fizzy.
+
 ### In the daemon
 
 ### When a hook fails
