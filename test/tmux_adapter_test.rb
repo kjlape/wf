@@ -278,6 +278,126 @@ class TmuxAdapterTest < Minitest::Test
     refute adapter(ScriptedShell.new { fail_with("no server running on /tmp/tmux-1/x") }).window_exists?(H)
   end
 
+  # Slice 07: a resumed run takes over its agent's window, or reopens it.
+
+  # list-panes answers "<tag>|100|<command>"; the window target answers
+  # missing for a missing window.
+  def resume_shell(command: "claude", tag: "r-1", missing: nil)
+    ScriptedShell.new do |args|
+      next unless args.first == "list-panes"
+
+      missing ? fail_with(missing) : ["#{tag}|100|#{command}\n", "", 0]
+    end
+  end
+
+  def test_await_agent_is_back_at_once_when_the_launched_program_holds_the_foreground
+    clock = Wf::FakeClock.new
+    shell = resume_shell
+    a = adapter(shell, clock: clock, tpgid: ->(_) { 200 })
+    t0 = clock.now
+    assert_equal :back, a.await_agent(H, command: "claude --resume", grace: 15)
+    assert_equal t0, clock.now
+    assert_equal [["list-panes", "-t", "@7", "-F", Wf::Adapters::Tmux::PANE],
+                  ["list-panes", "-t", "%9", "-F", Wf::Adapters::Tmux::PANE]], shell.calls
+  end
+
+  def test_await_agent_is_back_when_a_launcher_holds_the_same_group_on_two_polls
+    clock = Wf::FakeClock.new
+    t0 = clock.now
+    a = adapter(resume_shell(command: "sh"), clock: clock, tpgid: ->(_) { 200 })
+    assert_equal :back, a.await_agent(H, command: "/path/to/agent.sh", grace: 15)
+    assert_operator clock.now - t0, :<, 1
+    pgids = [200, 300, 300]
+    a = adapter(resume_shell(command: "sh"), tpgid: ->(_) { pgids.shift })
+    assert_equal :back, a.await_agent(H, command: "/path/to/agent.sh", grace: 15)
+    assert_empty pgids, "a group that changed is not yet held"
+  end
+
+  def test_await_agent_is_lost_at_once_without_its_window
+    ["can't find window: @7", "no server running on /tmp/tmux-1/wf", "error connecting to /tmp/tmux-1/wf (No such file or directory)"].each do |err|
+      clock = Wf::FakeClock.new
+      shell = resume_shell(missing: err)
+      t0 = clock.now
+      assert_equal :lost, adapter(shell, clock: clock, tpgid: ->(_) { 200 }).await_agent(H, command: "claude", grace: 15), err
+      assert_equal t0, clock.now
+      assert_equal 1, shell.calls.size
+    end
+    clock = Wf::FakeClock.new
+    t0 = clock.now
+    a = adapter(resume_shell(tag: "r-other"), clock: clock, tpgid: ->(_) { 200 })
+    assert_equal :lost, a.await_agent(H, command: "claude", grace: 15), "ids are reused after a server restart"
+    assert_equal t0, clock.now
+  end
+
+  def test_await_agent_is_lost_after_the_grace_with_the_shell_in_the_foreground
+    clock = Wf::FakeClock.new
+    t0 = clock.now
+    a = adapter(resume_shell(command: "bash"), clock: clock, tpgid: ->(_) { 100 })
+    assert_equal :lost, a.await_agent(H, command: "claude", grace: 15)
+    assert_operator clock.now - t0, :>=, 15
+  end
+
+  def test_an_adopted_window_with_the_shell_in_the_foreground_is_not_alive
+    a = adapter(resume_shell(command: "bash"), tpgid: ->(_) { 100 })
+    a.adopt(H)
+    refute a.alive?(H)
+    pgid = [200, 100]
+    a = adapter(resume_shell, tpgid: ->(_) { pgid.shift })
+    a.adopt(H)
+    assert a.alive?(H)
+    refute a.alive?(H)
+  end
+
+  # list-windows -t <session> answers the session's name; new-session opens
+  # $5 and new-window opens @8 %10 in it.
+  def reopen_shell(dir, name: nil)
+    ScriptedShell.new do |args|
+      case args.first
+      when "list-windows" then name ? ["#{name}\n", "", 0] : fail_with("can't find session: $4")
+      when "new-session" then ["$5 @9 %11 #{dir}\n", "", 0]
+      when "new-window" then ["#{args[3].chomp(":")} @8 %10 #{dir}\n", "", 0]
+      end
+    end
+  end
+
+  def test_a_launch_into_the_runs_recorded_session_opens_a_window_there
+    with_tmp do |dir|
+      shell = reopen_shell(dir, name: "wf-acme_storefront-r-1")
+      a = adapter(shell)
+      h = a.launch(command: "pi", env: ENV1, cwd: dir, label: "r-1/rev", group: "$4")
+      assert_equal ["@8", "%10", "r-1"], h.to_a
+      assert_equal ["list-windows", "-t", "$4", "-F", "\#{session_name}"], shell.calls.first
+      assert_equal %w[list-windows new-window set-option send-keys send-keys], shell.cmds
+      assert_equal "$4:", shell.calls[1][3]
+      a.launch(command: "pi", env: ENV1, cwd: dir, label: "r-1/qa", group: "$4")
+      assert_equal 1, shell.cmds.count("list-windows"), "checked once per process"
+    end
+  end
+
+  def test_a_launch_into_a_session_that_is_gone_reopens_it_under_the_same_name
+    with_tmp do |dir|
+      shell = reopen_shell(dir)
+      a = adapter(shell)
+      h = a.launch(command: "claude", env: ENV1, cwd: dir, label: "r-1/dev", group: "$4")
+      assert_equal ["@9", "%11", "r-1"], h.to_a, "the new session's first window"
+      assert_equal "wf-acme_storefront-r-1", shell.calls.find { |c| c.first == "new-session" }[3]
+      assert_equal %w[list-windows new-session rename-window set-option send-keys send-keys], shell.cmds
+
+      shell.calls.clear
+      h = a.launch(command: "pi", env: ENV1, cwd: dir, label: "r-1/rev", group: "$4")
+      assert_equal "$5:", shell.calls.first[3], "later launches land in the new session"
+      assert_equal %w[new-window set-option send-keys send-keys], shell.cmds
+    end
+  end
+
+  def test_a_recorded_session_id_now_naming_another_session_counts_as_gone
+    with_tmp do |dir|
+      shell = reopen_shell(dir, name: "main")
+      adapter(shell).launch(command: "claude", env: ENV1, cwd: dir, label: "r-1/dev", group: "$4")
+      assert_equal %w[list-windows new-session], shell.cmds.first(2)
+    end
+  end
+
   # What the other slices build from the registry gets this adapter.
 
   def with_path(dir)

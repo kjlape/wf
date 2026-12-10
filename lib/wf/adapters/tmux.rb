@@ -68,6 +68,8 @@ module Wf
         @now = now
         @firsts = {} # session id => the initial window's [window_id, pane_id], until the first launch
         @seen_running = {}
+        @adopted = {}
+        @sessions = {} # a recorded session id => the session launches use, once checked or opened
         @settled = {}
         @sends = 0
       end
@@ -94,8 +96,7 @@ module Wf
       # The run's session, wf-<project>-<run>; returns its id. Its initial
       # window is kept for the first launch (D21).
       def group(path:, repo:, label:) # rubocop:disable Lint/UnusedMethodArgument
-        project = @env["WF_PROJECT"] || File.basename(File.expand_path(@invocation_dir))
-        session = "wf-#{project}-#{label}".gsub(/[^A-Za-z0-9_-]/, "_")
+        session = session_name(label)
         begin
           out = tmux("new-session", "-d", "-s", session, "-c", path, "-x", "200", "-y", "50", "-P", "-F", FORMAT)
         rescue CommandError => e
@@ -109,7 +110,7 @@ module Wf
           raise Error, "tmux: opened the session in #{actual} instead of #{path}; the agent was not started"
         end
         @firsts[id] = [window, pane]
-        id
+        @sessions[id] = id
       end
 
       # The agent is typed into the window's shell, never given as the
@@ -118,6 +119,7 @@ module Wf
         raise Error, "tmux: no session to open #{label} in (the run has no group)" unless group
 
         run = env["WF_RUN"]
+        group = session_for(group, run, cwd)
         if (first = @firsts.delete(group))
           handle = Handle.new(*first, run)
           tmux("rename-window", "-t", handle.window_id, label)
@@ -172,7 +174,40 @@ module Wf
         return false if running.nil?
 
         @seen_running[handle.pane_id] = true if running
-        running || !@seen_running[handle.pane_id]
+        running || (!@seen_running[handle.pane_id] && !@adopted[handle.pane_id])
+      end
+
+      # Resume (slice 07). A window an earlier runner launched has had its
+      # start-up grace long ago: it is alive only while something other than
+      # the shell holds its foreground.
+      def adopt(handle) = @adopted[handle.pane_id] = true
+
+      # tmux restores nothing (no :restore), so a window that is gone, on a
+      # server that is down, or tagged for another run (ids restart with the
+      # server) is lost at once. Otherwise the agent is back when the launched
+      # program holds the foreground by name, or when one group other than the
+      # shell's holds it on two polls in a row; lost after grace.
+      def await_agent(handle, command:, grace:)
+        return :lost unless window_exists?(handle)
+
+        name = self.class.agent_name(command)
+        deadline = @now.call + grace
+        held = nil
+        loop do
+          _, pid, current = pane_info(handle.pane_id, handle.run)
+          return :lost unless pid
+
+          fg = @tpgid.call(pid)
+          group = fg unless fg.nil? || fg == pid.to_i
+          if group && (group == held || (name && [name, name[0, 15]].include?(current)))
+            @seen_running[handle.pane_id] = true
+            return :back
+          end
+          held = group
+          return :lost if @now.call >= deadline
+
+          @sleep.call(POLL)
+        end
       end
 
       # Kills the handle's window, unless it carries another run's tag (ids
@@ -228,6 +263,30 @@ module Wf
 
           @sleep.call(POLL)
         end
+      end
+
+      # Resume (slice 07). The session a launch lands in: the recorded one
+      # while it is still this run's (its name, as ids restart with the
+      # server), or else a new one under the same name, which later launches
+      # in this process use too.
+      def session_for(recorded, run, cwd)
+        return recorded unless recorded && run
+        return @sessions[recorded] if @sessions.key?(recorded)
+
+        @sessions[recorded] = our_session?(recorded, run) ? recorded : group(path: cwd, repo: nil, label: run)
+      end
+
+      def our_session?(id, run)
+        tmux("list-windows", "-t", id, "-F", '#{session_name}').lines.first&.chomp == session_name(run) # rubocop:disable Lint/InterpolationCheck
+      rescue CommandError => e
+        raise unless e.stderr.match?(GONE)
+
+        false
+      end
+
+      def session_name(label)
+        project = @env["WF_PROJECT"] || File.basename(File.expand_path(@invocation_dir))
+        "wf-#{project}-#{label}".gsub(/[^A-Za-z0-9_-]/, "_")
       end
 
       def tmux(*args, stdin: nil)

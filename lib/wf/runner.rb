@@ -583,12 +583,13 @@ module Wf
 
     def rebuild_workspace(events)
       created = events.find { |e| e["type"] == "worktree.created" }
-      return Workspace.new(root: @invocation_dir, subdir: "", group: nil) unless created
+      # Without a worktree only a mux that groups every run (tmux) records one.
+      group = events.find { |e| e["type"] == "group.opened" }&.dig("payload", "group_id")
+      return Workspace.new(root: @invocation_dir, subdir: "", group: group) unless created
 
       p = created["payload"]
       @repo_root = Git.toplevel(@invocation_dir)
       subdir = File.realpath(@invocation_dir).delete_prefix(@repo_root.to_s).delete_prefix("/")
-      group = events.find { |e| e["type"] == "group.opened" }&.dig("payload", "group_id")
       Workspace.new(root: p["path"], subdir: subdir, group: group, base: p["head"], base_ref: p["base"])
     end
 
