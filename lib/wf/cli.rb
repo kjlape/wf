@@ -235,7 +235,8 @@ module Wf
                           adapter: @adapter || adapter_for(definition.mux),
                           clock: @clock, invocation_dir: @cwd, wf_bin_dir: bin_dir, env: @env, log: @err,
                           owner_key: definition.human? ? OwnerKey.load(OwnerKey.dir(@env)) : nil,
-                          stop_check: Daemon::StopFlag.new(@env), detach_check: detach)
+                          stop_check: Daemon::StopFlag.new(@env), detach_check: detach,
+                          terminal: terminal?)
       # Claimed before the run's first event; the run holds its lock until it
       # ends, or until it is detached (handed over once the lock is let go).
       rc = st.claim_run(run_ids, detach: true) { |id| runner.start(request, run: id, inputs: inputs) }
@@ -250,6 +251,9 @@ module Wf
     ensure
       detach&.restore
     end
+
+    # wf run or wf resume in the owner's terminal, not as the daemon's child.
+    def terminal? = @env[Daemon::CHILD_MARK].to_s.empty?
 
     # [--background given?, the rest]: the flag may come anywhere among the
     # leading --input flags, before the request's words.
@@ -338,7 +342,8 @@ module Wf
       runner = Runner.new(store: st, definition: plan.definition, workflow: plan.workflow,
                           adapter: @adapter || adapter_for(plan.definition.mux), clock: @clock, invocation_dir: @cwd,
                           wf_bin_dir: bin_dir, env: @env, log: @err, owner_key: plan.owner_key,
-                          stop_check: Daemon::StopFlag.new(@env), detach_check: detach)
+                          stop_check: Daemon::StopFlag.new(@env), detach_check: detach,
+                          terminal: terminal?)
       rc = st.hold_run(run, detach: true) { runner.resume(run: run, recover: recover) }
       runner.detached? ? runner.hand_over : rc
     rescue Resume::Refused, Store::Error, Loader::Untrusted, DSL::Error, Adapter::Error, Runner::Error, Git::Error,

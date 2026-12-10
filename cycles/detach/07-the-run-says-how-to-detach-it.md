@@ -1,6 +1,6 @@
 # 07: the run says how to detach it
 
-Status: not started; ready to build after 02.
+Status: done (2026-12-10, branch `detach-07`). `rake test`: 1206 runs, 0 failures.
 
 - **Depends on:** 02. **Parallel with:** 03, 04, 05, 06 (wave 2).
 - **Size:** S, est ~30 LOC (bottom-up ~20 × 1.5). **Axis:** entry method (discovering detach from the run's own terminal).
