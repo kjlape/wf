@@ -26,12 +26,21 @@ unless seen.empty?
   end)
 end
 
+# Detach tests (cycle detach 03): the fake adapter's script from the YAML
+# file $WF_TEST_TERMINAL_SCRIPT names, if any; each sleep plays its next tick.
+require "yaml"
+path = ENV.fetch("WF_TEST_TERMINAL_SCRIPT", "")
+script = path.empty? ? {} : YAML.safe_load_file(path)
+
 dir, *args = ARGV
 clock = Wf::Clock.new
 listed = ENV.fetch("WF_TEST_LISTED", "")
+ticks = []
+clock.define_singleton_method(:on_tick) { |&block| ticks << block }
 clock.define_singleton_method(:sleep) do |seconds|
   super([seconds, 0.01].min)
   super(0.01) while !listed.empty? && File.exist?(ENV.fetch("STOP_FILE")) && !File.exist?(listed)
+  ticks.each(&:call)
 end
-adapter = Wf::Adapters::Fake.new({}, clock: Wf::FakeClock.new, post: ->(*) { 0 })
+adapter = Wf::Adapters::Fake.new(script, clock: clock, post: ->(*) { 0 })
 exit Wf::CLI.start(args, env: ENV.to_h, cwd: dir, out: $stdout, err: $stderr, clock: clock, adapter: adapter)
