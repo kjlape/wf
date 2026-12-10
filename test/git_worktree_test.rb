@@ -208,6 +208,22 @@ class GitWorktreeTest < Minitest::Test
     end
   end
 
+  # Slice 07: a resumed run without a worktree launches into the session its
+  # log recorded (the tmux adapter reopens it if it is gone).
+  def test_a_resumed_run_without_a_worktree_keeps_its_recorded_group
+    with_tmp do |dir|
+      r, store, adapter = runner(dir, %(mux :tmux, socket: "work"\n#{HELLO}), script: { "capabilities" => %w[group],
+                                                       "on_prompt" => [[{ "post" => { "exit" => "done", "text" => "ok" } }]] })
+      def adapter.group_each_run? = true
+      def adapter.group(**) = "$3"
+      store.claim_run(Wf::SequenceIds.new(["r-0001"])) { |id| r.start("x", run: id) }
+      fresh, = runner(dir, %(mux :tmux, socket: "work"\n#{HELLO}))
+      workspace = fresh.send(:rebuild_workspace, store.events("r-0001"))
+      assert_equal "$3", workspace.group
+      assert_equal dir, workspace.root
+    end
+  end
+
   def test_a_group_capable_adapter_that_groups_only_worktrees_gets_none_without_one
     with_tmp do |dir|
       r, store, adapter = runner(dir, HELLO, script: { "capabilities" => %w[status group],

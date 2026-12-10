@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require "shellwords"
+
 module Wf
   # The only interface between the runner and a terminal multiplexer.
   class Adapter
@@ -14,6 +16,26 @@ module Wf
     # run: the run the window belongs to, for an adapter that tags its
     # windows with it; nil when unknown.
     Handle = Struct.new(:window_id, :pane_id, :run)
+
+    # Names a pane's foreground may have while it shows only its shell.
+    SHELLS = %w[sh bash dash zsh fish ksh mksh tcsh csh nu login].freeze
+
+    # The program a recorded launch command starts: the basename of its first
+    # word that is not env, exec or NAME=value. nil when there is none, the
+    # command is more than one shell command, or that word is a shell (the
+    # pane's own login shell would match it) or a wrapper's flag
+    # (`env -i ...`): the agent is then found as a launcher's.
+    def self.agent_name(command)
+      unquoted = command.to_s.gsub(/'[^']*'|"(?:\\.|[^"\\])*"/, "")
+      return if unquoted.match?(/[;|]|&&/)
+
+      words = Shellwords.split(command.to_s)
+      word = words.find { |w| !%w[env exec].include?(w) && !w.match?(/\A[A-Za-z_][A-Za-z0-9_]*=/) }
+      name = word && File.basename(word)
+      name unless name.nil? || name.start_with?("-") || SHELLS.include?(name)
+    rescue ArgumentError
+      nil
+    end
 
     # Seconds a resume waits for an adopted window's agent to come back (after a
     # reboot herdr restores it a few seconds after its server is up).

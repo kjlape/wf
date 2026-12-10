@@ -38,8 +38,9 @@ class TmuxSmokeTest < Minitest::Test
     out
   end
 
-  # Runs the workflow to its end; returns the run's events.
-  def run_wf(dir, body)
+  # Writes and trusts the workflow; yields the source, then forgets the
+  # trust it planted.
+  def with_workflow(dir, body)
     source = %(mux :tmux, socket: "#{@socket}"\n#{body})
     File.write(File.join(dir, "workflow.rb"), source)
     # The agent's `wf done` reads the real user-level trust dir.
@@ -48,14 +49,106 @@ class TmuxSmokeTest < Minitest::Test
     record = File.join(trust.dir, digest)
     planted = !File.exist?(record)
     trust.trust!(digest, note: "wf tmux smoke test")
-    out, err, status = Timeout.timeout(90) { Open3.capture3(NO_TMUX, WF, "run", "fix", "smoke test", chdir: dir) }
-    store = Wf::Store.new(File.join(dir, ".wf"), clock: Wf::Clock.new)
-    events = store.events(store.latest_run)
-    assert status.success?, "wf run failed (#{status.exitstatus}):\n#{out}#{err}\n#{events.map { |e| e["type"] }.join("\n")}"
-    assert_equal({ "cause" => "done", "rc" => 0 }, events.last["payload"])
-    [store.latest_run, events]
+    yield
   ensure
     File.delete(record) if planted && record && File.exist?(record)
+  end
+
+  # Runs the workflow to its end; returns the run's events.
+  def run_wf(dir, body)
+    with_workflow(dir, body) do
+      out, err, status = Timeout.timeout(90) { Open3.capture3(NO_TMUX, WF, "run", "fix", "smoke test", chdir: dir) }
+      assert_ended_done(dir, status, out + err)
+    end
+  end
+
+  def store(dir) = Wf::Store.new(File.join(dir, ".wf"), clock: Wf::Clock.new)
+
+  def assert_ended_done(dir, status, output)
+    run = store(dir).latest_run
+    events = store(dir).events(run)
+    assert status.success?, "wf failed (#{status.exitstatus}):\n#{output}\n#{events.map { |e| e["type"] }.join("\n")}"
+    assert_equal({ "cause" => "done", "rc" => 0 }, events.last["payload"])
+    [run, events]
+  end
+
+  # Waits until the run's log has n events of type; returns them.
+  def await_events(dir, type, n = 1)
+    Timeout.timeout(60) do
+      loop do
+        run = store(dir).latest_run
+        found = run ? store(dir).events(run).select { |e| e["type"] == type } : []
+        return found if found.size >= n
+
+        sleep 0.1
+      end
+    end
+  end
+
+  # wf run, killed (-9) once the agent has its prompt; the run is left stale
+  # with its turn open. Returns the run.
+  def run_and_kill_the_runner(dir)
+    pid = Process.spawn(NO_TMUX, WF, "run", "fix", "smoke test", chdir: dir, out: File::NULL, err: File::NULL)
+    await_events(dir, "turn.started")
+    sleep 1.5 # past the settle, so the prompt is pasted
+    Process.kill("KILL", pid)
+    Process.wait(pid)
+    store(dir).latest_run
+  end
+
+  def resume_wf(dir, run)
+    Open3.capture3(NO_TMUX, WF, "resume", run, chdir: dir)
+  end
+
+  GATED = <<~RUBY
+    agent :dev, launch: %<launch>s
+
+    workflow :fix do
+      limits turn_timeout: 60
+      step :build, by: :dev, prompt: "Build."
+    end
+  RUBY
+
+  # Slice 07: the runner dies mid-turn; a new runner takes over the agent's
+  # window, and the run ends done without a second window.
+  def test_a_resumed_run_adopts_its_agents_window
+    with_tmp do |dir|
+      gate = File.join(dir, "gate")
+      with_workflow(dir, format(GATED, launch: "#{STUB} #{gate}".inspect)) do
+        run = run_and_kill_the_runner(dir)
+        resumed = Thread.new { Timeout.timeout(90) { resume_wf(dir, run) } }
+        adopted = await_events(dir, "session.opened", 2).last["payload"]
+        assert adopted["adopted"], "the window was adopted"
+        File.write(gate, "")
+        out, err, status = resumed.value
+        _, events = assert_ended_done(dir, status, out + err)
+        opened = events.select { |e| e["type"] == "session.opened" }.map { |e| e["payload"].values_at("window_id", "adopted") }
+        assert_equal [[opened[0][0], false], [opened[0][0], true]], opened
+        assert_equal 1, tmux("list-windows", "-a").lines.size, "no second window"
+      end
+    end
+  end
+
+  # Slice 07: the runner and the tmux server both die mid-turn (as in a
+  # reboot); the resume opens a new session under the same name and a new
+  # window, and the run ends done.
+  def test_a_resumed_run_whose_server_died_reopens_its_session_and_window
+    with_tmp do |dir|
+      gate = File.join(dir, "gate")
+      with_workflow(dir, format(GATED, launch: "#{STUB} #{gate}".inspect)) do
+        run = run_and_kill_the_runner(dir)
+        name = tmux("ls", "-F", '#{session_name}').lines.map(&:chomp)
+        Open3.capture3(NO_TMUX, "tmux", "-L", @socket, "kill-server")
+        File.write(gate, "")
+        out, err, status = Timeout.timeout(90) { resume_wf(dir, run) }
+        _, events = assert_ended_done(dir, status, out + err)
+        opened = events.select { |e| e["type"] == "session.opened" }.map { |e| e["payload"]["adopted"] }
+        assert_equal [false, false], opened, "the lost window was reopened, not adopted"
+        assert_equal name, tmux("ls", "-F", '#{session_name}').lines.map(&:chomp)
+        last = events.select { |e| e["type"] == "session.opened" }.last["payload"]
+        assert_equal [run], tmux("list-panes", "-t", last["window_id"], "-F", '#{@wf_run}').lines.map(&:chomp)
+      end
+    end
   end
 
   def test_a_one_step_run_ends_done_in_its_own_session
