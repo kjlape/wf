@@ -1,6 +1,6 @@
 # 08: the TUI notifies and jumps inside tmux
 
-Status: not started.
+Status: done (2026-12-10). Choices made while building are in DECISIONS, "Cycle multiplexers 08": notably the attach hint is `tmux [-L <name>] attach -t @<id>` (attaching to a window id selects it), and `n` and `y` inside tmux reject until 09.
 
 - **Depends on:** 03 (`g` resolves the run's adapter), 06 (the tmux adapter).
   - **Parallel with:** none (wave 3; it joins lanes A and D).

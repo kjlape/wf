@@ -615,3 +615,15 @@ An agent that asks the owner something can offer the likely answers as options; 
 - `test/tmux_smoke_test.rb` uses its own stub, `test/fixtures/stub-agent-tmux.sh` (herdr's reports to herdr); its teardown deletes the socket file `kill-server` leaves behind. The runner tests for the per-run group are in `test/git_worktree_test.rb`, beside the worktree group test whose runner helper they share.
 - The live agent check (SPIKES.md, tmux) kept tmux's default CR (no `-r`) and the 1 s settle.
 - Merged after 01 to 05: the runner writes 02's neutral fields for tmux runs too (`workflow.bound{mux: {kind: tmux, socket}}`, `group.opened{mux}`, `session.opened{mux, window_id}`), and 02's adopted handles carry `run`, which tmux's tag check reads. 04's daemon line and 03's resolver build `Adapters::Tmux` through the registry unchanged; tests in `test/tmux_adapter_test.rb` pin each seam.
+
+## Cycle multiplexers 08 (the TUI notifies and jumps inside tmux)
+
+- The attach hint is `tmux [-L <name>] attach -t @<window_id>`, nothing more: probed on an isolated server, attaching to a window id selects that window, so the slice's `\; select-window` and the session id are dropped. The socket name is shell-escaped. The notice is the bare command, as the slice wrote it.
+- The hint is the same from outside tmux and from a pane on another server: tmux treats `attach` as nesting only from a pane of the server being attached to.
+- Host mode is `Tmux.new(host: true)`, built by `Muxes.host(env, invocation_dir:)`: every call keeps the env's `TMUX` and `TMUX_PANE` and no `-L` is passed (a socket is ignored). An empty `TMUX` counts as outside tmux. `Tmux::Shell#call` takes `env:` (default: both unset); the run's own adapter keeps them only for `switch-client`.
+- "The same server" compares `$TMUX`'s first field with the run's server's `display-message -p '#{socket_path}'`, through realpath when both exist. Outside tmux nothing is run: the hint needs no tmux call.
+- `focus` answers nil once focused or a notice; `Tui#focus` shows that notice. herdr's and the fake's `focus` now answer nil explicitly. The closed-window check stays in `Tui#focus` (it knows the role), before `focus`.
+- notify shows each message for 5000 ms (`NOTIFY_MS`); the text is `<title>: <body>`, newlines folded to spaces and `#` doubled, since display-message's text is a format. `:notify` is in every tmux adapter's capabilities, but only the TUI's host notifies.
+- `App::Focus#tab` is not renamed: the slice did not ask, and the name is internal to the App.
+- `tui_adapter` is the host for `n` and `y` too, as the overview assigns, so until slice 09 a TUI inside tmux, without the daemon, rejects `n` and `y` with tmux's "no session to open … (the run has no group)".
+- `rake smoke:tmux` attaches a `script(1)` client (skipping without `script`) and checks the host's notify in the client's typescript, `switch-client` moving the client to a run's window, and the attach command selecting the window.
