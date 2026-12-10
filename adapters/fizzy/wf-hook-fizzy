@@ -1,0 +1,121 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+# wf's hook adapter for Fizzy (adapters/PROTOCOL.md), wrapping the `fizzy`
+# CLI and its login. Each question is one card on one board:
+#
+#   [hooks.fizzy]
+#   adapter = "wf-hook-fizzy"
+#   whitelist = ["owner@example.com"]
+#   board = "Inbox"     # a board's name or id (required)
+#   column = "Asked"    # a column's name or id on it (optional)
+#
+# Fizzy's rich text drops HTML comments, so the markers (wf:key, wf:option N,
+# wf:closed) are visible, each in its own short code line. A card's ref is
+# its number.
+require "cgi"
+require_relative "../lib/wf_hook"
+
+module WfHookFizzy
+  TITLE_MAX = 80
+
+  # A question this hook cannot forward as configured: {error}, exit 0, as
+  # PROTOCOL.md asks for one question's error. A failing fizzy raises
+  # WfHook::Error instead, which the helper turns into {error}, exit 1.
+  class Refusal < StandardError; end
+
+  module_function
+
+  def fizzy(*args) = JSON.parse(WfHook.sh("fizzy", *args, "--quiet"))
+
+  def marker(text) = "<p><code>#{CGI.escapeHTML(text)}</code></p>"
+
+  # Text as one HTML paragraph, lines kept, with no blank line: the CLI passes
+  # an HTML block through untouched only until a blank line.
+  def paragraph(text) = "<p>#{text.to_s.strip.lines.map { |l| CGI.escapeHTML(l.chomp) }.join("<br>")}</p>"
+
+  def forward(req)
+    forward!(req)
+  rescue Refusal => e
+    { "error" => e.message }
+  end
+
+  def forward!(req)
+    settings = req.dig("hook", "settings") || {}
+    q = req["question"]
+    name = settings["board"].to_s
+    raise Refusal, %(no board in [hooks.#{req.dig("hook", "name")}]: set board = "<name or id>") if name.empty?
+
+    board = fizzy("board", "list", "--all").find { |b| [b["id"], b["name"]].include?(name) } or
+      raise Refusal, %(no board "#{name}" on fizzy)
+    column = settings["column"] && find_column(board, name, settings["column"])
+
+    existing = card_with_key(board["id"], q["key"])
+    return ref(existing) if existing
+
+    card = fizzy("card", "create", "--board", board["id"], "--title", title(q["text"]), "--description", body(q))
+    number = card["number"].to_s
+    fizzy("card", "column", number, "--column", column["id"]) if column
+    q["options"].each.with_index(1) do |option, n|
+      fizzy("comment", "create", "--card", number, "--body", paragraph(option_text(option, n)) + marker("wf:option #{n}"))
+    end
+    ref(card)
+  end
+
+  def find_column(board, board_name, name)
+    fizzy("column", "list", "--board", board["id"]).find { |c| [c["id"], c["name"]].include?(name) } or
+      raise Refusal, %(no column "#{name}" on board "#{board_name}")
+  end
+
+  # The card on the board, open or closed, whose description carries the
+  # key's marker; the key must end there, so r-1:1 never matches r-1:10.
+  def card_with_key(board_id, key)
+    pattern = /wf:key #{Regexp.escape(key)}(?!\S)/
+    fizzy("card", "list", "--board", board_id, "--indexed-by", "all", "--all")
+      .find { |c| c["description"].to_s.match?(pattern) }
+  end
+
+  def ref(card) = { "ref" => card["number"].to_s, "url" => card["url"] }
+
+  def title(text)
+    line = text.to_s.strip.lines.first.to_s.strip
+    line.length > TITLE_MAX ? "#{line[0, TITLE_MAX - 1].rstrip.ljust(TITLE_MAX - 1)}…" : line
+  end
+
+  def option_text(option, n)
+    ["#{n}. #{option["label"]}", option["description"]].compact.join(" — ")
+  end
+
+  def body(q)
+    how = if q["options"].empty?
+            "Comment on this card to answer."
+          else
+            "React with 👍 on the option you pick, in the comments below. To add a note, comment first, " \
+              "then react with 👍 on the option. To answer in your own words, comment, then react with 👍 " \
+              "on your own comment. Nothing is sent until the 👍."
+          end
+    [paragraph(q["text"]),
+     paragraph("Asked by wf: run #{q["run"]} · #{q["project"]} · #{q["step"]} · #{q["role"]}"),
+     "<p><strong>To answer:</strong> #{CGI.escapeHTML(how)}</p>",
+     marker("wf:key #{q["key"]}")].join
+  end
+
+  def close(req)
+    number = req.dig("item", "ref").to_s
+    posted = fizzy("comment", "list", "--card", number, "--all")
+             .any? { |c| c.dig("body", "plain_text").to_s.match?(/wf:closed(?!\S)/) }
+    unless posted
+      fizzy("comment", "create", "--card", number, "--body",
+            paragraph(req.dig("outcome", "text")) + marker("wf:closed"))
+    end
+    fizzy("card", "close", number)
+    {}
+  end
+end
+
+if $PROGRAM_NAME == __FILE__
+  WfHook.run(
+    "forward" => WfHookFizzy.method(:forward),
+    "close" => WfHookFizzy.method(:close)
+  )
+end
