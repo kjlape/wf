@@ -1,6 +1,6 @@
 # 07: a resumed tmux run finds its agent
 
-Status: not started.
+Status: done (2026-12-10). Choices made while building are in DECISIONS, "Cycle multiplexers 07": notably a resumed run without a worktree keeps its recorded group (one line in `rebuild_workspace`), and a recorded session counts as the run's only while it still has the run's name.
 
 - **Depends on:** 06.
   - **Parallel with:** 03 (wave 2).
