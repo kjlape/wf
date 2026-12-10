@@ -318,7 +318,15 @@ Bump `VERSION` in `lib/wf.rb` (and add `skill/wf-migrate/<version>.md` if workfl
 git tag v0.4.0 && git push origin v0.4.0
 ```
 
-`.github/workflows/release.yml` runs the tests, then `bin/release-assets <tag> dist` (which refuses a tag that is not `v` + `VERSION`) builds `wf.gem` and `wf.gem.sha256` beside a copy of `install.sh`, and all three go on the tag's GitHub release, where `wf self-update` finds them. Then, when the repository has a `HOMEBREW_TAP_TOKEN` secret (a token that can push to the tap), `bin/homebrew-formula` writes the tap's `Formula/wf.rb` for the tag and the workflow pushes it. The tap is the `HOMEBREW_TAP` variable, default `kjlape/homebrew-tap`, which `brew` knows as `kjlape/tap`. The formula installs the tag's source with its own `bin/install-gem`, the dependencies from resources pinned to `Gemfile.lock`'s CHECKSUMS and brew's `opt/ruby`, labelled `homebrew`; `wf self-update` leaves such a wf to `brew upgrade`.
+`.github/workflows/release.yml` installs Ruby and herdr with mise and the gems with `bundle install`, runs the tests (`rake test`, as `bin/test` does), then `bin/release-assets <tag> dist` (which refuses a tag that is not `v` + `VERSION`) builds `wf.gem` and `wf.gem.sha256` beside a copy of `install.sh`, and all three go on the tag's GitHub release, where `wf self-update` finds them. Then, when the repository has a `HOMEBREW_TAP_TOKEN` secret (a token that can push to the tap), `bin/homebrew-formula` writes the tap's `Formula/wf.rb` for the tag and the workflow pushes it. The tap is the `HOMEBREW_TAP` variable, default `kjlape/homebrew-tap`, which `brew` knows as `kjlape/tap`. The formula installs the tag's source with its own `bin/install-gem`, the dependencies from resources pinned to `Gemfile.lock`'s CHECKSUMS and brew's `opt/ruby`, labelled `homebrew`; `wf self-update` leaves such a wf to `brew upgrade`.
+
+To try the workflow before tagging, run it by hand on a branch:
+
+```sh
+gh workflow run release.yml --ref <branch>
+```
+
+That dry run runs the tests and builds the assets for `v` + `VERSION`, and publishes nothing: no release, no tap update.
 
 ## Tests
 
