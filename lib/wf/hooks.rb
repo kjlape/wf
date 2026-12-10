@@ -29,4 +29,5 @@ module Wf
   end
 end
 
+require_relative "hooks/state"
 require_relative "hooks/command"
