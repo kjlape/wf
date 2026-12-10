@@ -211,8 +211,7 @@ module Wf
         append("run.started", host: Socket.gethostname, pid: Process.pid, cause: "resume", runner_version: VERSION,
                               request_ref: store.put_blob(@request))
         say "run #{run} resumed: workflow #{workflow.name}, #{@replay.left} steps from the log" \
-            "#{" (in #{@workspace.subdir}/)" unless @workspace.subdir.empty?}"
-        say detach_hint if @terminal
+            "#{" (in #{@workspace.subdir}/)" unless @workspace.subdir.empty?}#{"; #{detach_hint}" if @terminal}"
         RunContext.new(self, definition).instance_exec(&workflow.block)
         replayed_to_the_end!
         enter(DONE) unless @replay&.done

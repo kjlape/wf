@@ -421,10 +421,10 @@ class RunnerTest < Minitest::Test
     end
   end
 
-  def test_a_terminal_resume_says_how_to_detach_the_run_after_its_resumed_line
+  def test_a_terminal_resume_says_how_to_detach_the_run_at_the_end_of_its_resumed_line
     run_hello(DONE_TURN.merge("stop_after" => { "type" => "turn.started" }), terminal: true) do |at|
       assert_equal 0, at.rc
-      assert_match(/^wf: run r-0001 resumed: workflow fix, .*\nwf: wf detach r-0001 or Ctrl-\\ moves it to the daemon\n/, at.log.string)
+      assert_match(/^wf: run r-0001 resumed: workflow fix, [^\n]*; wf detach r-0001 or Ctrl-\\ moves it to the daemon\n/, at.log.string)
     end
   end
 
