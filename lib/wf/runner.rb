@@ -15,6 +15,7 @@ require_relative "executors/fallback"
 require_relative "executors/cleanup"
 require_relative "executors/human"
 require_relative "daemon/stop_flag"
+require_relative "detach_signal"
 
 module Wf
   # The `wf run` process: binds a workflow, runs its block, performs each
@@ -54,6 +55,19 @@ module Wf
         @request = request
         @waiting = waiting
         super(request[:why].to_s)
+      end
+    end
+
+    # Unwinds the workflow block when the owner asks to detach the run into
+    # the daemon (cycle detach 02): at a safe point that reads the stop flag,
+    # waiting as Pause's. Not a StandardError, like Halt.
+    class Detach < Exception # rubocop:disable Lint/InheritException
+      attr_reader :request, :waiting
+
+      def initialize(request, waiting: nil)
+        @request = request
+        @waiting = waiting
+        super("detach")
       end
     end
 
@@ -100,7 +114,8 @@ module Wf
                 :workspace, :pins, :scripts, :inputs
 
     def initialize(store:, definition:, workflow:, adapter:, clock:, invocation_dir:, wf_bin_dir:,
-                   env: ENV.to_h, log: $stderr, poll_interval: 1, scripts: ScriptRunner.new, owner_key: nil, stop_check: nil)
+                   env: ENV.to_h, log: $stderr, poll_interval: 1, scripts: ScriptRunner.new, owner_key: nil, stop_check: nil,
+                   detach_check: nil)
       @store = store
       @definition = definition
       @workflow = workflow
@@ -119,6 +134,9 @@ module Wf
       # Answers #request with the stop request or nil (Daemon::StopFlag);
       # nil never stops.
       @stop_check = stop_check
+      # Answers #request with the detach request ({by:, via:}) or nil
+      # (DetachSignal); nil never detaches.
+      @detach_check = detach_check
       @pins = {}
       @inputs = {}.freeze
     end
@@ -271,6 +289,7 @@ module Wf
 
     def perform_live(step)
       pause_if_stopping!
+      detach_if_asked!
       cap!(step.name)
       enter(step.name, exits: (step.exits unless step.kind == :script), script: step.runner_reports?,
                        fallback: (definition.script(step.by).fallback if step.kind == :fallback))
@@ -322,6 +341,40 @@ module Wf
       request = @stop_check&.request or return
 
       raise Pause.new(request, waiting: waiting)
+    end
+
+    # Raises Detach when the owner asked to detach the run, at the same safe
+    # points as pause_if_stopping! and after it: a stop wins over a detach.
+    def detach_if_asked!(waiting: nil)
+      request = @detach_check&.request or return
+
+      raise Detach.new(request, waiting: waiting)
+    end
+
+    # True once the run recorded run.detached: its caller leaves Store#hold,
+    # then calls #hand_over.
+    def detached? = !@detached.nil?
+
+    # After the run's lock is let go: the daemon's resume op for the run,
+    # with this runner's herdr env (overview Q2). The op's ok is the daemon
+    # child's run.started{cause: resume}. Writes no event: the lock is not
+    # held. Returns the exit code.
+    def hand_over
+      answer = begin
+        Daemon::Client.request(@env, { "op" => "resume", "root" => store.root, "dir" => started_dir, "run" => run,
+                                       "env" => @env.slice(*Daemon::ENV_KEYS), "recover" => false })
+      rescue Daemon::Client::Down => e
+        { "ok" => false, "error" => e.message }
+      end
+      if answer["ok"]
+        @detach_check.clear!
+        say "#{run} detached to the daemon; this terminal is free"
+        return 0
+      end
+
+      # Slice 06 takes the run back instead.
+      say "the daemon could not take #{run} (#{answer["error"]}); wf resume #{run} --background"
+      LEFT_RC
     end
 
     def ordinal(n)
@@ -488,6 +541,8 @@ module Wf
       finish(h.ended)
     rescue Pause => p
       paused(p)
+    rescue Detach => d
+      detached(d)
     rescue Gone => g
       left(g)
     rescue Interrupt
@@ -710,6 +765,23 @@ module Wf
       append("run.paused", by: "owner", why: why, stop: pause.request[:id], waiting: pause.waiting)
       say "run #{run} paused#{" (#{why})" if why}; wf daemon resume #{run}"
       PAUSED_RC
+    end
+
+    # No run.ended and no cleanup: the run goes on in the daemon. Recorded
+    # under the lock, just before the runner lets it go (Q3). nil: the exit
+    # code is #hand_over's.
+    def detached(detach)
+      @detached = detach
+      append("run.detached", by: detach.request[:by], via: detach.request[:via], step: projection.step,
+                             waiting: detach.waiting)
+      nil
+    end
+
+    # The directory the run started in (run.started's dir), where the
+    # daemon's child resumes it.
+    def started_dir
+      dir = store.events(run).find { |e| e["type"] == "run.started" }&.dig("payload", "dir")
+      dir || File.expand_path(@invocation_dir)
     end
 
     # No run.ended: the run is left running and unheld, as a crash leaves it,

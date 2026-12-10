@@ -36,7 +36,7 @@ class DetachTest < Minitest::Test
   def a_run(run, store: @store, host: Socket.gethostname, version: "0.9.0")
     store.append(run, type: "workflow.bound", author: "runner", payload: { "workflow" => "fix", "digest" => "d" })
     store.append(run, type: "run.started", author: "runner",
-                      payload: { "cause" => "start", "host" => host, "runner_version" => version, "dir" => @tmp })
+                      payload: { "cause" => "start", "host" => host, "runner_version" => version, "dir" => @tmp }.compact)
     store.append(run, type: "step.entered", author: "runner", payload: { "to" => "build", "trigger" => "start" })
     run
   end
@@ -127,6 +127,12 @@ class DetachTest < Minitest::Test
     assert_refused "wf: r-1's runner is from wf 0.9.0, before detach; it can't be detached", "r-1"
   end
 
+  def test_a_runner_with_no_recorded_version_is_from_a_wf_before_detach
+    a_run("r-1", version: nil)
+    hold("r-1")
+    assert_refused "wf: r-1's runner is from a wf before detach; it can't be detached", "r-1"
+  end
+
   # Q6: the run's own state is reported before the daemon's.
   def test_the_older_wf_line_comes_before_the_daemon_not_running
     a_run("r-1")
@@ -152,14 +158,35 @@ class DetachTest < Minitest::Test
     stop_daemon
   end
 
-  # Until slice 02 builds the handover.
-  def test_a_runner_that_advertises_detach_is_not_moved_yet
+  # Slice 02: Detach.move, past check!, with the signal caught here. A
+  # runner that never hands over is waited for, then reported.
+  def test_move_signals_the_lock_file_pid_and_says_when_nothing_comes
     a_run("r-1")
-    hold("r-1", advertises: true)
-    start_daemon
-    assert_refused "wf: detaching a live run is not built yet", "r-1"
-  ensure
-    stop_daemon
+    hold("r-1", pid: 4242, advertises: true)
+    sent = []
+    err = assert_raises(Wf::Detach::Refused) do
+      Wf::Detach.move(store: @store, run: "r-1", shown: "r-1", env: @env, wait: 0.3,
+                      kill: ->(sig, pid) { sent << [sig, pid] })
+    end
+    assert_equal [["USR1", 4242]], sent
+    assert_equal "wf: r-1's runner did not hand it to the daemon within 0.3 s; it moves at its next safe point",
+                 err.message
+  end
+
+  # A request during the last step lets the run end done (enter(DONE) is no
+  # safe point); a stop wins over a detach.
+  def test_move_says_when_the_run_ended_or_paused_instead
+    { "run.ended" => "wf: r-1 has ended", "run.paused" => "wf: r-1 is paused; wf resume r-1 --background" }
+      .each do |type, line|
+        @store = Wf::Store.new(File.join(@tmp, type), clock: Wf::FakeClock.new)
+        a_run("r-1")
+        hold("r-1", pid: 4242, advertises: true)
+        kill = ->(*) { @store.append("r-1", type: type, author: "runner", payload: { "cause" => "done", "rc" => 0 }) }
+        err = assert_raises(Wf::Detach::Refused) do
+          Wf::Detach.move(store: @store, run: "r-1", shown: "r-1", env: @env, wait: 5, kill: kill)
+        end
+        assert_equal line, err.message
+      end
   end
 
   def test_a_qualified_id_resolves_through_a_noted_root_and_is_echoed_as_typed

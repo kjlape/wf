@@ -230,13 +230,16 @@ module Wf
 
       st = store
       Projects.new(@env).note(project)
+      detach = DetachSignal.new.install
       runner = Runner.new(store: st, definition: definition, workflow: workflow,
                           adapter: @adapter || adapter_for(definition.mux),
                           clock: @clock, invocation_dir: @cwd, wf_bin_dir: bin_dir, env: @env, log: @err,
                           owner_key: definition.human? ? OwnerKey.load(OwnerKey.dir(@env)) : nil,
-                          stop_check: Daemon::StopFlag.new(@env))
-      # Claimed before the run's first event; the run holds its lock until it ends.
-      st.claim_run(run_ids) { |id| runner.start(request, run: id, inputs: inputs) }
+                          stop_check: Daemon::StopFlag.new(@env), detach_check: detach)
+      # Claimed before the run's first event; the run holds its lock until it
+      # ends, or until it is detached (handed over once the lock is let go).
+      rc = st.claim_run(run_ids, detach: true) { |id| runner.start(request, run: id, inputs: inputs) }
+      runner.detached? ? runner.hand_over : rc
     rescue RunInputs::Error => e
       @err.puts "#{e.message}\nusage: wf run <workflow> [--input name=value]... <request>"
       64
@@ -244,6 +247,8 @@ module Wf
            Project::NoWorkflow, Config::Error, NotImplementedError => e
       @err.puts e.message
       1
+    ensure
+      detach&.restore
     end
 
     # [--background given?, the rest]: the flag may come anywhere among the
@@ -329,11 +334,13 @@ module Wf
       Projects.new(@env).note(project)
       plan = Resume.prepare(store: st, run: run, trust: trust_store, cwd: @cwd, project: project.info,
                             load_key: -> { OwnerKey.load(OwnerKey.dir(@env)) })
+      detach = DetachSignal.new.install
       runner = Runner.new(store: st, definition: plan.definition, workflow: plan.workflow,
                           adapter: @adapter || adapter_for(plan.definition.mux), clock: @clock, invocation_dir: @cwd,
                           wf_bin_dir: bin_dir, env: @env, log: @err, owner_key: plan.owner_key,
-                          stop_check: Daemon::StopFlag.new(@env))
-      st.hold_run(run) { runner.resume(run: run, recover: recover) }
+                          stop_check: Daemon::StopFlag.new(@env), detach_check: detach)
+      rc = st.hold_run(run, detach: true) { runner.resume(run: run, recover: recover) }
+      runner.detached? ? runner.hand_over : rc
     rescue Resume::Refused, Store::Error, Loader::Untrusted, DSL::Error, Adapter::Error, Runner::Error, Git::Error,
            OwnerKey::Error, NotImplementedError => e
       # While a stop is requested the refusal may be the stop's (the
@@ -342,6 +349,8 @@ module Wf
       Daemon::Recovery.not_resumed!(st, run, e.message) if recover && st && Daemon::StopFlag.new(@env).request.nil?
       @err.puts e.message
       1
+    ensure
+      detach&.restore
     end
 
     # Another project's run: `wf resume <run>` as if run in that project, from
@@ -376,7 +385,8 @@ module Wf
       1
     end
 
-    # `wf detach <run>`: Detach's refusals, each one line and exit 1.
+    # `wf detach <run>`: Detach's refusals, each one line and exit 1; else
+    # the runner is asked, and the move waited for (Detach.move).
     def detach(args)
       unless args.size == 1 && !args.first.to_s.empty?
         @err.puts "usage: wf detach <run>"
@@ -385,8 +395,9 @@ module Wf
       qrun = args.first
       st, run = Detach.locate(store: -> { store }, stores: -> { stores }, qrun: qrun)
       Detach.check!(store: st, run: run, shown: qrun, env: @env)
-      @err.puts Detach::NOT_BUILT
-      1
+      lines = Detach.move(store: st, run: run, shown: qrun, env: @env)
+      lines.each { |l| @out.puts l }
+      0
     rescue Detach::Refused, Resume::Refused, Store::Error => e
       @err.puts e.message
       1

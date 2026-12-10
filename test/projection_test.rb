@@ -357,4 +357,13 @@ class ProjectionTest < Minitest::Test
     assert_nil s.paused
     assert_nil s.not_resumed
   end
+
+  # Cycle detach 02 (Q3): the move to the daemon changes no state; the
+  # daemon's run.started{cause: resume} follows it.
+  def test_a_detach_changes_no_state
+    detached = ev("run.detached", "by" => "owner", "via" => "command", "step" => "build", "waiting" => nil)
+    s = fold(started + [detached])
+    assert_equal fold(started).to_h, s.to_h
+    assert_empty s.anomalies
+  end
 end

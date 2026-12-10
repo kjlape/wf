@@ -11,11 +11,14 @@ module Wf
   module Detach
     class Refused < StandardError; end
 
-    # Until the handover (cycle detach 02) is built.
-    NOT_BUILT = "wf: detaching a live run is not built yet"
-
     # The lock file's third field: the runner traps SIGUSR1 (overview Q1).
-    ADVERTISED = "detach"
+    ADVERTISED = Store::DETACH_FIELD
+
+    # How long wf detach waits for the daemon to take the run (overview Q6;
+    # the resume op itself waits up to Children::WAIT), and how often it
+    # reads the run's log.
+    WAIT = 30
+    POLL = 0.1
 
     module_function
 
@@ -61,8 +64,9 @@ module Wf
       raise Refused, "wf: #{shown} is held by another user's runner" if pid && other_user?(pid, proc_dir)
       return if advertised
 
-      raise Refused, "wf: #{shown}'s runner is from wf #{started["runner_version"] || "?"}, before detach; " \
-                     "it can't be detached"
+      version = started["runner_version"]
+      from = version ? "wf #{version}, before detach" : "a wf before detach"
+      raise Refused, "wf: #{shown}'s runner is from #{from}; it can't be detached"
     end
 
     def check_daemon!(env, shown)
@@ -71,6 +75,86 @@ module Wf
         raise Refused, "wf: the daemon is not running; wf daemon start (or wf daemon install), then wf detach #{shown}"
       end
       raise Refused, "wf: the daemon is stopping; try again once it's running" if status["stopping"]
+    end
+
+    # Asks the run's runner to detach it (SIGUSR1 to the lock-file pid, once
+    # check! has passed) and waits until the daemon's child has started it
+    # after the runner's run.detached. Returns the lines to print; raises
+    # Refused when the run ended or paused first, the runner went away
+    # without handing it over, or nothing came within wait seconds (the
+    # runner still moves at its next safe point).
+    def move(store:, run:, shown:, env:, wait: WAIT, kill: Process.method(:kill))
+      seen = store.events(run).last&.fetch("seq") || 0
+      pid, = lock_holder(store, run)
+      begin
+        kill.call("USR1", pid)
+      rescue Errno::ESRCH
+        check!(store: store, run: run, shown: shown, env: env) # it ended or crashed just now: say which
+      end
+      deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + wait
+      loop do
+        events = store.events(run)
+        lines = moved(events, seen, pid, store, run, env)
+        return lines if lines
+
+        left!(events, seen, shown, pid, store, run, env)
+        if Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
+          raise Refused, "wf: #{shown}'s runner did not hand it to the daemon within #{wait} s; " \
+                         "it moves at its next safe point"
+        end
+
+        sleep POLL
+      end
+    end
+
+    # The pitch's two lines, once a run.started{cause: resume} from another
+    # process follows a run.detached written after seen; else nil.
+    def moved(events, seen, pid, store, run, env)
+      fresh = events.select { |e| e["seq"] > seen }
+      at = fresh.index { |e| e["type"] == "run.detached" } or return
+      started = fresh[(at + 1)..].find do |e|
+        e["type"] == "run.started" && e.dig("payload", "cause") == "resume" && e.dig("payload", "pid") != pid
+      end
+      return unless started
+
+      workflow = events.find { |e| e["type"] == "workflow.bound" }&.dig("payload", "workflow")
+      step = fresh[at].dig("payload", "step")
+      project = project_name(env, store, run)
+      ["wf: #{run} is now in the daemon (#{[project, workflow, ("at #{step}" if step)].compact.join(", ")})",
+       "wf: follow it with: wf show #{run}#{Stores::SEP}#{project}, or wf tui"]
+    end
+
+    # Raises Refused when the run will not move: it ended or paused (a stop
+    # wins over a detach), or its runner let go of it without the daemon
+    # taking it.
+    def left!(events, seen, shown, pid, store, run, env)
+      state = Signatures.project(events)
+      raise Refused, "wf: #{shown} has ended" unless [nil, :running, :paused].include?(state.state)
+      raise Refused, "wf: #{shown} is paused; wf resume #{shown} --background" if state.state == :paused
+      return if store.live?(run) || alive?(pid)
+      # The daemon's child may have started it since the log was read.
+      return if moved(store.events(run), seen, pid, store, run, env)
+
+      raise Refused, "wf: #{shown}'s runner could not hand it to the daemon; wf resume #{shown} --background"
+    end
+
+    def alive?(pid)
+      Process.kill(0, pid)
+      true
+    rescue Errno::ESRCH
+      false
+    rescue Errno::EPERM
+      true
+    end
+
+    # The project the daemon's registry names for the run, else the root's
+    # noted name.
+    def project_name(env, store, run)
+      entry = Daemon::Registry.new(Daemon::Paths.new(env).held_dir).all.find do |e|
+        e["run"] == run && File.expand_path(e["root"].to_s) == store.root
+      end
+      entry&.fetch("project", nil) || Projects.new(env).all.find { |p| File.expand_path(p.root) == store.root }&.name ||
+        File.basename(File.dirname(store.root))
     end
 
     # The daemon's registry names the run (read from its files, so a daemon
