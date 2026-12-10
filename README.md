@@ -274,6 +274,18 @@ An adapter is any executable that speaks the protocol in [`adapters/PROTOCOL.md`
 
 ### Forwarding questions
 
+`wf hooks poll` runs one pass of every hook and exits. Each agent's open question in a live run bound to your owner key, in any project on this machine, goes to each hook once (`forward`), keyed `<run>:<seq>@<project>`. Owner steps and blocked, stale or paused runs stay local. It needs your owner key (`wf owner init`) and prints a line per hook:
+
+```
+$ wf hooks poll
+github  forwarded 1
+fizzy   failing: exit 1: fizzy: not authenticated
+```
+
+It exits 1 when any hook failed: its adapter was not found, exited non-zero (wf shows its stderr's last line), printed something other than one JSON object, gave no result within 60 seconds, or answered `{error}`, as it does for one question it cannot forward (such as a project with no repository). A failing hook is tried again on the next pass, and a question one hook cannot forward does not hold up the others.
+
+Which question went to which remote item is kept per hook in `~/.local/state/wf/hooks/<name>.json` (`$XDG_STATE_HOME`), with the hook's last poll and error. It is bookkeeping, not history: `rm -r ~/.local/state/wf/hooks` forgets it, and the next pass finds the existing items again through the key each adapter embeds in them.
+
 ### Answering from the service
 
 ### Closing the remote item
