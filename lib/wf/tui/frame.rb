@@ -100,11 +100,11 @@ module Wf
         end
       end
 
-      # The footer's rows: an error (until a tap hides it) or a notice alone, the resume question
+      # The footer's rows: an error (until a tap hides it) or a notice alone, the resume or detach question
       # over its buttons, else the mode's bar (wrapped to the width).
       def footer(app, width)
         return [Buttons::Row.new(text: "error: #{app.shown_error}", hits: [[0, width, ACK]])] if app.shown_error
-        return [plain(confirm_line(app.confirm)), *Buttons.rows(Buttons::CONFIRM, width)] if app.confirm
+        return [plain(confirm_line(app.confirm)), *Buttons.rows(confirm_bar(app.confirm), width)] if app.confirm
         return Buttons.rows(FORM_BARS.fetch(app.form.kind), width) if app.mode == :form
         return [Buttons::Row.new(text: app.notice, hits: [[0, width, ACK]])] if app.notice
 
@@ -115,7 +115,10 @@ module Wf
         if app.mode == :inbox && app.selected_entry&.kind == :blocked then Buttons::BLOCKED
         elsif app.mode == :inbox && app.selected_entry&.kind == :stale then Buttons::STALE
         elsif app.mode == :inbox && app.selected_entry&.kind == :paused then Buttons::PAUSED
+        elsif app.mode == :inbox && app.selected_entry&.terminal then Buttons::INBOX_TERMINAL
         elsif app.mode == :run && app.view&.header&.state == :stale then Buttons::RUN_STALE
+        elsif app.mode == :run && app.view&.header&.terminal then Buttons::RUN_TERMINAL
+        elsif app.mode == :runs && app.runs&.find { |r| r.run == app.runs_selected }&.terminal then Buttons::RUNS_TERMINAL
         elsif app.mode == :pager && app.pager&.trust then Buttons::TRUST
         else BARS.fetch(app.mode)
         end
@@ -123,7 +126,10 @@ module Wf
 
       def plain(text) = Buttons::Row.new(text: text, hits: [])
 
+      def confirm_bar(c) = c.is_a?(App::ConfirmDetach) ? Buttons::CONFIRM_DETACH : Buttons::CONFIRM
+
       def confirm_line(c)
+        return "detach #{c.run} to the daemon? (y/n)" if c.is_a?(App::ConfirmDetach)
         return "resume #{c.run}? (#{c.step}, last event #{Views.age(c.age)} ago)" unless c.paused?
 
         stamp = Time.iso8601(c.paused_at).getlocal.strftime("%Y-%m-%d %H:%M")

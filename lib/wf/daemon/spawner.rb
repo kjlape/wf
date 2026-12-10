@@ -16,6 +16,10 @@ module Wf
                       WF_PROJECT WF_BASE_BRANCH WF_CHECKOUT WF_WORKFLOW_DIR
                       HERDR_ENV HERDR_WORKSPACE_ID HERDR_PANE_ID HERDR_TAB_ID].freeze
 
+    # Set in every child's env: wf run and wf resume then know they are the
+    # daemon's child, not in the owner's terminal (cycle detach 07).
+    CHILD_MARK = "WF_DAEMON_CHILD"
+
     # A request's env cut to ENV_KEYS, or nil when it is not an object of
     # strings (Process.spawn would raise on anything else).
     def self.request_env(request)
@@ -45,7 +49,7 @@ module Wf
       # Returns the child's pid. The caller waits for it.
       def spawn(argv_tail, dir:, env:, root:, log:)
         FileUtils.mkdir_p(File.dirname(log), mode: 0o700)
-        Process.spawn(child_env(env, root: root), *@wf_argv, *argv_tail,
+        Process.spawn(child_env(env, root: root).merge(CHILD_MARK => "1"), *@wf_argv, *argv_tail,
                       chdir: dir, pgroup: true, unsetenv_others: true,
                       in: File::NULL, out: [log, "a", 0o600], err: [:child, :out])
       end

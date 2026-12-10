@@ -235,7 +235,8 @@ module Wf
                           adapter: @adapter || adapter_for(definition.mux),
                           clock: @clock, invocation_dir: @cwd, wf_bin_dir: bin_dir, env: @env, log: @err,
                           owner_key: definition.human? ? OwnerKey.load(OwnerKey.dir(@env)) : nil,
-                          stop_check: Daemon::StopFlag.new(@env), detach_check: detach)
+                          stop_check: Daemon::StopFlag.new(@env), detach_check: detach,
+                          terminal: terminal?)
       # Claimed before the run's first event; the run holds its lock until it
       # ends, or until it is detached (handed over once the lock is let go).
       rc = st.claim_run(run_ids, detach: true) { |id| runner.start(request, run: id, inputs: inputs) }
@@ -250,6 +251,9 @@ module Wf
     ensure
       detach&.restore
     end
+
+    # wf run or wf resume in the owner's terminal, not as the daemon's child.
+    def terminal? = @env[Daemon::CHILD_MARK].to_s.empty?
 
     # [--background given?, the rest]: the flag may come anywhere among the
     # leading --input flags, before the request's words.
@@ -354,7 +358,7 @@ module Wf
       Runner.new(store: st, definition: plan.definition, workflow: plan.workflow,
                  adapter: @adapter || adapter_for(plan.definition.mux), clock: @clock, invocation_dir: @cwd,
                  wf_bin_dir: bin_dir, env: @env, log: @err, owner_key: plan.owner_key,
-                 stop_check: Daemon::StopFlag.new(@env), detach_check: detach)
+                 stop_check: Daemon::StopFlag.new(@env), detach_check: detach, terminal: terminal?)
     end
 
     # rc, unless the runner detached the run: then the daemon takes it, or
@@ -606,6 +610,20 @@ module Wf
       Tui::StartRun::Rejected.new(message: e.message)
     end
 
+    # The TUI's y on D (cycle detach 10): `wf detach <run>` from bin_dir, as
+    # the owner would type it here, so it is recorded as via: command. Its
+    # first line is the notice: the run moved, it moves after a script, or
+    # why not. It may wait up to about 30 s (Detach::WAIT).
+    def tui_detach(qrun)
+      require "open3"
+      out, err, st = Open3.capture3(@env, File.join(bin_dir, "wf"), "detach", qrun, chdir: @cwd, in: File::NULL,
+                                                                                    unsetenv_others: true)
+      lines = (st.success? ? out : err + out).lines.map(&:strip).reject(&:empty?)
+      lines.first || "wf: wf detach #{qrun} failed (exit #{st.exitstatus})"
+    rescue SystemCallError => e
+      "wf: cannot run wf detach: #{e.message}"
+    end
+
     # The TUI's S: starts a stop of every run on the machine (cycle daemon
     # 09's first half) and returns at once; kills stay in the shell.
     def tui_stop(why)
@@ -725,7 +743,7 @@ module Wf
                 start: ->(workflow, request) { tui_start(workflow, request) },
                 adapter: tui_adapter, resume: ->(run) { tui_resume(st, run) },
                 paused: ->(run) { tui_resume_paused(st, run) }, stop: ->(why) { tui_stop(why) },
-                daemon: -> { tui_machine })
+                daemon: -> { tui_machine }, detach: ->(run) { tui_detach(run) })
     rescue OwnerKey::Error => e
       @err.puts e.message
       1

@@ -1,6 +1,6 @@
 # 10: a TUI key detaches a run
 
-Status: not started; ready to build after 02 and 09 (Q1, Q5 and Q8 decided: `D` with a confirm runs `wf detach`; the README lands here).
+Status: done (2026-12-10, branch `detach-10`). `rake test`: 1210 runs, 0 failures.
 
 - **Depends on:** 02, 09. **Parallel with:** 08 (wave 3).
 - **Size:** S, est ~90 LOC (bottom-up ~60 × 1.5). **Axis:** entry method (the TUI).

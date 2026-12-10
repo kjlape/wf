@@ -1,6 +1,6 @@
 # 03: a run mid agent turn moves to the daemon
 
-Status: not started; ready to build after 02.
+Status: done (2026-12-10, branch `detach-03`). `rake test`: 1200 runs, 0 failures.
 
 - **Depends on:** 02. **Parallel with:** 04, 05, 06, 07 (wave 2).
 - **Size:** S, est ~40 LOC (bottom-up ~25 × 1.5). **Axis:** data variant (what the open step is waiting on: an agent).
