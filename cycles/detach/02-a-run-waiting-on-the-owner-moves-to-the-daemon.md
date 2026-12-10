@@ -1,6 +1,6 @@
 # 02: a run waiting on the owner moves to the daemon
 
-Status: not started; ready to build after 01 (Q1 signal, Q2 release-then-resume, Q3 `run.detached`, Q6 decided, 00-overview.md).
+Status: done (2026-12-10, branch `detach-02`). `rake test`: 1184 runs, 0 failures.
 
 - **Depends on:** 01. **Parallel with:** none (wave 1).
 - **Size:** M, est ~195 LOC (bottom-up ~130 × 1.5). **Axis:** workflow step (the runner's safe points: between steps, an owner step's wait).
