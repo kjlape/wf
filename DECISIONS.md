@@ -645,3 +645,12 @@ An agent that asks the owner something can offer the likely answers as options; 
 - The notices' word comes from the adapter: `Adapter#window_word`, `tab` by default and `window` for tmux. `StartRun::Ok` and `ResumeOk` gain `word:` (default `tab`), so `started wf run fix in window @12` and `resuming r-c41a in window @12`; herdr's and the fake's notices are unchanged. The `tab:` fields keep their names.
 - The CLI tests in `test/tui_cli_test.rb` put a scripted `tmux` first on the test process's own PATH (Open3 finds the binary on the parent's PATH, not the env's) and set `TMUX` to a socket path in the test's temp dir, so even a real tmux would reach no server.
 - `rake smoke:tmux` runs `n` and `y` through `StartRun` with `Muxes.host`, not through `CLI#tui_start`, so a daemon on the developer's machine can't take the start.
+
+## Cycle multiplexers: test isolation from tmux
+
+- The guard is `test/support/no_tmux.rb`. `WfTestNoTmux.suite!` (test_helper) drops `TMUX` and `TMUX_PANE`, sets `TMUX_TMPDIR` to a fresh directory, and puts first on `PATH` a `tmux` script that runs the real one with that `TMUX_TMPDIR` whatever env it is given, and drops a `TMUX` that names a socket outside it. Cleaning `ENV` alone is not enough: Open3 finds `tmux` on the parent's `PATH`, and a child spawned with a hand-built env or `unsetenv_others` gets no `TMUX_TMPDIR`.
+- A `TMUX` under the suite's directory is kept, so host-mode tests and `rake smoke:tmux`'s TUI, whose `TMUX` names its `-L` server, still work. The `-L` servers now live under the suite's directory too.
+- `TMUX_TMPDIR` is always a directory that exists, never a missing path: probed with tmux 3.7b, a `TMUX_TMPDIR` that does not exist makes tmux fall back to `/tmp`, which is the default server.
+- After the run, `Minitest.after_run` kills every server in the suite's directory (`tmux -S <socket> kill-server`, only sockets there) and removes the directory.
+- The `wf-daemon-child` and `wf-terminal-run` fixtures call `WfTestNoTmux.child!`. It drops `TMUX` and `TMUX_PANE` and keeps an inherited `TMUX_TMPDIR`. When it gets none, it uses a shared `wf-test-tmux-<uid>` under the system temp dir. That directory is never removed, because daemon children are usually killed and their `at_exit` never runs (a per-child temp dir left one empty directory behind for each).
+- If no `tmux` is installed, no shim is written, so "not installed" answers stay as they were.
