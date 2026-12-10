@@ -23,7 +23,7 @@ An agent's question should reach the owner wherever the owner already works, suc
 
 ## Appetite
 
-One cycle (M), a proposal for the owner to confirm (see the open questions). The scope is forwarding open `asked` inbox entries to services and bringing their answers back, by polling, through adapters wf calls, with a GitHub Issues adapter and a Fizzy adapter to prove it. Owner steps, push delivery and everything else in the inbox stay as they are.
+One cycle (M), decided by the owner: the core and both adapters. The scope is forwarding open `asked` inbox entries to services and bringing their answers back, by polling, through adapters wf calls, with a GitHub Issues adapter and a Fizzy adapter to prove it. Owner steps, push delivery and everything else in the inbox stay as they are.
 
 ## Where this sits on the roadmap
 
@@ -36,41 +36,69 @@ One cycle (M), a proposal for the owner to confirm (see the open questions). The
 
 ### Decided by the owner
 
-1. **Adapters are executables that speak JSON over stdin and stdout.** Any language works. wf calls an adapter to forward a question, to poll for answers, and for whatever else the protocol needs. The GitHub and Fizzy adapters are small scripts wrapping the `gh` and `fizzy` CLIs. wf's core learns the protocol and nothing about any particular service.
-2. **Trust is a per-adapter allowlist.** Each hook's config names the remote identities whose answers count, such as a GitHub login or a Fizzy user. An answer from anyone else is ignored and noted. An accepted answer is recorded exactly as `wf reply` records one: signed locally with the owner key, through the same path, so the run sees an ordinary owner answer. Unsigned answers are ignored, as they are today.
+1. **Adapters are executables that speak JSON over stdin and stdout.** Any language works. The GitHub and Fizzy adapters are small scripts wrapping the `gh` and `fizzy` CLIs. wf's core learns the protocol and nothing about any particular service.
+2. **Trust is a per-hook allowlist.** Each hook's config names the remote identities whose answers count, such as a GitHub login or a Fizzy user. An answer from anyone else is ignored and noted. An accepted answer is recorded exactly as `wf reply` records one: signed locally with the owner key, through the same path, so the run sees an ordinary owner answer. Unsigned answers are ignored, as they are today.
 3. **Questions only, at first.** Hooks forward `asked` entries (an agent's `wf ask`) and bring back their answers, including a pick of one of the question's options. `waiting` (owner steps), `blocked`, `stale` and `paused` entries stay local.
 4. **Pitch first, then a cycle of slices.**
+
+### Decided by the owner (2026-12-10)
+
+5. **The protocol: one process per call.** wf runs the adapter executable once per call, with a verb: `forward`, `poll` or `close`. It writes one JSON object to the adapter's stdin and reads one JSON object from its stdout. `poll` takes every open item of the hook in a single call, so a poll pass costs one process and as few API calls as the service allows. The protocol is written down as a spec before either adapter is built, and an answer reported by `poll` has a shape a push relay could hand wf later without changing the adapters.
+6. **Config: `[hooks.<name>]` in the user's config.** Hooks are tables in `$XDG_CONFIG_HOME/wf/config.toml`. `adapter` is a command looked up on PATH. The same table holds the allowlist (`allow`) and the adapter's own settings, which wf passes to the adapter as they are. A hook covers every project. There are no per-project or per-workflow hooks.
+7. **Keys and idempotency.** A question is keyed by its `question.asked` event id, `<run>:<seq>`, plus its project, since run ids repeat across projects. A state file per hook, in wf's user state directory (`$XDG_STATE_HOME/wf/`), maps each key to its remote item. The adapter also embeds the key in the remote item, so a lost state file can be rebuilt without creating a second item. The mapping is bookkeeping, not history: nothing is appended to a run's log for it.
+8. **Polling runs in two places.**
+   - The daemon runs it in its own thread, polling each hook about every 30 seconds. On errors a hook backs off, up to a cap, and returns to 30 seconds once a call succeeds.
+   - `wf hooks poll` does one pass and exits, for manual runs, timers and debugging, and for anyone not running the daemon.
+   Both sign answers with the owner key, so the daemon must be able to read it.
+9. **GitHub Issues.**
+   - Each question is one issue, titled with the question's first line and labelled `wf` and `wf:<project>`.
+   - The repository comes from a mapping in the hook's config, from project to repository. Whether a project with no mapping falls back to a default repository is left to the cycle to raise with the owner.
+10. **Picking an option: one comment per option.** When wf forwards a question with options, the adapter posts one comment per option. A 👍 from an allowlisted user on an option's comment picks that option. A comment from an allowlisted user is an answer in their own words: an answer outside the options, or the whole answer to a question without options. Fizzy follows the same rule with its comment reactions, so the owner learns one rule.
+11. **A pick plus a note.** An allowlisted 👍 on an option's comment picks it. If the same person also left a comment of their own, that comment becomes the pick's note. Otherwise the first allowlisted signal wins, and later ones are ignored and noted. How close together the 👍 and the comment must be to count as one answer (for example, both seen in the same poll pass) is left to the cycle to raise with the owner.
+12. **Closing.** A question's remote item is closed with a comment saying how the question ended, whenever it ends: answered remotely, answered locally first (`wf reply` or the TUI), or ended unanswered because its step or its run ended. A remote reply after that is ignored. `wf reply` refuses a run that isn't live, so a remote answer to such a run is refused the same way, and its item is closed by the same rule, with the reason.
+13. **Fizzy.** Questions go to one board named in the hook's config, optionally into one column. A comment answers, under the same option-comment rule as GitHub. wf closes the card once the question has ended.
+14. **Failures show where the owner looks.** A failing hook shows in `wf hooks`, in `wf daemon status` and in the daemon's log. The TUI shows a line while any hook is failing, and a note when a remote reply is ignored, because its sender isn't on the allowlist or its question has closed.
+15. **The answer says it came through a hook.** `question.answered` gains an optional `via`: the hook's name, the remote author and the remote item's URL. It is signed with the owner key like the rest of the answer, and shown in the run's history and in the TUI. This changes a core event, so the cycle records it in LEAKS.
+16. **The adapters live in this repository**, under `adapters/` (for example `adapters/github-issues` and `adapters/fizzy`), beside the protocol they speak.
+17. **Appetite: one medium cycle** for the core and both adapters.
 
 ### What the owner sees
 
 The owner configures a hook once:
 
 ```toml
-# Illustrative only: the shape of this section is open question 2.
 [hooks.github]
 adapter = "wf-hook-github"
-repo = "example/inbox"
 allow = ["octocat"]
+# the adapter's own settings: which repository each project's questions go to
 
 [hooks.fizzy]
 adapter = "wf-hook-fizzy"
-board = "Agent questions"
 allow = ["owner@example.com"]
+board = "Agent questions"
+column = "Waiting on you"
 ```
 
-When an agent asks a question, it appears in each configured service shortly after it appears in `wf inbox`. It shows the question, the run, the step, the role and the numbered options. The remote item also says how to answer: pick an option, or answer outside them.
+When an agent asks a question, it appears in each configured service shortly after it appears in `wf inbox`. It shows the question, the run, the step, the role and the options, each option as a comment of its own.
 
 ```
 Tabs or spaces for the config file?
 
-run r-3f2a · build · dev
-  1. Spaces — matches the rest of the repo (recommended)
-  2. Tabs — matches .editorconfig
+run r-3f2a · acme/storefront · build · dev
 
-Answer with an option's number, or write your own answer.
+👍 the option you pick, below. Add a comment to say more,
+or just comment to answer in your own words.
 ```
 
-The owner answers there. On the next poll, wf records the answer, the agent receives it as it would a `wf reply` (a pick with an optional note, or an answer outside the options with the instruction to reconsider), and the remote item is marked answered.
+```
+1. Spaces — matches the rest of the repo (recommended)
+```
+
+```
+2. Tabs — matches .editorconfig
+```
+
+The owner answers there. On the next poll, wf records the answer, the agent receives it as it would a `wf reply` (a pick with an optional note, or an answer outside the options with the instruction to reconsider), and wf closes the remote item with a comment saying how it was answered.
 
 ```
 $ wf show r-3f2a
@@ -79,11 +107,11 @@ asked    build  dev  Tabs or spaces for the config file?
 answered picked: Spaces   via github (octocat)
 ```
 
-An answer from someone who isn't on the allowlist does nothing to the run. wf notes it where the owner will see it (open question 8), and the remote item stays open.
+A reply from someone who isn't on the allowlist does nothing to the run. wf notes it in the TUI and in `wf hooks`, and the remote item stays open.
 
-A question answered in the TUI or with `wf reply` first is closed out on the remote side too. So is a question whose step ends before anyone answers. Exactly what that looks like is open question 6.
+A question answered in the TUI or with `wf reply` first is closed on the remote side too, with a comment saying it was answered in wf. So is a question whose step or run ends before anyone answers.
 
-A command lists the hooks and their health:
+A command lists the hooks and their health, and `wf hooks poll` runs one pass by hand:
 
 ```
 $ wf hooks
@@ -95,99 +123,21 @@ fizzy   wf-hook-fizzy   failing since 10:42: fizzy: not authenticated
 
 - **Building push now.** Webhooks need a public endpoint, and wf and its agents run on machines that aren't public. That's the job of the planned relay project. Here, only keep the protocol free of anything that assumes polling, such as an adapter that must be asked before an answer can arrive. Don't build a listener.
 - **A plugin system inside wf.** Loading adapters as Ruby, a gem registry, or adapter discovery beyond "a program wf can run" would grow the core this design keeps small. An adapter is an executable and a config entry.
+- **A long-lived adapter process.** One process per call is the decided shape. Keeping adapters running, or speaking JSON lines, adds lifecycle and restart handling for no gain at a 30-second interval.
 - **Making the remote service the source of truth.** It's tempting to sync state both ways, with edits, reopens and labels flowing back. The event log stays the only truth. The remote item is a view of the question plus a place to answer, and wf only ever reads one thing back from it: an answer.
-- **Parsing free-form remote text cleverly.** Guessing which option a chatty comment meant turns prose into picks by accident, the same trap structured questions avoided. A pick needs an explicit, simple form (open question 4). Anything else is an answer outside the options.
+- **Parsing free-form remote text cleverly.** Guessing which option a chatty comment meant turns prose into picks by accident, the same trap structured questions avoided. A pick is a 👍 on an option's comment, and nothing else. Any comment is an answer in the owner's own words (or, beside a 👍, its note).
 - **Signing remotely.** Having the remote service or the adapter hold a key, or verifying the remote identity cryptographically, is Next #1 and #2 (signed runner events, principals) and #10. The allowlist plus the owner's local signature is the whole trust model for this cycle.
-- **Answering a run that isn't live.** `wf reply` refuses a run with no runner, and a remote answer can't do more than `wf reply` does. Resuming or queueing for a stale or paused run is a separate problem (open question 6).
-- **One more state store.** The mapping from questions to remote items is bookkeeping, not part of a run's history. Don't append it to run event logs unless the owner decides it belongs there (open question 3).
+- **Answering a run that isn't live.** `wf reply` refuses a run with no runner, and a remote answer can't do more than `wf reply` does. Holding a remote answer until a stale or paused run comes back is a separate problem.
+- **One more state store.** The mapping from questions to remote items is bookkeeping in the hook's state file, not part of a run's history. Don't append it to run event logs.
 
 ## No Gos
 
 - Doesn't forward owner steps (`waiting`), or `blocked`, `stale` or `paused` entries, and doesn't accept remote answers to owner steps.
 - Doesn't receive webhooks or run any listener. Answers arrive by polling only.
 - Doesn't ship the private decision-card adapter, or any adapter besides GitHub Issues and Fizzy.
+- Doesn't configure hooks per project or per workflow.
+- Doesn't hold a remote answer for a run that isn't live, or apply it later.
 - Doesn't create work items or runs from remote services (intake).
 - Doesn't let a remote identity do anything but answer an open question. It can't dismiss, resume, stop or start runs.
-- Doesn't change `wf ask`, `wf reply`, the TUI's reply form, or how the agent receives an answer.
+- Doesn't change `wf ask`, `wf reply`, the TUI's reply form, or how the agent receives an answer. The only change to an event is `question.answered`'s optional `via`.
 - Doesn't replace herdr notifications. They keep working beside hooks.
-
-## Open questions for the owner
-
-Every UX and significant design choice below is the owner's. Each has options and a recommendation. Nothing here is decided.
-
-1. **Protocol shape.**
-   - a. One-shot process per call: wf runs the adapter with a verb (`forward`, `poll`, `close`), sends one JSON object on stdin, and reads one JSON object on stdout. The fields: `version`, `hook` (its config table), `question` (`key`, `run`, `project`, `workflow`, `step`, `role`, `text`, `options[{label, description}]`, `asked_at`), the remote `ref` from an earlier `forward`, and the result's `ref` / `answers[{key, ref, author, text, pick?, at}]` / `error`.
-   - b. A long-lived process speaking JSON lines, started once and kept running, with the same verbs as messages.
-   - c. One-shot, with one verb `sync`: wf sends every open question and its known refs, and the adapter returns refs and answers for all of them.
-
-   *Recommendation: a, with `poll` taking every open ref in one call.* One-shot is the easiest kind of adapter to write and debug in any language. Batching the poll keeps API calls down, and a push relay can later hand wf the same `answers` shape.
-
-2. **Where hooks are configured, and how an adapter is named and found.**
-   - a. A `[hooks.<name>]` table in the user config.toml: `adapter` is a command name looked up on PATH (or an absolute path), and the rest of the table is passed to the adapter as is. It covers every project.
-   - b. As a, plus an optional per-project override in the project's settings, so a project can add or turn off hooks.
-   - c. Per workflow: `workflow.rb` declares hooks.
-
-   *Recommendation: a.* The owner's attention spans projects, and the inbox already does. Per-project overrides can wait for a real need. (The config reader takes only strings and string lists today, so the passed-through settings would be strings too.)
-
-3. **Idempotent forwarding: the key and where the mapping lives.**
-   - a. Key a question by its `question.asked` event id (`<run>:<seq>`, plus the project's state root, since run ids repeat across projects). Keep a per-hook state file of key → remote ref, last poll and last error, in wf's user state directory.
-   - b. Same key, but record `hook.forwarded` events in the run's own log, so `wf show` and replay see them.
-   - c. No local state: the adapter finds its item by a marker embedded in the remote item (a hidden key in the body or a label).
-
-   *Recommendation: a, with the adapter also embedding the key in the remote item.* The run's log stays the history of the run, not of delivery attempts. The embedded key lets a lost state file be rebuilt without duplicate issues.
-
-4. **GitHub Issues.**
-   - Where: a. one repo named in the hook config (a private inbox repo); b. the project's own repository; c. per project, defaulting to a.
-   - Shape: one issue per question, titled with the question's first line, with labels `wf` and `wf:<project>`, and the options listed in the body.
-   - Picking: a. a comment whose first line is just a number or an option's label (`2`, `Tabs`), with the rest as the note; b. a slash command, `/pick 2 note...`; c. a reaction or checkbox per option.
-   - Closing: a. wf comments the outcome and closes the issue once the answer is recorded, whether it came from GitHub or from elsewhere; b. it closes only on delivery to the agent; c. it leaves the issue open and only labels it.
-
-   *Recommendation: repo a, picking a, closing a.* One inbox repo is one place to watch from a phone. A bare number is the fewest keystrokes and mirrors `wf reply --pick`. Closing on record keeps "open" meaning "needs you".
-
-5. **Fizzy.**
-   - Where: a. one board named in the config, with a card per question in a fixed column (for example "Waiting on you"); b. a board per project; c. the column per project, on one board.
-   - Answering: a comment, with the same pick rule as GitHub (question 4).
-   - When answered: a. move the card to a "Done" column; b. close the card; c. both, moving it, then closing it once the answer is delivered.
-
-   *Recommendation: one board, a comment answers, close the card.* It matches GitHub's behaviour, so the owner learns one rule. Columns can come later if the board fills up.
-
-6. **Answered locally first, or closed before a remote answer.**
-   - a. On the next poll, wf tells the adapter to close the remote item with a short outcome ("answered in wf: picked Spaces", or "question closed: the step ended"). A remote answer that arrives later is ignored and noted on the item.
-   - b. Leave the remote item open and only mark it stale.
-   - c. A remote answer to a question that is closed or not live (a stale or paused run) is held and applied when the run comes back.
-
-   *Recommendation: a.* An item that stays open invites an answer that will never land. Holding answers for runs that aren't live, as in c, quietly gives a remote answer more power than `wf reply` has.
-
-7. **Where polling runs, how often, and back-off.**
-   - a. In the daemon, in its own thread, which forwards new questions and polls every open one on a fixed interval of about 30s per hook. Back-off is exponential per hook on errors, capped at a few minutes, and resets on success.
-   - b. A separate `wf hooks poll` command (one pass), run by the owner, cron or a systemd timer.
-   - c. Both: the daemon runs the loop, and `wf hooks poll` does one pass by hand for testing and for anyone not running the daemon.
-
-   *Recommendation: c.* The daemon is already the always-on part, and a one-shot command makes adapters easy to test and gives the push relay something to trigger later. (The interval is the owner's call. The daemon's signing needs the owner key readable by it.)
-
-8. **How failures surface.**
-   - a. `wf hooks` and `wf daemon status` show each hook's state and last error, with full detail in the daemon's log.
-   - b. As a, plus a single line in the TUI's header or inbox while any hook is failing, and an "ignored answer from <who>" note there too.
-   - c. As b, plus a herdr notification when a hook starts failing.
-
-   *Recommendation: b.* A failing hook means questions silently aren't reaching the owner, so it has to show where the owner already looks. Notifications can come after real use shows they're needed.
-
-9. **Should the recorded answer say it came through a hook?**
-   - a. Yes: `question.answered` carries `via: {hook, remote_author, remote_ref}`, and `wf show` displays it.
-   - b. No: it's an owner answer like any other, and the remote author is noted only in the hook's own state.
-
-   *Recommendation: a.* The owner key signs for someone else here, so the log should say who actually answered and where. It's also the audit trail principals (Next #2) will want.
-
-10. **Where adapters live.**
-    - a. In this repo under `adapters/` (or `hooks/`), installed with wf, with the protocol documented in the README.
-    - b. A separate public repo or gem per adapter.
-    - c. One separate public repo holding all the first-party adapters.
-
-    *Recommendation: a.* Two small scripts are cheaper to keep in step with a protocol that's still changing when they live beside it. They can move out once the protocol settles, or a third adapter arrives.
-
-11. **Appetite.**
-    - a. One small cycle: the protocol, the loop and GitHub only, with Fizzy following as a single slice later.
-    - b. One cycle (M): the protocol, polling in the daemon and `wf hooks poll`, the status surface, and the GitHub and Fizzy adapters.
-    - c. Two cycles: the core and GitHub, then Fizzy plus push readiness.
-
-    *Recommendation: b.* A second adapter on a different service is what proves the protocol isn't GitHub-shaped, and both adapters wrap existing CLIs.
