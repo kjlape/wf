@@ -1,6 +1,6 @@
 # 05: background runs carry their mux's environment
 
-Status: not started.
+Status: done (2026-12-10). Choices made while building are in DECISIONS, "Cycle multiplexers 05": notably `Adapter#name` is the class's name downcased, and the fake takes `unseen_hint:` from its script.
 
 - **Depends on:** 01.
   - **Parallel with:** 02, 04, 06 (wave 1).

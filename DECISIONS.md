@@ -568,3 +568,11 @@ An agent that asks the owner something can offer the likely answers as options; 
 - `Handle#run` is added but not yet filled: the runner's launch and adopt handles leave it nil (the fake compares whole handles), and slices 06 and 07 set it where tmux checks its tag. The TUI's `g` builds `Handle.new(<tab>)` from the session row, with no pane.
 - The daemon's default herdr probe is `health == "up"`, raising `Adapter::Missing` on `"not installed"`. One difference from `server_up?`: an answer wf can't read is now `"unreachable"` after recovery's wait, not at once; tests inject their own probe, and slice 04 replaces this one.
 - `Adapters::Herdr.new` takes and ignores `socket:`, so `Muxes.build` passes it to every adapter alike.
+
+## Cycle multiplexers 05 (background runs carry their mux's environment)
+
+- `Adapter#name` is the adapter class's last name, downcased (`herdr`, `fake`, and `tmux` once 06 adds `Adapters::Tmux`); no adapter overrides it.
+- The TUI's two bind rejections share `StartRun.unbound`: `Adapter::Missing` says `<name> is not installed`, any other `Adapter::Error` `<name> is not running`, then `; start it in a shell:`, the command, and the adapter's own message in parentheses, for `n` and `y` alike.
+- `Adapter#unseen_hint` is nil by default; herdr's is `herdr: check \`herdr integration status\``, set in parentheses after "tell when its turn ends", so herdr's message is byte for byte as before and a hintless mux's simply drops the parenthesis. The fake takes it from its script's `unseen_hint:` key.
+- The spawner's tmux test spawns `env` through `Spawner#spawn` in `test/daemon_background_test.rb` and reads the child's real environment from its log, rather than only calling `child_env`.
+- `TMUX_TMPDIR` reaches the daemon's children through `Daemon::ENV_KEYS`, which is built from `Tui::StartRun::ENV_KEYS`; nothing is added to `Daemon::ENV_KEYS` itself.
