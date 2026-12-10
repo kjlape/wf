@@ -1,6 +1,6 @@
 # wf
 
-Run a workflow (a Ruby file you write) by launching AI coding agents in herdr tabs. Everything is recorded as an append-only event log, and the run moves on when an agent posts a structured result.
+Run a workflow (a Ruby file you write) by launching AI coding agents in herdr tabs or tmux windows. Everything is recorded as an append-only event log, and the run moves on when an agent posts a structured result.
 
 ```ruby
 # workflow.rb
@@ -73,13 +73,13 @@ wf run feedback --input pr=123 "address the review on #123"
 
 Shared Ruby goes in helpers loaded with `require_relative "<a string literal>"` at the top level. wf reads the workflow and every file it loads before evaluating any of them, the trust digest covers them all, and what runs is the bytes that were hashed (`wf where` and the untrusted refusal list the files). A workflow with no helpers keeps its digest, the sha256 of `workflow.rb`. The TUI's `t` reviews each file.
 
-An agent the mux never sees as an agent (herdr's status stays unknown through start-up) ends the run `agent_unseen` before its first turn, naming it, since wf could not tell when its turns end. A workflow that sets `limits turn_timeout:` (or a step's `turn_timeout:`) runs it anyway. Any agent CLI herdr sees works: `claude`, `codex`, `pi`.
+An agent the mux never sees as an agent (herdr's status stays unknown through start-up) ends the run `agent_unseen` before its first turn, naming it, since wf could not tell when its turns end. A workflow that sets `limits turn_timeout:` (or a step's `turn_timeout:`) runs it anyway. Any agent CLI herdr sees works: `claude`, `codex`, `pi`. tmux sees no agent status at all, so a tmux run never ends `agent_unseen` (see [Multiplexers](#multiplexers)).
 
 `wf skill` prints an onboarding skill for coding agents, kept with wf so it matches the installed version. It has an agent read the project, ask the owner where the workflow should live, how it ships, who reviews and what the owner approves, then write the workflow and its scripts there and check them. `wf skill install` puts it at `~/.claude/skills/wf-onboard/` (`$CLAUDE_CONFIG_DIR`).
 
 Runs share the state directory (`.wf/`, or `WF_STATE_DIR`) and can run side by side: each `wf run` claims a fresh run id and holds `.wf/runs/<run>/lock` (an `flock`) until it ends. A log that says running but whose lock no one holds is `stale`, in every view, and `wf answer` and an agent's `wf post` refuse it.
 
-To give each run its own git worktree (branch `wf/<run>` under `.wf/worktrees/`, shown in herdr as a workspace under the repo's), add one line at the top of `workflow.rb`:
+To give each run its own git worktree (branch `wf/<run>` under `.wf/worktrees/`, shown in herdr as a workspace under the repo's; on tmux every run has its own session anyway), add one line at the top of `workflow.rb`:
 
 ```ruby
 worktree                 # or: worktree base: "main"
@@ -98,7 +98,7 @@ workflow :fix do
 end
 ```
 
-A second agent can follow the first. Each role runs in its own tab, as a fresh process, and both write to the same run log. A later agent's first prompt lists each earlier step's result under `## Earlier steps`, and with a worktree, `$WF_BASE` is the commit the run started from (`git diff $WF_BASE`):
+A second agent can follow the first. Each role runs in its own tab (a window, on tmux), as a fresh process, and both write to the same run log. A later agent's first prompt lists each earlier step's result under `## Earlier steps`, and with a worktree, `$WF_BASE` is the commit the run started from (`git diff $WF_BASE`):
 
 ```ruby
 agent :dev,      launch: "claude"
@@ -257,15 +257,20 @@ wf tui
 
 The top line shows `owner <key_id>`, the state directory and `live <n>`. When wf's own code is newer than the running TUI it says `wf changed on disk; R restarts`; `R` reruns `wf tui` in the same tab on the new code. When `workflow.rb` is not trusted it says `workflow.rb not trusted; t reviews`; `t` opens the digest, the commit that last changed the file and any uncommitted diff in a pager, and `t` there trusts it (as `wf trust <digest>` does). The inbox below is `wf inbox`, re-read every second.
 
-Select a `waiting` entry you own and press Enter to answer: the form shows the question, the exits and a text box. Tab picks the exit, Ctrl-S submits through `Wf::Actions::Answer`, Esc cancels, and Ctrl-O reads a long question in full. An `asked` entry opens the reply form the same way. When the agent offered options, the entry counts them (`(2 options)`) and the form lists them under the question, with a picker labelled `pick:` whose last choice is **other**. The first option is picked when the form opens, so Ctrl-S answers with it at once; Tab, ← and → (or a tap) pick another, and the text is an optional note (`note (optional)`). With **other** picked the text is your answer outside the options (`your answer`), and the form refuses it empty. A pick goes through `Wf::Actions::Reply` as `wf reply --pick` does. Enter on a `blocked` entry opens its blocked text in the pager; on a `stale` entry it offers `y` to run `wf resume <run>` in its own herdr tab. Without herdr, the TUI prints the shell command instead.
+Select a `waiting` entry you own and press Enter to answer: the form shows the question, the exits and a text box. Tab picks the exit, Ctrl-S submits through `Wf::Actions::Answer`, Esc cancels, and Ctrl-O reads a long question in full. An `asked` entry opens the reply form the same way. When the agent offered options, the entry counts them (`(2 options)`) and the form lists them under the question, with a picker labelled `pick:` whose last choice is **other**. The first option is picked when the form opens, so Ctrl-S answers with it at once; Tab, ← and → (or a tap) pick another, and the text is an optional note (`note (optional)`). With **other** picked the text is your answer outside the options (`your answer`), and the form refuses it empty. A pick goes through `Wf::Actions::Reply` as `wf reply --pick` does. Enter on a `blocked` entry opens its blocked text in the pager; on a `stale` entry it offers `y` to run `wf resume <run>` in its own herdr tab (a tmux window when the TUI runs inside tmux). Without either, the TUI prints the shell command instead.
 
 `v` opens a run view: `wf show`'s screen, polled live. Enter on a step row opens its result in a pager, and `a` answers or replies. `r` lists every run, newest first.
 
 `d` on a `blocked` entry (or its run view) opens the dismiss form (`Wf::Actions::Dismiss`, same checks as `wf dismiss`). `c` on the runs list or run view cleans that run as `wf clean` would, never with `--force`.
 
-`n` starts a run: pick a workflow `workflow.rb` defines (an untrusted file refuses the form), type the request, and Ctrl-S runs `wf run <workflow> '<request>'` in its own herdr tab, which stays open after the command exits. The run keeps going after the TUI quits. Without herdr, the form gives the command to paste.
+`n` starts a run: pick a workflow `workflow.rb` defines (an untrusted file refuses the form), type the request, and Ctrl-S runs `wf run <workflow> '<request>'` in its own herdr tab (a tmux window when the TUI runs inside tmux), which stays open after the command exits. The run keeps going after the TUI quits. Without either, the form gives the command to paste. While the daemon runs, `n` and `y` go to it instead, and no tab or window opens.
 
 Under herdr, each new `waiting`, `asked` or `blocked` entry pops a notification (once per run, kind and step; entries present at startup do not notify). On the run view, `g` focuses the selected step's agent tab.
+
+Inside tmux (`$TMUX` set), the TUI's own multiplexer is the tmux it runs in, on `$TMUX`'s server; outside tmux it is herdr. Inside tmux:
+- A notification is a one-line tmux message, shown for 5 seconds on every client attached to the TUI's server. With no client attached, nothing shows.
+- `n` and `y` open `wf run` or `wf resume` in a new window of the TUI's own session, without switching to it: `started wf run fix in window @12`, `resuming r-c41a in window @12`. The run itself then opens its own session (on tmux) or tabs (on herdr), as its workflow says.
+- `g` follows the run's own multiplexer and server, not the TUI's. For a tmux run on the TUI's server it switches your client to the agent's window (a window id selects its session too). Outside tmux, or for a run on another tmux server (`socket:`), it shows the command that attaches to the window instead: `tmux attach -t @3`, or `tmux -L agents attach -t @3`. A window that is gone, or that now belongs to another run, reads `dev's window is closed`.
 
 | Where | Keys |
 |---|---|
@@ -279,6 +284,58 @@ Under herdr, each new `waiting`, `asked` or `blocked` entry pops a notification 
 The bottom line is a bar of buttons, one per key, so the TUI works on a phone over SSH: a tap sends the key, a tap on an entry selects it and a second opens it, a swipe or the wheel scrolls. Under 60 columns, entries get taller. With mouse reporting on, most terminals select text only with Shift held.
 
 The layers are `Wf::Tui::App` (pure state and `update`), `Frame` (the screen as exact-size lines, which tests read), `Input`, `Buttons` and `Painter` (the only escape-code writer). The view models under `lib/wf/views/` are gem-free and shared with `wf inbox` and `wf show`. The TUI reads the store and writes only through the owner write path; it never talks to the runner.
+
+## Multiplexers
+
+wf runs each agent in a terminal multiplexer, where you can watch it and type to it. A workflow picks one with a line at the top of `workflow.rb`, next to `worktree`:
+
+```ruby
+mux :herdr                   # the default, same as no mux line
+mux :tmux                    # your default tmux server
+mux :tmux, socket: "agents"  # the server `tmux -L agents` reaches
+```
+
+There is no machine default and no detection: the same workflow uses the same multiplexer wherever it is started. `socket:` is a name of letters, digits, `_` and `-`. `mux :tmux, session:` is gone (each run gets its own session) and is a load error that says so.
+
+What each one gives you:
+
+| | herdr | tmux |
+|---|---|---|
+| A run's agents | tabs, in the herdr workspace around the run's worktree | windows of the run's own tmux session |
+| Agent status | yes: a turn ends when the agent has posted and herdr reports it idle | no: a turn ends when the agent posts its result, or at its `turn_timeout` |
+| After a reboot | herdr reopens its tabs and agents, and the daemon waits for it and adopts them | nothing comes back; the agent is reopened with the log so far |
+| Notifications | herdr's | a tmux message on every attached client |
+
+**Each run keeps its own multiplexer and server.** `workflow.bound` records it (`mux: {"kind": "tmux", "socket": null}`, `null` meaning the default server), and everything after the start uses that record, never the workflow as it reads now and never the caller's `$TMUX`: the runner, `wf resume`, `wf clean`, the TUI's `g`, the daemon and background runs. A log from before wf recorded it is a herdr run. `session.opened` records the window and pane ids in neutral words (`window_id`, `pane_id`, `mux`), and `group.opened` the session's id; readers still take the older `tab_id`.
+
+`wf status` and `wf show` say which multiplexer holds each agent:
+
+```
+session:  dev tmux window @3 pane %7 status -          # wf status
+sessions                                               # wf show, and the TUI's run view
+  dev  tmux  window @3  pane %7  -
+```
+
+`wf daemon status` lists every multiplexer wf knows, whether or not a run uses it (`--json` has them under `"muxes"`, and keeps `"herdr"` for older clients):
+
+```
+daemon    running since 09:12 (wf 0.5.0, pid 41822)
+herdr     up
+tmux      installed (3.7b)
+runs      1 live, 0 paused
+```
+
+herdr's line is `up`, `unreachable`, `not installed`, or `waiting` while recovery waits for it; tmux's is `installed (<version>)` or `not installed`. Recovery waits only on herdr: a tmux run is recovered at once.
+
+### Running on tmux
+
+- **A session per run**, with or without a worktree, named `wf-<project>-<run>` (`<project>` is `$WF_PROJECT` when set, otherwise the name of the directory the run started in; anything outside letters, digits, `_` and `-` becomes `_`): `wf-storefront-r-c41a`. The session's first window becomes the first agent's, and each later role gets a new window, opened without moving your client; each is named `<run>/<role>` (`r-c41a/dev`), and the runner prints `dev launched in tab r-c41a/dev (@3)`. wf finds sessions, windows and panes by the ids tmux gives them (`$1`, `@3`, `%7`), and tags each agent window with its run (the window option `@wf_run`); the name is only for you. If a session with that name already exists, the run is refused. Attach with `tmux attach -t wf-storefront-r-c41a` (`tmux -L <socket> attach …` for a `socket:` run), or use the TUI's `g`.
+- **The agent is typed into the window's shell**, as with herdr, so when the agent exits the window and its shell stay for you to read. A window that would open anywhere but the agent's directory (tmux falls back to `$HOME`) is closed and the agent is not started.
+- **The first prompt waits** for the agent to hold the pane's foreground (up to 60 seconds), then 1 more second for its screen to settle, and is pasted as one bracketed paste followed by Enter. Later prompts wait for the foreground too, without the settle.
+- **Turns end on the result or the timeout.** tmux can't say whether an agent is busy or idle, so a turn ends when the agent posts (`wf done`, `wf blocked`, ...), when the agent exits, or at `turn_timeout` (30 minutes by default), after which wf reminds it as usual (`no_result_retries`). The runner warns once when the workflow has not set one: set `limits turn_timeout:` to what a turn should take. An owner's answer to `wf ask` is typed in as soon as it is recorded, since wf can't wait for the agent to go idle.
+- **Claude Code's folder trust.** The first time Claude Code starts in a directory it has not been told to trust, it asks "Is this a project you created or one you trust?", and the default answer is "No, exit". wf can't tell that dialog from a ready prompt: it pastes the first prompt and presses Enter, which picks "No, exit", the agent quits and the run ends blocked (`harness_exited`). Every worktree run starts in a new directory (`<state root>/worktrees/<run>`; `wf where` shows the state root), so trust a parent once, before the first run: start `claude` in the state root (or the project, for a run without a worktree), accept the dialog and quit. Claude Code trusts a directory's subdirectories with it. Check other agent CLIs for a first-run dialog the same way.
+- **After a tmux server restart or a reboot**, nothing is restored: every agent is gone and tmux numbers its ids from `$0 @0 %0` again, so a window with a recorded id but another run's tag (or none) counts as gone. `wf resume <run>`, or the daemon's recovery, reopens the run's session under the same name, with a new window for the agent and the log so far in its prompt. tmux-resurrect and similar plugins are not used.
+- **Which server.** By default, runs use your default tmux server, so they show in `tmux ls` and the TUI can switch to them. A `socket:` server is kept apart (`tmux -L agents ls`). wf runs tmux with `TMUX` and `TMUX_PANE` removed, so a run started from inside tmux does not follow that pane's server. If you move the default server with `TMUX_TMPDIR`, it is carried to background runs; run `wf daemon install` again so the user service carries it too. A `-L` server still reads your `~/.tmux.conf`.
 
 ## Working on wf: cycles (repo helper)
 
@@ -336,6 +393,9 @@ The dev toolchain (Ruby and herdr) is pinned to exact versions in `mise.toml` an
 rake            # unit tests + acceptance tests (fake adapter, fake clock, no network)
 rake at         # acceptance tests only (acceptance/NNN-*/)
 rake smoke      # real herdr, stub agent, no model; skips when herdr is absent
+rake smoke:tmux # real tmux on its own -L server (killed after), stub agent, no model; skips when tmux is absent
 ```
+
+`rake smoke:tmux` never touches your own tmux server. It uses the `tmux` on `PATH`, which `mise.toml` does not pin: a mise tmux first on `PATH` here would be a different tmux from the one running your server, and tmux refuses a client whose protocol version differs from its server's. Its TUI checks attach a client through `script(1)` and are skipped without it. CI runs only `rake test`, which needs neither herdr nor tmux.
 
 See `wf-dev-brief.md` for the design, and `ITERATION-5.md` for the parts of it (the edge table, `on`/`requires:`/`judge`, the static graph checks) that plain Ruby replaced. `DECISIONS.md`, `LEAKS.md` and `SPIKES.md` record what each iteration decided and found.

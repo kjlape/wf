@@ -22,7 +22,7 @@ These are the choices I made where the brief was silent, one line each.
 - A later step whose role already has a session reuses that session; there is still one tab per role per run. See LEAKS.md for the stale `WF_STEP` this causes.
 - Durations: `2.hours` and `90.minutes` are available by defining `Numeric#second(s)/minute(s)/hour(s)` only when absent. Durations are plain seconds.
 - Step names `done` and `blocked` are reserved because they are transition targets.
-- `prompt_via: :arg` raises "not implemented" at definition time. `mux :tmux` raises at bind, and `:tmux` accepts only `session:`.
+- `prompt_via: :arg` raises "not implemented" at definition time. `mux :tmux` raises at bind, and `:tmux` accepts only `session:`. (Superseded by cycle multiplexers: `mux :tmux` runs, `session:` is a load error, and `:tmux` accepts only `socket:`; see "Cycle multiplexers 01" and "06".)
 - Each AT's request and workflow name live under a `run:` key in its `script.yml`.
 - AT normalization renders the test directory as `TESTDIR` and an expected `digest: ANY` as "any sha256". The harness also fails if script actions are left unplayed.
 - `rake test` runs unit tests and ATs. `rake at` runs only the ATs. `rake smoke` runs the herdr smoke test, which is kept out of `rake test` so a plain test run never opens tabs in the owner's herdr.
@@ -654,3 +654,12 @@ An agent that asks the owner something can offer the likely answers as options; 
 - After the run, `Minitest.after_run` kills every server in the suite's directory (`tmux -S <socket> kill-server`, only sockets there) and removes the directory.
 - The `wf-daemon-child` and `wf-terminal-run` fixtures call `WfTestNoTmux.child!`. It drops `TMUX` and `TMUX_PANE` and keeps an inherited `TMUX_TMPDIR`. When it gets none, it uses a shared `wf-test-tmux-<uid>` under the system temp dir. That directory is never removed, because daemon children are usually killed and their `at_exit` never runs (a per-child temp dir left one empty directory behind for each).
 - If no `tmux` is installed, no shim is written, so "not installed" answers stay as they were.
+## Cycle multiplexers 10 (the docs say how to run wf on tmux)
+
+- The wf-migrate draft is `cycles/multiplexers/wf-migrate-0.6.0.md`, not `skill/wf-migrate/0.6.0.md`: `test/migrate_test.rb` refuses a shipped step named for a version later than `VERSION` (0.5.0), and the owner decides the release. The release commit that bumps `VERSION` moves it to `skill/wf-migrate/<version>.md`. 0.6.0 is assumed: a new backend and a DSL change are a minor release.
+- The draft also asks for `limits turn_timeout:` in a `mux :tmux` workflow without one, and has the agent tell the owner (not change the workflow) about the new log fields, `wf daemon install` for `TMUX_TMPDIR`, and the agent CLI's folder-trust dialog.
+- mise can pin tmux (`aqua:tmux/tmux-builds`, 3.7b among `mise ls-remote tmux`), but `mise.toml` does not: CI runs only `rake test`, which needs no tmux, and a mise tmux first on `PATH` in this checkout would be a client of another version than the owner's system tmux server, which tmux refuses when their protocol versions differ. `rake smoke:tmux` uses the system tmux; README's Tests section says so.
+- The folder-trust dialog is a docs note only (the owner's decision): README's "Running on tmux", wf-onboard's multiplexer question and the migrate draft say to trust the state root (worktree runs) or the project once, before the first run.
+- README documents the runner's line as built, `dev launched in tab r-c41a/dev (@3)`, and the window name `<run>/<role>`, not the pitch's `launched in window dev of tmux session …`; the TUI's key table keeps "`g` the agent's tab", as the TUI's help does, while its wording is undecided.
+- README's session-name example is `wf-storefront-r-c41a`, as built: the project part is `$WF_PROJECT` when the runner's own environment has it, else the invocation directory's name (slice 06), not `owner/name` as D16's `wf-acme_storefront-r-c41a` example had it.
+- ROADMAP is unchanged: the slice does not ask for it, and the cycle is not closed until the owner's real-run checkpoint.
