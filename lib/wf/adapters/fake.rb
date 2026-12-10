@@ -115,7 +115,7 @@ module Wf
       end
 
       def notify(title:, body:) = @notifications << { title: title, body: body }
-      def focus(handle) = @focused << handle.window_id
+      def focus(handle) = (@focused << handle.window_id) && nil
 
       def window_exists?(handle)
         gone!

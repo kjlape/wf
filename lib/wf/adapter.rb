@@ -69,7 +69,8 @@ module Wf
     # Optional (:notify): a desktop notification the owner sees from any window.
     def notify(title:, body:) = raise(NotImplementedError)
 
-    # Brings the handle's window to the front (the TUI's g).
+    # Brings the handle's window to the front (the TUI's g): nil, or a
+    # notice when it can't, such as the command that would.
     def focus(_handle) = raise(NotImplementedError)
 
     # :busy | :idle | :unknown. Only meaningful with the :status capability.

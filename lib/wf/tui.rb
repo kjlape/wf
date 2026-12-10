@@ -138,8 +138,9 @@ module Wf
       result.tab ? "resuming #{run} in tab #{result.tab}" : "resuming #{run} in the daemon"
     end
 
-    # nil once focused, else why not. Through the mux the run recorded
-    # (cycle multiplexers 03), with the run's own id in the handle.
+    # nil once focused, else why not, or the adapter's own notice (tmux's
+    # attach command, cycle multiplexers 08). Through the mux the run
+    # recorded (cycle multiplexers 03), with the run's own id in the handle.
     def focus(resolver, store, f)
       return "no multiplexer here" unless resolver
 
@@ -151,14 +152,13 @@ module Wf
       begin
         adapter.focus(handle)
       rescue NotImplementedError
-        return "wf: mux #{mux[:kind].inspect} can't focus yet"
+        "wf: mux #{mux[:kind].inspect} can't focus yet"
       end
-      nil
     rescue Adapter::Error, Store::Error => e
       e.message
     end
 
-    # One herdr notification per new waiting, asked or blocked entry (a run,
+    # One notification from the TUI's mux per new waiting, asked or blocked entry (a run,
     # a kind and a step), never twice, and none for the first poll's.
     class Notifier
       KINDS = %i[waiting asked blocked].freeze
