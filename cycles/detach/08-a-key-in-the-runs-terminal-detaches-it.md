@@ -1,6 +1,6 @@
 # 08: a key in the run's terminal detaches it
 
-Status: not started; ready to build after 02 and 07 (Q4 decided: Ctrl-\, a SIGQUIT trap).
+Status: done (2026-12-10, branch `detach-08`). `rake test`: 1233 runs, 0 failures.
 
 - **Depends on:** 02, 07. **Parallel with:** 10 (wave 3).
 - **Size:** S, est ~60 LOC (bottom-up ~40 × 1.5). **Axis:** entry method (the run's own terminal).
