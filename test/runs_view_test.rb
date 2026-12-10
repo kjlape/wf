@@ -66,4 +66,26 @@ class RunsViewTest < Minitest::Test
     append("r-1", "run.paused", { "by" => "owner", "why" => nil, "stop" => "s-1a2b", "waiting" => nil })
     assert_equal [:paused], Wf::Views::Runs.build(@store, now: @clock.now).map(&:state)
   end
+
+  # held: the [root, run] pairs the daemon holds. A live run not among them is
+  # held by a terminal; nil (the daemon could not be asked) marks nothing.
+  def test_a_live_run_the_daemon_does_not_hold_is_in_a_terminal
+    started("r-1")
+    @clock.sleep(60)
+    started("r-2")
+    @clock.sleep(60)
+    started("r-3")
+    held = Set[[@store.root, "r-2"]]
+    rows = @store.hold_run("r-1") do
+      @store.hold_run("r-2") { Wf::Views::Runs.build(@store, now: @clock.now, held: held) }
+    end
+    assert_equal [["r-3", :stale, false], ["r-2", :running, false], ["r-1", :running, true]],
+                 rows.map { |r| [r.run, r.state, r.terminal] }
+  end
+
+  def test_without_the_daemons_set_no_run_is_marked
+    started("r-1")
+    rows = @store.hold_run("r-1") { Wf::Views::Runs.build(@store, now: @clock.now) }
+    assert_equal [false], rows.map(&:terminal)
+  end
 end

@@ -575,16 +575,21 @@ module Wf
 
     # The TUI's top line, asked on every poll: the stop under way (the
     # daemon's, else the request's) with the machine's live runs still to
-    # pause, and the daemon's wf when it is not this one.
+    # pause, the daemon's wf when it is not this one, and the runs it holds
+    # (none when it is not running), so the rest are marked in a terminal.
     def tui_machine
       status = Daemon::Stopping.daemon_status(@env)
       stop = status&.dig("stopping") || Daemon::StopFlag.new(@env).request&.transform_keys(&:to_s)
       Tui::App::Machine.new(stopping: !stop.nil?, why: stop&.dig("why"),
                             to_pause: stop ? Stores.machine(env: @env, clock: @clock).live_runs.size : 0,
-                            version: tui_daemon_version(status))
+                            version: tui_daemon_version(status), held: daemon_held(status))
     rescue Store::Error
       nil
     end
+
+    # The [root, run] pairs the daemon holds, from its status answer (nil
+    # when it is not running: it holds none), as Views.in_terminal? takes them.
+    def daemon_held(status) = (status&.dig("held") || []).to_set { |h| [h["root"], h["run"]] }
 
     # The daemon's wf when it is not this one, else nil: slice 11's
     # Daemon::Version.other (daemon.json) where it is loaded, else the
@@ -648,7 +653,8 @@ module Wf
 
     def inbox
       key_id = OwnerKey.load(OwnerKey.dir(@env))&.key_id
-      entries = Views::Inbox.build(stores, owner_key_id: key_id, now: @clock.now)
+      held = daemon_held(Daemon::Stopping.daemon_status(@env))
+      entries = Views::Inbox.build(stores, owner_key_id: key_id, now: @clock.now, held: held)
       @out.print Views::Inbox.render(entries, owner_key_id: key_id, now: @clock.now)
       entries.empty? ? 0 : 1
     rescue Store::Error, OwnerKey::Error => e

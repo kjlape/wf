@@ -20,26 +20,30 @@ module Wf
     #            waiting is then the step's "owner" or "question", or nil
     #
     # not_resumed: why the daemon could not carry a stale or paused run on.
+    # terminal: a waiting or asked run's runner is a terminal's, not the
+    # daemon's (Views.in_terminal?); held, build's argument, says which runs
+    # the daemon holds.
     module Inbox
       Entry = Struct.new(:kind, :run, :workflow, :step, :started_at, :question, :exits, :waiting, :bound_key_id,
                          :read_only, :reason, :text, :last_event_at, :role, :decided, :paused_at, :why,
-                         :not_resumed, keyword_init: true)
+                         :not_resumed, :terminal, keyword_init: true)
 
       module_function
 
       # One entry per run that needs the owner, newest run first.
-      def build(store, owner_key_id:, now:)
+      def build(store, owner_key_id:, now:, held: nil)
         runs = Views.load_runs(store)
         newest_first = runs.sort_by { |run, _, _, ts| [ts, run] }.reverse
         live = Views.live_runs(store, runs.map { |run, _, s, ts| [run, s, ts] })
         waiting = Views.waiting_on_owner(store, runs).to_h { |w| [w.run, w] }
         asked = Views.asked_of_owner(store, runs).to_h { |a| [a.run, a] }
         newest_first.filter_map do |run, events, s, ts|
-          entry(store, run, events, s, ts, live.include?(run), waiting[run], owner_key_id, now, asked[run])
+          entry(store, run, events, s, ts, live.include?(run), waiting[run], owner_key_id, now, asked[run],
+                terminal: Views.in_terminal?(store, run, held))
         end
       end
 
-      def entry(store, run, events, s, started_at, live, waiting, owner_key_id, now, asked = nil)
+      def entry(store, run, events, s, started_at, live, waiting, owner_key_id, now, asked = nil, terminal: false)
         base = { run: run, workflow: s.workflow, step: s.step, started_at: started_at, decided: decided(events, s, now) }
         if s.running? && !live
           Entry.new(kind: :stale, **base, last_event_at: events.last["ts"], not_resumed: s.not_resumed&.[](:reason))
@@ -50,11 +54,11 @@ module Wf
           bound = waiting.bound_key_id
           Entry.new(kind: :waiting, **base, question: waiting.question, exits: waiting.exits,
                     waiting: [(now - Time.iso8601(waiting.opened_at)).to_i, 0].max,
-                    bound_key_id: bound, read_only: owner_key_id.nil? || bound != owner_key_id)
+                    bound_key_id: bound, read_only: owner_key_id.nil? || bound != owner_key_id, terminal: terminal)
         elsif asked
           Entry.new(kind: :asked, **base, step: asked.step, role: asked.role, question: asked.question,
                     waiting: [(now - Time.iso8601(asked.asked_at)).to_i, 0].max, bound_key_id: asked.bound_key_id,
-                    read_only: owner_key_id.nil? || asked.bound_key_id != owner_key_id)
+                    read_only: owner_key_id.nil? || asked.bound_key_id != owner_key_id, terminal: terminal)
         elsif s.state == :blocked && !s.dismissed
           Entry.new(kind: :blocked, **base, reason: s.blocked_reason, text: blocked_text(store, s))
         end
@@ -82,14 +86,16 @@ module Wf
       end
 
       INDENT = " " * 9
+      TERMINAL_TAG = "[in a terminal]  "
 
       def block(e, owner_key_id, now)
         out = case e.kind
               when :waiting
-                ["waiting  #{e.run}  #{e.step}  (#{age(e.waiting)})  #{first_line(e.question)}",
+                ["waiting  #{e.run}  #{e.step}  (#{age(e.waiting)})  #{TERMINAL_TAG if e.terminal}#{first_line(e.question)}",
                  INDENT + answer_line(e, owner_key_id)]
               when :asked
-                ["asked    #{e.run}  #{e.step}  #{e.role} (#{age(e.waiting)})  #{first_line(e.question)}",
+                ["asked    #{e.run}  #{e.step}  #{e.role} (#{age(e.waiting)})  #{TERMINAL_TAG if e.terminal}" \
+                 "#{first_line(e.question)}",
                  INDENT + reply_line(e, owner_key_id)]
               when :blocked
                 ["blocked  #{e.run}  #{e.step}  #{e.reason}", *(INDENT + first_line(e.text) if e.text)]

@@ -10,12 +10,13 @@ module Wf
     # pure function of what the store returns. state is the projection's,
     # except a running run no runner holds, which is stale (as in the inbox
     # and the run view), and a dismissed run, which is dismissed. age: seconds since the run's first event.
+    # terminal: the run is live and the daemon does not hold it (Views.in_terminal?).
     module Runs
-      Row = Struct.new(:run, :workflow, :state, :step, :age, keyword_init: true)
+      Row = Struct.new(:run, :workflow, :state, :step, :age, :terminal, keyword_init: true)
 
       module_function
 
-      def build(store, now:)
+      def build(store, now:, held: nil)
         runs = store.runs.map do |run|
           events = store.events(run)
           [run, Signatures.project(events), events.first&.fetch("ts", nil).to_s]
@@ -27,7 +28,8 @@ module Wf
                   else s.state
                   end
           age = ts.empty? ? 0 : [(now - Time.iso8601(ts)).to_i, 0].max
-          Row.new(run: run, workflow: s.workflow, state: state, step: s.step, age: age)
+          terminal = live.include?(run) && Views.in_terminal?(store, run, held)
+          Row.new(run: run, workflow: s.workflow, state: state, step: s.step, age: age, terminal: terminal)
         end
       end
     end

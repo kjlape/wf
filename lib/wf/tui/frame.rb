@@ -26,6 +26,8 @@ module Wf
       RUN_STALE_HELP = Buttons.text(Buttons::RUN_STALE)
       PAGER_HELP = Buttons.text(Buttons::PAGER)
       OUTDATED = "wf changed on disk; R restarts"
+      # On a live run's row whose runner is a terminal's, not the daemon's.
+      TERMINAL = "[in a terminal]"
       UNTRUSTED = "workflow.rb not trusted; t reviews"
       TRUST_HELP = Buttons.text(Buttons::TRUST)
       FORM_BARS = { answer: Buttons::FORM, reply: Buttons::REPLY, dismiss: Buttons::DISMISS,
@@ -174,7 +176,7 @@ module Wf
         return Body.new(lines: ["runs", "  loading…"].first(room), owners: []) if app.runs.nil?
         return Body.new(lines: ["runs", "  no runs yet"].first(room), owners: []) if list.empty?
 
-        cells = list.map { |r| [r.run, r.workflow, r.state, r.step, "#{Views.age(r.age)} ago"] }
+        cells = list.map { |r| [r.run, r.workflow, r.state, r.step, "#{Views.age(r.age)} ago", (TERMINAL if r.terminal)] }
         lines = if narrow?(width)
                   cells.each_with_index.map do |c, i|
                     ["#{i == app.runs_index ? '> ' : '  '}#{c.first(2).join('  ')}", "    #{c.drop(2).compact.join('  ')}"]
@@ -315,10 +317,11 @@ module Wf
         end
       end
 
-      # The entry's text, then who decided its latest fallback: step, if any.
+      # The terminal tag on a run a terminal holds, the entry's text, then who
+      # decided its latest fallback: step, if any.
       def detail(e, now)
-        text = detail_text(e, now).to_s
-        e.decided ? [text, "[#{e.decided}]"].reject(&:empty?).join("  ") : text
+        [(TERMINAL if e.terminal), detail_text(e, now).to_s, ("[#{e.decided}]" if e.decided)]
+          .compact.reject(&:empty?).join("  ")
       end
 
       def detail_text(e, now)

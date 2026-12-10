@@ -451,9 +451,11 @@ module Wf
     # The machine's daemon, for the top line (cycle daemon 13). stopping: a
     # stop request is set (why: its why, or nil); to_pause: the live runs on
     # the machine still to pause; version: the daemon's wf when it is not
-    # this one's, else nil.
-    App::Machine = Data.define(:stopping, :why, :to_pause, :version) do
-      def initialize(stopping: false, why: nil, to_pause: 0, version: nil) = super
+    # this one's, else nil; held: the [root, run] pairs the daemon holds
+    # (empty when it is not running), which tell the views which live runs a
+    # terminal holds (Views.in_terminal?), or nil when not asked.
+    App::Machine = Data.define(:stopping, :why, :to_pause, :version, :held) do
+      def initialize(stopping: false, why: nil, to_pause: 0, version: nil, held: nil) = super
     end
 
     # The answer form's fixed part; the text being typed is App#text. from:
