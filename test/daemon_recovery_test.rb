@@ -155,7 +155,7 @@ class DaemonRecoveryTest < Minitest::Test
     rec = of_type(at, "run.recovered").first or flunk("no run.recovered")
     assert_equal ["build", "agent", false], rec["payload"].values_at("step", "kind", "rerun")
     assert_equal [false, true], of_type(at, "session.opened").map { |e| e["payload"]["adopted"] }
-    assert_equal ["fake-tab-1"], of_type(at, "session.opened").map { |e| e["payload"]["tab_id"] }.uniq
+    assert_equal ["fake-tab-1"], of_type(at, "session.opened").map { |e| e["payload"]["window_id"] }.uniq
     assert_equal 1, of_type(at, "turn.started").size
     wait_for { @out.string.include?("recovered #{RUN}@a (agent build)") }
   end

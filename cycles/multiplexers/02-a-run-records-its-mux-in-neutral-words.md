@@ -1,6 +1,6 @@
 # 02: a run records its mux in neutral words
 
-Status: not started.
+Status: done (2026-12-10). Choices made while building are in DECISIONS, "Cycle multiplexers 02": notably D24's `session:` line is `wf status`'s, and `wf show`'s sessions table names the mux and the window too.
 
 - **Depends on:** 01.
   - **Parallel with:** 04, 05, 06 (wave 1).
@@ -17,7 +17,7 @@ Status: not started.
   - `lib/wf/projection.rb` (`:269`, `:274`, `:295`, plus the projected `mux`);
   - `lib/wf/views/run.rb` (`:76`);
   - `lib/wf/clean.rb` (`open_tabs`, `:225`);
-  - `lib/wf/cli.rb` (`show`, `:703`);
+  - `lib/wf/cli.rb` (`status`, `:706`: the `session:` line D24 gives; `wf show`'s sessions table is `views/run.rb`'s);
   - `lib/wf/muxes.rb` (`of_run` reads the record first);
   - `acceptance/0*/expected_events.yml` and `expected_projection.yml`;
   - new `test/fixtures/old-herdr-log/`.
@@ -57,7 +57,7 @@ They change from `tab_id` to `window_id`, and gain the `mux` keys, in their own 
 - `test/resume_test.rb`: an old-style log's open agent tab is adopted (`window_id` from `tab_id`), and the copied `session.opened` is new-style.
 - `test/clean_test.rb`: windows recorded old-style and new-style are both found.
 - `test/muxes_test.rb`: `of_run` prefers the record, kind and socket, over the source.
-- AT-1 to AT-11 pass with their updated expected files, and with no other change to `acceptance/`.
+- AT-1 to AT-12 pass with their updated expected files, and with no other change to `acceptance/`.
 - `rake test` passes.
 
 ## Done when

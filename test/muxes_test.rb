@@ -73,13 +73,28 @@ class MuxesTest < Minitest::Test
     end
   end
 
+  # Cycle multiplexers 02: the run's own record wins over its source.
+  def test_of_run_prefers_the_mux_recorded_on_workflow_bound
+    with_store(%(mux :tmux, socket: "work"\n), mux: { "kind" => "tmux", "socket" => "other" }) do |store, run|
+      assert_equal({ kind: :tmux, socket: "other" }, Wf::Muxes.of_run(store, run))
+    end
+    with_store(%(mux :tmux\n), mux: { "kind" => "herdr" }) do |store, run|
+      assert_equal({ kind: :herdr, socket: nil }, Wf::Muxes.of_run(store, run))
+    end
+  end
+
+  def test_of_run_reads_the_old_fixture_log_as_herdr
+    store = Wf::Store.new(OLD_HERDR_LOG, clock: Wf::Clock.new)
+    assert_equal({ kind: :herdr, socket: nil }, Wf::Muxes.of_run(store, "r-old-done"))
+  end
+
   private
 
-  def with_store(source)
+  def with_store(source, mux: nil)
     Dir.mktmpdir do |dir|
       store = Wf::Store.new(dir, clock: Wf::Clock.new)
       digest = store.put_blob(source)
-      store.append("r-1", type: "workflow.bound", author: "runner", payload: { "workflow" => "fix", "digest" => digest })
+      store.append("r-1", type: "workflow.bound", author: "runner", payload: { "workflow" => "fix", "digest" => digest, "mux" => mux }.compact)
       yield store, "r-1"
     end
   end

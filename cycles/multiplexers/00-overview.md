@@ -100,7 +100,7 @@ There are three groups. D1 to D8 are the owner's decisions from before the pitch
 - `session.opened{mux, window_id, pane_id, ...}` and `group.opened{mux, group_id, ...}`.
 - Readers accept the old `tab_id`/`pane_id`/`group_id`, and a log without `mux` is herdr.
 - The projection's session rows are `{window_id, pane_id, status}`, and the projection gains `mux`.
-- AT-1 to AT-11's expected files change accordingly, in slice 02 only. The owner agreed.
+- AT-1 to AT-12's expected files change accordingly, in slice 02 only. The owner agreed. (AT-12, `acceptance/012-dev-offers-options/`, came from master after planning and records `session.opened` too.)
 
 **D16. Session naming (was Q2).**
 - The name is `wf-<project>-<run>`, with every character outside `[A-Za-z0-9_-]` replaced by `_`. For example, `acme/storefront` gives `wf-acme_storefront-r-c41a`.
@@ -162,7 +162,7 @@ herdr runs read as today, apart from the neutral show line.
 ## How the cycle runs
 
 - One builder agent per slice, each in its own worktree branched from `multiplexers` after its dependencies have merged. Build test-first, with a commit per step. Merge back when `rake test` passes, then set the slice's `Status:` line.
-- **The AT rule.** AT-1 to AT-11 pass unchanged through every slice except 02, which updates their expected files to D15's fields. No other slice edits `acceptance/`.
+- **The AT rule.** AT-1 to AT-12 pass unchanged through every slice except 02, which updates their expected files to D15's fields. No other slice edits `acceptance/`.
 - **Old logs.** A log written before this cycle must project, show, clean, resume and recover as before. Slice 02 adds a fixture, `test/fixtures/old-herdr-log/`, which slices 03 and 04 reuse.
 - The projection and the views stay pure. IO stays in the adapters, the CLI and `lib/wf/daemon/`.
 - No test touches the owner's herdr or tmux (D14).

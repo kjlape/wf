@@ -446,7 +446,6 @@ These are the choices I made where the brief was silent, one line each.
 - The loop answers `App::Resumed{text}`: `resuming <run> in tab <id>` or the refusal. The refusals come from `Resume.prepare`, called before the tab is launched (`CLI#tui_resume`), so an ended run, an untrusted bound digest or a wrong key is shown at once, and no tab is opened for it. `StartRun.resume` then launches `<bin>/wf resume <run>` in a tab labelled `wf resume <run>` in the TUI's cwd with the same env as `n`; without herdr it returns the shell command.
 - The inbox's stale line is `(no runner holds this run; wf resume <run>)`. The TUI frame's row says `(no runner; wf resume <run>)`, shorter so the command is not cut at 80 columns. Footer helps: `STALE_HELP` (`enter resume`) on a selected stale entry, `RUN_STALE_HELP` (`r resume`) in a stale run's view.
 
-
 ## Cycle hardening-and-promotion (wf agree, fallback:, a review pre-check)
 
 Owner's choices (asked during the build):
@@ -576,3 +575,11 @@ An agent that asks the owner something can offer the likely answers as options; 
 - `Adapter#unseen_hint` is nil by default; herdr's is `herdr: check \`herdr integration status\``, set in parentheses after "tell when its turn ends", so herdr's message is byte for byte as before and a hintless mux's simply drops the parenthesis. The fake takes it from its script's `unseen_hint:` key.
 - The spawner's tmux test spawns `env` through `Spawner#spawn` in `test/daemon_background_test.rb` and reads the child's real environment from its log, rather than only calling `child_env`.
 - `TMUX_TMPDIR` reaches the daemon's children through `Daemon::ENV_KEYS`, which is built from `Tui::StartRun::ENV_KEYS`; nothing is added to `Daemon::ENV_KEYS` itself.
+
+## Cycle multiplexers 02 (a run records its mux in neutral words)
+
+- The mux a run records is the workflow's declared one (`definition.mux`, herdr by default), not the adapter that happens to run it: under the fake adapter the ATs record `mux: {kind: herdr}`. `workflow.bound` writes `{kind}` for herdr and `{kind, socket}` for tmux, `socket` null for the default server; `session.opened` and `group.opened` write the kind string.
+- The projection's `mux` is `{kind:, socket:}` with the kind a string as logged, nil for a log without one; `to_h` includes it only when recorded, so an old log's shape is unchanged. `Muxes.of_run` turns the record's kind into a symbol.
+- D24's `session:  dev tmux window @3 pane %7 status -` is `wf status`'s line (the slice called it `wf show`). `wf show`'s and the TUI run view's sessions table follow it: `dev  tmux  window @3  pane %7  -`. `Views::Run::Session` is `(role, mux, window, pane, status)`; a log without `mux` reads `herdr`. Other wording that says "tab" (the runner's `launched in tab`, clean's `closed 2 tabs`, the TUI's `no tab for`) is unchanged.
+- `adopt_session` and `wf clean` build handles with the run (`Handle.new(window, pane, run)`, `Handle.new(window, nil, run)`). The fake adapter now compares handles by window and pane only, and numbers a launch after its `open_tabs`, so a resumed run's new tab no longer collides with a scripted open one.
+- `test/fixtures/old-herdr-log/` is a state directory the runner wrote at 5591144 (before this slice), through the acceptance harness: `r-old-done` (two agents, ended done, tabs fake-tab-1 and fake-tab-2) and `r-old-stopped` (stopped while dev was busy, its tab fake-tab-1). `run.started`'s host, pid and dir and the sessions' cwd are scrubbed to placeholders. `WfTestHelpers::OLD_HERDR_LOG` names it and `old_herdr_log(dir)` copies it to `dir/.wf`.

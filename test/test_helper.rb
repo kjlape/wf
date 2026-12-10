@@ -49,6 +49,17 @@ module WfTestHelpers
     end
   RUBY
 
+  # A state directory the runner wrote before cycle multiplexers (tab_id, no
+  # mux): r-old-done ended, r-old-stopped left in dev's turn, its tab
+  # fake-tab-1. Copy it before writing to it (old_herdr_log).
+  OLD_HERDR_LOG = File.join(__dir__, "fixtures", "old-herdr-log")
+
+  # A writable copy of OLD_HERDR_LOG at dir/.wf; returns its root.
+  def old_herdr_log(dir)
+    FileUtils.cp_r(OLD_HERDR_LOG, File.join(dir, ".wf"))
+    File.join(dir, ".wf")
+  end
+
   # The views print paused times in local time; UTC keeps expectations fixed.
   def in_utc
     tz = ENV.fetch("TZ", nil)

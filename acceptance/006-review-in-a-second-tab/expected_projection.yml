@@ -4,6 +4,7 @@ turns: 2
 result: Looks correct.
 blocked_reason: null
 sessions:
-  dev: { tab_id: fake-tab-1, pane_id: fake-pane-1, status: idle }
-  reviewer: { tab_id: fake-tab-2, pane_id: fake-pane-2, status: idle }
+  dev: { window_id: fake-tab-1, pane_id: fake-pane-1, status: idle }
+  reviewer: { window_id: fake-tab-2, pane_id: fake-pane-2, status: idle }
 anomalies: []
+mux: { kind: herdr, socket: null }

@@ -27,7 +27,7 @@ class TuiHerdrTest < Minitest::Test
 
   def test_g_on_an_agent_step_asks_to_focus_its_tab
     a = run_view([step("build", "dev"), step("review", "reviewer")],
-                 [V::Session.new(role: "dev", tab: "w1:t2"), V::Session.new(role: "reviewer", tab: "w1:t3")])
+                 [V::Session.new(role: "dev", window: "w1:t2"), V::Session.new(role: "reviewer", window: "w1:t3")])
     assert_equal Wf::Tui::App::Focus.new(tab: "w1:t2", role: "dev"), a.update("g").focus
     assert_equal Wf::Tui::App::Focus.new(tab: "w1:t3", role: "reviewer"), a.update(:down).update("g").focus
   end
@@ -43,7 +43,7 @@ class TuiHerdrTest < Minitest::Test
   end
 
   def test_focused_and_a_closed_tab
-    a = run_view([step("build", "dev")], [V::Session.new(role: "dev", tab: "w1:t2")]).update("g")
+    a = run_view([step("build", "dev")], [V::Session.new(role: "dev", window: "w1:t2")]).update("g")
     assert_nil a.update(Wf::Tui::App::Focused.new(text: nil)).focus
     assert_equal "dev's tab is closed", a.update(Wf::Tui::App::Focused.new(text: "dev's tab is closed")).notice
   end

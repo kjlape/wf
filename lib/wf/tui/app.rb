@@ -260,9 +260,9 @@ module Wf
 
         role = step.by
         session = view.sessions.find { |x| x.role == role } if role && !step.human && !role.start_with?("script")
-        return with(notice: "no tab for #{step.step}") unless session&.tab
+        return with(notice: "no tab for #{step.step}") unless session&.window
 
-        with(focus: App::Focus.new(tab: session.tab, role: role))
+        with(focus: App::Focus.new(tab: session.window, role: role))
       end
 
       def answer_from_run

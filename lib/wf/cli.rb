@@ -702,8 +702,9 @@ module Wf
       @out.puts "worktree: #{s.worktree[:path]} (#{s.worktree[:branch]} from #{s.worktree[:head][0, 12]})" if s.worktree
       @out.puts "blocked:  #{Views.blocked(s.blocked_reason, s.halt_message)}" if s.blocked_reason
       (asked = Views.asked(st, s.question)) && @out.puts(asked)
+      mux = s.mux&.dig(:kind) || "herdr" # a log from before cycle multiplexers is herdr's
       s.sessions.each do |role, sess|
-        @out.puts "session:  #{role} tab #{sess[:tab_id]} pane #{sess[:pane_id]} status #{sess[:status] || "-"}"
+        @out.puts "session:  #{role} #{mux} window #{sess[:window_id]} pane #{sess[:pane_id]} status #{sess[:status] || "-"}"
       end
       if s.result
         text = st.blob(s.result)

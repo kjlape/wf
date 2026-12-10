@@ -79,7 +79,7 @@ module Wf
       def launch(command:, env:, cwd:, label:, group: nil)
         gone!
         @launches << { command: command, env: env, cwd: cwd, label: label, group: group }
-        n = @launches.size
+        n = @tabs.size + 1 # after any open_tabs, so a launch never reuses their ids
         role = env["WF_ROLE"].to_s
         after = @roles.dig(role, "status_after_launch") || @script.fetch("status_after_launch", "idle")
         tab = Tab.new(handle: Handle.new("fake-tab-#{n}", "fake-pane-#{n}"), role: role, env: env, cwd: cwd,
@@ -137,7 +137,7 @@ module Wf
       # Herdr::POLL seconds), :lost otherwise; no clock tick passes meanwhile.
       def await_agent(handle, command:, grace:) # rubocop:disable Lint/UnusedMethodArgument
         gone!
-        tab = @tabs.find { |t| t.handle == handle } or return :lost
+        tab = @tabs.find { |t| same?(t.handle, handle) } or return :lost
         if tab.restoring && tab.restoring <= grace / RESTORE_POLL
           tab.restoring = nil
           tab.alive = true
@@ -170,8 +170,11 @@ module Wf
 
       def entries(list) = Array(list).map { |entry| Array(entry) }
 
+      # The fake tags nothing, so a handle's run is not compared.
+      def same?(a, b) = a.window_id == b.window_id && a.pane_id == b.pane_id
+
       def tab!(handle)
-        @tabs.find { |t| t.handle == handle } or raise Error, "fake adapter: unknown handle #{handle.to_a.inspect}"
+        @tabs.find { |t| same?(t.handle, handle) } or raise Error, "fake adapter: unknown handle #{handle.to_a.inspect}"
       end
 
       # One action per tab per poll, in launch order. Steps are sequential, so
