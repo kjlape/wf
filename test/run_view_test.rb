@@ -159,6 +159,74 @@ class RunViewTest < Minitest::Test
     end
   end
 
+  # Cycle detach 05: a terminal's runner (pid 100) hands the run over.
+  def detach(store, run, via: "command")
+    store.append(run, type: "run.detached", author: "runner",
+                      payload: { "by" => "owner", "via" => via, "step" => "verify", "waiting" => nil })
+  end
+
+  def resume(store, run, pid)
+    store.append(run, type: "run.started", author: "runner", payload: { "cause" => "resume", "pid" => pid })
+  end
+
+  def detached_lines(store, run, now)
+    Wf::Views::Run.header_lines(Wf::Views::Run.build(store, run: run, now: now).header)
+  end
+
+  def test_a_run_detached_to_the_daemon_says_when_and_how_and_is_not_resumed
+    with_store do |store, clock|
+      running(store, "r-1")
+      store.append("r-1", type: "run.started", author: "runner", payload: { "cause" => "start", "pid" => 100 })
+      detach(store, "r-1")
+      resume(store, "r-1", 200)
+      view = Wf::Views::Run.build(store, run: "r-1", now: clock.now)
+      assert_nil view.header.resumed
+      in_utc do
+        lines = Wf::Views::Run.header_lines(view.header)
+        assert_includes lines, "detached: 2026-11-16 22:00 to the daemon (via wf detach)"
+        refute(lines.any? { |l| l.start_with?("resumed") })
+      end
+    end
+  end
+
+  def test_a_run_detached_with_the_key_names_ctrl_backslash
+    with_store do |store, clock|
+      running(store, "r-1")
+      store.append("r-1", type: "run.started", author: "runner", payload: { "cause" => "start", "pid" => 100 })
+      detach(store, "r-1", via: "key")
+      resume(store, "r-1", 200)
+      in_utc do
+        assert_includes detached_lines(store, "r-1", clock.now), "detached: 2026-11-16 22:00 to the daemon (via Ctrl-\\)"
+      end
+    end
+  end
+
+  def test_a_crash_resume_still_counts_beside_a_detach
+    with_store do |store, clock|
+      running(store, "r-1")
+      store.append("r-1", type: "run.started", author: "runner", payload: { "cause" => "start", "pid" => 100 })
+      resume(store, "r-1", 150)
+      detach(store, "r-1")
+      resume(store, "r-1", 200)
+      in_utc do
+        lines = detached_lines(store, "r-1", clock.now)
+        assert_includes lines, "resumed:  1×"
+        assert_includes lines, "detached: 2026-11-16 22:00 to the daemon (via wf detach)"
+      end
+    end
+  end
+
+  def test_a_detach_the_runner_kept_shows_no_move_and_no_resume
+    with_store do |store, clock|
+      running(store, "r-1")
+      store.append("r-1", type: "run.started", author: "runner", payload: { "cause" => "start", "pid" => 100 })
+      detach(store, "r-1")
+      resume(store, "r-1", 100)
+      lines = detached_lines(store, "r-1", clock.now)
+      refute(lines.any? { |l| l.start_with?("detached") || l.start_with?("resumed") })
+    end
+  end
+
   def test_anomalies_are_listed
     with_store do |store, clock|
       running(store, "r-1")

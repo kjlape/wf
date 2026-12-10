@@ -115,7 +115,7 @@ module Wf
 
     def initialize(store:, definition:, workflow:, adapter:, clock:, invocation_dir:, wf_bin_dir:,
                    env: ENV.to_h, log: $stderr, poll_interval: 1, scripts: ScriptRunner.new, owner_key: nil, stop_check: nil,
-                   detach_check: nil)
+                   detach_check: nil, terminal: false)
       @store = store
       @definition = definition
       @workflow = workflow
@@ -137,6 +137,9 @@ module Wf
       # Answers #request with the detach request ({by:, via:}) or nil
       # (DetachSignal); nil never detaches.
       @detach_check = detach_check
+      # true when wf run or wf resume runs in the owner's terminal, not as a
+      # daemon child: its start-up line then says how to detach it.
+      @terminal = terminal
       @pins = {}
       @inputs = {}.freeze
     end
@@ -175,7 +178,7 @@ module Wf
         pin_scripts
         # The step being left: where the next step.entered comes from.
         @last = { step: nil, exit: "start", cause_ref: bound["id"], turn: 0 }
-        say "run #{run} started: workflow #{workflow.name}"
+        say @terminal ? "#{run} started (#{workflow.name}); #{detach_hint}" : "run #{run} started: workflow #{workflow.name}"
         RunContext.new(self, definition).instance_exec(&workflow.block)
         enter(DONE)
         finish(Ended.new(cause: "done", reason: nil, rc: 0))
@@ -209,6 +212,7 @@ module Wf
                               request_ref: store.put_blob(@request))
         say "run #{run} resumed: workflow #{workflow.name}, #{@replay.left} steps from the log" \
             "#{" (in #{@workspace.subdir}/)" unless @workspace.subdir.empty?}"
+        say detach_hint if @terminal
         RunContext.new(self, definition).instance_exec(&workflow.block)
         replayed_to_the_end!
         enter(DONE) unless @replay&.done
@@ -429,6 +433,9 @@ module Wf
     def blob(text) = store.put_blob(text)
 
     def say(message) = @log.puts("wf: #{message}")
+
+    # How the owner moves this terminal's run to the daemon (cycle detach 07).
+    def detach_hint = "wf detach #{run} moves it to the daemon"
 
     # While a resume replays, the log only up to the step being answered: what
     # `entries`, the step cap and `shows:` saw the first time.

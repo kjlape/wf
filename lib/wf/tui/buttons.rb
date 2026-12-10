@@ -50,6 +50,7 @@ module Wf
       end
 
       INBOX = bar("up", "down", "enter answer", "v run", "r runs", "n new run", "S stop", "q quit")
+      INBOX_TERMINAL = bar("up", "down", "enter answer", "D detach", "v run", "r runs", "n new run", "S stop", "q quit")
       STALE = bar("up", "down", "enter resume", "v run", "r runs", "n new run", "S stop", "q quit")
       PAUSED = bar("up", "down", "enter resume", "v run", "r runs", "n new run", "S stop", "q quit")
       BLOCKED = bar("up", "down", "enter read", "d dismiss", "v run", "r runs", "n new run", "q quit")
@@ -59,11 +60,14 @@ module Wf
       STOP = bar("enter stop", "esc cancel")
       START = bar("tab workflow", "up down field", "enter newline", "ctrl-s start", "esc cancel")
       RUNS = bar("up", "down", "enter view", "c clean", "n new run", "esc back", "q quit")
+      RUNS_TERMINAL = bar("up", "down", "enter view", "D detach", "c clean", "n new run", "esc back", "q quit")
       RUN = bar("up", "down", "enter result", "a answer", "g tab", "c clean", "esc back", "q quit")
       RUN_STALE = bar("up", "down", "enter result", "r resume", "g tab", "c clean", "esc back", "q quit")
+      RUN_TERMINAL = bar("up", "down", "enter result", "a answer", "D detach", "g tab", "c clean", "esc back", "q quit")
       PAGER = bar("up", "down", "pgup", "pgdn", "home", "end", "esc back", "q quit")
       TRUST = bar("up", "down", "pgdn", "t trust", "esc back", "q quit")
       CONFIRM = bar("y resume", "n cancel")
+      CONFIRM_DETACH = bar("y detach", "n cancel")
     end
   end
 end

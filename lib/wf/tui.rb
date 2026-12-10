@@ -31,7 +31,7 @@ module Wf
     # clean: run -> the one line a one-run clean printed (Clean.line).
     def start(store:, owner_key_id:, stdin:, out:, clock:, key: nil, stamp: -> { CodeStamp.of },
               exec: Kernel.method(:exec), argv: own_argv, env: ENV.to_h, clean: nil, trust: nil, workflow: nil,
-              workflows: nil, start: nil, adapter: nil, resume: nil, paused: nil, stop: nil, daemon: nil)
+              workflows: nil, start: nil, adapter: nil, resume: nil, paused: nil, stop: nil, daemon: nil, detach: nil)
       painter = Painter.new(out)
       restart = lambda do
         stdin.cooked! if stdin.tty?
@@ -40,7 +40,8 @@ module Wf
       go = lambda do
         run(store: store, owner_key_id: owner_key_id, key: key, input: Input.new(stdin), painter: painter, clock: clock,
             stamp: stamp, restart: restart, clean: clean, trust: trust, workflow: workflow, workflows: workflows,
-            start: start, adapter: adapter, resume: resume, paused: paused, stop: stop, daemon: daemon)
+            start: start, adapter: adapter, resume: resume, paused: paused, stop: stop, daemon: daemon,
+            detach: detach)
       end
       stdin.tty? ? stdin.raw { go.call } : go.call
     rescue Interrupt
@@ -69,11 +70,13 @@ module Wf
     # stop: why -> the notice, for S: starts a stop of every run on the
     # machine and returns at once (never waits, never kills).
     # daemon: -> App::Machine, asked on every poll for the top line.
+    # detach: run -> the notice, for y on D (a run a terminal holds): runs
+    # `wf detach <run>`, which may wait up to about 30 s.
     # adapter: the mux, for notifications of new inbox entries (with :notify)
     # and g's focus.
     def run(store:, owner_key_id:, input:, painter:, clock:, interval: 1, key: nil, stamp: nil, restart: nil,
             clean: nil, trust: nil, workflow: nil, workflows: nil, start: nil, adapter: nil, resume: nil, paused: nil,
-            stop: nil, daemon: nil)
+            stop: nil, daemon: nil, detach: nil)
       app = App.new(owner_key_id: owner_key_id, state_dir: store.root)
       painter.open
       closed = false
@@ -116,6 +119,7 @@ module Wf
         if app.resume
           app = app.update(App::Resumed.new(text: resume_notice(app.resume.paused ? paused : resume, app.resume.run)))
         end
+        app = app.update(App::Detached.new(text: detach_notice(detach, app.detach.run))) if app.detach
         app = app.update(App::Stopped.new(text: stop ? stop.call(app.stop.why) : "wf: cannot stop runs here")) if app.stop
         next unless app.submit
 
@@ -135,6 +139,9 @@ module Wf
 
       result.tab ? "resuming #{run} in tab #{result.tab}" : "resuming #{run} in the daemon"
     end
+
+    # y on D: the notice for what detach (run -> its line) said.
+    def detach_notice(detach, run) = detach ? detach.call(run) : "wf: cannot detach runs here"
 
     # nil once focused, else why not.
     def focus(adapter, f)

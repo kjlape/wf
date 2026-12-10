@@ -88,6 +88,19 @@ class DaemonRegistryTest < Minitest::Test
     end
   end
 
+  # How wf run and wf resume tell they are the daemon's child, not in the
+  # owner's terminal (cycle detach 07).
+  def test_a_spawned_child_is_marked_as_the_daemons
+    with_tmp do |tmp|
+      log = File.join(tmp, "k.log")
+      spawner = Wf::Daemon::Spawner.new(env: { "PATH" => ENV.fetch("PATH"), Wf::Daemon::CHILD_MARK => "0" },
+                                        wf_argv: ["sh", "-c", "echo \"$#{Wf::Daemon::CHILD_MARK}\""])
+      pid = spawner.spawn([], dir: tmp, env: {}, root: "/a/.wf", log: log)
+      Process.wait2(pid)
+      assert_equal "1\n", File.read(log)
+    end
+  end
+
   # A daemon stand-in for Children: its paths, env, child command and clock.
   FakeDaemon = Struct.new(:paths, :env, :wf_argv, :clock)
 
