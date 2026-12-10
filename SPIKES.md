@@ -138,3 +138,109 @@ So herdr's status alone can't say a pane is back: it answers with the saved stat
 **For the daemon's service.** It should start after herdr's user service, and stop before it, so a graceful stop finishes its steps while herdr's panes are still up.
 
 **Not covered by the simulation:** a real kernel and hardware reboot (network timing, `/tmp`), and agents other than claude and pi. That's the job of the single real-machine e2e test (on a real machine, over SSH).
+
+## tmux spike (tmux 3.7b, 2026-12-10)
+
+For the multiplexers pitch: how a tmux adapter does each `Adapter` operation, under the owner's decisions (one tmux session per run, a window per agent, no agent status, notify by `display-message`, `g` by `switch-client`). Every command ran against an isolated server (`tmux -L wf-spike-<n>`), never the default one. A detached client was attached through `script` in a pty to test notify and focus. Findings marked **⚠ §10.3** contradict or correct the paper mapping in wf-dev-brief §10.3.
+
+**Server detection.**
+- Binary missing: `Open3.capture3` raises `Errno::ENOENT` (the shell gives exit 127). This maps to `Adapter::Missing`.
+- No socket file: exit 1, `error connecting to <socket> (No such file or directory)`.
+- Socket file present but no server (stale, after a `kill -9`): exit 1, `no server running on <socket>`.
+- Both cases give exit 1 for every command (`ls`, `has-session`, `display-message -p`), so tell them apart by the stderr text.
+- A cheap probe: `tmux display-message -p '#{version} #{pid} #{socket_path}'`.
+- **A tmux server exists only while it has a session.** Killing the last session stops it, and `start-server` on its own exits at once. So "tmux not running" is not a fault the way "herdr not running" is: `new-session -d` starts a server on demand. Only "not installed" is fatal.
+- A `-L` server still reads the user's `~/.tmux.conf`. On the test machine that changed `base-index` to 1, and a plugin manager logged an error. `-f /dev/null` would skip the config, but a human would then attach to an unconfigured server.
+
+**Per-run session.**
+- Create it with `new-session -d -s <name> -c <dir> -n <window> -x 200 -y 50 -P -F '#{session_id} #{window_id} #{pane_id}'`.
+- tmux 3.7b accepted every name tried, unchanged: `a.b`, `a:b`, a space, `é`, `$1`, `@1`, `%1`, `a#b` and the empty string.
+- `.` and `:` are target separators, so such sessions cannot be found by name afterwards. `-t a.b` matched nothing.
+- `$1` used as a name is read as an id. Name targets also prefix-match: `-t run-r` found `run-r-1a2b`. `=name` means an exact match.
+- A duplicate name fails: exit 1, `duplicate session: <name>`.
+- **Conclusion:** address everything by id. Names are labels only. Keep them to `[A-Za-z0-9_-]`.
+- `new-session` always makes a first window with a shell, like herdr's root shell tab. Killing a session's last window kills the session, and if that was the last session, it stops the server too.
+
+**Windows and ids.**
+- Create one with `new-window -d -t '<session_id>:' -n <label> -c <dir> -e K=V ... -P -F '#{session_id} #{window_id} #{pane_id}'`, which prints `$0 @1 %1`.
+- `-d` leaves the attached client's current window alone. It was checked with a client attached; without `-d` the client switches.
+- Duplicate window names are allowed.
+- Ids (`$n`, `@n`, `%n`) survive `rename-window` and `rename-session`. They are unique across the whole server and are not reused while it runs: after a kill, the next window was `@4`, not `@2`.
+- **Ids restart from `$0 @0 %0` when the server restarts.** A stored `@5` can then name a different window.
+- `-e` values are visible in the pane's shell, spaces included. The server's message log records the full `new-window` command, `-e` values and all (`show-messages`).
+
+**cwd (LEAKS §10).**
+- tmux behaves like herdr. A nonexistent or unreadable `-c` dir is **not an error**: exit 0, and the pane opens in `$HOME`. This held for both `new-window` and `new-session`.
+- `#{pane_start_path}` echoes the *requested* path even when it failed, so never check it.
+- `#{pane_current_path}` is the real cwd (the realpath, with symlinks resolved), and it is right already in the `-P -F` output at creation.
+- The post-launch check is therefore `File.realpath(pane_current_path) == File.realpath(cwd)`, or close the window and refuse, as herdr does.
+- A relative `-c` resolves against the calling process's cwd.
+
+**PATH and how to start the agent.**
+- **`-e PATH=...` is ignored:** a new pane's PATH is the calling client's PATH, whatever `-e` says. This held for both a window command and an interactive shell. Other `-e` vars arrive.
+- In an interactive shell, the rc files rebuild PATH as well.
+- As with herdr, the fix is `export PATH='<p>'; <command>` on the command line.
+- There are two ways to start the agent:
+  - **(a) The window's command:** `new-window ... '<line>'` runs it with `default-shell -c`, which is non-interactive, so no rc files are read. When the command exits, the window closes, unless `remain-on-exit` is on.
+  - **(b) Typed into the window's shell**, like herdr's `pane run`: `send-keys -l '<line>'` then `send-keys Enter`, sent at once after `new-window`, with no wait. Five out of five times the command ran, because the pty buffers keys typed before the prompt. It was tested with bash and `/bin/sh`; zsh and fish are not installed here. The shell stays after the agent exits, so the window survives and the owner can look at it.
+
+**Sending a prompt.**
+- `load-buffer -b <unique> -` (the text on stdin), then `paste-buffer -p -d -b <unique> -t <pane>`, then `send-keys -t <pane> Enter`.
+- The bytes the pane received (seen by a raw-mode receiver):
+  - `-p` wraps the text in `ESC[200~ … ESC[201~` **only if the app has turned on bracketed paste**. Otherwise the text arrives bare.
+  - By default each LF becomes CR. `-r` keeps LF.
+  - Control characters are escaped with vis(3) (ESC arrives as the two characters `^[`), which keeps the text from ending the paste early. `-S` turns this off.
+  - Tabs, UTF-8 and emoji, quotes, `$`, backticks and backslashes all arrive intact.
+  - A trailing newline in the text becomes an extra CR inside the paste, so strip it.
+- 1 MB (10,000 lines) arrived intact. The tmux calls took under 10 ms.
+- `send-keys -l` (literal) sends LF as `\n`, adds no bracketed paste, and passes ESC raw. It is unsafe for multi-line prompts.
+- Buffers are server-global, so use a unique name for each send. `-d` deletes the buffer after a successful paste. A paste to a missing pane fails (exit 1, `can't find pane: %999`) **and leaves the buffer behind**, so run `delete-buffer -b` in an `ensure`. A second `delete-buffer` fails with `unknown buffer: <name>`.
+- Not checked: whether a real Claude Code or Pi accepts the paste followed at once by Enter, and whether -r (LF) or CR suits them better. This needs a live agent.
+
+**Liveness, the equivalent of herdr's `process-info`.**
+- tmux has no format for the foreground process group. These formats are available:
+  - `#{pane_pid}`: the pane's first process (the shell, in way (b)).
+  - `#{pane_current_command}`: the foreground process's name.
+  - `#{pane_tty}`.
+  - `pane_dead`, `pane_dead_status`.
+- `ps -o tpgid= -p <pane_pid>` gives the tty's foreground pgid, the same number herdr reports as `foreground_process_group_id`. With the shell pid it matches herdr's `shell_pid`. The checks:
+  - shell at its prompt: `tpgid == pane_pid`, and `pane_current_command` is `bash`.
+  - `sleep 5` running in the shell: `tpgid != pane_pid`, and the command is `sleep`.
+  - after it exits: back to `tpgid == pane_pid`.
+  - a launcher (`sh -c "sleep 4; true"`): `pane_current_command` is `sh`. That is a shell name, so for herdr's `launched_group` rule (a group that holds something other than a shell), list the group's members with `ps -A -o pid=,pgid=,comm=` filtered by pgid.
+- So herdr's `alive?` and `await_agent` port directly with way (b): one `display-message -p` plus one `ps` per poll.
+- **⚠ §10.3:** `#{pane_dead}` with `remain-on-exit` works only for way (a), where the agent is the window's own command. It showed `dead=1 status=3` after `exit 3`. Even then:
+  - `remain-on-exit` set with `set-option -p` after `new-window` races a command that exits fast. Setting it per session or globally is the alternative, and on the user's own server that changes their settings.
+  - `pane_current_command` of a dead pane still names the last command.
+- **⚠ §10.3:** `display-message -p -t <target>` does not check its target. A missing `%999`, `@999`, `$999` or name returns **exit 0** with the format expanded empty. So `display-message '#{pane_dead}'` on a closed pane reads as "not dead". Every existence check must use `list-panes -t` or `has-session -t`, which fail properly.
+
+**Existence and close.**
+- `has-session -t <id>` and `list-panes -t <id> -F …` accept `$`, `@` and `%` ids. On a missing target they exit 1 with `can't find session: $4`, `can't find window: @35` or `can't find pane: %35`.
+- `kill-window -t @id` and `kill-session -t $id` return exit 0 the first time. A repeat exits 1 with the same `can't find …` text, so `close` treats "can't find" as already closed.
+- A name freed by `kill-session` can be reused at once.
+
+**Notify.**
+- With no client attached, `display-message '<text>'` (no `-p`) returns **exit 0 and shows nothing**. So does `-c <unknown client>`. There is no error to detect, so check `list-clients` first if that matters.
+- With no `-c`, tmux picks one "best" client. `-t <session>` does not choose the client: a message aimed at `-t run-b` showed on a client that was viewing `run-a`. To reach everyone, run `display-message -c <client_tty>` for each line of `list-clients -F '#{client_tty}'`.
+- `-d <ms>` sets how long the message shows. `-d 0` keeps it until a key is pressed.
+- The message is a one-line status-bar flash, not a desktop notification. Someone not looking at tmux misses it.
+- `display-popup` fails with `no current client` when called from outside without a client. With a client, it covers the user's work, so it is not a good notifier.
+- The bell (`visual-bell` is off by default) was not pursued.
+
+**Focus.**
+- Inside tmux, `$TMUX` is `<socket_path>,<server_pid>,<session_index>`, and a plain `tmux` reaches that socket. `tmux switch-client -t @<window_id>`, run from a pane, moved the calling client: exit 0, and a window id selects both the session and the window.
+- From outside tmux, with no `-c`: exit 1, `no current client` when no client is attached. When one is, tmux silently picks one.
+- `switch-client -c <tty> -t <id>` works from outside.
+- **Socket mismatch:** from a pane on server A, `tmux -L B switch-client -t other` fails with exit 1, `no current client`. You can only switch a client attached to the same server. A TUI on one server cannot `g` to a run whose windows are on another.
+
+**Adoption across processes.**
+- A new process, even under `env -i` with only PATH, finds a window by its stored id (`list-panes -t @1`), as long as it uses the same socket. The socket (or `-L` name) must therefore be recorded with the run, or be fixed.
+- After a tmux server restart, every pane and agent is gone, and the ids start again from `$0 @0 %0`. A recorded `@3` may then resolve to an unrelated window. Adoption must check more than the id, for example `#{session_name}` or a window option set at launch (`set-option -w @wf_run <run>`).
+- tmux restores nothing after a reboot, unlike herdr, which reopens tabs and relaunches agents with the same ids. After a reboot every tmux run's sessions are lost: the daemon's fallback (reopen the turn in a new window) is the only path, and `RESTORE_GRACE` waiting buys nothing.
+- **⚠ §10.3 (gap):** §10.3 does not mention the reboot case or id reuse.
+
+**Which server and socket.**
+- **Default socket** (`tmux` with no `-L`): it is the user's own server, so runs appear in their session list, and `switch-client` works from a TUI running inside their tmux. On the other hand, wf shares the user's `~/.tmux.conf` and options, and any global option wf sets is theirs too.
+- **`$TMUX`'s socket** when inside tmux: this equals the default socket unless the user runs `-L`/`-S` servers. A daemon or systemd unit has no `$TMUX`, so a run started inside a custom-socket tmux and resumed by the daemon would need the socket path recorded.
+- **A dedicated `-L wf` socket:** it is isolated, but `g`/`switch-client` from the user's tmux cannot reach it (see the socket mismatch above). The user would need `tmux -L wf attach`.
+- The `-P -F` output and all ids are per server, so whichever server is used, the event should record the socket path along with the ids.
