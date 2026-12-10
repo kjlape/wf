@@ -492,7 +492,8 @@ module Wf
       {
         "WF_STATE_DIR" => store.root, "WF_RUN" => run, "WF_STEP" => step.name, "WF_WORKTREE" => @workspace.root,
         "WF_ROLE" => nil, "WF_BASE" => @workspace.base, "PATH" => [@wf_bin_dir, @env["PATH"]].compact.join(File::PATH_SEPARATOR),
-        "WF_DAEMON_RUN" => nil # this run's id, claimed: a nested wf run picks its own
+        "WF_DAEMON_RUN" => nil, # this run's id, claimed: a nested wf run picks its own
+        Daemon::CHILD_MARK => nil # a nested wf run is a terminal's, not the daemon's child
       }.merge(project_env)
     end
 
@@ -846,7 +847,8 @@ module Wf
       env = {
         "WF_STATE_DIR" => store.root, "WF_RUN" => run, "WF_ROLE" => agent.name,
         "WF_WORKTREE" => @workspace.root, "PATH" => [@wf_bin_dir, @env["PATH"]].compact.join(File::PATH_SEPARATOR),
-        "WF_DAEMON_RUN" => nil # this run's id, claimed: a wf run the agent starts picks its own
+        "WF_DAEMON_RUN" => nil, # this run's id, claimed: a wf run the agent starts picks its own
+        Daemon::CHILD_MARK => nil # a wf run the agent starts is a terminal's, not the daemon's child
       }
       # The recorded worktree.created head; absent for runs without a worktree.
       env["WF_BASE"] = @workspace.base if @workspace.base
