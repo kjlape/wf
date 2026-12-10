@@ -1,0 +1,202 @@
+# The wf hook protocol, version 1
+
+An inbox hook sends an agent's open question to a service the owner already uses, such as GitHub Issues or Fizzy, and brings the owner's answer back. wf does the bookkeeping, the whitelist and the answer rules. An **adapter** does the talking to one service. This file is the whole contract between them: an adapter that follows it works with wf, in any language.
+
+## The adapter
+
+- An adapter is an executable file. The owner names it in `config.toml`:
+
+  ```toml
+  [hooks.github]
+  adapter = "wf-hook-github"
+  whitelist = ["octocat"]
+
+  [hooks.github.repos]
+  "acme/storefront" = "example/inbox"
+  ```
+
+  wf finds `adapter` as an absolute path when it is one, else as the first executable of that name on `PATH`, else in wf's own `adapters/*/<adapter>`. The owner's copy on `PATH` wins over the bundled one. `wf hooks` shows where each hook's adapter was found.
+- **One process per call.** For each call wf runs the adapter with no arguments, writes one JSON object (the request) to its stdin and closes it, and reads one JSON object (the result) from its stdout. The adapter exits 0. It keeps no connection open, and wf runs it again for the next call.
+- The adapter runs with wf's own environment, unchanged, so a CLI it wraps (`gh`, `fizzy`) finds its own login. Do not rely on the working directory.
+- stderr is for people. wf shows its last non-empty line when the call fails (below).
+- The adapter keeps no state of its own. Everything it needs is in the request or on the service.
+
+## Every request
+
+```json
+{"protocol": 1, "verb": "forward", "hook": {"name": "github", "settings": {...}}, ...}
+```
+
+- `protocol`: the integer `1`. An adapter refuses any other value with `{"error": "unknown protocol 2 (this adapter speaks 1)"}` and does nothing else.
+- `verb`: `forward`, `poll` or `close`. An adapter refuses any other verb with `{"error": "unknown verb ..."}` and does nothing else.
+- `hook.name`: the hook's name, the `<name>` in `[hooks.<name>]`.
+- `hook.settings`: every key of the hook's table except `adapter` and `whitelist`, as the owner wrote them: strings, lists of strings, and each sub-table as an object of strings. The adapter defines and checks its own settings; wf passes them untouched. Above, `settings` is `{"repos": {"acme/storefront": "example/inbox"}}`.
+- Requests may gain fields in later versions of wf without a new `protocol`. An adapter ignores fields it does not know.
+
+## Keys
+
+A question's **key** is `<run>:<seq>@<project>`, for example `r-3f2a:9@acme/storefront`: the run, the sequence number of its `question.asked` event, and the project's name. It is unique on the owner's machine. To an adapter it is an opaque string.
+
+- `forward` must **embed the key in the remote item** it creates, as the text `wf:key <key>`, hidden from people where the service allows (on GitHub, an HTML comment `<!-- wf:key <key> -->` in the issue body).
+- Given a `forward` whose key already has an item (found by that marker), the adapter **returns that item** and creates nothing. wf can lose its state file; the remote item must never be duplicated.
+
+## Markers
+
+Every comment the adapter posts for wf carries a marker, hidden where the service allows:
+
+- `wf:option N` on the comment for the question's option N (counting from 1);
+- `wf:closed` on the comment that says how the question ended (`close`).
+
+The adapter tells wf's comments from the owner's **by the marker, never by the author**. The adapter's own login may be the owner's: an owner answering from the same account the adapter uses is still the owner.
+
+## The verbs
+
+### `forward`: put a question on the service
+
+Request:
+
+```json
+{
+  "protocol": 1,
+  "verb": "forward",
+  "hook": {"name": "github", "settings": {"repos": {"acme/storefront": "example/inbox"}}},
+  "question": {
+    "key": "r-3f2a:9@acme/storefront",
+    "project": "acme/storefront",
+    "run": "r-3f2a",
+    "seq": 9,
+    "workflow": "fix",
+    "step": "build",
+    "role": "dev",
+    "text": "Tabs or spaces for the config file?",
+    "options": [
+      {"label": "Spaces", "description": "matches the rest of the repo"},
+      {"label": "Tabs", "description": null}
+    ],
+    "asked_at": "2026-12-10T10:41:07Z"
+  }
+}
+```
+
+- `question.text` is the question in full and may span lines. `options` is `[]` for a question without options; with options there are 2 to 4, and each `description` is a string or `null`. `seq` is an integer. `asked_at` is ISO 8601 in UTC.
+- The adapter creates one item (an issue, a card) showing the question, the run, project, step and role, how to answer (below), and the key's marker. Then, for a question with options, it posts **one comment per option**, in order, each with its `wf:option N` marker.
+- How to answer, for the item's text: with options, *👍 the option you pick. To add a note, comment first, then 👍 the option. To answer in your own words, comment and 👍 your own comment.* Without options, *comment to answer.* Each adapter words this for its service.
+- If an item with the key's marker exists already, it returns that item and posts nothing.
+
+Result:
+
+```json
+{"ref": "example/inbox#12", "url": "https://github.com/example/inbox/issues/12"}
+```
+
+- `ref`: a string, the adapter's own handle for the item. wf stores it and gives it back, untouched, in `poll` and `close`. Make it enough to find the item with no other state.
+- `url`: a string, the item's web address, for people. wf records it with an answer that came through it.
+- `{"error": "..."}` when this question cannot be forwarded (for example `no repo for acme/storefront` when the settings map no repository to its project). wf shows the error on the hook, goes on with its other questions, and offers this one again on a later pass.
+
+### `poll`: report what people said
+
+Request:
+
+```json
+{
+  "protocol": 1,
+  "verb": "poll",
+  "hook": {"name": "github", "settings": {"repos": {"acme/storefront": "example/inbox"}}},
+  "items": [
+    {"key": "r-3f2a:9@acme/storefront", "ref": "example/inbox#12"},
+    {"key": "r-77c0:4@example/app", "ref": "example/inbox#13"}
+  ]
+}
+```
+
+- `items` is every open item of this hook, in one call, so a poll costs one process and as few service calls as the adapter can manage. It can be empty; then the result is `{"signals": []}`.
+
+Result:
+
+```json
+{
+  "signals": [
+    {"key": "r-3f2a:9@acme/storefront", "kind": "comment", "id": "2001", "author": "octocat",
+     "text": "1. Spaces — matches the rest of the repo", "at": "2026-12-10T10:41:09Z",
+     "url": "https://github.com/example/inbox/issues/12#issuecomment-2001", "option": 1},
+    {"key": "r-3f2a:9@acme/storefront", "kind": "comment", "id": "2003", "author": "octocat",
+     "text": "and fix .editorconfig while you are there", "at": "2026-12-10T11:02:30Z",
+     "url": "https://github.com/example/inbox/issues/12#issuecomment-2003", "option": null},
+    {"key": "r-3f2a:9@acme/storefront", "kind": "thumbs_up", "comment_id": "2001", "by": "octocat",
+     "at": "2026-12-10T11:03:12Z"}
+  ]
+}
+```
+
+Two kinds of signal, for all the items together, in any order:
+
+- `comment`: one for **every comment** on the item, except wf's own comments that are not options (those marked `wf:closed`). The item's own body is not a comment.
+  - `key`: the item's key, from the request.
+  - `id`: a string, the comment's id on the service, unique within the item.
+  - `author`: a string, the commenter's identity on the service, in the form the owner writes in `whitelist` (a GitHub login, a Fizzy user's email).
+  - `text`: a string, the comment as written.
+  - `at`: a string, when the comment was made, ISO 8601 with a zone, from the service.
+  - `url`: a string, the comment's web address, or the item's when the service has none for a comment.
+  - `option`: the integer N when the comment carries `wf:option N`, else `null`.
+- `thumbs_up`: one for **every 👍** (GitHub's `+1`) on any of those comments, wf's option comments included. A 👍 on the item itself is not reported.
+  - `key`: the item's key.
+  - `comment_id`: the `id` of the comment it is on.
+  - `by`: a string, who gave it, in the same form as `author`.
+  - `at`: a string, when it was given, ISO 8601 with a zone, from the service. wf orders comments and 👍s by `at`, so it is required. For a service that does not say, the adapter reports its best stand-in (such as the time of the poll) and documents that.
+
+The adapter **reports everything and decides nothing**:
+
+- It reports every comment and every 👍, by anyone. It never filters by the whitelist (wf applies it, and notes whom it ignored), and never works out which answer a person meant.
+- It reports each item's signals as they are now, on every poll, not only the new ones. wf works out what is new and what is already answered. A deleted comment or a removed 👍 simply stops being reported.
+
+So the shape of `signals` does not depend on polling: a relay told of each comment and 👍 as it happens can hand wf the same objects.
+
+`{"error": "..."}` when the items cannot be read (an item that no longer exists, a service that refuses): wf counts the call as failed and polls again on a later pass.
+
+### `close`: say how the question ended and close the item
+
+Request:
+
+```json
+{
+  "protocol": 1,
+  "verb": "close",
+  "hook": {"name": "github", "settings": {"repos": {"acme/storefront": "example/inbox"}}},
+  "item": {"key": "r-3f2a:9@acme/storefront", "ref": "example/inbox#12"},
+  "outcome": {"kind": "answered_remote", "text": "Answered via github (octocat): picked Spaces."}
+}
+```
+
+- wf sends `close` once the question has ended: answered through this hook, answered in wf (`wf reply` or the TUI), or closed unanswered because its step or its run ended.
+- `outcome.text` is what to say, written by wf. `outcome.kind` says which way it ended, today `answered_remote`, `answered_local`, `step_ended` or `run_ended`; an adapter posts `text` and does not depend on the set of kinds.
+- The adapter posts one comment with `outcome.text` and the `wf:closed` marker, then closes the item. An item already closed is not an error. If a comment marked `wf:closed` is already there (a retried `close`), the adapter may skip posting another.
+- wf does not poll an item again once it is closed; later replies there are ignored.
+
+Result: `{}`, or `{"error": "..."}` when the item could not be closed; wf tries again on a later pass.
+
+## Results and failures
+
+- **A result** is one JSON object on stdout, on one line, with exit status 0. Results may gain fields; wf ignores those it does not know.
+- **`{"error": "<one line>"}`, exit 0**: the adapter ran but could not do this call. The text is shown to the owner as is, so make it say what is wrong (`no repo for acme/storefront`, `fizzy: not authenticated`). For `forward` it is about that one question; for `poll` and `close`, about the call.
+- **Anything else is the hook failing**: a non-zero exit, stdout that is not one JSON object, or no result within **60 seconds** (wf kills the adapter's process group). The error wf shows is stderr's last non-empty line. A failing hook is retried on later passes, backing off up to five minutes.
+- An adapter that hits an unexpected error says so on stderr and exits non-zero, rather than guess. The shared helper does this for any exception: `{"error": "<message>"}` on stdout, the message on stderr, exit 1.
+
+## The helper for Ruby adapters
+
+`adapters/lib/wf_hook.rb` is the helper wf's own adapters use. It needs only Ruby's standard library and does not load wf.
+
+```ruby
+#!/usr/bin/env ruby
+require_relative "../lib/wf_hook"
+
+WfHook.run(
+  "forward" => ->(req) { { "ref" => "...", "url" => "..." } },
+  "poll" => ->(req) { { "signals" => [] } },
+  "close" => ->(req) { {} }
+)
+```
+
+- `WfHook.run(handlers)` reads the request, refuses a `protocol` other than 1 and a verb without a handler with `{error}` (exit 0), calls the verb's handler with the request (a Hash with string keys) and writes its Hash result as one JSON line (exit 0). An exception in a handler becomes `{"error": "<its message's first line>"}`, also written to stderr, with exit 1.
+- `WfHook.sh(*argv, input: nil)` runs a command without a shell, with `input` on its stdin, and returns its stdout. When the command fails it raises `WfHook::Error` with `<command>: exit <n>: <stderr's last line>` (`<command>: not found` when there is no such command), so a failed `gh` or `fizzy` becomes an `{error}` that says what the CLI said.
+
+`test/fixtures/wf-hook-fake`, the adapter wf's own tests script, is a short example of the whole shape.

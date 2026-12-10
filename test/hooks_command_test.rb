@@ -119,7 +119,10 @@ class HooksCommandTest < Minitest::Test
     end
   end
 
-  def test_the_real_bundled_dir_is_wfs_own_adapters
+  def test_the_real_bundled_dir_is_wfs_own_adapters_and_ships_in_the_gem
     assert_equal File.join(Wf::ROOT, "adapters"), Wf::Hooks::BUNDLED
+    files = Dir.chdir(Wf::ROOT) { Gem::Specification.load("wf.gemspec").files }
+    assert_includes files, "adapters/PROTOCOL.md"
+    assert_includes files, "adapters/lib/wf_hook.rb"
   end
 end
