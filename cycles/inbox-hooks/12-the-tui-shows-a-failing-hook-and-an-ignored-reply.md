@@ -1,6 +1,6 @@
 # 12: the TUI shows a failing hook and an ignored reply
 
-Status: not started.
+Status: done (2026-12-10). `rake`: 1395 runs, 0 failures. Choices made while building are under "Decisions (made while building)" below; the three strings are drafts for the owner's review.
 
 - **Depends on:** 02 (state fields). **Merges after:** 03 (which writes `ignored`; this slice tests against written state files). **Parallel with:** 03, 05, 07, 09, 10, 11 (wave 2). **Lane:** F.
 - **Size:** S, est ~75 LOC (bottom-up ~50 × 1.5: reading the states into `App::Machine` ~15, the header note ~10, the ignored notice ~25; analogue: daemon 13's stop notes in the header). **Axis:** entry method (the TUI).
@@ -27,6 +27,13 @@ The header with one and with two failing hooks, and narrow; the notice once for 
 ## Done when
 
 A TUI test whose poll returns a machine with `hooks_failing: ["fizzy"]` shows `hook fizzy failing: wf hooks` in the header, a new ignored entry shows its notice once, and `rake test` passes.
+
+## Decisions (made while building)
+
+- **The note's place:** after the daemon's version note, before `workflow.rb not trusted`.
+- **Several new ignored replies** show in turn, oldest first: one is the notice until a key or tap clears it, and the next poll shows the next. A reply also waits while another notice, an error, a resume question or a form is up, so it neither overwrites one nor is lost behind it.
+- **The run in the notice** is the bare id, as drafted above; `wf hooks` shows `<run>@<project>`.
+- **A config error** leaves `ignored` nil (unknown) rather than empty, so replies from before the TUI started are not shown as new once the config is fixed. Whatever is wrong with a state file reads as an empty state.
 
 ## Deployment
 
