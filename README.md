@@ -352,7 +352,7 @@ The next pass sends each request through every hook with `trust` in its `sends`,
   waiting for trust: fix "rename the export menu" (acme/storefront), 2h ago
 ```
 
-The bundled [GitHub adapter](#github-issues) sends them, the Fizzy one not yet (`wf hooks` says so).
+The bundled [GitHub](#github-issues) and [Fizzy](#fizzy) adapters both send them.
 
 **Approving it.** A 👍 on the comment headed `React here`, from someone on the hook's `whitelist`, trusts the workflow as it was shown and starts every run that waits for it, in the background; the item then closes, saying which started. Nothing else on the item counts: no comment, and no reaction to anything else. A 👎 there given before the 👍 keeps it from counting. Runs of the same code in other projects start too, and their items close as approved on another project's request. wf trusts nothing when one of its posts on the item was edited or deleted since, or when the workflow in the runs' directories isn't the code shown any more. An approval with no daemon running is held, as an answer is, and follows its giver's latest choice until the daemon is back; what's started gets the daemon's environment.
 
