@@ -31,7 +31,7 @@ A daemon test with the fake adapter forwards an agent's open question within one
 
 ## Decisions (made while building)
 
-- **Stop is bounded, not the adapter's 60s** (changes "Stopping" above, so `wf daemon stop` never hangs on a hook): sleeping threads end at once; a pass under way gets 5s (`GRACE`), then its thread is killed. `Call.run` now ends the adapter's process group when its thread is killed (TERM, KILL 2s later): popen3 would otherwise wait the adapter out, and one left running could race the next daemon's pass into a second remote item. At most about 8s. A pass cut short writes no state; the adapters' embedded keys cover what it forwarded.
+- **Stop is bounded, not the adapter's 60s** (changes "Stopping" above, so `wf daemon stop` never hangs on a hook): sleeping threads end at once; a pass under way gets 5s (`GRACE`), then its thread is killed. `Call.run` now ends the adapter's process group when its thread is killed (TERM, KILL 2s later): popen3 would otherwise wait the adapter out, and one left running could race the next daemon's pass into a second remote item. At most about 8s. A pass cut short keeps what it did up to the call it was killed in (the state is saved after each forward, recorded answer, close and deleted item: `State#save`, a review finding); the adapters' embedded keys cover that call.
 - **Any other error backs off too**, logged as `failing`, so it does not silently end the hook's thread. Only `Failed` is recorded in the hook's state, so `wf hooks` (11) does not show such an error.
 - **A config or owner key that can't be read** logs `wf: hooks: not started: <reason>` and the daemon starts all the same.
 - **Refusals:** the reasons are logged when they change, and nothing when they clear.

@@ -49,6 +49,7 @@ module Wf
         result = @call.call("poll", { items: items.map { |key, item| { key: key, ref: item["ref"] } } })
         signals = Array(result["signals"]).filter_map { |s| checked(s) }.group_by { |s| s["key"] }
         (Array(result["gone"]) & items.keys).each { |key| @state.gone!(key, at: @now) }
+        @state.save
         signals
       end
 
@@ -143,6 +144,7 @@ module Wf
         return hold(item, held) if refused && !store.live?(run)
 
         item.delete("pending")
+        @state.save
         return @answered += 1 unless refused
 
         note(key, id, held.dig("via", "author"), result.message.lines.first.strip)

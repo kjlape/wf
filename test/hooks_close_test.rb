@@ -322,4 +322,65 @@ class HooksCloseTest < Minitest::Test
     wf_poll
     assert_equal ["answered_local"], outcomes.map(&:first)
   end
+
+  # -- a pass killed under way (the daemon's stop) keeps what it did --
+
+  # A pass in a thread of its own, killed when its nth call of verb is under
+  # way; the other calls answer as results says.
+  def killed_at(verb, nth: 1, results: {})
+    under_way = Queue.new
+    calls = Hash.new(0)
+    call = lambda do |_hook, v, body, **|
+      if v == verb && (calls[v] += 1) == nth
+        under_way << true
+        sleep
+      end
+      results.fetch(v, { "signals" => [], "ref" => "x", "url" => "u" })
+    end
+    hook = Wf::Hooks::Hook.new(name: "fake", adapter: FAKE, whitelist: %w[octocat], settings: {})
+    pass = Wf::Hooks::Pass.new(hook, env: @env, clock: @clock, key: @key, call: call)
+    thread = Thread.new { store.hold_run("r-1") { store.hold_run("r-2") { pass.run } } }
+    under_way.pop
+    thread.kill.join
+  end
+
+  def test_a_pass_killed_under_way_keeps_the_items_it_forwarded
+    asked
+    asked(run: "r-2")
+    killed_at("forward", nth: 2)
+    assert_equal 1, state.items.size
+  end
+
+  def test_a_pass_killed_under_way_keeps_that_a_held_answer_was_recorded
+    asked
+    asked(run: "r-2")
+    Wf::Hooks::State.with("fake", @env) do |s|
+      s.forwarded!(KEY, root: @root, ref: "x", url: "u", at: "t")
+      s.items[KEY]["pending"] = { "text" => "", "pick" => 2, "via" => { "hook" => "fake", "author" => "octocat", "url" => "u" },
+                                  "at" => "2026-12-10T10:03:00Z" }
+    end
+    picked_remotely
+    signals = JSON.parse(File.read(@env["WF_HOOK_FAKE_SCRIPT"]))["poll"]
+    killed_at("close", results: { "poll" => signals })
+    assert_equal 1, store.events("r-1").count { |e| e["type"] == "question.answered" }
+    refute item.key?("pending")
+  end
+
+  def test_a_pass_killed_under_way_keeps_the_items_it_closed
+    asked
+    asked(run: "r-2")
+    store.hold_run("r-2") { wf_poll }
+    %w[r-1 r-2].each { |run| append("run.ended", { "cause" => "done", "rc" => 0 }, run: run) }
+    killed_at("close", nth: 2)
+    assert_equal [true, false], state.items.values.map { |i| i.key?("closed_at") }
+  end
+
+  def test_a_pass_killed_under_way_keeps_the_items_it_found_gone
+    asked
+    asked(run: "r-2")
+    store.hold_run("r-2") { wf_poll }
+    %w[r-1 r-2].each { |run| append("run.ended", { "cause" => "done", "rc" => 0 }, run: run) }
+    killed_at("close", nth: 2, results: { "close" => { "gone" => true } })
+    assert_equal [true, false], state.items.values.map { |i| i.key?("gone_at") }
+  end
 end

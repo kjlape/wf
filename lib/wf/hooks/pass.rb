@@ -6,7 +6,8 @@ require_relative "../views/support"
 module Wf
   module Hooks
     # One pass of one hook (P5), under the hook's state lock: forward, then
-    # poll (Poll), then close (Close). Each phase is its own method or
+    # poll (Poll), then close (Close). The state is saved after each forward,
+    # recorded answer and close, so a pass killed under way keeps them. Each phase is its own method or
     # file, so the pass gains one call per phase. A failed call stops the pass
     # and makes the hook failing; a pass that ends with no error clears that.
     # A question the adapter refuses ({error} for forward) is only not
@@ -71,6 +72,7 @@ module Wf
 
           result = @call.call("forward", { question: question })
           @state.forwarded!(key, root: root, ref: result["ref"], url: result["url"], at: now)
+          @state.save
           @counts["forwarded"] += 1
         rescue Refused => e
           @refused[key] = e.message

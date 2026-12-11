@@ -31,10 +31,10 @@ module Wf
 
           result = @call.call("close", { item: { key: key, ref: item["ref"] }, outcome: { kind: outcome.kind, text: outcome.text } })
           drop_held(key, item, outcome)
-          next @state.gone!(key, at: @now) if result["gone"] == true
-
-          @state.closed!(key, at: @now)
-          @closed += 1
+          gone = result["gone"] == true
+          gone ? @state.gone!(key, at: @now) : @state.closed!(key, at: @now)
+          @state.save
+          @closed += 1 unless gone
         rescue Refused => e
           refused ||= e
         end

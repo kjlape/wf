@@ -63,8 +63,8 @@ module Wf
       # The daemon is going down: sleeping threads end at once; a pass under
       # way gets the grace to finish, then is let go and its adapter ended
       # (Call), so none runs on beside the next daemon's pass. What such a
-      # pass did is not in the hook's state; the key embedded in each remote
-      # item keeps the next from making a second one.
+      # pass had done is in the hook's state; the key embedded in each remote
+      # item covers a forward cut short, so the next makes no second one.
       def stop
         @stopping = true
         @sleeper.wake
