@@ -22,6 +22,8 @@ module Wf
       START_WAIT = 60 # seconds send_text waits for the agent to take the foreground
       SETTLE = 1.0 # seconds between the agent taking the foreground and its first prompt
       POLL = 0.2
+      PATH_WAIT = 5 # seconds a new pane with no path yet is asked for it again
+      PANE_PATH = '#{pane_id}|#{pane_current_path}' # rubocop:disable Lint/InterpolationCheck
       # The target, or its server, is not there: the window is gone.
       GONE = /can't find|no server running|error connecting/
 
@@ -125,10 +127,7 @@ module Wf
           raise Error, "tmux: a tmux session named #{session} already exists; the run was not started"
         end
         id, window, pane, actual = out.chomp.split(" ", 4)
-        unless same_dir?(actual, path)
-          tmux("kill-session", "-t", id)
-          raise Error, "tmux: opened the session in #{actual} instead of #{path}; the agent was not started"
-        end
+        check_path("session", actual, path, pane) { kill("kill-session", "-t", id) }
         tmux("set-option", "-w", "-t", window, "@wf_first", label)
         @firsts[id] = [window, pane]
         @sessions[id] = id
@@ -225,11 +224,7 @@ module Wf
       # Kills the handle's window, unless it carries another run's tag (ids
       # are reused after a server restart, D25).
       def close(handle)
-        return unless window_exists?(handle)
-
-        tmux("kill-window", "-t", handle.window_id)
-      rescue CommandError => e
-        raise unless e.stderr.match?(GONE)
+        kill("kill-window", "-t", handle.window_id) if window_exists?(handle)
       end
 
       def window_exists?(handle) = !pane_info(handle.window_id, handle.run).nil?
@@ -275,14 +270,49 @@ module Wf
         out = tmux("new-window", "-d", "-t", "#{session}:", "-n", label, "-c", cwd, *vars, "-P", "-F", FORMAT)
         _, window, pane, actual = out.chomp.split(" ", 4)
         # A missing -c opens the window in $HOME, with exit 0.
-        unless same_dir?(actual, cwd)
-          tmux("kill-window", "-t", window)
-          raise Error, "tmux: opened the window in #{actual} instead of #{cwd}; the agent was not started"
-        end
+        check_path("window", actual, cwd, pane) { kill("kill-window", "-t", window) }
         handle = Handle.new(window, pane, tag)
         tag(handle)
         type(handle, env["PATH"] ? "export PATH=#{quote(env["PATH"])}; #{command}" : command)
         handle
+      end
+
+      # Refuses a new session or window that opened anywhere but in dir. The
+      # block closes it, also when the check itself is cut short (Ctrl-C).
+      def check_path(thing, actual, dir, pane)
+        actual = await_path(pane) if actual.to_s.empty?
+        opened = same_dir?(actual, dir)
+        return if opened
+
+        raise Error, "tmux: opened the #{thing} in #{actual} instead of #{dir}; the agent was not started"
+      ensure
+        yield unless opened
+      end
+
+      # A new pane's path, or "" once its wait is over or the pane is gone.
+      # tmux reads it from the terminal's foreground process, and prints none
+      # when it answers before the forked shell has taken the terminal, as on
+      # a busy machine.
+      def await_path(pane)
+        deadline = @now.call + PATH_WAIT
+        loop do
+          lines = tmux("list-panes", "-t", pane, "-F", PANE_PATH).lines.map { |l| l.chomp.split("|", 2) }
+          path = lines.assoc(pane)&.last.to_s
+          return path if !path.empty? || @now.call >= deadline
+
+          @sleep.call(POLL)
+        end
+      rescue CommandError => e
+        raise unless e.stderr.match?(GONE)
+
+        ""
+      end
+
+      # What is gone already needs no closing.
+      def kill(*args)
+        tmux(*args)
+      rescue CommandError => e
+        raise unless e.stderr.match?(GONE)
       end
 
       def tag(handle)
