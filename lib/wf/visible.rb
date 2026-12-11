@@ -26,6 +26,14 @@ module Wf
     # text as one line, for a name: its line ends and tabs are named too.
     def line(text) = call(text).gsub(/[\r\n\t]/) { |c| name(c) }
 
+    # text as one short line, to say which it is; naming: a Regexp for more
+    # characters that are to be named.
+    def brief(text, longest: 200, naming: nil)
+      text = text.gsub(/\s+/, " ")
+      text = "#{text[0, longest - 1]}…" if text.length > longest
+      line(naming ? text.gsub(naming) { |c| name(c) } : text)
+    end
+
     def name(char) = format("<U+%04X>", char.ord)
   end
 end

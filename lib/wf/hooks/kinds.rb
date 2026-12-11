@@ -201,11 +201,12 @@ end
 
 require_relative "kinds/question"
 require_relative "kinds/step"
+require_relative "kinds/trust"
 
 module Wf
   module Hooks
     module Kinds
-      ALL = [Question, Step].freeze
+      ALL = [Question, Step, Trust].freeze
     end
   end
 end
