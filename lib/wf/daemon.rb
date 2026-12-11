@@ -145,6 +145,7 @@ module Wf
     def hold
       @pid = Process.pid
       @started_at = @clock.now.utc.iso8601
+      EnvRecord.new(@paths).record!(pid: @pid, env: @env)
       write_json
       socket = bind
       previous = @signals.to_h { |sig| [sig, Signal.trap(sig) { stop }] }
@@ -197,6 +198,7 @@ module Wf
 end
 
 require_relative "daemon/paths"
+require_relative "daemon/env_record"
 require_relative "daemon/server"
 require_relative "daemon/child_wake"
 require_relative "daemon/client"
