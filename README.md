@@ -354,7 +354,13 @@ The next pass sends each request through every hook with `trust` in its `sends`,
 
 The bundled [GitHub adapter](#github-issues) sends them, the Fizzy one not yet (`wf hooks` says so).
 
-**Approving it.** A 👍 on the comment headed `React here`, from someone on the hook's `whitelist`, trusts the workflow as it was shown and starts every run that waits for it, in the background; the item then closes, saying which started. Nothing else on the item counts: no comment, and no reaction to anything else. A 👎 there given before the 👍 keeps it from counting. Runs of the same code in other projects start too, and their items close as approved on another project's request. wf trusts nothing when one of its posts on the item was edited or deleted since, or when the workflow in the runs' directories isn't the code shown any more. An approval with no daemon running is held, as an answer is, and follows its giver's latest choice until the daemon is back; what's started gets the daemon's environment.
+**Approving it.** A 👍 on the comment headed `React here`, from someone on the hook's `whitelist`, trusts the workflow as it was shown and starts every run that waits for it, in the background; the item then closes, saying which started. Nothing else on the item counts: no comment, and no reaction to anything else. The first 👍 or 👎 there counts. Runs of the same code in other projects start too, and their items close as approved on another project's request. An approval with no daemon running is held, as an answer is, and follows its giver's latest choice until the daemon is back; what's started gets the daemon's environment.
+
+**Declining it.** A 👎 there declines the runs that wait on it, in that project only: they never start by themselves, and the same run isn't asked about again for 7 days unless the workflow changes. To run one all the same, trust the workflow in wf and type it again.
+
+**When it's no longer what you read.** A 👍 trusts nothing when one of wf's posts on the item was edited or deleted since, or when the workflow in the runs' directories isn't the code shown any more. The item then closes, saying so, and a new one asks about the same runs with the code there is now, for 7 days of its own. (If only some of the directories changed, the runs of the others start.) The same goes for runs waiting in a directory where a run is refused at newer code. Once you trust that newer code in wf, the old item closes, and nothing starts: run it again. An edit to the workflow alone sends nothing and closes nothing.
+
+wf asks again at most 10 times a week per project, so nothing that goes on editing can flood your tracker. After that a run at newer code is turned away as when 10 runs wait already, and a 👍 that would ask again does nothing (the hook's state file notes why under `ignored`): trust the workflow in wf.
 
 Before you turn it on:
 

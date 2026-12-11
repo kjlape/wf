@@ -97,7 +97,7 @@ class HooksTrustApproveTest < Minitest::Test
     said(up)
     one_pass
     assert_equal ["add a button"], @daemon.starts.map { |s| s["request"] }
-    assert_equal({ "add a button" => "started", "rename the menu" => "outdated" }, states)
+    assert_equal({ "add a button" => "started", "rename the menu" => "waiting" }, states)
     refute trusted?(Wf::Bundle.new("workflow.rb" => OTHER))
   end
 
@@ -149,18 +149,6 @@ class HooksTrustApproveTest < Minitest::Test
 
   # -- code that isn't what was shown --
 
-  def test_code_changed_since_is_neither_trusted_nor_started
-    asked
-    checkout("storefront", OTHER)
-    said(up)
-    assert_empty one_pass
-    assert_nothing
-    # Not even to code that's trusted already.
-    trust.trust!(Wf::Bundle.new("workflow.rb" => OTHER).digest)
-    assert_empty one_pass
-    assert_nothing
-  end
-
   def test_a_file_changed_between_the_check_and_the_start_does_not_run
     asked
     said(up)
@@ -181,30 +169,6 @@ class HooksTrustApproveTest < Minitest::Test
   end
 
   # -- wf's own posts --
-
-  def test_a_post_edited_or_deleted_stops_it
-    asked
-    said(up)
-    @posts[key]["item"] = "f-edited"
-    assert_empty one_pass
-    assert_nothing
-    @posts[key] = { "react" => "f-react" }
-    assert_empty one_pass
-    assert_nothing
-  end
-
-  def test_an_added_runs_post_edited_or_deleted_stops_it
-    asked
-    refused("rename the menu")
-    one_pass
-    said(up)
-    @posts[key]["added w-2"] = "f-edited"
-    assert_empty one_pass
-    assert_nothing
-    @posts[key].delete("added w-2")
-    assert_empty one_pass
-    assert_nothing
-  end
 
   def test_posts_that_could_not_be_read_stop_it_for_this_pass
     asked

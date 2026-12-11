@@ -119,7 +119,8 @@ module Wf
 
         moving = requests.select { |r| r >= of.except("digest") && r["digest"] != bundle.digest && r["ended"].nil? }
                          .flat_map { |r| waiting(r).select { |x| x["dir"] == run["dir"] }.map { |x| [r, x] } }
-        next :full if requests.select { |r| r["root"] == of["root"] }.sum { |r| held(r).size } - moving.count { |_, x| same?(x, run) } >= MAX
+        others = requests.select { |r| r["root"] == of["root"] }.flat_map { |r| held(r) }.reject { |x| same?(x, run) }
+        next :full if others.size >= MAX
         next :full if open.nil? && moving.any? { |r, _| r["sent_at"] } && often?(requests, of)
 
         outcome = open ? :added : :asked

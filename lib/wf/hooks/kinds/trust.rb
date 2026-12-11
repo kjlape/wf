@@ -37,6 +37,10 @@ module Wf
         DECLINED = "Declined via %<hook>s (%<author>s). Nothing was trusted or started."
         DECLINED_VIA_OTHER = "Declined via %<hook>s. Nothing was trusted or started."
         EXPIRED = "Expired after 7 days. Nothing was trusted or started."
+        OUT_OF_DATE = "Out of date: the workflow changed after this was sent. Nothing was trusted or started. A new request follows."
+        OVERTAKEN = "Out of date: the workflow changed after this was sent, to a version you already trust. " \
+                    "Nothing was started; run it again in wf."
+        EDITED = "Edited: a post here was changed or deleted after wf sent it. Nothing was trusted or started. A new request follows."
         GONE = "Closed: the project isn't where it was any more. Nothing was trusted or started."
 
         # What became of one run, of several; and why one that expired while
@@ -51,9 +55,14 @@ module Wf
         WHY_DECLINED = "the request was declined via %<hook>s"
         WHY_ELSEWHERE = "the workflow was approved on another project's request"
         WHY_TRUSTED = "the workflow was trusted in wf"
+        WHY_CHANGED = "the workflow changed"
+        WHY_EDITED = "a post was changed or deleted"
         WHY_EXPIRED = "the request expired"
         WHY_GONE = "the project isn't where it was any more"
         WHY_DELETED = "its item was deleted"
+
+        # Why a 👍 that would have its runs asked about anew doesn't.
+        OFTEN = "asked again %<n>d times within a week already"
 
         # The note kept with the trust.
         NOTE = "trusted %<at>s via %<hook>s (%<author>s) %<url>s"
@@ -124,20 +133,23 @@ module Wf
         def decide(signals, _target, held:) = Reactions.decide(signals, whitelist: @hook.whitelist, held: held)
 
         # A 👎 declines the request. A 👍 trusts the code the item shows, and
-        # starts the runs, only if: a daemon is there to start them (else it's held); all of wf's posts
-        # still read as sent; a run that waits is still at that code; and wf
-        # still has that code. Nil otherwise, which changes nothing.
+        # starts the runs, only if: a daemon is there to start them (else it's
+        # held); all of wf's posts still read as sent, and a run that waits is
+        # still at that code (else the runs are asked about anew); and wf still
+        # has that code.
         def record(key, item, said, reading)
           return format(Outcome::DROPPED, why: WHY_DELETED) if item["gone_at"]
+
           request = find(key, item) or return undecided(item)
           return decline(request, said["via"]) || undecided(item) if said["pick"] == Reactions::DECLINE
           return :hold unless daemon?
 
           as_sent = as_sent?(item, reading.posts)
           return if as_sent.nil?
-          return undecided(item) unless as_sent
+          return resend(item, request, "edited") unless as_sent
 
-          return undecided(item) unless current?(request)
+          now = code(request)
+          return resend(item, request, "outdated", now) unless now.values.any? { |code| code&.digest == request["digest"] }
 
           approve(request, said["via"]) || undecided(item)
         end
@@ -151,6 +163,9 @@ module Wf
           when "trusted" then closing_trusted(request)
           when "expired" then trusted?(request) ? closing_trusted(request) : closing("expired", EXPIRED, WHY_EXPIRED)
           when "declined" then closing_declined(request)
+          when "outdated" then trusted?(request) ? closing_trusted(request) : closing("out_of_date", OUT_OF_DATE, WHY_CHANGED)
+          when "overtaken" then closing("out_of_date", OVERTAKEN, WHY_CHANGED)
+          when "edited" then closing("edited", EDITED, WHY_EDITED)
           when "gone" then closing("gone", GONE, WHY_GONE)
           end
         end
@@ -248,24 +263,62 @@ module Wf
           sent.all? { |post, says| now[post] == says }
         end
 
-        # Whether some run that waits on the request is still at its code.
-        def current?(request)
-          waiting.startable(request["digest"], [request]).any? { |_, run| starter.ready?(request, run) }
+        # The code the directory of each run held has now: its id => a Bundle,
+        # or nil when that can't be read.
+        def code(request)
+          request["runs"].select { |run| Waiting.held?(run) }.to_h { |run| [run["id"], starter.code(run)] }
+        end
+
+        # Ends the request: as ends, its runs asked about anew at the code they
+        # have now; or, once the owner trusts all of that, with nothing more to
+        # ask. It stays as it is when there's no telling, or that was done too
+        # often. What's returned is #record's.
+        def resend(item, request, ends, now = code(request))
+          anew = now.compact.reject { |_, code| trust.trusted?(code.digest) }
+          if anew.any?
+            done = waiting.resend(request, anew, ends: ends) { |r| !trusted?(r) }
+            return format(OFTEN, n: Waiting::MAX) if done == :often
+          elsif now.any? && now.values.all?
+            overtake(request)
+          end
+          undecided(item)
+        end
+
+        def overtake(request) = waiting.end!(request, "overtaken", runs: "outdated")
+
+        # Whether every run that waits is at code the owner trusted since the
+        # request was opened. Code trusted before that may only be another
+        # branch, checked out for a while.
+        def overtaken?(request)
+          newly = trust.since(Time.iso8601(request["opened_at"]))
+          newly.any? && code(request).values.then { |all| all.any? && all.all? { |code| code && newly.include?(code.digest) } }
         end
 
         # Nothing once the code is trusted: its runs start, if they haven't yet.
         def decline(request, via) = waiting.decline!(request, via) { |r| !trusted?(r) } && :recorded
 
         # What was sent is trusted, never what's there now: the digest the
-        # request has, of the code wf kept as it was sent. The request says
-        # it's approved before that, so a pass cut short in between can be
-        # carried on (#update), and at most leaves it said and not so.
+        # request has, of the code wf kept as it was sent. Runs at other code
+        # by now are asked about anew. The request says it's approved before
+        # its code is trusted, so a pass cut short in between can be carried on
+        # (#update), and at most leaves it said and not so. Nil if somebody
+        # ended the request in between (a 👎 through another hook).
         def approve(request, via)
           request = waiting.approve!(request, via) or return
-          note = format(NOTE, at: @clock.now.iso8601, hook: via["hook"], author: via["author"], url: via["url"])
-          waiting.approved(request) { trusted?(request) || trust.trust!(request["digest"], note: note.strip) } or return
+          split(request["digest"])
+          note = format(NOTE, at: @clock.now.iso8601, hook: via["hook"], author: via["author"], url: via["url"]).strip
+          waiting.approved(request) { trusted?(request) || trust.trust!(request["digest"], note: note) } or return
           start(request)
           :recorded
+        end
+
+        # Moves the runs that wait for the code, in every project, but whose
+        # directory has other code now that the owner doesn't trust.
+        def split(digest)
+          waiting.startable(digest).map(&:first).uniq.each do |request|
+            newer = code(request).compact.reject { |_, code| code.digest == digest || trust.trusted?(code.digest) }
+            waiting.resend(request, newer) { true } if newer.any?
+          end
         end
 
         # Every run waiting for the code, in every project, with the daemon's
@@ -281,6 +334,8 @@ module Wf
             waiting.change { nil } # expires it
           elsif !trusted?(request) && request["runs"].none? { |run| Waiting.held?(run) && File.directory?(run["dir"]) }
             waiting.end!(request, "gone", runs: "withdrawn")
+          elsif !trusted?(request) && overtaken?(request)
+            overtake(request)
           end
           find(key) || request
         end
