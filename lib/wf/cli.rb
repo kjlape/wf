@@ -922,7 +922,8 @@ module Wf
                 start: ->(workflow, request) { tui_start(workflow, request) },
                 adapter: tui_adapter, resolver: mux_resolver, resume: ->(run) { tui_resume(st, run) },
                 paused: ->(run) { tui_resume_paused(st, run) }, stop: ->(why) { tui_stop(why) },
-                daemon: -> { tui_machine }, detach: ->(run) { tui_detach(run) })
+                daemon: -> { tui_machine }, detach: ->(run) { tui_detach(run) },
+                waiting: Tui::WaitingRuns.new(@env, clock: @clock))
     rescue OwnerKey::Error => e
       @err.puts e.message
       1
