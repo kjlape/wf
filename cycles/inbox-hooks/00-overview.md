@@ -1,6 +1,6 @@
 # Cycle: inbox hooks
 
-Status: slices 01 to 12 done, 13 (the owner's) open. Written 2026-12-10. `pitches/inbox-hooks.md` (one medium cycle, decided by the owner). Build on branch `inbox-hooks`, one worktree per slice, test-first, a commit per step.
+Status: slices 01 to 13 done. Written 2026-12-10. `pitches/inbox-hooks.md` (one medium cycle, decided by the owner). Build on branch `inbox-hooks`, one worktree per slice, test-first, a commit per step.
 
 ## Goal
 
