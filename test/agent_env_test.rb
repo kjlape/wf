@@ -30,8 +30,8 @@ class AgentEnvTest < Minitest::Test
   end
 
   def test_several_patterns_give_one_hash_in_name_order
-    picked = Wf::AgentEnv.select(ENV_NOW, ["PATH", "EXAMPLE_*", "CLAUDE_CONFIG_DIR", "EXAMPLE_USER"])
-    assert_equal %w[CLAUDE_CONFIG_DIR EXAMPLE_TOKEN EXAMPLE_USER PATH], picked.keys
+    picked = Wf::AgentEnv.select(ENV_NOW, ["EMPTY", "EXAMPLE_*", "CLAUDE_CONFIG_DIR", "EXAMPLE_USER"])
+    assert_equal %w[CLAUDE_CONFIG_DIR EMPTY EXAMPLE_TOKEN EXAMPLE_USER], picked.keys
   end
 
   def test_no_patterns_pick_nothing
@@ -49,17 +49,22 @@ class AgentEnvTest < Minitest::Test
     assert_equal({}, Wf::AgentEnv.select(MUX, %w[TMUX TMUX_PANE TMUX_TMPDIR HERDR_ENV HERDR_BIN_PATH]))
     assert_equal({ "CLAUDE_CONFIG_DIR" => "/cfg", "TMUX_EXTRA" => "kept" },
                  Wf::AgentEnv.select(MUX, %w[TMUX* HERDR_* *_ID *_PATH CLAUDE_CONFIG_DIR]))
-    assert_equal({ "CLAUDE_CONFIG_DIR" => "/cfg", "TMUX_EXTRA" => "kept" }, Wf::AgentEnv.launch(MUX, %w[*X* *R*]))
+    assert_equal({ "CLAUDE_CONFIG_DIR" => "/cfg", "TMUX_EXTRA" => "kept" }, Wf::AgentEnv.select(MUX, %w[*X* *R*]))
   end
 
   def test_a_reserved_name_is_still_a_valid_pattern
     %w[TMUX HERDR_* TMUX*].each { |p| assert Wf::AgentEnv.pattern?(p), p }
   end
 
-  # 02a: a launch never takes wf's own WF_* from the whitelist.
-  def test_a_launch_passes_the_pick_less_wfs_own_variables
-    env = { "WF_BASE" => "outer", "WF_RUN" => "r", "CLAUDE_CONFIG_DIR" => "/cfg" }
-    assert_equal({ "CLAUDE_CONFIG_DIR" => "/cfg" }, Wf::AgentEnv.launch(env, %w[WF_* CLAUDE_CONFIG_DIR]))
+  # 04b (owner): wf's own WF_*, PATH and XDG_* are wf's to set, so no use
+  # of the whitelist (a launch, the record, a restore, the unit) picks them.
+  def test_wfs_own_path_and_xdg_variables_are_never_picked
+    env = { "WF_BASE" => "outer", "WF_RUN" => "r", "PATH" => "/bin", "XDG_STATE_HOME" => "/s",
+            "XDG_CONFIG_HOME" => "/c", "CLAUDE_CONFIG_DIR" => "/cfg", "PATHX" => "kept" }
+    assert_equal({ "CLAUDE_CONFIG_DIR" => "/cfg", "PATHX" => "kept" },
+                 Wf::AgentEnv.select(env, %w[WF_* WF_RUN PATH* XDG_* XDG_STATE_HOME CLAUDE_CONFIG_DIR]))
+    %w[WF_RUN PATH XDG_STATE_HOME TMUX HERDR_ENV].each { |n| assert Wf::AgentEnv.reserved?(n), n }
+    %w[PATHX WFX XDG CLAUDE_CONFIG_DIR].each { |n| refute Wf::AgentEnv.reserved?(n), n }
   end
 
   def test_a_pattern_is_a_variable_name_with_stars

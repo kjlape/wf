@@ -131,7 +131,7 @@ module Wf
       @env = env
       # The whitelisted variables (Config#agent_env) every agent gets from
       # this environment, picked once.
-      @agent_vars = AgentEnv.launch(env, agent_env)
+      @agent_vars = AgentEnv.select(env, agent_env)
       @log = log
       @poll_interval = poll_interval
       @sessions = {}

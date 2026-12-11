@@ -19,9 +19,12 @@ module Wf
     # default server, and HERDR_* name herdr's pane, tab and workspace and
     # which herdr runs. wf carries TMUX_TMPDIR and HERDR_BIN_PATH itself
     # where it means to (StartRun::ENV_KEYS, Systemd::CARRIED, the handover),
-    # by its own rules; the whitelist is no second way in.
-    RESERVED = %w[TMUX TMUX_PANE TMUX_TMPDIR].freeze
-    RESERVED_PREFIXES = %w[HERDR_].freeze
+    # by its own rules; the whitelist is no second way in. Nor is it for
+    # wf's own (owner, 04b): WF_* (wf sets or unsets each itself, so an
+    # enclosing run's WF_BASE never passes on), PATH (wf puts its bin dir
+    # first) and XDG_* (where wf's state, config and socket are).
+    RESERVED = %w[TMUX TMUX_PANE TMUX_TMPDIR PATH].freeze
+    RESERVED_PREFIXES = %w[HERDR_ WF_ XDG_].freeze
 
     # What changed from one pick to the next: names, in order.
     Diff = Data.define(:changed, :unset, :added) do
@@ -37,18 +40,14 @@ module Wf
 
     # The variables in env whose names match any pattern, in name order,
     # never a RESERVED one: every use of the whitelist (launches, the TUI's
-    # tab, the daemon's record, the unit, status) picks through here. A
-    # value set empty is kept: set empty is not unset.
+    # tab, the daemon's record and its restore, the unit, status) picks
+    # through here. A value set empty is kept: set empty is not unset.
     def self.select(env, patterns)
       return {} if patterns.empty?
 
       re = Regexp.union(patterns.map { |p| /\A#{p.split("*", -1).map { |s| Regexp.escape(s) }.join(".*")}\z/ })
       unreserved(env).select { |name, value| !value.nil? && name.match?(re) }.sort.to_h
     end
-
-    # What a launch passes explicitly: select, less wf's own WF_* variables,
-    # which wf sets (or leaves unset) itself, whatever the whitelist says.
-    def self.launch(env, patterns) = select(env, patterns).reject { |name, _| name.start_with?("WF_") }
 
     def self.diff(before, now)
       Diff.new(changed: (before.keys & now.keys).reject { |k| before[k] == now[k] }.sort,
