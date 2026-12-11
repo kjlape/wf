@@ -101,6 +101,7 @@ Result:
 - `ref`: a string, the adapter's own handle for the item. wf stores it and gives it back, untouched, in `poll` and `close`. Make it enough to find the item with no other state.
 - `url`: a string, the item's web address, for people. wf records it with an answer that came through it.
 - `{"error": "..."}` when this question cannot be forwarded (for example `no repo for acme/storefront` when the settings map no repository to its project). wf shows the error on the hook, goes on with its other questions, and offers this one again on a later pass.
+- A `forward` that fails after it made the item may say which, with the error, in either form it can take (below): `{"error": "HTTP 502", "ref": "example/inbox#12", "url": "https://github.com/example/inbox/issues/12"}`. wf then closes that item if the question ends before a later `forward` completes it, and takes no answers from it until one does. Without `ref` such an item is left open.
 
 ### `poll`: report what people said
 
@@ -230,6 +231,7 @@ wf's own comments that are parts or added runs are never reported as comments. `
 - **A result** is one JSON object on stdout, on one line, with exit status 0. Results may gain fields; wf ignores those it does not know.
 - **`{"error": "<one line>"}`, exit 0**: the adapter ran but could not do this call. The text is shown to the owner as is, so make it say what is wrong (`no repo for acme/storefront`, `fizzy: not authenticated`). For `forward` it is about that one question; for `poll` and `close`, about the call.
 - **Anything else is the hook failing**: a non-zero exit, stdout that is not one JSON object, or no result within **60 seconds** (wf kills the adapter's process group). The 60 seconds cover the whole call: reading the request, exiting, and closing stdout and stderr, so an adapter must not leave a child running that holds them open. The error wf shows is stderr's last non-empty line. One failed call does not stop wf's pass: it goes on to its other questions, the poll and the other items' closes (after a timeout, to no more calls of that verb), and the hook is failing with the first failure. A failing hook is retried on later passes, backing off up to five minutes.
+- A failed `forward` may say with its `error`, on stdout, what item it left (`ref`, `url`: see [`forward`](#forward-put-a-question-on-the-service)), whether it exits 0 or not.
 - An adapter that hits an unexpected error says so on stderr and exits non-zero, rather than guess. The shared helper does this for any exception: `{"error": "<message>"}` on stdout, the message on stderr, exit 1.
 
 ## The helper for Ruby adapters
@@ -247,7 +249,7 @@ WfHook.run(
 )
 ```
 
-- `WfHook.run(handlers)` reads the request, refuses a `protocol` other than 1 (or those it is given: `protocols: [1, 2]`, after the handlers, for an adapter that speaks version 2 too) and a verb without a handler with `{error}` (exit 0), calls the verb's handler with the request (a Hash with string keys) and writes its Hash result as one JSON line (exit 0). An exception in a handler becomes `{"error": "<its message's first line>"}`, also written to stderr, with exit 1.
+- `WfHook.run(handlers)` reads the request, refuses a `protocol` other than 1 (or those it is given: `protocols: [1, 2]`, after the handlers, for an adapter that speaks version 2 too) and a verb without a handler with `{error}` (exit 0), calls the verb's handler with the request (a Hash with string keys) and writes its Hash result as one JSON line (exit 0). An exception in a handler becomes `{"error": "<its message's first line>"}`, also written to stderr, with exit 1. A `WfHook::Error` whose `item` is set (`{"ref" => ..., "url" => ...}`) gives those with it.
 - `WfHook.sh(*argv, input: nil)` runs a command without a shell, with `input` on its stdin, and returns its stdout. When the command fails it raises `WfHook::Error` with `<command>: exit <n>: <stderr's last line>` (`<command>: not found` when there is no such command), so a failed `gh` or `fizzy` becomes an `{error}` that says what the CLI said.
 - `WfHook.posts(body, chars:, bytes:, max: 10, join: "\n\n") { |block| rendered }` is a version 2 item's `body` as the text of each post it takes, the item itself first, or nil when it takes more than `max`. The block renders one `{"text"}` or `{"literal"}` block for the service; `join` goes between two. `chars` and `bytes` are what one post may hold, less the marker the adapter adds. A long literal is split between its lines, and the posts say `Continues in the next 2 comments.` and `Part 2 of 3`.
 - `WfHook.fingerprint(text)` is what a post says, for `posts` in a version 2 result: a sha256 that line ends, and blanks around the whole, don't change.
