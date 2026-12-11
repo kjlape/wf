@@ -25,11 +25,25 @@ module Wf
         out, err, st = Open3.capture3(env, *IGNORING_QUIT, *argv, **opts)
         # Killed before the shell's trap, so argv had not started.
         out, err, st = Open3.capture3(env, *IGNORING_QUIT, *argv, **opts) while st.termsig == QUIT
-        # What the shell exits with where spawning argv itself raises.
-        raise Errno::ENOENT, argv.first if st.exitstatus == 127
-        raise Errno::EACCES, argv.first if st.exitstatus == 126
+        # What the shell exits with where spawning argv itself raises; a
+        # command that ran may exit so too (git, when a hook's command is
+        # not there).
+        check_executable!(argv.first, env) if [126, 127].include?(st.exitstatus)
 
         [out, err, st]
+      end
+
+      private
+
+      # Raises as spawning command does when it can't be found or executed,
+      # on the PATH it was given.
+      def check_executable!(command, env)
+        path = env.fetch("PATH") { ENV["PATH"] } or return
+        dirs = command.include?("/") ? ["."] : path.split(File::PATH_SEPARATOR)
+        files = dirs.map { |d| File.expand_path(command, d.empty? ? "." : d) }
+        return if files.any? { |f| File.file?(f) && File.executable?(f) }
+
+        raise files.any? { |f| File.exist?(f) } ? Errno::EACCES : Errno::ENOENT, command
       end
     end
   end
