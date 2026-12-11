@@ -5,8 +5,8 @@ require "time"
 module Wf
   class Daemon
     module Commands
-      # `wf daemon status`: the daemon, herdr, and every live and paused run
-      # on the machine. Exit 3 when the daemon is not running.
+      # `wf daemon status`: the daemon, herdr, each inbox hook's health, and
+      # every live and paused run on the machine. Exit 3 when the daemon is not running.
       class Status
         NOT_RUNNING = "daemon    not running (wf daemon start; wf daemon install to start it at boot)"
 
@@ -39,9 +39,23 @@ module Wf
           @ctx.out.puts "daemon    #{state(answer, now)} (wf #{Version.label(answer["version"], build)}, " \
                         "pid #{answer["pid"]}#{"; #{note}" if note})"
           @ctx.out.puts "herdr     #{answer["herdr"]}"
+          @ctx.out.puts "hooks     #{hooks(now)}"
           live, paused = runs(answer["held"] || [], now)
           @ctx.out.puts "runs      #{live.size} live, #{paused.size} paused"
           (live + paused).each { |line| @ctx.out.puts "  #{line}" }
+        end
+
+        # Each hook's Hooks::Health#summary, read from its state file, so it
+        # needs no poller (inbox hooks 11); the details are in `wf hooks`.
+        def hooks(now)
+          hooks = Config.load(@ctx.env).hooks
+          return Hooks::Health::NONE if hooks.empty?
+
+          hooks.map do |h|
+            "#{h.name} #{Hooks::Health.new(Hooks::State.read(h.name, @ctx.env), now: now).summary}"
+          end.join(", ")
+        rescue Config::Error
+          Hooks::Health::CONFIG_ERROR
         end
 
         # "running since <when>", or "stopping (<why>)" during a stop (09).

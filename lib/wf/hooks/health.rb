@@ -11,6 +11,8 @@ module Wf
     class Health
       NOTES = 3 # ignored replies and refused questions listed, each
 
+      NONE = "none" # `wf daemon status` without hooks
+      CONFIG_ERROR = "config error (wf hooks says what)"
       OK = "ok"
       NEVER_POLLED = "never polled"
       FAILING = "failing since %<since>s"

@@ -182,7 +182,8 @@ class HooksCommandTest < Minitest::Test
       since = ago(3 * 86_400)
       state(env, "fizzy", { "error" => "no result in 60s", "failing_since" => since })
       _, out, = wf(env)
-      assert_includes out, "failing since #{Time.iso8601(since).localtime.strftime("%Y-%m-%d %H:%M")}: no result in 60s\n"
+      at = Time.iso8601(since).localtime.strftime("%Y-%m-%d %H:%M")
+      assert_includes out, "failing since #{at}: no result in 60s\n"
     end
   end
 
