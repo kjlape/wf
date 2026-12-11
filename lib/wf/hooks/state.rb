@@ -66,12 +66,14 @@ module Wf
       def ok! = @data["error"] = @data["failing_since"] = nil
       def polled!(at) = @data["last_poll"] = at
 
-      # Items (slice 02): key (<run>:<seq>@<project>) => {root, ref, url,
-      # forwarded_at}. root is the project's state root, the run's real home.
+      # Items (slice 02): key (a question's: <run>:<seq>@<project>) => {root,
+      # ref, url, forwarded_at, kind}. root is the project's state root, the
+      # run's real home. kind (Kinds::Kind#name) is left out for a question, as
+      # before there were others.
       def items = @data["items"] ||= {}
 
-      # Not forwarded (02b): key => the adapter's reason, for each open
-      # question the last forward phase to finish could not send. Not the
+      # Not forwarded (02b): key => the adapter's reason, for each item
+      # the last forward phase to finish could not send. Not the
       # hook failing. Absent when empty.
       def not_forwarded = @data["not_forwarded"] || {}
 
@@ -93,11 +95,22 @@ module Wf
         ignore!(key, "gone", author: nil, why: GONE, at: at)
       end
 
-      # The items still on their service and not closed, as key => item.
-      def tracked = items.reject { |_, item| item["closed_at"] || item["gone_at"] }
+      # The items still on their service and not closed, as key => item; not
+      # the unfinished ones.
+      def tracked = out.reject { |_, item| item["closed_at"] || item["gone_at"] }
 
-      def forwarded!(key, root:, ref:, url:, at:)
+      # Every item but the unfinished: those a forward left there when it
+      # failed part way, as its adapter said. One is forwarded again until it's
+      # whole, and no answer is taken on it before; it's closed as any other,
+      # should what it's about end first.
+      def out = items.reject { |_, item| item["unfinished"] && !item["closed_at"] }
+
+      def unfinished!(key, **item) = forwarded!(key, **item)["unfinished"] = true
+
+      def forwarded!(key, root:, ref:, url:, at:, kind: Kinds::Question::NAME)
         items[key] = { "root" => root, "ref" => ref, "url" => url, "forwarded_at" => at }
+        items[key]["kind"] = kind unless kind == Kinds::Question::NAME
+        items[key]
       end
 
       # Answers (slice 03). Ignored replies, newest last: [{key, author, why,

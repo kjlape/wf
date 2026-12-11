@@ -21,7 +21,7 @@ module Wf
       WHEEL = { 64 => :up, 65 => :down }.freeze
 
       KEYS = { up: :up, down: :down, left: :left, right: :right, return: :enter, enter: :enter, tab: :tab,
-               backspace: :backspace, ctrl_h: :backspace, escape: :escape, ctrl_s: :submit, ctrl_o: :open, ctrl_c: :quit,
+               backspace: :backspace, ctrl_h: :backspace, escape: :escape, ctrl_s: :submit, ctrl_o: :open, ctrl_r: :restore, ctrl_c: :quit,
                page_up: :page_up, page_down: :page_down, home: :home, end: :end }.freeze
       CHARS = { "\u0003" => :quit, "\r" => :enter, "\n" => :enter, "\b" => :backspace, "\u007F" => :backspace }.freeze
 

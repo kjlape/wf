@@ -2,7 +2,8 @@
 # frozen_string_literal: true
 
 # A wf hook adapter for tests (inbox hooks 01), built on the shared helper as
-# the real ones are. It appends every request it gets to $WF_HOOK_FAKE_LOG
+# the real ones are, that speaks versions 1 and 2 of the protocol
+# (wf-hook-fake-v1 speaks 1 alone). It appends every request it gets to $WF_HOOK_FAKE_LOG
 # (JSON lines; requests refused for their protocol or verb are not logged)
 # and answers from $WF_HOOK_FAKE_SCRIPT, a JSON file read on every call:
 #
@@ -18,7 +19,9 @@
 #   { "sleep": 2, ... }  wait that many seconds first, then go on as above
 # A verb with no entry (or no script file) answers harmlessly: forward with
 # {ref: "fake:<key>", url: "https://example.invalid/fake/<key>"}, poll with
-# {signals: []}, close with {}.
+# {signals: []}, close with {}, add with {posts: {}}. At version 2 a forward of
+# choices says what its posts read, POSTS, and so does a poll that asks, unless
+# its entry has "posts".
 require_relative "../../adapters/lib/wf_hook"
 
 def script
@@ -26,13 +29,18 @@ def script
   !path.empty? && File.file?(path) ? JSON.parse(File.read(path)) : {}
 end
 
+POSTS = ["item", *(1..9).map { |n| "option #{n}" }].to_h { |post| [post, "as sent"] }.freeze
+
 DEFAULTS = {
   "forward" => lambda do |req|
-    key = req.dig("question", "key")
-    { "ref" => "fake:#{key}", "url" => "https://example.invalid/fake/#{key}" }
+    key = (req["question"] || req["item"])["key"]
+    choices = req.dig("item", "choices").to_a.size
+    { "ref" => "fake:#{key}", "url" => "https://example.invalid/fake/#{key}",
+      **(choices.zero? ? {} : { "posts" => POSTS.first(choices + 1).to_h }) }
   end,
   "poll" => ->(_req) { { "signals" => [] } },
-  "close" => ->(_req) { {} }
+  "close" => ->(_req) { {} },
+  "add" => ->(_req) { { "posts" => {} } }
 }.freeze
 
 handlers = DEFAULTS.to_h do |verb, default|
@@ -41,7 +49,9 @@ handlers = DEFAULTS.to_h do |verb, default|
     File.open(log, "a") { |f| f.puts JSON.generate(req) } unless log.empty?
 
     entry = script[verb]
-    return default.call(req) unless entry
+    asked = verb == "poll" ? req["items"].to_a.select { |item| item["posts"] }.map { |item| item["key"] } : []
+    posts = asked.empty? ? {} : { "posts" => asked.to_h { |key| [key, POSTS] } }
+    return posts.merge(default.call(req)) unless entry
 
     sleep entry["sleep"] if entry["sleep"]
     warn entry["stderr"] if entry["stderr"]
@@ -51,8 +61,8 @@ handlers = DEFAULTS.to_h do |verb, default|
       print entry["raw"]
       exit 0
     end
-    entry.except("sleep", "stderr")
+    posts.merge(entry.except("sleep", "stderr"))
   end]
 end
 
-WfHook.run(handlers)
+WfHook.run(handlers, **(defined?(FAKE_PROTOCOLS) ? FAKE_PROTOCOLS : { protocols: [1, 2] }))

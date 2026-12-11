@@ -191,9 +191,16 @@ module Wf
         say "not recovered #{run}@#{entry["project"]}: #{why}"
         st = @daemon.children.store(entry["root"])
         last = st.events(run).last
-        Recovery.not_resumed!(st, run, why) unless last && last["type"] == "run.not_resumed"
+        record(st, run, why) unless last && last["type"] == "run.not_resumed"
       rescue Store::Error => e
         say "not recovered #{run}@#{entry["project"]}: #{e.message}"
+      end
+
+      # not_resumed!, kept apart from Children#reap: the lock it takes for a
+      # moment would look to reap like another runner's, which drops the
+      # run's entry.
+      def record(store, run, message)
+        @daemon.children.synchronize { Recovery.not_resumed!(store, run, message) }
       end
 
       # The daemon is going down, or a graceful stop is asked for (the stop
@@ -242,7 +249,7 @@ module Wf
         children = @daemon.children
         st = children.store(entry["root"])
         last = st.events(entry["run"]).last
-        Recovery.not_resumed!(st, entry["run"], message) unless last && last["type"] == "run.not_resumed"
+        record(st, entry["run"], message) unless last && last["type"] == "run.not_resumed"
         children.release(entry["key"])
       end
 

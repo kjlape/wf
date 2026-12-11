@@ -7,8 +7,11 @@ module Wf
   module Hooks
     # name: the table's name; adapter: the command; whitelist: the remote
     # identities whose answers count; settings: every other key, and each
-    # sub-table, for the adapter, as read.
-    Hook = Struct.new(:name, :adapter, :whitelist, :settings, keyword_init: true)
+    # sub-table, for the adapter, as read; sends: the kinds of thing it sends
+    # (Config::SENDS), only questions unless its table says.
+    Hook = Struct.new(:name, :adapter, :whitelist, :settings, :sends, keyword_init: true) do
+      def initialize(sends: nil, **rest) = super(sends: sends || %w[questions], **rest)
+    end
 
     # The adapters shipped with wf (adapters/<dir>/<adapter>).
     BUNDLED = File.join(Wf::ROOT, "adapters")
@@ -29,8 +32,13 @@ module Wf
     # UTF-8 as the state file takes it.
     def self.reason(error) = error.message.dup.force_encoding("UTF-8").scrub.lines.first.to_s.strip
 
-    # <run>@<project>, as `wf reply --run` takes it, from <run>:<seq>@<project>.
-    def self.run_of(key) = key.to_s.sub(/:\d+@/, "@")
+    # <run>@<project>, as `wf reply --run` takes it, from an item's key.
+    def self.run_of(key) = key.to_s.sub(/:\d+(?:\.\d+)?@/, "@")
+
+    # A remote identity, for comparing: ignoring the case of ASCII letters alone.
+    # Other foldings make two people's names one (U+212A, the Kelvin sign, a k).
+    def self.fold(name) = name.downcase(:ascii)
+    def self.same_name?(one, other) = fold(one) == fold(other)
 
     def self.runnable?(path) = File.file?(path) && File.executable?(path)
   end
@@ -42,6 +50,7 @@ require_relative "hooks/health"
 require_relative "hooks/call"
 require_relative "hooks/poll"
 require_relative "hooks/outcome"
+require_relative "hooks/kinds"
 require_relative "hooks/close"
 require_relative "hooks/pass"
 require_relative "hooks/command"

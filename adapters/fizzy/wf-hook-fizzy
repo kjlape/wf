@@ -2,7 +2,7 @@
 # frozen_string_literal: true
 
 # wf's hook adapter for Fizzy (adapters/PROTOCOL.md), wrapping the `fizzy`
-# CLI and its login. Each question is one card on one board:
+# CLI and its login. Each question or step is one card on one board:
 #
 #   [hooks.fizzy]
 #   adapter = "wf-hook-fizzy"
@@ -10,16 +10,19 @@
 #   board = "Inbox"     # a board's name or id (required)
 #   column = "Asked"    # a column's name or id on it (optional)
 #
-# forward opens one card per question, then one comment per option; poll
-# reports every comment on each card but wf's closing one, and every 👍 on
-# those comments, as they are now; close comments with the outcome and closes
-# the card. The wording is GitHub Issues'. Fizzy's rich text drops HTML
-# comments, so the markers (wf:key, wf:option N, wf:closed) are visible, each
-# in its own short code line. Anyone on the board can write one, so one counts
-# only as the last line of something fizzy's own user posted (who may be the
-# owner). A card's ref is its number. Fizzy answers 404
-# for a deleted card and for one the login can't see alike, so a card that is
-# missing is gone only while the same login reads the configured board.
+# forward opens one card per question or step, then one comment per option
+# (after the rest of a step that doesn't fit the card). A trust request's last
+# comment is the one to react to; add comments on one. poll reports every
+# comment on each card but wf's closing one, parts and added runs, every 👍 on
+# those comments, 👎s too on the one to react to, and what wf's own posts on a
+# step or a trust request say, as they are now; close comments with the outcome
+# and closes the card. The wording is GitHub Issues'. Fizzy's rich text drops HTML comments,
+# so the markers (wf:key, wf:part N, wf:option N, wf:react, wf:added, wf:closed)
+# are visible, each in its own short code line. Anyone on the board can write
+# one, so one counts only as the last line of something fizzy's own user posted
+# (who may be the owner). A card's ref is its number. Fizzy answers 404 for a
+# deleted card and for one the login can't see alike, so a card that is missing
+# is gone only while the same login reads the configured board.
 require "cgi"
 require "time"
 require_relative "../lib/wf_hook"
@@ -33,10 +36,26 @@ module WfHookFizzy
   NOT_FOUND = /\Afizzy: exit 2(?::|\z)/ # the CLI's exit status for a 404
   # Fizzy's reactions are free text: a 👍 is 👍 with or without a skin tone,
   # then an optional U+FE0F (the same glyph), +1 or :+1:, trimmed; nothing else.
-  THUMBS_UP = /\A(?:👍[\u{1F3FB}-\u{1F3FF}]?\u{FE0F}?|\+1|:\+1:)\z/
+  # A 👎 likewise.
+  THUMBS = {
+    "thumbs_up" => /\A(?:👍[\u{1F3FB}-\u{1F3FF}]?\u{FE0F}?|\+1|:\+1:)\z/,
+    "thumbs_down" => /\A(?:👎[\u{1F3FB}-\u{1F3FF}]?\u{FE0F}?|-1|:-1:)\z/
+  }.freeze
+  REACT_MARKER = "wf:react"
+  # The marker of a comment of wf's whose words are checked before a 👍 counts:
+  # in it, what posts calls it.
+  POST_MARKER = /\Awf:(part \d+|option \d+|react|added .+)\z/
+  # What Fizzy's System user says of a card whose title was changed.
+  RETITLED = "changed the title"
 
-  # A question this hook cannot forward as configured: {error}, exit 0, as
-  # PROTOCOL.md asks for one question's error. A failing fizzy raises
+  # A post of wf's as Fizzy has it: its id, its HTML, and what else of a card
+  # is shown as part of it, a comment having none.
+  Post = Data.define(:id, :html, :title, :more) do
+    def initialize(id:, html:, title: nil, more: []) = super
+  end
+
+  # An item this hook cannot forward (as configured): {error}, exit 0, as
+  # PROTOCOL.md asks for one item's error. A failing fizzy raises
   # WfHook::Error instead, which the helper turns into {error}, exit 1.
   class Refusal < StandardError; end
 
@@ -101,8 +120,46 @@ module WfHookFizzy
   end
 
   def forward!(req)
+    item = req["protocol"] == 2 ? step(req["item"]) : question(req["question"])
+    item ? put(req, **item) : { "too_long" => true }
+  end
+
+  # A question, as put takes it.
+  def question(q)
+    options = q["options"].to_a.map.with_index(1) { |option, n| option_comment(option, n) }
+    { key: q["key"], title: title(q["text"]), description: body(q), comments: options.to_h }
+  end
+
+  # A version 2 item, as put takes it: its text in as many posts as it needs,
+  # then its choices. nil when it is too long.
+  def step(item)
+    posts = body_posts(item["body"], ["wf:key #{item["key"]}", *(2..10).map { |n| "wf:part #{n}" }]) or return
+    choices = item["choices"].to_a.map.with_index(1) { |choice, n| option_comment(choice, n) }
+    if item["react"]
+      react = block_html("text" => item["react"]) + marker(REACT_MARKER)
+      return if react.bytesize > WfHook::ARG_BYTES
+    end
+    comments = [*posts.drop(1), *choices, *react && [[REACT_MARKER, react]]].to_h
+    { key: item["key"], title: title(item["title"]), description: posts.first.last, comments: comments, whole: true,
+      check: !react.nil? || choices.any? }
+  end
+
+  # A version 2 body as the [marker, HTML] of each post it takes; nil when
+  # there are more than the markers.
+  def body_posts(body, markers)
+    room = WfHook::ARG_BYTES - markers.map { |m| marker(m).bytesize }.max
+    posts = WfHook.posts(body, chars: room, bytes: room, max: markers.size, join: "") { |block| block_html(block) }
+    posts&.zip(markers)&.map { |html, m| [m, html + marker(m)] }
+  end
+
+  # Opens the card, or finds it again by its key, and posts in order each of
+  # the comments (marker => HTML) it lacks. whole: what the card has already
+  # must be just what's being sent, or it gets nothing: it may be the short form
+  # of an item sent in full now, and the whole one's exits under it would be
+  # answered unseen. check: its comments are to be reacted to, so it's done only
+  # once all of it reads as it was sent.
+  def put(req, key:, title:, description:, comments:, whole: false, check: false)
     settings = req.dig("hook", "settings") || {}
-    q = req["question"]
     name = board_name(req)
     raise Refusal, %(no board in [hooks.#{req.dig("hook", "name")}]: set board = "<name or id>") if name.empty?
 
@@ -110,29 +167,126 @@ module WfHookFizzy
       raise Refusal, %(no board "#{name}" on fizzy)
     column = settings["column"] && find_column(board, name, settings["column"])
 
-    if (existing = card_with_key(board["id"], q["key"]))
-      number = existing["number"].to_s
-      have = comments(number).filter_map { |c| option_of(c) }
-      post_options(number, q, skip: have)
-      return ref(existing)
+    if (card = card_with_key(board["id"], key))
+      have = posted(card["number"].to_s)
+      if whole && !(same?(description, card["description"]) && completes?(comments, have))
+        return { "error" => "card #{card["number"]} #{WfHook::SAYS_ELSE}", **ref(card) }
+      end
+    else
+      have = {}
+      card = fizzy("card", "create", "--board", board["id"], "--title", title, "--description", description)
+      fizzy("card", "column", card["number"].to_s, "--column", column["id"]) if column
     end
+    post(card["number"].to_s, comments.except(*have.keys))
+    return ref(card) unless check
 
-    card = fizzy("card", "create", "--board", board["id"], "--title", title(q["text"]), "--description", body(q))
-    number = card["number"].to_s
-    fizzy("card", "column", number, "--column", column["id"]) if column
-    post_options(number, q)
-    ref(card)
+    sent_posts(card["number"].to_s, key, { "wf:key #{key}" => description, **comments }, title: title).merge(ref(card))
+  rescue WfHook::Error => e
+    e.item = ref(card) if card
+    raise
   end
 
-  # One comment per option, in order, but for the option numbers in skip:
-  # a card found again by its key gets back only what it lacks.
-  def post_options(number, q, skip: [])
-    q["options"].to_a.each.with_index(1) do |option, n|
-      next if skip.include?(n)
+  # Version 2: a comment on an open trust request, in wf's own words.
+  def add(req)
+    number, key = req["item"].values_at("ref", "key").map(&:to_s)
+    id = "wf:added #{req.dig("add", "id")}"
+    texts = body_posts(req.dig("add", "body"), [id, *(2..10).map { |n| "#{id} part #{n}" }])&.to_h or return { "too_long" => true }
 
-      fizzy("comment", "create", "--card", number, "--body", text_with(option_text(option, n), marker("wf:option #{n}")))
-    end
+    have = posted(number)
+    return { "error" => "card #{number} #{WfHook::SAYS_ELSE}" } unless all_same?(texts, have)
+
+    post(number, texts.except(*have.keys))
+    sent_posts(number, key, texts)
+  rescue WfHook::Error
+    raise unless gone?(req, number)
+
+    { "gone" => true }
   end
+
+  # wf's comments on a card already: what each says by its marker, so that a
+  # forward cut short is completed and never duplicated.
+  def posted(number) = comments(number).to_h { |c| [comment_marker(c), c.dig("body", "plain_text")] }
+
+  def post(number, comments)
+    comments.each_value { |html| fizzy("comment", "create", "--card", number, "--body", html) }
+  end
+
+  # Whether a card may have the comments it lacks: what it has is what's being
+  # sent, and nobody can have reacted to a request some of which is gone.
+  def completes?(comments, have)
+    all_same?(comments, have) && (!have.key?(REACT_MARKER) || (comments.keys - have.keys).empty?)
+  end
+
+  def all_same?(comments, have) = comments.slice(*have.keys).all? { |m, html| same?(html, have[m]) }
+
+  # These posts of wf's on a card (marker => HTML) as {"posts"}, or {"error"}
+  # unless each is there once, as it was sent. title: the card's, when it's one.
+  def sent_posts(number, key, sent, title: nil)
+    card = fizzy("card", "show", number) if title
+    found = wf_posts(key, comments(number), card)
+    sent = sent.transform_keys { |m| post_name(m, key) }
+    good = sent.all? do |name, html|
+      post, *others = found[name]
+      post && others.empty? && shown(post.html) == shown(html) && (name != "item" || (post.title == title && post.more.empty?))
+    end
+    return { "error" => "card #{number} doesn't read as it was sent" } unless good
+
+    { "posts" => fingerprints(found.slice(*sent.keys)) }
+  end
+
+  # wf's own posts among these comments, and the card if it's given, each by its
+  # name a list, of one unless somebody has copied it.
+  def wf_posts(key, comments, card)
+    posts = comments.map { |c| [comment_marker(c), Post.new(id: c["id"], html: c.dig("body", "html").to_s)] }
+    posts.unshift([marker_of(card, card["description"]), card_post(card, comments)]) if card
+    posts.group_by { |m, _| post_name(m, key) }.except(nil).transform_values { |all| all.map(&:last) }
+  end
+
+  # A card as a post. Fizzy shows a picture on it and its to-do list as part of
+  # it, and says in a comment that its title was changed: so one put back shows.
+  def card_post(card, comments)
+    picture = "picture" unless card["image_url"].to_s.empty?
+    retitled = comments.select { |c| c.dig("creator", "role") == "system" && c.dig("body", "plain_text").to_s.include?(RETITLED) }
+    Post.new(id: card["id"], html: card["description_html"].to_s, title: card["title"],
+             more: [*picture, *card["steps"].to_a.map { |s| s["content"] }, *retitled.map { |c| c["id"] }])
+  end
+
+  # What posts calls the post of wf's with that marker; nil for any other.
+  def post_name(marker, key) = marker == "wf:key #{key}" ? "item" : marker[POST_MARKER, 1]
+
+  # Each post's, by its name: of the HTML, as a style in it can hide what the
+  # plain text still has. A copy posted in a post's place has another id.
+  def fingerprints(posts) = posts.transform_values { |all| WfHook.fingerprint(JSON.generate(all.map(&:to_h))) }
+
+  # Posted HTML as Fizzy gives it back, or what it gives back, less its wrapper.
+  def shown(html)
+    (html[%r{\A\s*<div class="action-text-content">\s*(.*?)\s*</div>\s*\z}m, 1] || html)
+      .gsub(/&quot;|&#39;|\u00a0/, "&quot;" => '"', "&#39;" => "'", "\u00a0" => "&nbsp;")
+  end
+
+  # Whether Fizzy's plain text is of this HTML, however it spaces it.
+  def same?(html, plain)
+    [CGI.unescapeHTML(html.gsub(/<[^>]*>/, "")), plain.to_s].map { |text| text.gsub(/[[:space:]]/, "") }.uniq.one?
+  end
+
+  # The comment for option n (from 1): its marker and its HTML.
+  def option_comment(option, n)
+    ["wf:option #{n}", text_with(option_text(option, n), marker("wf:option #{n}"))]
+  end
+
+  # One block of a version 2 body. Fizzy keeps a <pre> as it is given, and
+  # makes no link or mention in it. Every line end is a <br>: at a blank line
+  # the CLI would go back to reading Markdown, and HTML drops a <pre>'s first
+  # line end. A literal ends with one, or Fizzy's plain text has what follows
+  # (a marker) on its last line; it shows as no line of its own.
+  def block_html(block)
+    return "<p>#{lines_html(block["text"].strip)}</p>" if block.key?("text")
+
+    "<pre>#{lines_html(block["literal"]).sub(/(?:<br>)?\z/, "<br>")}</pre>"
+  end
+
+  # Text escaped, its line ends as <br>; a NUL, which no argument can hold, seen.
+  def lines_html(text) = CGI.escapeHTML(text.tr("\0", "␀")).gsub(/\r\n?|\n/, "<br>")
 
   def comments(number) = fizzy("comment", "list", "--card", number, "--all")
 
@@ -140,6 +294,12 @@ module WfHookFizzy
   def option_of(comment) = comment_marker(comment)[/\Awf:option (\d+)\z/, 1]&.to_i
 
   def closing?(comment) = comment_marker(comment) == "wf:closed"
+
+  # Whether wf only says something in the comment (poll leaves it out): how
+  # the item ended, or at version 2 a further part of it or a run added to it.
+  def said?(comment, protocol)
+    closing?(comment) || (protocol == 2 && comment_marker(comment).match?(/\Awf:(?:part \d+|added .+)\z/))
+  end
 
   def board_name(req) = req.dig("hook", "settings", "board").to_s
 
@@ -180,24 +340,37 @@ module WfHookFizzy
   end
 
   # Raw signals only, as GitHub Issues reports them: every comment but wf's
-  # closing one, told apart by a trusted marker, and every 👍 on them.
-  # Fizzy's reactions carry no time, so a 👍's at is this poll's time, marked
-  # at_is_poll_time: wf keeps the first time it saw that 👍 (slice 09).
+  # closing one, parts and added runs, told apart by a trusted marker, and every
+  # 👍 on them. Fizzy's reactions carry no time, so a 👍's at is this poll's
+  # time, marked at_is_poll_time: wf keeps the first time it saw that 👍 (slice 09).
   def poll(req)
     me unless req["items"].to_a.empty? # not logged in, or no fizzy: the whole poll fails
     now = Time.now.utc.iso8601
-    WfHook.collect(req["items"], gone: ->(item) { gone?(req, item["ref"].to_s) }) { |item| card_signals(item["key"], item["ref"].to_s, now) }
+    posts = {}
+    result = WfHook.collect(req["items"], gone: ->(item) { gone?(req, item["ref"].to_s) }) do |item|
+      key, number = item["key"], item["ref"].to_s
+      signals = card_signals(key, number, now, req["protocol"], react: item["react"])
+      # Read after the 👍s: a change made before one is never missed.
+      posts[key] = fingerprints(wf_posts(key, comments(number), fizzy("card", "show", number))) if item["react"] || item["posts"]
+      signals
+    end
+    posts.empty? ? result : { **result, "posts" => posts }
   end
 
-  def card_signals(key, number, now)
-    comments(number).reject { |c| closing?(c) }.flat_map do |c|
+  # react: whether wf posted a comment to react to; a second one would be a copy of it.
+  def card_signals(key, number, now, protocol, react: false)
+    comments = comments(number).reject { |c| said?(c, protocol) }
+    to_react = comments.find { |c| comment_marker(c) == REACT_MARKER } if react
+    comments.flat_map do |c|
       id = c["id"].to_s
       comment = { "key" => key, "kind" => "comment", "id" => id, "author" => email(c["creator"]),
                   "text" => c.dig("body", "plain_text"), "at" => c["created_at"], "url" => c["url"],
                   "option" => option_of(c) }
-      thumbs = fizzy("reaction", "list", "--card", number, "--comment", id).select { |r| thumbs_up?(r["content"]) }.map do |r|
-        { "key" => key, "kind" => "thumbs_up", "comment_id" => id, "by" => email(r["reacter"]),
-          "at" => now, "at_is_poll_time" => true }
+      comment["react"] = true if c.equal?(to_react)
+      kinds = comment["react"] ? THUMBS : THUMBS.slice("thumbs_up")
+      thumbs = fizzy("reaction", "list", "--card", number, "--comment", id).filter_map do |r|
+        kind = thumb(r["content"], kinds) or next
+        { "key" => key, "kind" => kind, "comment_id" => id, "by" => email(r["reacter"]), "at" => now, "at_is_poll_time" => true }
       end
       [comment, *thumbs]
     end
@@ -210,7 +383,8 @@ module WfHookFizzy
     address unless address.empty?
   end
 
-  def thumbs_up?(content) = content.to_s.strip.match?(THUMBS_UP)
+  # Which of these kinds of signal a reaction is, or nil.
+  def thumb(content, kinds) = kinds.find { |_, form| content.to_s.strip.match?(form) }&.first
 
   # Whether the card was deleted: Fizzy says 404 of the card itself, yet the
   # login sees the configured board.
@@ -248,6 +422,8 @@ if $PROGRAM_NAME == __FILE__
   WfHook.run(
     "forward" => WfHookFizzy.method(:forward),
     "poll" => WfHookFizzy.method(:poll),
-    "close" => WfHookFizzy.method(:close)
+    "close" => WfHookFizzy.method(:close),
+    "add" => WfHookFizzy.method(:add),
+    protocols: [1, 2]
   )
 end

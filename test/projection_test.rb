@@ -301,6 +301,47 @@ class ProjectionTest < Minitest::Test
     assert_equal [4], s.anomalies.map { |a| a[:seq] }
   end
 
+  # Cycle trust-and-step-hooks 03: an owner step answered through a hook.
+  VIA = { "hook" => "github", "author" => "octocat", "url" => "https://example.test/1" }.freeze
+
+  def owner_step
+    [ev("workflow.bound", "workflow" => "fix", "digest" => "d"), ev("run.started", "cause" => "start"),
+     ev("principal.bound", "role" => "owner", "key_id" => "k1", "public_key" => "pk"),
+     ev("step.entered", "from" => nil, "to" => "approve", "trigger" => "start", "turn" => 0),
+     ev("turn.started", "role" => "owner", "turn" => 1)]
+  end
+
+  def via_report(via, step: "approve", author: "owner")
+    ev("step.reported", { "step" => step, "exit" => "done", "text_ref" => "abc", "via" => via }, author: author)
+  end
+
+  def test_via_on_an_owners_report_is_kept_once_the_step_is_left
+    events = owner_step + [r = via_report(VIA)]
+    s = Wf::Projection.fold(events, verified: [r["seq"]])
+    assert_equal({ hook: "github", author: "octocat", url: "https://example.test/1" }, s.report["via"])
+    s = Wf::Projection.fold(events + [leave("approve", "done")], verified: [r["seq"]])
+    assert_equal({ hook: "github", author: "octocat", url: "https://example.test/1" }, s.completed.last["via"])
+    assert_empty s.anomalies
+  end
+
+  def test_a_malformed_via_on_an_owners_report_is_an_anomaly
+    ["github", false, { "author" => "octocat" }, { "hook" => "github", "author" => 7 }, VIA.merge("url" => 3)].each do |via|
+      events = owner_step + [r = via_report(via)]
+      s = Wf::Projection.fold(events, verified: [r["seq"]])
+      assert_nil s.report, via.inspect
+      assert_equal ["via #{via.inspect} is not a hook and an author; ignored"], s.anomalies.map { |a| a[:reason] }
+    end
+  end
+
+  def test_an_agents_via_is_ignored
+    [VIA, "github"].each do |via|
+      s = fold(started + [via_report(via, step: "build", author: "agent:r-1/dev"), leave("build", "done")])
+      assert_equal "done", s.completed.last["exit"]
+      refute s.completed.last.key?("via")
+      assert_empty s.anomalies
+    end
+  end
+
   # Cycle prompt-shaping 01: what a role's session has not been shown.
   def leave(from, to, trigger = "done") = ev("step.entered", "from" => from, "to" => to, "trigger" => trigger, "turn" => 1)
 

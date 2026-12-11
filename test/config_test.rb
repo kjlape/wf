@@ -31,6 +31,17 @@ class ConfigTest < Minitest::Test
     end
   end
 
+  # A file a hook can't go by must be this error, whatever is wrong with it.
+  def test_a_file_that_is_not_utf_8_has_an_odd_escape_or_cannot_be_read_is_refused
+    assert_match(/config.toml: not UTF-8\z/, refused("# gr\xFC\xDFe\n"))
+    assert_match(/config.toml:2: not read/, refused(%([hooks.github]\nadapter = "wf\\q"\n)))
+    with_tmp do |tmp|
+      FileUtils.mkdir_p(File.join(tmp, "config", "wf", "config.toml"))
+      error = assert_raises(Wf::Config::Error) { Wf::Config.load(env_for(tmp)) }
+      assert_match(/\Awf: .*config.toml: Is a directory/, error.message)
+    end
+  end
+
   # As under systemd without LANG.
   def test_a_value_is_read_as_utf_8_whatever_the_locale
     load(%([hooks.fizzy]\nadapter = "wf-hook-fizzy"\nwhitelist = ["größe@example.com"]\nboard = "Anfragen 👍" # für später\n)) do |_, tmp|
@@ -190,5 +201,30 @@ class ConfigTest < Minitest::Test
                  refused(hook + %(repos = "x"\n[hooks.github.repos]\n)))
     assert_match(/config\.toml:4: \[hooks\.github\.whitelist\]: adapter and whitelist are wf's keys, not tables\z/,
                  refused(hook + %([hooks.github.whitelist]\n)))
+  end
+
+  # Trust and step hooks 02: sends, the kinds of thing a hook sends.
+  def test_a_hook_sends_questions_unless_it_says
+    load(%([hooks.github]\nadapter = "a"\nwhitelist = ["o"]\n)) { |c| assert_equal %w[questions], c.hooks.first.sends }
+    assert_equal %w[questions], Wf::Hooks::Hook.new(name: "github").sends
+  end
+
+  def test_sends_names_what_a_hook_sends_and_is_not_passed_to_the_adapter
+    load(%([hooks.github]\nadapter = "a"\nwhitelist = ["o"]\nsends = ["questions", "steps"]\ndefault_repo = "example/inbox"\n)) do |c|
+      assert_equal %w[questions steps], c.hooks.first.sends
+      assert_equal({ "default_repo" => "example/inbox" }, c.hooks.first.settings)
+    end
+    load(%([hooks.github]\nsends = ["steps"]\nadapter = "a"\nwhitelist = ["o"]\n)) { |c| assert_equal %w[steps], c.hooks.first.sends }
+  end
+
+  def test_sends_with_an_unknown_word_a_repeat_or_nothing_is_refused_naming_the_line
+    hook = %([hooks.github]\nadapter = "a"\nwhitelist = ["o"]\n)
+    assert_match(/\Awf: .*config\.toml:4: sends: unknown "stpes" \(known: questions, steps\)\z/,
+                 refused(hook + %(sends = ["questions", "stpes"]\n)))
+    assert_match(/config\.toml:4: sends: unknown "trust" \(known: questions, steps\)\z/, refused(hook + %(sends = ["trust"]\n)))
+    assert_match(/config\.toml:4: sends: "steps" appears twice\z/, refused(hook + %(sends = ["steps", "questions", "steps"]\n)))
+    assert_match(/config\.toml:4: sends must be a non-empty list of strings\z/, refused(hook + %(sends = []\n)))
+    assert_match(/config\.toml:4: sends must be a non-empty list of strings\z/, refused(hook + %(sends = "steps"\n)))
+    assert_match(/config\.toml:4: \[hooks\.github\.sends\]: sends is wf's key, not a table\z/, refused(hook + %([hooks.github.sends]\n)))
   end
 end

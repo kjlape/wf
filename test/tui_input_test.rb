@@ -24,7 +24,7 @@ class TuiInputTest < Minitest::Test
   end
 
   def test_form_keys_map_to_events
-    assert_equal %i[left right tab backspace backspace submit escape], events("\e[D\e[C\t\x7F\b\x13\e")
+    assert_equal %i[left right tab backspace backspace submit restore escape], events("\e[D\e[C\t\x7F\b\x13\x12\e")
   end
 
   def test_printable_characters_come_out_as_themselves

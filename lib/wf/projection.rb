@@ -124,13 +124,16 @@ module Wf
       elsif e["type"] == "step.reported" && (author == OWNER || AGENT_AUTHOR.match?(author.to_s))
         if author == OWNER && !verified.include?(e["seq"])
           s.anomalies << anomaly(e, "the event is not signed by the run's owner key; ignored")
-        elsif (why = report_rejection(s, e))
+        elsif (why = report_rejection(s, e) || (via_rejection(e) if author == OWNER))
           s.anomalies << anomaly(e, why)
         else
           p = e["payload"]
           s.report = { "seq" => e["seq"], "id" => e["id"], "step" => p["step"], "exit" => p["exit"],
                        "text_ref" => p["text_ref"], "turn" => s.turn,
                        "role" => AGENT_AUTHOR.match(author.to_s)&.[](:role) }
+          # {hook, author, url} when the owner's answer came through a hook
+          # (cycle trust-and-step-hooks 03); no key without one.
+          s.report["via"] = via(p["via"]) if author == OWNER && p["via"]
           s.result = p["text_ref"]
         end
       elsif e["type"] == "run.dismissed" && author == OWNER
@@ -195,10 +198,9 @@ module Wf
       why = answer_rejection(s, e, verified)
       return s.anomalies << anomaly(e, why) if why
 
-      via = e.dig("payload", "via")
       s.question = s.question.merge(answer_ref: e.dig("payload", "text_ref"), answer_seq: e["seq"],
                                     pick: e.dig("payload", "pick"),
-                                    via: via && { hook: via["hook"], author: via["author"], url: via["url"] })
+                                    via: via(e.dig("payload", "via")))
     end
 
     def answer_rejection(s, e, verified)
@@ -212,11 +214,18 @@ module Wf
       if pick && s.question[:options].none? { |o| o[:label] == pick }
         return "pick #{pick.to_s.inspect} is not an option of question #{id}; ignored"
       end
-      via = e.dig("payload", "via")
-      return "via #{via.inspect} is not a hook and an author; ignored" unless via.nil? || via?(via)
 
-      nil
+      via_rejection(e)
     end
+
+    # Why an owner's answer with this via would not count, or nil.
+    def via_rejection(e)
+      via = e.dig("payload", "via")
+      "via #{via.inspect} is not a hook and an author; ignored" unless via.nil? || via?(via)
+    end
+
+    # A well-formed via as the state keeps it, or nil without one.
+    def via(via) = via && { hook: via["hook"], author: via["author"], url: via["url"] }
 
     # A well-formed via: hook and author strings, url a string or absent.
     def via?(via)
@@ -276,7 +285,8 @@ module Wf
         # runner transitions only on one, so this is the run's step history.
         if s.report && p["from"] == s.report["step"]
           s.completed << { "step" => s.report["step"], "exit" => s.report["exit"], "text_ref" => s.report["text_ref"],
-                           "id" => s.report["id"], "seq" => s.report["seq"], "role" => s.report["role"] }
+                           "id" => s.report["id"], "seq" => s.report["seq"], "role" => s.report["role"],
+                           **s.report.slice("via") }
         end
         close_question!(s)
         s.step = p["to"]

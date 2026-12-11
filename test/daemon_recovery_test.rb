@@ -107,6 +107,7 @@ class DaemonRecoveryTest < Minitest::Test
   end
 
   # wait: until the daemon answers (false when the test may stop it first).
+  # Yields its children before it runs.
   def start_daemon(wait: true, herdr_wait: 30, herdr_ttl: 5)
     probe = lambda do |_env|
       @probes += 1
@@ -117,6 +118,7 @@ class DaemonRecoveryTest < Minitest::Test
     end
     @daemon = Wf::Daemon.new(env: @env, out: @out, signals: [], wf_argv: [RbConfig.ruby, CHILD],
                              herdr_up: probe, mux_poll: 0.01, mux_wait: herdr_wait, mux_ttl: herdr_ttl)
+    yield @daemon.children if block_given?
     @thread = Thread.new { @daemon.run }
     wait_for { Wf::Daemon::Client.running?(@env) } if wait
   end
@@ -252,6 +254,29 @@ class DaemonRecoveryTest < Minitest::Test
     assert_equal [entry["key"]], registry.all.map { |e| e["key"] }
   end
 
+  # The daemon holds the run's lock to record why it is held. A tick's reap
+  # meanwhile must not take that for a runner that has the run now, and drop
+  # the entry the next start recovers it by.
+  def test_a_tick_while_a_held_run_is_recorded_keeps_its_entry
+    at = stale_agent("a")
+    entry = registry.all.first
+    @up = :garbled
+    daemon = -> { @daemon }
+    ticking = Module.new do
+      define_method(:hold_run) do |run, **opts, &block|
+        super(run, **opts) do
+          # A reap that is not kept out ends well within this.
+          Thread.new { daemon.call.children.reap }.join(0.3)
+          block.call
+        end
+      end
+    end
+    start_daemon { |children| children.define_singleton_method(:store) { |root| super(root).extend(ticking) } }
+    wait_for { @daemon.recovery.done? }
+    assert_equal 1, of_type(at, "run.not_resumed").size
+    assert_equal [entry["key"]], registry.all.map { |e| e["key"] }
+  end
+
   # No start in time is not a refusal (the run's own trouble): the entry stays.
   def test_a_resume_that_does_not_start_in_time_keeps_the_entry
     at = stale("a", SCRIPT_WF, { "type" => "script.started" })
@@ -367,11 +392,12 @@ class DaemonRecoveryTest < Minitest::Test
   end
 
   # Recovery's polls are the probe's answers too: herdr up for recovery is
-  # up for status at once, not an older probe's answer.
+  # up for status at once, not an older probe's answer. (An answer is kept
+  # here for longer than the resume can take.)
   def test_status_follows_recoverys_latest_answer
     at = stale_agent("a")
     @up = false
-    start_daemon
+    start_daemon(herdr_ttl: 3600)
     wait_for { status["herdr"] == "waiting" }
     @up = true
     wait_for { state(at).state == :done }
@@ -412,7 +438,7 @@ class DaemonRecoveryTest < Minitest::Test
     repo = File.join(@tmp, "notes")
     FileUtils.mkdir_p(repo)
     source = <<~RUBY
-      script :slow, run: "test -f once && exit 0; touch once; echo $$ > slow.pid; exec sleep 30"
+      script :slow, run: "test -f once && exit 0; touch once; echo $$ > pid && mv pid slow.pid; exec sleep 30"
 
       workflow :fix do
         step :slow, by: :slow

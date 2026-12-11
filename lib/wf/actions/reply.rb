@@ -3,6 +3,7 @@
 require_relative "../store"
 require_relative "../signatures"
 require_relative "../write_path"
+require_relative "via"
 require_relative "../views/support"
 require_relative "../views/inbox"
 
@@ -26,7 +27,10 @@ module Wf
     # The answer is appended only to the very log that was checked.
     module Reply
       Ok = Data.define(:event)
-      Rejected = Data.define(:code, :message)
+      # stale: what it was for is over (WritePath::Stale).
+      Rejected = Data.define(:code, :message, :stale) do
+        def initialize(code:, message:, stale: false) = super
+      end
       USAGE = "usage: wf reply [--run <id>] [--pick <n|label>] <text>"
 
       module_function
@@ -36,7 +40,7 @@ module Wf
       rescue Store::Moved # the log grew meanwhile: check it again
         retry
       rescue WritePath::Rejected => e
-        Rejected.new(e.code, e.message)
+        Rejected.new(e.code, e.message, e.is_a?(WritePath::Stale))
       end
 
       def reply(store, run, text, key, pick = nil, via = nil, expected = nil)
@@ -55,11 +59,11 @@ module Wf
         question = state.question
         unless question
           closed = state.closed_question
-          reject WritePath::BAD_STATE, "wf: run #{run} has no open question" \
-                                       "#{" (it was asked in step #{closed[:step]}, which has ended)" if closed}."
+          reject_stale "wf: run #{run} has no open question" \
+                       "#{" (it was asked in step #{closed[:step]}, which has ended)" if closed}."
         end
         if expected && question[:id] != expected
-          reject WritePath::BAD_STATE, "wf: question #{expected} is no longer open in run #{run}."
+          reject_stale "wf: question #{expected} is no longer open in run #{run}."
         end
         bound = state.principals[Projection::OWNER]
         unless key.key_id == bound
@@ -70,14 +74,14 @@ module Wf
           reject WritePath::BAD_SHAPE, "wf: the answer is #{text.bytesize} bytes; the limit is #{Store::BLOB_CAP}."
         end
         if question[:answer_seq]
-          reject WritePath::BAD_STATE, "wf: the question in run #{run} was already answered at ##{question[:answer_seq]}."
+          reject_stale "wf: the question in run #{run} was already answered at ##{question[:answer_seq]}."
         end
         if (why = store.not_live_reason(run))
           reject WritePath::BAD_STATE, "wf: #{why}."
         end
         payload = { "question" => question[:id], "text_ref" => nil }
         payload["pick"] = resolve(pick, question[:options], run) unless pick.nil?
-        payload["via"] = via_payload(via) unless via.nil?
+        payload["via"] = Via.payload(via) unless via.nil?
 
         begin
           payload["text_ref"] = store.put_blob(text)
@@ -115,23 +119,6 @@ module Wf
                *Views.option_lines(options).map { |l| "  #{l}" }, "wf: nothing was recorded."
       end
 
-      # via as the payload records it, or a refusal saying what was wrong.
-      def via_payload(via)
-        field = ->(name) { via[name.to_sym] || via[name] if via.is_a?(Hash) }
-        if %w[hook author].any? { |f| !field.(f).is_a?(String) || field.(f).strip.empty? }
-          reject WritePath::BAD_SHAPE, "wf: the answer's via needs a hook and an author."
-        end
-        %w[hook author url].to_h do |f|
-          value = field.(f)
-          reject WritePath::BAD_SHAPE, "wf: the answer's via #{f} is not a string." unless value.nil? || value.is_a?(String)
-          if value && value.bytesize > Store::INLINE_CAP
-            reject WritePath::BAD_SHAPE, "wf: the answer's via #{f} is #{value.bytesize} bytes; " \
-                                         "the limit is #{Store::INLINE_CAP}."
-          end
-          [f, value]
-        end
-      end
-
       # With no run: the one live run whose open question is bound to this
       # owner's key (the inbox's asked entries, from the same function).
       def asked_run(store, key)
@@ -149,10 +136,12 @@ module Wf
                "wf: nothing was recorded."
       end
 
-      def reject(code, *lines)
+      def reject(code, *lines, as: WritePath::Rejected)
         lines << "wf: nothing was recorded." if lines.size == 1
-        raise WritePath::Rejected.new(code, lines.join("\n"))
+        raise as.new(code, lines.join("\n"))
       end
+
+      def reject_stale(*lines) = reject(WritePath::BAD_STATE, *lines, as: WritePath::Stale)
     end
   end
 end

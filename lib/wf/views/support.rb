@@ -29,8 +29,9 @@ module Wf
     end
 
     # A run waiting on the owner: live, with an open owner turn that has no
-    # report yet. opened: the runner's turn.started.
-    Waiting = Struct.new(:run, :step, :exits, :question, :bound_key_id, :opened_at, keyword_init: true)
+    # report yet. turn: the id of the runner's turn.started, which is this
+    # visit's to the step (Actions::Answer's turn:); opened_at: its time.
+    Waiting = Struct.new(:run, :step, :exits, :question, :bound_key_id, :opened_at, :turn, keyword_init: true)
 
     # Every run waiting on the owner, newest run first. The inbox's waiting
     # entries and `wf answer` without --run both come from here. runs:
@@ -42,15 +43,16 @@ module Wf
 
         opened = events.reverse_each.find { |e| e["author"] == Projection::RUNNER && e["type"] == "turn.started" }
         Waiting.new(run: run, step: s.step, exits: s.exits, question: blob_text(store, opened&.dig("payload", "prompt_ref")),
-                    bound_key_id: s.principals[Projection::OWNER], opened_at: opened&.fetch("ts"))
+                    bound_key_id: s.principals[Projection::OWNER], opened_at: opened&.fetch("ts"), turn: opened&.fetch("id"))
       end
     end
 
     # A run with a question for the owner: live, with an open question that
     # has no answer yet. A question answered but not yet delivered needs
     # nothing more from the owner.
+    # id: the question's (Actions::Reply's question:).
     # options: the agent's [{label:, description:}], [] for none.
-    Asked = Struct.new(:run, :step, :role, :question, :bound_key_id, :asked_at, :seq, :options, keyword_init: true)
+    Asked = Struct.new(:run, :step, :role, :question, :bound_key_id, :asked_at, :seq, :id, :options, keyword_init: true)
 
     # Every live run with an open, unanswered question, newest run first. The
     # inbox's asked entries and `wf reply` without --run both come from here.
@@ -61,7 +63,8 @@ module Wf
         next unless live.include?(run) && q && !q[:answer_ref] && !q[:delivered]
 
         Asked.new(run: run, step: q[:step], role: q[:role], question: blob_text(store, q[:text_ref]),
-                  bound_key_id: s.principals[Projection::OWNER], seq: q[:seq], options: q[:options],
+                  bound_key_id: s.principals[Projection::OWNER], seq: q[:seq], id: q[:id],
+                  options: q[:options],
                   asked_at: events.find { |e| e["seq"] == q[:seq] }&.fetch("ts"))
       end
     end

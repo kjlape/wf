@@ -11,7 +11,8 @@
 #
 # The first route whose args are a prefix of argv answers: its stdout (a
 # string, or any other JSON value, printed as JSON), its stderr, its exit
-# status (default 0). With no route, it exits 1 saying so on stderr.
+# status (default 0). A route with "times": 2 answers the first two such calls
+# alone. With no route, it exits 1 saying so on stderr.
 require "json"
 
 # The real CLI speaks UTF-8 whatever the locale.
@@ -23,7 +24,9 @@ File.open(log, "a") { |f| f.puts JSON.generate(argv) } unless log.empty?
 
 path = ENV.fetch("FIZZY_STUB_ROUTES", "")
 routes = !path.empty? && File.file?(path) ? JSON.parse(File.read(path)) : []
-route = routes.find { |r| ARGV.first(r["args"].size) == r["args"] }
+# The calls so far that a route is for, this one among them.
+calls = ->(r) { File.foreach(log, encoding: "UTF-8").count { |line| JSON.parse(line).first(r["args"].size) == r["args"] } }
+route = routes.find { |r| argv.first(r["args"].size) == r["args"] && (r["times"].nil? || calls.(r) <= r["times"]) }
 unless route
   warn "fizzy-stub: no route for #{ARGV.join(" ")}"
   exit 1

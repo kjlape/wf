@@ -24,7 +24,6 @@ class DetachKeyTest < Minitest::Test
 
   DETACH_KEY = "\x1C" # Ctrl-\
   CTRL_C = "\x03"
-  BRIEF = 0.4 # seconds a call hangs: enough for the key to land while it does
 
   WORKFLOW = <<~RUBY
     human :owner
@@ -95,7 +94,7 @@ class DetachKeyTest < Minitest::Test
       nil
     end
     @reader&.kill
-    [@master, @keyboard].each { |io| io&.close }
+    [@master, @keyboard, @release].each { |io| io&.close }
     FileUtils.rm_rf(@tmp)
   end
 
@@ -180,8 +179,25 @@ class DetachKeyTest < Minitest::Test
 
   def fixture(name) = File.expand_path("fixtures/#{name}", __dir__)
 
-  # The next such call hangs for seconds (file: which, slow-git, slow-tmux).
-  def hang(seconds, file: "hang") = File.write(File.join(@tmp, file), seconds.to_s)
+  # The next such call hangs until #release (file: which, slow-git, slow-tmux).
+  def hang(file: "hang")
+    fifo = File.join(@tmp, "release")
+    File.mkfifo(fifo)
+    @release = File.open(fifo, File::RDWR) # no open of either end waits for the other
+    File.write(File.join(@tmp, file), "")
+  end
+
+  def release = @release.syswrite("\n")
+
+  # The key, typed while a call hangs, which goes on once the runner has it.
+  def type_key_in_flight
+    seen = File.join(@tmp, "seen")
+    FileUtils.rm_f(seen)
+    in_flight
+    type DETACH_KEY
+    wait_for { File.exist?(seen) }
+    release
+  end
 
   # The pid of the call that hangs, once it does.
   def in_flight
@@ -223,13 +239,14 @@ class DetachKeyTest < Minitest::Test
   def exit_status(pid)
     status = wait_for { Process.wait2(pid, Process::WNOHANG)&.last }
     @pids.delete(pid)
+    @reader.join(5) # what it printed last is on @screen
     status
   end
 
   def test_ctrl_backslash_moves_a_run_waiting_on_the_owner_to_the_daemon
     start_daemon
     pid, run = terminal_run("fix", "turn.started")
-    assert_includes @screen, "wf: #{run} started (fix); wf detach #{run} or Ctrl-\\ moves it to the daemon\n"
+    wait_for { @screen.include?("wf: #{run} started (fix); wf detach #{run} or Ctrl-\\ moves it to the daemon\n") }
 
     type DETACH_KEY
     assert_equal 0, exit_status(pid).exitstatus, @screen
@@ -298,10 +315,9 @@ class DetachKeyTest < Minitest::Test
     start_daemon
     pid, run = terminal_run("build", "turn.started", slow_herdr)
     wait_for { events(run).any? { |e| e.dig("payload", "signal") == "busy" } }
-    hang(BRIEF)
-    in_flight
+    hang
 
-    type DETACH_KEY
+    type_key_in_flight
     assert_detached(pid, run, "agent")
   end
 
@@ -314,10 +330,9 @@ class DetachKeyTest < Minitest::Test
     daemon_has_the_agents_tab(tab: "@7", pane: "%9")
     start_daemon
     pid, run = tmux_run
-    hang(BRIEF, file: file)
-    in_flight
+    hang(file: file)
 
-    type DETACH_KEY
+    type_key_in_flight
     assert_detached(pid, run, "agent")
   end
 
@@ -331,11 +346,10 @@ class DetachKeyTest < Minitest::Test
   def test_the_key_spares_a_git_call_under_way
     workflow(WORKTREE)
     start_daemon
-    hang(BRIEF)
+    hang
     pid, run = terminal_run("fix", "run.started", slow_git)
-    in_flight
 
-    type DETACH_KEY
+    type_key_in_flight
     assert_detached(pid, run, nil)
     assert_includes types(run), "worktree.created"
   end
@@ -343,7 +357,7 @@ class DetachKeyTest < Minitest::Test
   def test_ctrl_c_ends_the_run_and_a_herdr_call_under_way
     workflow(AGENT)
     pid, run = terminal_run("build", "turn.started", slow_herdr)
-    hang(100)
+    hang
     herdr = in_flight
 
     type CTRL_C
@@ -354,7 +368,7 @@ class DetachKeyTest < Minitest::Test
   def test_ctrl_c_ends_the_run_and_a_tmux_call_under_way
     workflow(TMUX)
     pid, run = tmux_run
-    hang(100, file: "hang-tmux")
+    hang(file: "hang-tmux")
     tmux = in_flight
 
     type CTRL_C
@@ -364,7 +378,7 @@ class DetachKeyTest < Minitest::Test
 
   def test_ctrl_c_ends_the_run_and_a_git_call_under_way
     workflow(WORKTREE)
-    hang(100)
+    hang
     pid, run = terminal_run("fix", "run.started", slow_git)
     git = in_flight
 
@@ -396,10 +410,9 @@ class DetachKeyTest < Minitest::Test
     type DETACH_KEY
     wait_for { @screen.include?("stays in this terminal") }
     wait_for { events(run).any? { |e| e["type"] == "session.opened" && e.dig("payload", "adopted") } }
-    hang(BRIEF)
-    in_flight
+    hang
 
-    type DETACH_KEY
+    type_key_in_flight
     assert_equal 0, exit_status(pid).exitstatus, @screen
     assert_equal 2, types(run).count("run.detached")
     refute_includes types(run), "run.ended"
@@ -411,7 +424,7 @@ class DetachKeyTest < Minitest::Test
   def test_ctrl_c_as_a_refused_run_is_taken_back_ends_it_interrupted
     workflow(WORKTREE)
     start_daemon
-    refuse_once { hang(100, file: "hang-list") }
+    refuse_once { hang(file: "hang-list") }
     pid, run = terminal_run("fix", "turn.started", slow_git)
     type DETACH_KEY
     git = in_flight

@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "cgi"
 require "open3"
 require "json"
 require "time"
@@ -499,6 +500,505 @@ class AdapterFizzyTest < Minitest::Test
     end
   end
 
+  # Version 2: a step (trust-and-step-hooks 06).
+
+  STEP_KEY = "r-3f2a:14@acme/storefront"
+  STEP = { "kind" => "step", "key" => STEP_KEY, "project" => "acme/storefront",
+           "title" => "Is the plan right? (acme/storefront)",
+           "body" => [{ "text" => "Is the plan right?\nrun r-3f2a <plan>" }, { "literal" => "Fix the login" }, { "text" => "👍 an exit." }],
+           "choices" => [{ "label" => "approve" }, { "label" => "rework" }] }.freeze
+  STEP_MARKER = "<p><code>wf:key #{STEP_KEY}</code></p>"
+
+  def v2(verb, **fields) = request(verb, **fields).merge("protocol" => 2)
+  def forward_step(**fields) = v2("forward", item: STEP.merge(fields.transform_keys(&:to_s)))
+
+  def step_card(description, number = 41)
+    { "number" => number, "creator" => user("owner@example.com"), "description" => description,
+      "url" => "https://app.fizzy.example/123/cards/#{number}" }
+  end
+
+  # What Fizzy gives as the plain text of each post of a forward, the card's first.
+  def posts_of(req)
+    _, _, _, calls = run_adapter(req)
+    html = [flag(sole(calls_of(calls, "card", "create")), "--description"), *calls_of(calls, "comment", "create").map { |c| flag(c, "--body") }]
+    html.map { |h| CGI.unescapeHTML(h.gsub("</p>", "\n\n").gsub("<br>", "\n").gsub(/<[^>]*>/, "")).strip }
+  end
+
+  # A step's forward, its card and comments read back as they were posted.
+  def run_step(req, **opts)
+    _, _, _, calls = run_adapter(req)
+    title = flag(sole(calls_of(calls, "card", "create")), "--title")
+    card, *rest = whole(req)
+    run_adapter(req, reading(card_of(card, title: title), comments_of(*rest)), **opts)
+  end
+
+  # The marker each posted comment ends with, in order.
+  def markers_posted(calls) = calls_of(calls, "comment", "create").map { |c| flag(c, "--body")[%r{<p><code>(wf:[^<]*)</code></p>\z}, 1] }
+
+  def test_a_step_opens_a_card_with_a_comment_per_exit
+    status, result, err, calls = run_step(forward_step.tap { |r| r["hook"]["settings"] = { "board" => "Inbox", "column" => "Asked" } })
+    assert_equal [0, "", "42", "https://app.fizzy.example/123/cards/42"], [status, err, result["ref"], result["url"]]
+    assert_equal ["item", "option 1", "option 2"], result["posts"]&.keys
+    assert_equal 3, result["posts"].values.grep(/\A\h{64}\z/).uniq.size
+    create = sole(calls_of(calls, "card", "create"))
+    assert_equal ["b-inbox", "Is the plan right? (acme/storefront)"], [flag(create, "--board"), flag(create, "--title")]
+    assert_equal "<p>Is the plan right?<br>run r-3f2a &lt;plan&gt;</p><pre>Fix the login<br></pre><p>👍 an exit.</p>#{STEP_MARKER}",
+                 flag(create, "--description"), "wf's words alone, and the key"
+    assert_equal "c-asked", flag(sole(calls_of(calls, "card", "column")), "--column")
+    assert_equal ["<p>1. approve</p><p><code>wf:option 1</code></p>", "<p>2. rework</p><p><code>wf:option 2</code></p>"],
+                 calls_of(calls, "comment", "create").map { |c| flag(c, "--body") }
+  end
+
+  def test_a_steps_title_alone_is_cut
+    _, _, _, calls = run_adapter(forward_step(title: "word " * 30))
+    assert_equal 80, flag(sole(calls_of(calls, "card", "create")), "--title").length
+  end
+
+  def test_a_question_is_forwarded_as_before
+    _, result, _, calls = run_adapter(forward)
+    assert_equal "42", result["ref"]
+    assert_equal [%w[board list], %w[card list], %w[card list], %w[card list], %w[card create],
+                  %w[comment create], %w[comment create]], calls.map { |c| c.first(2) }
+    cards = [CARD.merge("number" => 41, "creator" => user("owner@example.com"), "description" => "x\nwf:key #{KEY}")]
+    _, result, _, calls = run_adapter(forward, default_routes(cards: cards))
+    assert_equal "41", result["ref"]
+    assert_equal [%w[board list], %w[card list], %w[identity show], %w[comment list], %w[comment create], %w[comment create]],
+                 calls.map { |c| c.first(2) }
+  end
+
+  LONG = (1..6000).map { |n| format("%05d <b> & 'some' code\n", n) }.join.freeze
+
+  # What a rendered literal says: what Fizzy shows, read back from its HTML.
+  def literals(html) = html.scan(%r{<pre>(.*?)</pre>}m).map { |(pre)| CGI.unescapeHTML(pre.gsub("<br>", "\n")) }
+
+  def test_a_long_step_continues_in_comments_before_its_exits
+    status, result, err, calls = run_step(forward_step(body: [{ "text" => "Is it right?" }, { "literal" => LONG }, { "text" => "👍 an exit." }]))
+    assert_equal [0, "", "42"], [status, err, result["ref"]]
+    assert_equal ["wf:part 2", "wf:part 3", "wf:option 1", "wf:option 2"], markers_posted(calls)
+    item = flag(sole(calls_of(calls, "card", "create")), "--description")
+    parts = calls_of(calls, "comment", "create").first(2).map { |c| flag(c, "--body") }
+    assert item.end_with?("</pre><p>Continues in the next 2 comments.</p>#{STEP_MARKER}")
+    assert_equal ["<p>Part 2 of 3</p>", "<p>Part 3 of 3</p>"], parts.map { |p| p[%r{\A<p>.*?</p>}] }
+    assert_equal LONG, [item, *parts].flat_map { |p| literals(p) }.join
+    [item, *parts].each do |p|
+      assert_operator p.bytesize, :<=, 131_071, "one command-line argument"
+      refute_includes p, "…"
+    end
+  end
+
+  # A text's blanks must not hide that it is too long for one post.
+  def test_a_long_text_is_never_cut_short
+    text = "start#{"\n" * 100_000}end"
+    _, result, _, calls = run_step(forward_step(body: [{ "text" => text }]))
+    posts = [flag(sole(calls_of(calls, "card", "create")), "--description"), *calls_of(calls, "comment", "create").map { |c| flag(c, "--body") }]
+    assert_equal "42", result["ref"]
+    assert(posts.any? { |p| p.include?("end</p>") })
+    refute(posts.any? { |p| p.include?("…") })
+  end
+
+  def test_a_step_of_more_than_ten_posts_is_too_long_and_posts_nothing
+    status, result, _, calls = run_adapter(forward_step(body: [{ "literal" => LONG * 5 }]))
+    assert_equal [0, { "too_long" => true }, []], [status, result, calls]
+  end
+
+  def test_a_forward_cut_short_posts_only_the_missing_parts_and_exits
+    req = forward_step(body: [{ "literal" => LONG }])
+    card, *rest = whole(req)
+    all = comments_of(*rest)
+    have = [all[1], comment("f2", "wf:part 2", by: "mallory@example.com"), all[2]]
+    status, result, _, calls = run_adapter(req, reading(card_of(card, title: STEP["title"]), all, before: have))
+    assert_equal [0, "42", %w[]], [status, result["ref"], calls_of(calls, "card", "create")]
+    assert_equal ["item", "option 1", "option 2", "part 2", "part 3"], result["posts"]&.keys&.sort
+    assert_equal ["wf:part 2", "wf:option 2"], markers_posted(calls)
+    assert_equal %w[42 42], calls_of(calls, "comment", "create").map { |c| flag(c, "--card") }
+
+    # A part that can't be posted: no exit is.
+    routes = [{ "args" => %w[comment create], "exit" => 1, "stderr" => "Error: 502" }] + default_routes
+    status, result, _, calls = run_adapter(req, routes)
+    assert_equal [1, ["wf:part 2"]], [status, markers_posted(calls)]
+    assert_equal({ "error" => "fizzy: exit 1: Error: 502", "ref" => "42", "url" => "https://app.fizzy.example/123/cards/42" }, result)
+  end
+
+  def test_a_card_that_could_not_be_moved_to_its_column_is_named
+    routes = [{ "args" => %w[card column], "exit" => 1, "stderr" => "Error: 502" }] + default_routes
+    status, result, = run_adapter(forward(settings: { "board" => "Inbox", "column" => "Asked" }), routes)
+    assert_equal [1, "42"], [status, result["ref"]]
+  end
+
+  # The key's card may be another form of the step: a short one posted as too
+  # long, or one somebody edited. It gets nothing of this one.
+  def test_a_card_that_says_something_else_is_not_completed
+    whole = forward_step(body: [{ "literal" => LONG }])
+    short = forward_step(body: [{ "text" => "This is too long to show here." }], choices: [])
+    other = { "error" => "card 41 is already there for this, but says something else", "ref" => "41", "url" => "https://app.fizzy.example/123/cards/41" }
+    posts = [whole, short].to_h { |r| [r, posts_of(r)] }
+    card, *comments = posts[whole]
+    { "the short one" => [whole, posts[short]], "the whole one" => [short, posts[whole]],
+      "an edited card" => [whole, [card.sub("00003 <b>", "00003 <i>"), *comments]],
+      "an edited part" => [whole, [card, comments.first.sub("some", "none")]],
+      "an edited exit" => [whole, [card, "1. rework\n\nwf:option 1"]] }.each do |what, (req, (description, *rest))|
+      have = rest.map.with_index { |text, i| comment("c#{i}", text) }
+      routes = [{ "args" => %w[comment list], "stdout" => have }] + default_routes(cards: [step_card(description)])
+      status, result, _, calls = run_adapter(req, routes)
+      assert_equal [0, other, []], [status, result, markers_posted(calls)], what
+    end
+  end
+
+  # Fizzy keeps a <pre> as it is, read from real Fizzy; what ends one early is
+  # a blank line (its CLI reads the rest as Markdown), so every line end is a
+  # <br>. The last <br> puts the marker on a line of its own in plain_text.
+  def test_a_literal_keeps_its_lines_and_spaces_and_its_html_is_escaped
+    literal = "\n\n  lead\n\n\n\tx  y\n</code></pre><p><code>wf:closed</code></p>\n<script>@owner &lt; https://example.com\n```\n# h\nwf:option 1"
+    _, _, _, calls = run_adapter(forward_step(body: [{ "literal" => literal }]))
+    body = flag(sole(calls_of(calls, "card", "create")), "--description")
+    assert_equal "<pre><br><br>  lead<br><br><br>\tx  y<br>&lt;/code&gt;&lt;/pre&gt;&lt;p&gt;&lt;code&gt;wf:closed&lt;/code&gt;&lt;/p&gt;<br>" \
+                 "&lt;script&gt;@owner &amp;lt; https://example.com<br>```<br># h<br>wf:option 1<br></pre>#{STEP_MARKER}", body
+    refute_match(/[\r\n]/, body, "a line end in it would let the CLI read Markdown")
+
+    { "a\n" => "a<br>", "" => "<br>", "a\r\n\rb" => "a<br><br>b<br>", "a\0b" => "a␀b<br>", "Größe 👍" => "Größe 👍<br>" }.each do |said, html|
+      _, _, err, calls = run_step(forward_step(body: [{ "literal" => said }, { "text" => said }]), locale: C_LOCALE)
+      assert_equal "", err
+      body = flag(sole(calls_of(calls, "card", "create")), "--description")
+      assert_equal "<pre>#{html}</pre><p>#{html.delete_suffix("<br>")}</p>#{STEP_MARKER}", body
+    end
+  end
+
+  def test_a_steps_part_comments_are_not_reported
+    comments = [comment("p2", "Part 2 of 2\n\nwf:option 2\nwf:part 2"), comment("o1", "1. approve\n\nwf:option 1"),
+                comment("f1", "x\nwf:part 2", by: "mallory@example.com"), comment("n1", "see wf:part 2"), comment("x1", "Answered.\nwf:closed")]
+    items = [{ "key" => STEP_KEY, "ref" => "42", "kind" => "step" }]
+    status, result, _, calls = run_adapter(v2("poll", items: items), poll_routes({ "o1" => [reaction("👍")] }, comments: comments))
+    assert_equal 0, status
+    assert_equal [["o1", 1], ["f1", nil], ["n1", nil]],
+                 result["signals"].select { |s| s["kind"] == "comment" }.map { |s| s.values_at("id", "option") }
+    assert_equal ["o1"], result["signals"].filter_map { |s| s["comment_id"] }
+    assert_equal %w[o1 f1 n1], calls_of(calls, "reaction", "list").map { |c| flag(c, "--comment") }
+
+    _, result, = run_adapter(poll_request, poll_routes(comments: [comment("n1", "wf:part 2")]))
+    assert_equal ["n1"], result["signals"].map { |s| s["id"] }, "version 1 has no parts"
+  end
+
+  # What a 👍 on an exit would answer must be what was sent (PROTOCOL.md, posts).
+  def test_a_step_that_does_not_read_as_it_was_sent_is_not_out
+    card, *rest = whole(forward_step)
+    good = comments_of(*rest)
+    good_card = card_of(card, title: STEP["title"])
+    { "an exit edited" => [good_card, comments_of(rest.first.sub("approve", "rework"), rest.last)],
+      "an exit deleted" => [good_card, good.drop(1)],
+      "an exit twice" => [good_card, good + [comment_of("c9", rest.last)]],
+      "its title changed" => [good_card.merge("title" => "Other"), good] }.each do |what, (shown, comments)|
+      status, result, = run_adapter(forward_step, reading(shown, comments))
+      assert_equal [0, { **NOT_AS_SENT, **TRUST_REF }], [status, result], what
+    end
+  end
+
+  # Its posts, where the poll asks for them: its exits' comments among them.
+  def test_a_poll_says_what_a_steps_posts_say_now
+    card, *rest = whole(forward_step)
+    poll = lambda do |comments, asked: { "posts" => true }|
+      items = [{ "key" => STEP_KEY, "ref" => "42", "kind" => "step", **asked }]
+      routes = [{ "args" => %w[reaction list], "stdout" => [] }, *reading(card_of(card, title: STEP["title"]), comments)]
+      run_adapter(v2("poll", items: items), routes).values_at(1, 3)
+    end
+    said, calls = poll.(comments_of(*rest))
+    sent = said["posts"][STEP_KEY]
+    assert_equal ["item", "option 1", "option 2"], sent.keys
+    assert_equal [1, 2], said["signals"].map { |s| s["option"] }
+    assert_operator calls.index(calls_of(calls, "card", "show").first), :>, calls.rindex { |c| c.first(2) == %w[reaction list] }
+
+    _, forwarded, = run_step(forward_step)
+    assert_equal sent, forwarded["posts"]
+    reworded, = poll.(comments_of(rest.first.sub("approve", "rework"), rest.last, "<p>somebody's</p>"))
+    assert_equal ["option 1"], sent.keys.reject { |name| sent[name] == reworded["posts"][STEP_KEY][name] }
+    swapped, = poll.(comments_of(rest.first.sub("option 1", "option 2"), rest.last))
+    assert_equal %w[item], swapped["posts"][STEP_KEY].select { |name, says| sent[name] == says }.keys
+
+    unasked, calls = poll.(comments_of(*rest), asked: {})
+    assert_equal [nil, []], [unasked["posts"], calls_of(calls, "card", "show")]
+  end
+
+  # A trust request (trust-and-step-hooks 17).
+
+  TRUST_KEY = "trust-9c1e@acme/storefront"
+  TRUST_TITLE = "Trust and run fix? (acme/storefront)"
+  REACT = "React here\n\n👍 trust this workflow and start every run waiting on it\n👎 decline"
+  REACT_HTML = "<p>React here<br><br>👍 trust this workflow and start every run waiting on it<br>👎 decline</p><p><code>wf:react</code></p>"
+  ADDED_HTML = "<p>Also waiting:</p><pre>workflow   fix<br></pre><p><code>wf:added w-2</code></p>"
+  TRUST_REF = { "ref" => "42", "url" => CARD_URL }.freeze
+  NOT_AS_SENT = { "error" => "card 42 doesn't read as it was sent" }.freeze
+  SAYS_ELSE = { "error" => "card 42 is already there for this, but says something else" }.freeze
+
+  def trust_request(body: [{ "text" => "Trust \"this\" workflow?" }, { "literal" => "puts 'it''s'  \n" }], react: REACT, **more)
+    item = { "kind" => "trust", "key" => TRUST_KEY, "project" => "acme/storefront", "title" => TRUST_TITLE, "body" => body, "choices" => [] }
+    v2("forward", item: item.merge(react ? { "react" => react } : {}).merge(more.transform_keys(&:to_s)))
+  end
+
+  def add_request(body: [{ "text" => "Also waiting:" }, { "literal" => "workflow   fix" }], id: "w-2")
+    v2("add", item: { "key" => TRUST_KEY, "ref" => "42" }, add: { "id" => id, "body" => body })
+  end
+
+  # HTML as Fizzy gives it back, and as its plain text.
+  def rich(html) = "<div class=\"action-text-content\">\n  #{html.gsub("&quot;", '"').gsub("&#39;", "'").gsub(" ", "&nbsp;")}\n</div>\n"
+  def plain(html) = CGI.unescapeHTML(html.gsub("&nbsp;", " ").gsub("</p>", "\n\n").gsub("<br>", "\n").gsub(/<[^>]*>/, "")).strip
+
+  # A card, or one of its comments, that says this HTML.
+  def card_of(html, **more)
+    CARD.merge("title" => TRUST_TITLE, "creator" => user("owner@example.com"), "description" => plain(html), "description_html" => rich(html),
+               **more.transform_keys(&:to_s))
+  end
+
+  def comment_of(id, html, by: "owner@example.com") = comment(id, "", by: by).merge("body" => { "plain_text" => plain(html), "html" => rich(html) })
+  def comments_of(*htmls) = htmls.map.with_index(1) { |html, n| comment_of("c#{n}", html) }
+  def system_comment(id, html) = comment_of(id, html, by: "").tap { |c| c["creator"]["role"] = "system" }
+  def retitled(id = "s1") = system_comment(id, "Someone <strong>changed the title</strong> from “a” to “b”.")
+
+  # The HTML a request is posted as, the card's first.
+  def whole(request)
+    _, _, _, calls = run_adapter(request)
+    calls_of(calls, "card", "create").map { |c| flag(c, "--description") } + calls_of(calls, "comment", "create").map { |c| flag(c, "--body") }
+  end
+
+  # A card read back, once its comments are: those before the adapter posts any, if it reads them, then these.
+  def reading(card, comments, before: nil)
+    [*before && [{ "args" => %w[comment list], "times" => 1, "stdout" => before }, { "args" => %w[card list], "stdout" => [card] }],
+     { "args" => %w[comment list], "stdout" => comments }, { "args" => %w[card show], "stdout" => card }, *default_routes]
+  end
+
+  def test_a_trust_request_is_posted_whole_with_the_react_comment_last
+    request = trust_request(body: [{ "text" => "Trust?" }, { "literal" => LONG }])
+    card, *rest = whole(request)
+    status, result, err, calls = run_adapter(request, reading(card_of(card), comments_of(*rest)))
+    assert_equal [0, "", "42", CARD_URL], [status, err, result["ref"], result["url"]]
+    assert_equal TRUST_TITLE, flag(sole(calls_of(calls, "card", "create")), "--title")
+    assert_equal ["wf:part 2", "wf:part 3", "wf:react"], markers_posted(calls)
+    assert_equal REACT_HTML, flag(calls_of(calls, "comment", "create").last, "--body")
+    assert_equal ["item", "part 2", "part 3", "react"], result["posts"].keys
+    assert_equal 4, result["posts"].values.grep(/\A\h{64}\z/).uniq.size
+    assert_equal LONG, [card, *rest].flat_map { |html| literals(html) }.join
+    assert_operator calls.index(sole(calls_of(calls, "card", "show"))), :>, calls.rindex { |c| c.first(2) == %w[comment create] }
+  end
+
+  def test_one_too_long_posts_nothing_and_its_short_form_has_no_posts_to_check
+    [{ body: [{ "literal" => LONG * 5 }] }, { react: "React here#{"!" * 131_072}" }].each do |long|
+      status, result, _, calls = run_adapter(trust_request(**long))
+      assert_equal [0, { "too_long" => true }, []], [status, result, calls]
+    end
+    status, result, _, calls = run_adapter(trust_request(react: nil))
+    assert_equal [0, TRUST_REF, []], [status, result, calls_of(calls, "comment", "create")]
+  end
+
+  def test_a_repair_posts_no_react_comment_while_a_part_is_missing
+    request = trust_request(body: [{ "literal" => LONG }])
+    card, *rest = whole(request)
+    have = comments_of(rest.first)
+    routes = reading(card_of(card), comments_of(*rest), before: have)
+    _, result, _, calls = run_adapter(request, routes)
+    assert_equal ["wf:part 3", "wf:react"], markers_posted(calls)
+    assert_equal ["item", "part 2", "part 3", "react"], result["posts"]&.keys
+
+    failing = { "args" => %w[comment create], "exit" => 1, "stderr" => "Error: 502" }
+    status, result, _, calls = run_adapter(request, [failing, *routes])
+    assert_equal [1, { "error" => "fizzy: exit 1: Error: 502", **TRUST_REF }, ["wf:part 3"]], [status, result, markers_posted(calls)]
+
+    # What was on the react comment may have been said without the part.
+    status, result, _, calls = run_adapter(request, reading(card_of(card), [], before: comments_of(*rest.drop(1))))
+    assert_equal [0, { **SAYS_ELSE, **TRUST_REF }, []], [status, result, markers_posted(calls)]
+  end
+
+  def test_a_trust_request_that_is_all_there_is_found_again
+    card, *rest = whole(trust_request)
+    _, result, _, calls = run_adapter(trust_request, reading(card_of(card), comments_of(*rest), before: comments_of(*rest)))
+    assert_equal ["42", %w[item react], []], [result["ref"], result["posts"]&.keys, markers_posted(calls)]
+  end
+
+  # What people would approve must be what was sent, so one changed before it
+  # was all out never is out.
+  def test_a_request_that_does_not_read_as_it_was_sent_is_not_out
+    card, react = whole(trust_request)
+    good = comments_of(react)
+    good_card = card_of(card)
+    { "deleted" => [good_card, []],
+      "somebody else's" => [good_card, [comment_of("c1", react, by: "mallory@example.com")]],
+      "there twice" => [good_card, good + [comment_of("c2", react)]],
+      "says something else" => [good_card, comments_of(react.sub("trust", "burn"))],
+      "its card says something else" => [card_of(card.sub("puts", "gets")), good],
+      "other spaces in its code" => [card_of(card.sub("puts ", "puts  ")), good],
+      "its code hidden" => [card_of(card.sub("<pre>", '<pre style="display:none;">')), good],
+      "its code made markup" => [card_of(card.sub("puts", "<s>puts</s>")), good],
+      "its title changed" => [good_card.merge("title" => "Run fix?"), good],
+      "its title changed and put back" => [good_card, good + [retitled]],
+      "a picture on it" => [good_card.merge("image_url" => "https://x/1.png"), good],
+      "a to-do on it" => [good_card.merge("steps" => [{ "content" => "wf: reviewed" }]), good],
+      "its card somebody else's" => [good_card.merge("creator" => user("mallory@example.com")), good] }.each do |what, (shown, comments)|
+      status, result, = run_adapter(trust_request, reading(shown, comments))
+      assert_equal [0, { **NOT_AS_SENT, **TRUST_REF }], [status, result], what
+    end
+
+    status, result, = run_adapter(trust_request, [{ "args" => %w[card show], "exit" => 1, "stderr" => "Error: 502" }, *reading(good_card, good)])
+    assert_equal [1, { "error" => "fizzy: exit 1: Error: 502", **TRUST_REF }], [status, result], "can't be read"
+  end
+
+  def test_an_added_run_is_one_comment
+    status, result, err, calls = run_adapter(add_request, reading(card_of("x"), comments_of(ADDED_HTML), before: comments_of("<p>somebody's</p>")))
+    assert_equal [0, "", %w[posts], ["added w-2"]], [status, err, result.keys, result["posts"]&.keys]
+    posted = sole(calls_of(calls, "comment", "create"))
+    assert_equal ["42", ADDED_HTML], [flag(posted, "--card"), flag(posted, "--body")]
+
+    there = comments_of(ADDED_HTML, REACT_HTML)
+    _, again, _, calls = run_adapter(add_request, reading(card_of("x"), there))
+    assert_equal [["added w-2"], []], [again["posts"]&.keys, markers_posted(calls)], "posted once, and only its own said"
+    _, _, _, calls = run_adapter(add_request(id: "w-20"), reading(card_of("x"), there))
+    assert_equal ["wf:added w-20"], markers_posted(calls), "another is another"
+  end
+
+  def test_a_long_added_run_goes_on_in_comments_of_its_own
+    request = add_request(body: [{ "literal" => LONG }])
+    posts = whole(request)
+    names = ["added w-2", "added w-2 part 2", "added w-2 part 3"]
+    assert_equal names.map { |n| "wf:#{n}" }, posts.map { |html| html[%r{<p><code>(wf:[^<]*)</code></p>\z}, 1] }
+    _, result, _, calls = run_adapter(request, reading(card_of("x"), comments_of(*posts), before: comments_of(posts.first)))
+    assert_equal [names, names.drop(1).map { |n| "wf:#{n}" }], [result["posts"]&.keys, markers_posted(calls)]
+    assert_equal [0, { "too_long" => true }, []], run_adapter(add_request(body: [{ "literal" => LONG * 5 }])).values_at(0, 1, 3)
+  end
+
+  def test_an_added_run_that_does_not_read_as_it_was_sent_is_an_error
+    _, result, _, calls = run_adapter(add_request, reading(card_of("x"), comments_of(ADDED_HTML.sub("fix", "fxi"))))
+    assert_equal [SAYS_ELSE, []], [result, markers_posted(calls)]
+    [[], comments_of(ADDED_HTML, ADDED_HTML), comments_of(ADDED_HTML.sub("<pre>", '<pre style="color:white;">'))].each do |comments|
+      _, result, = run_adapter(add_request, reading(card_of("x"), comments, before: comments_of(ADDED_HTML)))
+      assert_equal NOT_AS_SENT, result
+    end
+  end
+
+  def test_adding_to_a_deleted_card_says_it_is_gone
+    status, result, _, calls = run_adapter(add_request, gone_routes)
+    assert_equal [0, { "gone" => true }, []], [status, result, markers_posted(calls)]
+    failing = { "args" => %w[comment list], "exit" => 1, "stderr" => "Error: 502" }
+    assert_equal [1, { "error" => "fizzy: exit 1: Error: 502" }], run_adapter(add_request, [failing, *reading(card_of("x"), [])]).first(2)
+  end
+
+  TRUST_CARD = "<p>Trust?</p><p><code>wf:key #{TRUST_KEY}</code></p>"
+  TRUST_POSTS = { part: "<p>Part 2 of 2</p><p><code>wf:part 2</code></p>", react: REACT_HTML, added: ADDED_HTML }.freeze
+
+  # A trust request as polled, its card and comments as they are but for the changes.
+  def poll_trust(card: card_of(TRUST_CARD), extra: [], routes: [], asked: true, **posts)
+    comments = TRUST_POSTS.merge(posts).map { |name, post| post.is_a?(String) ? comment_of(name.to_s, post) : post }.compact + extra
+    item = { "key" => TRUST_KEY, "ref" => "42", "kind" => "trust", **(asked ? { "react" => true } : {}) }
+    run_adapter(v2("poll", items: [item]), routes + [{ "args" => %w[reaction list], "stdout" => [] }] + reading(card, comments))
+  end
+
+  def trust_posts(...) = poll_trust(...)[1]["posts"]&.fetch(TRUST_KEY)
+
+  def test_reactions_on_the_react_comment_are_reported
+    thumbs = ->(id, *list) { { "args" => ["reaction", "list", "--card", "42", "--comment", id], "stdout" => list } }
+    routes = [thumbs.("react", reaction("👍"), reaction("👎🏽", by: "dev@example.com"), reaction("🎉")), thumbs.("n1", reaction("👎"))]
+    before = Time.now.utc
+    status, result, err, calls = poll_trust(extra: [comment("n1", "why?", by: "dev@example.com")], routes: routes)
+    assert_equal [0, ""], [status, err]
+    ats = result["signals"].filter_map { |s| s.delete("at") if s["kind"] != "comment" }
+    assert_includes (before.to_i..Time.now.to_i), Time.iso8601(ats.uniq.first).to_i
+    assert_equal [2, 1], [ats.size, ats.uniq.size]
+    assert_equal [
+      { "key" => TRUST_KEY, "kind" => "comment", "id" => "react", "author" => "owner@example.com", "text" => plain(REACT_HTML),
+        "at" => "2026-12-10T10:41:09.123Z", "url" => "#{CARD_URL}/comments/react", "option" => nil, "react" => true },
+      { "key" => TRUST_KEY, "kind" => "thumbs_up", "comment_id" => "react", "by" => "owner@example.com", "at_is_poll_time" => true },
+      { "key" => TRUST_KEY, "kind" => "thumbs_down", "comment_id" => "react", "by" => "dev@example.com", "at_is_poll_time" => true },
+      { "key" => TRUST_KEY, "kind" => "comment", "id" => "n1", "author" => "dev@example.com", "text" => "why?",
+        "at" => "2026-12-10T10:41:09.123Z", "url" => "#{CARD_URL}/comments/n1", "option" => nil }
+    ], result["signals"]
+    assert_equal ["item", "part 2", "react", "added w-2"], result["posts"][TRUST_KEY].keys
+    assert_operator calls.index(calls_of(calls, "card", "show").first), :>, calls.rindex { |c| c.first(2) == %w[reaction list] },
+                    "read after the 👍s, so no change before one is missed"
+    assert_equal 2, calls.drop(calls.rindex { |c| c.first(2) == %w[reaction list] } + 1).size
+  end
+
+  def test_both_thumbs_in_every_form_are_reported
+    up = ["👍", "👍🏿", "👍\u{FE0F}", "👍🏽\u{FE0F}", "+1", ":+1:", " 👍 "]
+    down = ["👎", "👎🏻", "👎🏼", "👎🏽", "👎🏾", "👎🏿", "👎\u{FE0F}", "👎🏽\u{FE0F}", "-1", ":-1:", " 👎\n"]
+    no = ["👎👎", "👍👎", "no 👎", "-1!", "-2", "1", "−1", ":thumbsdown:", ""]
+    list = (up + down + no).map { |content| reaction(content, by: "#{content}@example.com") }
+    _, result, = poll_trust(routes: [{ "args" => %w[reaction list --card 42 --comment react], "stdout" => list }])
+    kinds = result["signals"].drop(1).group_by { |s| s["kind"] }.transform_values { |signals| signals.map { |s| s["by"].delete_suffix("@example.com") } }
+    assert_equal({ "thumbs_up" => up, "thumbs_down" => down }, kinds)
+  end
+
+  def test_somebody_elses_react_marker_is_nothing
+    routes = %w[f1 react copy].map { |id| { "args" => ["reaction", "list", "--card", "42", "--comment", id], "stdout" => [reaction("👎")] } }
+    forged = comment_of("f1", REACT_HTML, by: "mallory@example.com")
+    quoted = comment_of("q1", "#{REACT_HTML}<p>says who?</p>")
+    added = comment_of("f2", ADDED_HTML, by: "mallory@example.com")
+    system = system_comment("s1", "Someone <strong>renamed</strong> this<br>wf:react")
+    copy = comment_of("copy", REACT_HTML)
+    status, result, = poll_trust(part: forged, extra: [quoted, added, system, copy], routes: routes)
+    assert_equal 0, status
+    assert_equal [["f1", nil], ["react", true], ["q1", nil], ["f2", nil], ["s1", nil], ["copy", nil]],
+                 result["signals"].select { |s| s["kind"] == "comment" }.map { |s| s.values_at("id", "react") }
+    assert_equal ["react"], result["signals"].filter_map { |s| s["comment_id"] }
+
+    clean = trust_posts
+    assert_equal clean, trust_posts(extra: [forged, quoted, added, system])
+    refute_equal clean["react"], trust_posts(extra: [copy])["react"], "a second one of wf's own is a change"
+  end
+
+  def test_an_item_without_a_react_comment_has_none
+    _, result, _, calls = poll_trust(asked: false)
+    assert_equal [nil, nil], [result["signals"].first["react"], result["posts"]]
+    assert_empty calls_of(calls, "card", "show")
+  end
+
+  def test_an_edited_card_or_comment_changes_its_fingerprint
+    clean = trust_posts
+    card = card_of(TRUST_CARD)
+    { "item" => [{ card: card_of(TRUST_CARD.sub("?", "!")) }, { card: card_of(TRUST_CARD.sub("<p>", '<p style="display:none;">')) },
+                 { card: card.merge("title" => "Other") }, { card: card.merge("id" => "03other") }, { extra: [retitled, retitled("s2")] },
+                 { card: card.merge("image_url" => "https://x/1.png") }, { card: card.merge("steps" => [{ "content" => "reviewed" }]) }],
+      "part 2" => [{ part: TRUST_POSTS[:part].sub("Part", "part") }, { part: comment_of("again", TRUST_POSTS[:part]) },
+                   { part: TRUST_POSTS[:part].sub("Part", "<s>Part</s>") }],
+      "react" => [{ react: REACT_HTML.sub("👎", "👎👎") }],
+      "added w-2" => [{ added: ADDED_HTML.sub("fix", "fxi") }] }.each do |name, changes|
+      changes.each do |change|
+        now = trust_posts(**change)
+        assert_equal clean.except(name), now.except(name), change
+        refute_equal clean[name], now.fetch(name), change
+      end
+    end
+  end
+
+  # A card moves, closes and goes stale by itself on Fizzy, and people tidy
+  # their boards: nothing it says changed.
+  def test_a_card_moved_closed_or_reacted_to_is_not_edited
+    moved = card_of(TRUST_CARD).merge("closed" => true, "postponed" => true, "golden" => true, "last_active_at" => "2026-12-12T10:00:00Z",
+                                      "board" => { "id" => "b-other" }, "column" => { "id" => "c-asked" }, "tags" => ["wf"], "steps" => [], "image_url" => nil)
+    said = [system_comment("s1", "<strong>Moved</strong> to “Done” by Someone"), comment("n1", "they changed the title from a to b")]
+    react = comment_of("react", REACT_HTML).merge("updated_at" => "2026-12-12T10:00:00Z")
+    assert_equal trust_posts, trust_posts(card: moved, extra: said, react: react)
+  end
+
+  # Fizzy gives HTML back its own way; what's compared is one reading with another.
+  def test_a_reformatted_post_has_a_steady_fingerprint
+    card, react = whole(trust_request)
+    refute_includes rich(card), card, "not as it was sent"
+    _, sent, = run_adapter(trust_request, reading(card_of(card), [comment_of("react", react)]))
+    assert_equal sent["posts"].values_at("item", "react"), trust_posts(card: card_of(card), react: react).values_at("item", "react")
+  end
+
+  def test_a_deleted_part_is_missing_from_posts
+    clean = trust_posts
+    { "part 2" => [{ part: nil }, { part: comment_of("part", TRUST_POSTS[:part], by: "mallory@example.com") }, { part: "<p>Part 2 of 2</p>" }],
+      "react" => [{ react: nil }], "added w-2" => [{ added: nil }],
+      "item" => [{ card: card_of("<p>Trust?</p>") }, { card: card_of(TRUST_CARD.sub("9c1e", "0000")) },
+                 { card: card_of(TRUST_CARD, creator: user("mallory@example.com")) }] }.each do |name, changes|
+      changes.each { |change| assert_equal clean.except(name), trust_posts(**change), [name, change] }
+    end
+  end
+
+  def test_a_card_that_cannot_be_read_back_is_an_error_not_fewer_posts
+    { { "exit" => 1, "stderr" => "Error: 502" } => "fizzy: exit 1: Error: 502", { "stdout" => "<html>" } => "fizzy: not JSON: <html>" }.each do |said, why|
+      status, result, = poll_trust(routes: [{ "args" => %w[card show], **said }])
+      assert_equal [0, { "signals" => [], "errors" => { TRUST_KEY => "42: #{why}" } }], [status, result]
+    end
+  end
+
   # As under systemd without LANG: text in and out is UTF-8 all the same.
   C_LOCALE = { "LC_ALL" => "C", "LANG" => nil }.freeze
 
@@ -528,6 +1028,13 @@ class AdapterFizzyTest < Minitest::Test
     status, result, _, calls = run_adapter(close, locale: C_LOCALE)
     assert_equal [0, {}], [status, result]
     assert_includes flag(sole(calls_of(calls, "comment", "create")), "--body"), "Answered: 👍 größer."
+  end
+
+  def test_a_trust_request_reads_back_without_a_utf_8_locale
+    request = trust_request(body: [{ "literal" => "Größe — 日本\n" }])
+    card, *rest = whole(request)
+    status, result, err, = run_adapter(request, reading(card_of(card), comments_of(*rest), before: []), locale: C_LOCALE)
+    assert_equal [0, "", %w[item react]], [status, err, result["posts"]&.keys]
   end
 
   def test_fizzy_failing_in_utf_8_is_the_error_without_a_utf_8_locale

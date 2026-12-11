@@ -255,19 +255,20 @@ A question belongs to the step it was asked in: if the agent reports first, or t
 
 ## Inbox hooks
 
-An inbox hook sends an agent's open question (an `asked` entry) to a service you already use, such as GitHub Issues or Fizzy, so you can answer it from there. Each hook is a table in `~/.config/wf/config.toml` (`$XDG_CONFIG_HOME`):
+An inbox hook sends an agent's open question (an `asked` entry), and a step waiting for you (a `waiting` entry) if you turn that on, to a service you already use, such as GitHub Issues or Fizzy, so you can answer it from there. Each hook is a table in `~/.config/wf/config.toml` (`$XDG_CONFIG_HOME`):
 
 ```toml
 [hooks.github]
 adapter = "wf-hook-github"      # a command: on PATH first, then wf's own adapters/
 whitelist = ["octocat"]         # the remote identities whose answers count
+sends = ["questions", "steps"]  # what it sends; only questions when left out
 default_repo = "example/inbox"  # everything else is the adapter's own settings
 
 [hooks.github.repos]
 "acme/storefront" = "example/inbox"
 ```
 
-`adapter` and a non-empty `whitelist` are required. Every other key, and each sub-table (one level, whose keys may be quoted), goes to the adapter as it is. A hook covers every project on the machine. wf refuses a malformed table, naming its line, as it does anything else in the file it does not read.
+`adapter` and a non-empty `whitelist` are required. `sends` lists what the hook sends: `questions` (agents' questions) and `steps` (owner steps; see [Forwarding steps](#forwarding-steps)). Every other key, and each sub-table (one level, whose keys may be quoted), goes to the adapter as it is. A hook covers every project on the machine. wf refuses a malformed table, naming its line, as it does anything else in the file it does not read.
 
 `wf hooks` lists each hook, its adapter, where the adapter was found (an absolute path, the first on `PATH`, or wf's bundled `adapters/`; your own copy on `PATH` wins) and how the hook is doing (see [When a hook fails](#when-a-hook-fails)):
 
@@ -277,11 +278,11 @@ github  wf-hook-github  ~/.local/bin/wf-hook-github  ok  2 open, last poll 12s a
 fizzy   wf-hook-fizzy   adapter not found on PATH    never polled
 ```
 
-An adapter is any executable that speaks the protocol in [`adapters/PROTOCOL.md`](adapters/PROTOCOL.md): one process per call, one JSON object in and one out, with the verbs `forward`, `poll` and `close`.
+An adapter is any executable that speaks the protocol in [`adapters/PROTOCOL.md`](adapters/PROTOCOL.md): one process per call, one JSON object in and one out, with the verbs `forward`, `poll` and `close` (and `add` at version 2).
 
 ### Forwarding questions
 
-`wf hooks poll` runs one pass of every hook and exits. Each agent's open question in a live run bound to your owner key, in any project on this machine, goes to each hook once (`forward`), keyed `<run>:<seq>@<project>`. Owner steps and blocked, stale or paused runs stay local. It needs your owner key (`wf owner init`) and prints a line per hook:
+`wf hooks poll` runs one pass of every hook and exits. Each agent's open question in a live run bound to your owner key, in any project on this machine, goes to each hook once (`forward`), keyed `<run>:<seq>@<project>`. Blocked, stale or paused runs stay local, as do owner steps unless the hook sends them. It needs your owner key (`wf owner init`) and prints a line per hook:
 
 ```
 $ wf hooks poll
@@ -295,11 +296,29 @@ It exits 1 when any hook failed: its adapter was not found, exited non-zero (wf 
 
 A question the adapter refuses (it answers `{error}`, such as for a project with no repository) is only not forwarded: the hook is not failing, the line says why after `not forwarded:` (each reason once), and the exit status is 0. Every pass tries that question again, and it does not hold up the others.
 
-Which question went to which remote item is kept per hook in `~/.local/state/wf/hooks/<name>.json` (`$XDG_STATE_HOME`), with the hook's last poll, its error while failing, and why any question was not forwarded (`not_forwarded`, cleared once the question forwards or ends). It is bookkeeping, not history: `rm -r ~/.local/state/wf/hooks` forgets it, and the next pass finds the existing items again through the key each adapter embeds in them.
+Which question went to which remote item is kept per hook in `~/.local/state/wf/hooks/<name>.json` (`$XDG_STATE_HOME`), with the hook's last poll, its error while failing, and why any question was not forwarded (`not_forwarded`, cleared once the question forwards or ends). Steps are kept the same way. It is bookkeeping, not history: `rm -r ~/.local/state/wf/hooks` forgets it, and the next pass finds the existing items again through the key each adapter embeds in them.
+
+### Forwarding steps
+
+A hook whose `sends` has `steps` also sends each step of your own (`by: :owner`) that a live run is waiting at, through the same passes. Every such step goes out, from every project; no workflow has to change. The item shows the step's question, with the results its `shows:` names, then the run's request and the latest step's report, then the step's exits, one comment each. A result is there in full, going on in comments if need be, where `wf inbox` shows a long one's opening. The question, the results, the request and the report are posted as code, exactly as they were written, so nothing in them can hide or pass for wf's own lines. A very long line runs off the right edge of its block, so scroll sideways before you approve:
+
+- **Answer:** 👍 an exit. It answers the step as `wf answer` would, `via github (octocat)` in `wf show`. To add a note, comment first, then 👍 the exit.
+- A comment alone answers nothing, nor does a 👍 on your own comment: a step has to end in one of its exits.
+
+An item is for one visit to the step. When the run comes back to it, that's a new item, and a late 👍 on the old one answers nothing. A run that's paused or stale holds the answer, as below. A step too long for the service, or with a result wf can't read in full, goes out without its exits, with the `wf answer` command to answer it in wf.
+
+**When an item is no longer what wf posted.** On GitHub and Fizzy others can edit wf's posts: a comment `1. approve` made to say `2. changes` would have your 👍 answer the opposite of what you read. So as wf reads a 👍, each of its posts on the item (the item itself, its further parts, its exits) must still read as it was sent. If one was edited or deleted, or on GitHub hidden, the 👍 answers nothing: the item closes, saying so (`Edited: a post here was changed or deleted after wf sent it. Nothing was answered. A new one follows.`), and the next pass sends a new one for the same visit. A held answer is dropped the same way. Other people's comments may be edited freely. An edit put back still counts on GitHub; Fizzy doesn't say when a post was edited, so there **an edit put back before wf looks doesn't show**. wf sends at most 3 new items for a visit. After that `wf hooks` says `not forwarded: its posts were changed 4 times; answer it in wf`, and you answer it there. An answer in wf always counts, whatever was edited.
+
+A hook whose adapter can't say what its posts read (one of your own that predates this) is sent the step, but no 👍 counts: `not forwarded: the adapter doesn't say what its posts read`.
+
+Before you turn it on:
+
+- **The whitelist is the only safeguard.** Anyone holding a login on it can pass your gates from anywhere, and an agent that can reach such a login (the same `gh` login, say) can pass its own.
+- **What's posted can be read by whoever reads the tracker or board:** each run's request and its steps' reports, with any secrets in them, and the emails the service sends about them can't be taken back.
 
 ### Answering from the service
 
-The same pass then polls each hook for what people said on the forwarded questions (`poll`). Only the identities on the hook's `whitelist` count, compared ignoring case. The 👍 is the send button:
+The same pass then polls each hook for what people said on the forwarded questions (`poll`). Only the identities on the hook's `whitelist` count, compared ignoring the case of ASCII letters. The 👍 is the send button:
 
 - **Pick an option:** 👍 its comment. To add a note, comment first, then 👍 the option; a comment made after the 👍 is not part of the answer.
 - **Answer in your own words:** comment, then 👍 your own comment. On a question with options, the agent hears that you chose none of them.
@@ -313,15 +332,17 @@ Replies that do not count (from someone not on the whitelist, or after an answer
 
 Last, the pass closes the item of each question that has ended, with a comment saying how (`close`): answered through a hook, answered in wf (`wf reply` or the TUI), or unanswered because its step or its run ended. For an answer given in wf the comment is only `Answered in wf.`: what you typed stays on your machine. A closed item is not polled again, so later replies to it are ignored.
 
-A stale or paused run's question has not ended: its item stays open, and an answer held for it waits. If the question ends first, the item is closed as above, and the held answer is dropped and noted under `ignored`. An item that cannot be closed makes the hook failing, and the next pass tries it again.
+A stale or paused run's question has not ended: its item stays open, and an answer held for it waits. If the question ends first, the item is closed as above, and the held answer is dropped and noted under `ignored`. An item that cannot be closed makes the hook failing, and the next pass tries it again. An item that could only be posted in part takes no answers until a later pass completes it, and is closed the same way if none does; its adapter has to say which item it left, as wf's own do.
 
 If you delete an item on the service and the adapter can tell, wf stops tracking it: the hook's other questions carry on, the question stays open in wf and is not forwarded again, and `wf hooks` and the TUI note it once (`r-3f2a@acme/storefront: remote item deleted; no longer tracked`). An answer already held on it is still recorded. The GitHub adapter can tell (from an issue's 410 Gone, in a repository whose issues are on). The Fizzy adapter takes a card that isn't found for deleted while your login can still see the hook's board, as Fizzy says the same of a deleted card and of one your login can't see.
 
 ### GitHub Issues
 
-`adapter = "wf-hook-github"` (bundled, in `adapters/github-issues/`) talks to GitHub through the `gh` CLI and its login, so `gh auth status` must succeed for the user wf runs as. Its settings are `repos`, a sub-table mapping each project to the `owner/repo` its questions go to, and an optional `default_repo` for every other project. Without `default_repo`, a question from an unmapped project is not forwarded and the hook reports `no repo for <project>`.
+`adapter = "wf-hook-github"` (bundled, in `adapters/github-issues/`) talks to GitHub through the `gh` CLI and its login, so `gh auth status` must succeed for the user wf runs as. Its settings are `repos`, a sub-table mapping each project to the `owner/repo` its questions and steps go to, and an optional `default_repo` for every other project. Without `default_repo`, a question from an unmapped project is not forwarded and the hook reports `no repo for <project>`.
 
 Each question opens one issue in its project's repository, labelled `wf` and `wf:<project>` (the labels are created when missing). The title is the question's first line, cut at 80 characters; the body has the question in full, `run <run> · <project> · <step> · <role>`, how to answer, and a hidden `<!-- wf:key <key> -->` that lets a later forward find the issue instead of opening another. A question with options gets one comment per option (`1. Spaces — matches the rest of the repo`), each with a hidden `<!-- wf:option N -->`. Each poll reads every comment on the issue and every 👍 on those comments, by anyone, with its time; wf, not the adapter, applies the whitelist and decides which of them answer. When the question ends, wf comments how (marked `<!-- wf:closed -->`) and closes the issue. A marker counts only as the last line of something the adapter's own GitHub account posted, so nobody else's comment or issue passes for wf's; that account may be your own. Text too long for GitHub is cut, ending in `…`, and so is a label over 50 characters.
+
+An owner step opens an issue the same way, with one comment per exit (`1. approve`) and all of its text: what doesn't fit the issue goes on in comments after it (marked `<!-- wf:part N -->`), ahead of the exits. The question, the results, the run's request and the report are shown as code, and only wf's own lines are Markdown. Each poll also reads what wf's posts on it say now, with when GitHub says each was last edited or that its title was changed, so an edit put back still shows; a comment that was deleted or is hidden counts as gone. (A comment hidden and shown again before wf looks doesn't show.) A step that doesn't read as it was sent while wf is still posting it stays `not forwarded`.
 
 ### Fizzy
 
@@ -335,7 +356,7 @@ board = "Inbox"                    # a board's name or id (required)
 column = "Asked"                   # a column on it, name or id (optional)
 ```
 
-The card says what a GitHub issue says, in the same words: the question, its run, project, step and role, and how to answer; each option is a comment below it. An unknown board or column is the hook's error, and nothing is created. wf's markers are visible, as short code lines: `wf:key <key>` on the card, `wf:option N` on an option's comment, `wf:closed` on the comment wf leaves when the question ends, when it also closes the card. A later forward that finds the card puts back any option comment that was deleted. Each poll reads every comment on the card and every 👍 on those comments, by anyone. A 👍 is a reaction of 👍 (any skin tone), `+1` or `:+1:`; other reactions are not answers. Fizzy does not say when a reaction was given, so a 👍 counts from the poll that first sees it. `rake smoke:hooks` with `WF_SMOKE_FIZZY_BOARD` set to a throwaway board tries the adapter against real Fizzy, and `WF_SMOKE_WAIT=<seconds>` waits for you to 👍 an option there.
+The card says what a GitHub issue says, in the same words: the question, its run, project, step and role, and how to answer; each option is a comment below it. An unknown board or column is the hook's error, and nothing is created. wf's markers are visible, as short code lines: `wf:key <key>` on the card, `wf:option N` on an option's comment, `wf:closed` on the comment wf leaves when the question ends, when it also closes the card. A later forward that finds the card puts back any option comment that was deleted. A step is a card too, with a comment for each of its exits. Its question, results, request and report are code blocks, shown exactly: lines, spaces and blank lines as they are, with nothing in them a link, a mention or markup. A long line scrolls sideways. What doesn't fit the card goes on in comments marked `wf:part N`, above the exits. For a step, a poll also reads what each of wf's posts on the card says now, styles included, since a style can hide text; a new title, a picture or a to-do list on the card is an edit of it, while moving, closing or postponing it isn't. A step that doesn't read as it was sent while wf is still posting it stays `not forwarded`. Each poll reads every comment on the card and every 👍 on those comments, by anyone. A 👍 is a reaction of 👍 (any skin tone), `+1` or `:+1:`; other reactions are not answers. Fizzy does not say when a reaction was given, so a 👍 counts from the poll that first sees it. `rake smoke:hooks` with `WF_SMOKE_FIZZY_BOARD` set to a throwaway board tries the adapter against real Fizzy, and `WF_SMOKE_WAIT=<seconds>` waits for you to 👍 an option there.
 
 ### In the daemon
 
@@ -350,7 +371,7 @@ wf: hooks: fizzy ok again
 
 Hooks run by the daemon use the logins `gh` and `fizzy` have stored. The daemon's systemd unit carries no tokens such as `GH_TOKEN` from your shell.
 
-The daemon reads the config and your owner key when it starts, so run `wf daemon restart` after changing either. A `wf hooks poll` run meanwhile takes turns with the daemon's pass of the same hook. A stopping daemon gives a pass under way 5 seconds to finish, then ends its adapter.
+The daemon reads the config again before each pass, so a change needs no restart: somebody taken off a `whitelist` counts no more from the hook's next pass, a hook you take out stops, and one you add starts within about 30 seconds. While the config can't be read no hook passes, so nothing is accepted by settings you may have changed: the log says so once (`wf: hooks: no pass until the config is fixed: ...`), `wf hooks` fails with the error, and `wf daemon status` says `config error`. Your owner key is read once, so run `wf daemon restart` after replacing it. A `wf hooks poll` run meanwhile takes turns with the daemon's pass of the same hook. A stopping daemon gives a pass under way 5 seconds to finish, then ends its adapter.
 
 ### When a hook fails
 
@@ -377,7 +398,7 @@ wf tui
 
 The top line shows `owner <key_id>`, the state directory and `live <n>`. When wf's own code is newer than the running TUI it says `wf changed on disk; R restarts`; `R` reruns `wf tui` in the same tab on the new code. When `workflow.rb` is not trusted it says `workflow.rb not trusted; t reviews`; `t` opens the digest, the commit that last changed the file and any uncommitted diff in a pager, and `t` there trusts it (as `wf trust <digest>` does). While an [inbox hook](#inbox-hooks) fails it says `hook fizzy failing: wf hooks` (or `2 hooks failing: wf hooks`), and a reply a hook ignores while the TUI is open shows once on the bottom line, `ignored: mallory on r-3f2a (not on the whitelist)`, the run named as in the inbox (`r-3f2a@beta` for another project's). The inbox below is `wf inbox`, re-read every second.
 
-Select a `waiting` entry you own and press Enter to answer: the form shows the question, the exits and a text box. Tab picks the exit, Ctrl-S submits through `Wf::Actions::Answer`, Esc cancels, and Ctrl-O reads a long question in full. An `asked` entry opens the reply form the same way. When the agent offered options, the entry counts them (`(2 options)`) and the form lists them under the question, with a picker labelled `pick:` whose last choice is **other**. The first option is picked when the form opens, so Ctrl-S answers with it at once; Tab, ← and → (or a tap) pick another, and the text is an optional note (`note (optional)`). With **other** picked the text is your answer outside the options (`your answer`), and the form refuses it empty. A pick goes through `Wf::Actions::Reply` as `wf reply --pick` does. Enter on a `blocked` entry opens its blocked text in the pager; on a `stale` entry it offers `y` to run `wf resume <run>` in its own herdr tab (a tmux window when the TUI runs inside tmux). Without either, the TUI prints the shell command instead.
+Select a `waiting` entry you own and press Enter to answer: the form shows the question, the exits and a text box. Tab picks the exit, Ctrl-S submits through `Wf::Actions::Answer`, Esc cancels, and Ctrl-O reads a long question in full. A form answers only what it showed when it opened: if that was answered elsewhere meanwhile, the submit is refused and recorded nowhere, even when the run is waiting on you again; your text stays in the form until Esc, and the next answer or reply form on that run offers it back with Ctrl-R (`[ctrl-r bring back draft]`), to edit or clear; without Ctrl-R it is never sent, and it is gone when the TUI quits or restarts. An `asked` entry opens the reply form the same way. When the agent offered options, the entry counts them (`(2 options)`) and the form lists them under the question, with a picker labelled `pick:` whose last choice is **other**. The first option is picked when the form opens, so Ctrl-S answers with it at once; Tab, ← and → (or a tap) pick another, and the text is an optional note (`note (optional)`). With **other** picked the text is your answer outside the options (`your answer`), and the form refuses it empty. A pick goes through `Wf::Actions::Reply` as `wf reply --pick` does. Enter on a `blocked` entry opens its blocked text in the pager; on a `stale` entry it offers `y` to run `wf resume <run>` in its own herdr tab (a tmux window when the TUI runs inside tmux). Without either, the TUI prints the shell command instead.
 
 `v` opens a run view: `wf show`'s screen, polled live. Enter on a step row opens its result in a pager, and `a` answers or replies. `r` lists every run, newest first.
 
@@ -397,7 +418,7 @@ Inside tmux (`$TMUX` set), the TUI's own multiplexer is the tmux it runs in, on 
 | Where | Keys |
 |---|---|
 | inbox | `n` new run, `t` review an untrusted workflow.rb, up/down select, Enter answer, or read a blocked run's text (or say why not), or resume a stale run (then `y`/`n`), `d` dismiss a blocked run, `D` detach a run `[in a terminal]` (then `y`/`n`), `v` run view, `r` runs list |
-| answer form | Tab or right/left pick the exit, Enter newline, Backspace, Ctrl-O read the question in full, Ctrl-S submit, Esc cancel |
+| answer form | Tab or right/left pick the exit, Enter newline, Backspace, Ctrl-O read the question in full, Ctrl-S submit, Ctrl-R bring back a refused draft (shown when there is one), Esc cancel |
 | runs list | up/down select, Enter or `v` run view (Enter resumes a stale run, then `y`/`n`), `c` clean the run, `D` detach a run `[in a terminal]` (then `y`/`n`), `n` new run |
 | run view | up/down pick a step, Enter its result, `g` the agent's tab, `a` answer, `r` resume (a stale run), `d` dismiss (a blocked run), `D` detach (a run `[in a terminal]`, then `y`/`n`), `c` clean |
 | pager | up/down, space or PgDn/PgUp, Home/End or `g`/`G`; `t` trusts, in the workflow.rb pager |

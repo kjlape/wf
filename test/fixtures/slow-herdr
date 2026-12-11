@@ -1,7 +1,8 @@
 #!/bin/sh
 # A herdr for tests of a run's own terminal: one agent tab, idle until it is
-# prompted, then at work. Once $HOME/hang holds a number of seconds, the next
-# `agent get` hangs that long, its pid in $HOME/in-flight meanwhile. Only
+# prompted, then at work. Once $HOME/hang exists, the next `agent get` hangs
+# until a line is written to the fifo $HOME/release, its pid in
+# $HOME/in-flight meanwhile. Only
 # herdr's output is faked; the process is as real as herdr's to a signal.
 case "$1 $2" in
 "status --json") echo '{"client":{},"server":{"running":true,"compatible":true}}' ;;
@@ -9,10 +10,9 @@ case "$1 $2" in
 "agent prompt") touch "$HOME/prompted" ;;
 "agent get")
   if mv "$HOME/hang" "$HOME/hung" 2>/dev/null; then
-    seconds=$(cat "$HOME/hung")
     # A builtin last: bash, interrupted while a command ends well, goes on.
     echo $$ > "$HOME/in-flight"
-    exec sleep "$seconds"
+    head -n 1 "$HOME/release" > /dev/null || exit
   fi
   status=idle
   [ -f "$HOME/prompted" ] && status=working
