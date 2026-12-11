@@ -368,6 +368,49 @@ class HooksTrustApproveTest < Minitest::Test
     assert_nothing
   end
 
+  # The service still reports reactions to a "React here" that was hidden.
+  def test_a_react_comment_missing_from_the_posts_stops_it
+    asked
+    said(up)
+    @posts[key].delete("react")
+    assert_empty one_pass
+    assert_nothing
+  end
+
+  # An add names its own posts only, of which there may be several.
+  def test_every_part_of_an_added_run_is_checked_beside_the_rest
+    asked
+    added = { "added w-2" => "f-added", "added w-2 part 2" => "f-more" }
+    @answers["add"] = { posts: added }
+    refused("rename the menu")
+    one_pass
+    assert_equal POSTS.merge(added), item["posts"]
+    said(up)
+    @posts[key] = { **POSTS, **added, "added w-2 part 2" => "f-edited" }
+    assert_empty one_pass
+    assert_nothing
+    @posts[key] = { **POSTS, **added }
+    assert_equal 1, one_pass.size
+    assert trusted?
+  end
+
+  # One whose add got no result, say.
+  def test_a_post_wf_does_not_know_of_is_no_edit
+    asked
+    said(up)
+    @posts[key]["added w-9"] = "f"
+    assert_equal 1, one_pass.size
+    assert trusted?
+  end
+
+  def test_a_react_comment_of_another_accounts_is_a_comment
+    asked
+    said(up(on: "forged"))
+    @signals << @signals[0].merge("id" => "forged", "author" => "mallory", "react" => false)
+    assert_empty one_pass
+    assert_nothing
+  end
+
   def test_posts_that_could_not_be_read_stop_it_for_this_pass
     asked
     said(up)
