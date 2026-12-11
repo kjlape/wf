@@ -1,6 +1,6 @@
 # 04: a step goes out, and its answer comes back
 
-Status: not started.
+Status: done (built 2026-12-11; `rake test` passes under C.UTF-8 and C). New strings wait for the owner's eye: see Decisions.
 
 - **Depends on:** 01, 02, 03. **Parallel with:** 05, 06, 08. **Lane:** A.
 - **Size:** M, est ~150 LOC (bottom-up ~100 × 1.5). **Axis:** data variant (a second kind).
@@ -59,7 +59,14 @@ The note for a 👍 on one's own comment: `a step is answered by a 👍 on one o
 
 ## Decisions (made while building)
 
-None yet.
+- **`Wf::Visible` is built here** (`lib/wf/visible.rb`, `test/visible_test.rb`), as slice 12 specifies it: protocol 2 says wf has made invisible characters visible, and the adapters rely on it. Everything in a step's item goes through it, the question included. An invalid byte reads `<0xC3>`, having no code point. A zero-width joiner is named, so a joined emoji shows in its parts.
+- **`pass.rb` has one small fix:** a forward answered `too_long` even in its short form is not forwarded (`too long to show`), rather than kept as an item with no ref.
+- **An item's key is its visit's event,** so the id in the key is the `turn` `Actions::Answer` checks. `Views.waiting_on_owner` gives it as `turn`.
+- **A paused run whose runner still holds its lock** counts as not live, so its answer is held.
+- **An answer wf can't write just now** (the store failing) is tried again by the next pass, not noted.
+- **The too-long text names the run as `<run>@<project>`,** which works from any directory.
+- **A report or request with no text** shows as `(no text)`.
+- **Strings beyond the approved ones, for the owner:** the note `a step is answered by a 👍 on one of its exits`; questions' notes in a step's words (`the step was already answered`, `the step already ended`, `held answer dropped: the step was answered via github`, `... in wf`); `too long to show`; `(no text)`.
 
 ## Deployment
 

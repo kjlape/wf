@@ -255,7 +255,7 @@ A question belongs to the step it was asked in: if the agent reports first, or t
 
 ## Inbox hooks
 
-An inbox hook sends an agent's open question (an `asked` entry) to a service you already use, such as GitHub Issues or Fizzy, so you can answer it from there. Each hook is a table in `~/.config/wf/config.toml` (`$XDG_CONFIG_HOME`):
+An inbox hook sends an agent's open question (an `asked` entry), and a step waiting for you (a `waiting` entry) if you turn that on, to a service you already use, such as GitHub Issues or Fizzy, so you can answer it from there. Each hook is a table in `~/.config/wf/config.toml` (`$XDG_CONFIG_HOME`):
 
 ```toml
 [hooks.github]
@@ -268,7 +268,7 @@ default_repo = "example/inbox"  # everything else is the adapter's own settings
 "acme/storefront" = "example/inbox"
 ```
 
-`adapter` and a non-empty `whitelist` are required. `sends` lists what the hook sends: `questions` (agents' questions) and `steps` (owner steps). Every other key, and each sub-table (one level, whose keys may be quoted), goes to the adapter as it is. A hook covers every project on the machine. wf refuses a malformed table, naming its line, as it does anything else in the file it does not read.
+`adapter` and a non-empty `whitelist` are required. `sends` lists what the hook sends: `questions` (agents' questions) and `steps` (owner steps; see [Forwarding steps](#forwarding-steps)). Every other key, and each sub-table (one level, whose keys may be quoted), goes to the adapter as it is. A hook covers every project on the machine. wf refuses a malformed table, naming its line, as it does anything else in the file it does not read.
 
 `wf hooks` lists each hook, its adapter, where the adapter was found (an absolute path, the first on `PATH`, or wf's bundled `adapters/`; your own copy on `PATH` wins) and how the hook is doing (see [When a hook fails](#when-a-hook-fails)):
 
@@ -282,7 +282,7 @@ An adapter is any executable that speaks the protocol in [`adapters/PROTOCOL.md`
 
 ### Forwarding questions
 
-`wf hooks poll` runs one pass of every hook and exits. Each agent's open question in a live run bound to your owner key, in any project on this machine, goes to each hook once (`forward`), keyed `<run>:<seq>@<project>`. Owner steps and blocked, stale or paused runs stay local. It needs your owner key (`wf owner init`) and prints a line per hook:
+`wf hooks poll` runs one pass of every hook and exits. Each agent's open question in a live run bound to your owner key, in any project on this machine, goes to each hook once (`forward`), keyed `<run>:<seq>@<project>`. Blocked, stale or paused runs stay local, as do owner steps unless the hook sends them. It needs your owner key (`wf owner init`) and prints a line per hook:
 
 ```
 $ wf hooks poll
@@ -296,7 +296,21 @@ It exits 1 when any hook failed: its adapter was not found, exited non-zero (wf 
 
 A question the adapter refuses (it answers `{error}`, such as for a project with no repository) is only not forwarded: the hook is not failing, the line says why after `not forwarded:` (each reason once), and the exit status is 0. Every pass tries that question again, and it does not hold up the others.
 
-Which question went to which remote item is kept per hook in `~/.local/state/wf/hooks/<name>.json` (`$XDG_STATE_HOME`), with the hook's last poll, its error while failing, and why any question was not forwarded (`not_forwarded`, cleared once the question forwards or ends). It is bookkeeping, not history: `rm -r ~/.local/state/wf/hooks` forgets it, and the next pass finds the existing items again through the key each adapter embeds in them.
+Which question went to which remote item is kept per hook in `~/.local/state/wf/hooks/<name>.json` (`$XDG_STATE_HOME`), with the hook's last poll, its error while failing, and why any question was not forwarded (`not_forwarded`, cleared once the question forwards or ends). Steps are kept the same way. It is bookkeeping, not history: `rm -r ~/.local/state/wf/hooks` forgets it, and the next pass finds the existing items again through the key each adapter embeds in them.
+
+### Forwarding steps
+
+A hook whose `sends` has `steps` also sends each step of your own (`by: :owner`) that a live run is waiting at, through the same passes. Every such step goes out, from every project; no workflow has to change. The item shows the step's question, the run's request and the latest step's report, then the step's exits, one comment each:
+
+- **Answer:** 👍 an exit. It answers the step as `wf answer` would, `via github (octocat)` in `wf show`. To add a note, comment first, then 👍 the exit.
+- A comment alone answers nothing, nor does a 👍 on your own comment: a step has to end in one of its exits.
+
+An item is for one visit to the step. When the run comes back to it, that's a new item, and a late 👍 on the old one answers nothing. A run that's paused or stale holds the answer, as below. A step too long for the service goes out without its exits, with the `wf answer` command to answer it in wf.
+
+Before you turn it on:
+
+- **The whitelist is the only safeguard.** Anyone holding a login on it can pass your gates from anywhere, and an agent that can reach such a login (the same `gh` login, say) can pass its own.
+- **What's posted can be read by whoever reads the tracker or board:** each run's request and its steps' reports, with any secrets in them, and the emails the service sends about them can't be taken back.
 
 ### Answering from the service
 
