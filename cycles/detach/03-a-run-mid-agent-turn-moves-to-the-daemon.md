@@ -16,6 +16,7 @@ The pitch's most common case, "at once" while an agent works. The daemon's side 
 
 - `watch_turn` calls `@r.detach_if_asked!(waiting: ...)` on every poll (the flag SIGUSR1 sets, 02; a trap never acts by itself), after the report and alive checks (a report or an exited harness wins). `waiting` is `"question"` while this step's agent has an open, unanswered question, else `"agent"`. An answered but undelivered question is delivered first, as the pause does (`:168`).
 - Only inside `watch_turn`. `wait_ready`, the gap between `turn.started` and `send_text`, and `settle` don't check, so a prompt that was recorded is always typed before the runner lets go (00-overview Risks). A signal that arrives there sets the flag, which is acted on at `watch_turn`'s first poll or the next boundary.
+- Right after a prompt (or the owner's answer) is typed, the mux may still say idle. The runner holds on until the agent starts on it, for up to 10 s (`PROMPT_GRACE`): the daemon's runner would take that idle agent for one that finished and remind it.
 - The adopted tab: `await_agent` treats an agent that is busy or idle as back. Nothing new is needed in the adapters.
 
 ## Tests

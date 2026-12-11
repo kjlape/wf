@@ -10,6 +10,10 @@ module Wf
       # as "ready" at startup, for harnesses herdr does not recognize.
       UNKNOWN_READY_GRACE = 10
 
+      # How long an agent may stay idle after a prompt is typed before a
+      # detach no longer waits for it to start (herdr gives it 5 s).
+      PROMPT_GRACE = 10
+
       def initialize(runner)
         @r = runner
       end
@@ -152,7 +156,9 @@ module Wf
       # turn did not end at, busy or idle: the agent keeps working in its tab
       # and an unanswered question stays open, both for the daemon's runner
       # to adopt. Only here: a prompt recorded before this loop is always
-      # typed in first.
+      # typed in first. Not while the agent has yet to start on it, for up to
+      # PROMPT_GRACE: the daemon's runner would take the idle agent for one
+      # that finished, and remind it.
       def watch_turn(session, step, turn)
         started_at = @r.clock.now
         timeout = @r.turn_timeout_for(step)
@@ -188,7 +194,9 @@ module Wf
           end
           return [:no_result, nil] if status == :unknown && @r.clock.now - started_at >= timeout
 
-          @r.detach_if_asked!(waiting: "agent")
+          # Idle here with no edge is idle since before the prompt.
+          starting = session.signal == :idle && @r.clock.now - started_at < PROMPT_GRACE
+          @r.detach_if_asked!(waiting: "agent") unless starting
         end
       end
 
