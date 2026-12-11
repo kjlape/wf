@@ -413,7 +413,7 @@ class DaemonRecoveryTest < Minitest::Test
     repo = File.join(@tmp, "notes")
     FileUtils.mkdir_p(repo)
     source = <<~RUBY
-      script :slow, run: "test -f once && exit 0; touch once; echo $$ > slow.pid; exec sleep 30"
+      script :slow, run: "test -f once && exit 0; touch once; echo $$ > pid && mv pid slow.pid; exec sleep 30"
 
       workflow :fix do
         step :slow, by: :slow
