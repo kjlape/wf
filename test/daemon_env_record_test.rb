@@ -172,6 +172,30 @@ class DaemonEnvRecordTest < Minitest::Test
     end
   end
 
+  # Under the user unit the daemon gets the unit's environment, which
+  # neither restart nor this shell changes: what changed is said, and how
+  # to change it.
+  def test_under_the_unit_restart_says_what_changed_and_that_install_sets_them
+    with_env do |env|
+      unit = File.join(env["HOME"], ".config", "systemd", "user", "wf-daemon.service")
+      FileUtils.mkdir_p(File.dirname(unit))
+      File.write(unit, "[Service]\n")
+      last_daemon(env, { "CLAUDE_CONFIG_DIR" => "/cfg" })
+      run = lambda do |*argv|
+        start_daemon(env) if argv.include?("start")
+        ["", "", Status.new(true)]
+      end
+      err = StringIO.new
+      code = Wf::Daemon::Command.new(env: env, cwd: env["HOME"], out: StringIO.new, err: err, clock: fast_clock,
+                                     bin_dir: Wf::CLI::BIN_DIR, run: run, spawn: ->(*) { flunk("spawned") },
+                                     wait: 5).call(["restart"])
+      assert_equal 0, code, err.string
+      assert_equal "wf: the new daemon's CLAUDE_CONFIG_DIR is unset (was set); agents will use ~/.claude\n" \
+                   "wf: the daemon's unit sets its agent variables; wf daemon install sets them from this shell\n",
+                   err.string
+    end
+  end
+
   def test_restart_usage_names_fresh_env
     with_env do |env|
       code, _, err = daemon(env, "restart", "--bogus")

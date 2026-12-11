@@ -18,6 +18,8 @@ module Wf
       # nothing. The new daemon gets the agent variables the last one
       # recorded (EnvRecord) over this shell's environment; --fresh-env
       # gives it this shell's, as does a missing record, which is said.
+      # Under the unit the daemon gets the unit's environment whatever
+      # restart has, and Start says what changed.
       class Restart
         USAGE = "usage: wf daemon restart [--why <text>] [--timeout <dur>] [--fresh-env]"
         NO_RECORD = "wf: no record of the last daemon's agent variables; the new daemon gets this shell's"
@@ -84,7 +86,7 @@ module Wf
         # the last daemon's recorded agent variables over it unless fresh.
         # Read before the stop, though the record outlives the daemon.
         def daemon_env(fresh)
-          return @ctx.env if fresh
+          return @ctx.env if fresh || @ctx.systemd.installed?
 
           last = EnvRecord.new(@ctx.paths).read
           return @ctx.env.merge(last["env"]) if last

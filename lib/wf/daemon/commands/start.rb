@@ -14,8 +14,11 @@ module Wf
       # with no daemon running, from before it writes its request until it
       # is done waiting on runs (Stopping.waiting?).
       # A daemon it starts records its agent variables (EnvRecord); each one
-      # that differs from the last daemon's record is named on err.
+      # that differs from the last daemon's record is named on err. Under the
+      # unit the daemon has the unit's, so that is said too.
       class Start
+        UNIT_SETS = "wf: the daemon's unit sets its agent variables; wf daemon install sets them from this shell"
+
         # env: what a detached daemon is started with, the caller's unless
         # restart restores the last daemon's agent variables.
         def initialize(ctx, env: ctx.env)
@@ -39,14 +42,15 @@ module Wf
           end
 
           last = record.read
-          if @ctx.systemd.installed?
+          unit = @ctx.systemd.installed?
+          if unit
             return 1 unless @ctx.start_unit
           else
             detach
           end
           return 1 unless (answer = @ctx.await_status)
 
-          changes(last, answer["pid"])
+          changes(last, answer["pid"], unit)
 
           @ctx.out.puts "wf: the daemon is running (wf #{answer["version"]}, pid #{answer["pid"]})#{paused}"
           0
@@ -75,11 +79,13 @@ module Wf
         # Names each agent variable the daemon (pid) recorded otherwise than
         # the last daemon: nothing when either has no record (the first
         # daemon; one from before Agent env).
-        def changes(last, pid)
+        def changes(last, pid, unit)
           now = record.read
           return unless last && now && now["pid"] == pid
 
-          EnvRecord.changes(last["env"], now["env"]).each { |line| @ctx.err.puts line }
+          lines = EnvRecord.changes(last["env"], now["env"])
+          lines << UNIT_SETS if unit && !lines.empty?
+          lines.each { |line| @ctx.err.puts line }
         end
 
         # `wf daemon run` in its own process group, its output to daemon.log.
