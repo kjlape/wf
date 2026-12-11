@@ -524,7 +524,7 @@ class HooksTrustTest < Minitest::Test
     assert_equal 4, lines.size
     assert_equal '- r-1: fix, "ask <U+0040>octocat in <U+0023>42 <U+003C>!-- <U+0060>x<U+0060> <U+005B>a<U+005D>(https<U+003A>//b) ' \
                  '<U+007E><U+007E>no<U+007E><U+007E> snake_case - r-9: fix<U+202E>"', lines[2]
-    assert_equal "- not started: <U+002A>bold<U+002A>, \"#{"x" * 199}…\": <U+005F>why<U+005F> #{"y" * 193}…", lines[3]
+    assert_equal "- not started: <U+002A>bold<U+002A>, \"#{"x" * 199}…\": its reason stays on the machine, in wf's output", lines[3]
   end
 
   def test_it_expires_after_seven_days_and_its_runs_never_start

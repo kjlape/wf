@@ -31,14 +31,16 @@ module Wf
       # A kind that raises fails the hook and sits the rest of the pass out.
       class Kind
         # key: the owner key. state: the hook's, locked. refuse: called with a
-        # key and why for what can't be read, shown as not forwarded.
-        def initialize(hook, env:, clock:, key:, state:, refuse: ->(_key, _why) {})
+        # key and why for what can't be read, shown as not forwarded. tell:
+        # called with a line for the machine's output alone.
+        def initialize(hook, env:, clock:, key:, state:, refuse: ->(_key, _why) {}, tell: ->(_line) {})
           @hook = hook
           @env = env
           @clock = clock
           @key = key
           @state = state
           @refuse = refuse
+          @tell = tell
         end
 
         # The item's `kind` in the state; the word in the hook's `sends` that

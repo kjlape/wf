@@ -52,6 +52,29 @@ module Wf
         LINE_ASKED_ANEW = %(- waiting on a new request: %<workflow>s, "%<request>s": %<why>s)
         RUN_EXPIRED = "it expired after 7 days"
 
+        # What's posted of why a run didn't start: wf's own words, never a path
+        # on the machine or what a child wrote last. The output on the machine
+        # has the rest.
+        WORD = "[A-Za-z0-9_-]{1,64}"
+        POSTED = [
+          [/\A#{Waiting::Start::STOPPED}\z/o, ->(_) { Waiting::Start::STOPPED }],
+          [/ is gone\z/, ->(_) { "its directory is gone" }],
+          [/\Ano workflow for /, ->(_) { "no workflow for its project" }],
+          [/\A(no workflow :#{WORD})(?: in workflow\.rb\b|\z)/o, ->(m) { m[1] }],
+          [/\A(workflow :#{WORD} needs)((?: --input #{WORD}=<value>)+)\z/o, ->(m) { "#{m[1]}#{m[2].gsub("=<value>", "")}" }],
+          [/ changed before this run started\z| is not trusted \(sha256 /, ->(_) { Waiting::Start::CHANGED }],
+          [/\Arun r-\h+ did not start within \d+ s and was stopped/, ->(_) { "it did not start in time" }],
+          [/\Athe daemon (did not answer|closed the connection)/, ->(_) { "the daemon did not answer" }]
+        ].freeze
+        UNSAID = "its reason stays on the machine, in wf's output"
+
+        def self.posted(why)
+          POSTED.each do |form, said|
+            m = form.match(why) and return said.(m)
+          end
+          UNSAID
+        end
+
         # Why a held answer is dropped.
         WHY_VIA = "the workflow was approved via %<hook>s"
         WHY_DECLINED = "the request was declined via %<hook>s"
@@ -376,7 +399,10 @@ module Wf
 
         # Every run waiting for the code, in every project, with the daemon's
         # own environment.
-        def start(request) = starter.call(request["digest"])
+        # Why one didn't start is told in full on the machine alone.
+        def start(request)
+          starter.call(request["digest"]).each { |o| @tell.(o.to_s.delete_prefix("wf: ")) if o.mine && o.state == :failed }
+        end
         def starter = @starter ||= Waiting::Start.new(@env, clock: @clock)
 
         # The request, ended if its time is up or its runs have nowhere to run.
@@ -454,7 +480,7 @@ module Wf
           case run["state"]
           when "outdated" then Waiting::Start::CHANGED
           when "expired" then RUN_EXPIRED
-          else plain(run["why"].to_s)
+          else plain(self.class.posted(run["why"].to_s))
           end
         end
 
