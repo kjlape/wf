@@ -1,9 +1,9 @@
 # frozen_string_literal: true
 
 require "json"
-require "open3"
 require "shellwords"
 require_relative "../adapter"
+require_relative "../subprocess"
 
 module Wf
   module Adapters
@@ -28,7 +28,7 @@ module Wf
         end
 
         def call(*args)
-          out, err, st = Open3.capture3(@bin, *args)
+          out, err, st = Subprocess.capture3(@bin, *args)
           [out, err, st.exitstatus]
         rescue Errno::ENOENT
           raise Adapter::Missing, "herdr: #{@bin} not found on PATH"
@@ -306,7 +306,7 @@ module Wf
       end
 
       def git_root(dir)
-        out, _err, st = Open3.capture3("git", "-C", dir, "rev-parse", "--show-toplevel")
+        out, _err, st = Subprocess.capture3("git", "-C", dir, "rev-parse", "--show-toplevel")
         st.success? ? out.strip : nil
       rescue Errno::ENOENT
         nil

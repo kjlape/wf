@@ -4,14 +4,16 @@ require "test_helper"
 require "open3"
 require "pty"
 require "rbconfig"
+require "yaml"
 
 # Cycle detach 08: Ctrl-\ in a terminal run's own terminal moves the run to
-# the daemon as wf detach does (overview Q4). The terminal driver turns the
-# key into SIGQUIT for its foreground process group, so the test sends
-# SIGQUIT to a runner (the wf-terminal-run fixture) whose stdin, stdout and
-# stderr are a pty. The daemon runs in a thread under a temp
-# XDG_STATE_HOME. Every process signalled is one this test spawned, and each
-# is killed in teardown.
+# the daemon as wf detach does (overview Q4). The runner (the wf-terminal-run
+# fixture) is in the foreground of a pty that is its controlling terminal,
+# and the test types the key there, so the terminal driver signals its whole
+# foreground process group: the runner and whatever it has running, as in a
+# real terminal. The daemon runs in a thread under a temp XDG_STATE_HOME.
+# Every process signalled is one this test spawned, and each is killed in
+# teardown.
 class DetachKeyTest < Minitest::Test
   include WfTestHelpers
 
@@ -19,6 +21,9 @@ class DetachKeyTest < Minitest::Test
   TERMINAL = File.expand_path("fixtures/wf-terminal-run", __dir__)
   GIT_ENV = { "GIT_AUTHOR_NAME" => "t", "GIT_AUTHOR_EMAIL" => "t@example.invalid",
               "GIT_COMMITTER_NAME" => "t", "GIT_COMMITTER_EMAIL" => "t@example.invalid" }.freeze
+
+  DETACH_KEY = "\x1C" # Ctrl-\
+  CTRL_C = "\x03"
 
   WORKFLOW = <<~RUBY
     human :owner
@@ -41,6 +46,23 @@ class DetachKeyTest < Minitest::Test
     end
   RUBY
 
+  AGENT = <<~RUBY
+    agent :dev, launch: "claude"
+
+    workflow :build do
+      step :build, by: :dev, prompt: "Build it."
+    end
+  RUBY
+
+  WORKTREE = <<~RUBY
+    worktree
+    human :owner
+
+    workflow :fix do
+      step :approve, by: :owner, prompt: "Ship it?"
+    end
+  RUBY
+
   def setup
     # A short prefix: a unix socket path is limited to 107 bytes.
     @tmp = File.realpath(Dir.mktmpdir("wfk"))
@@ -50,10 +72,7 @@ class DetachKeyTest < Minitest::Test
     @repo = File.join(@tmp, "notes")
     FileUtils.mkdir_p(@repo)
     git("init", "--quiet", "--initial-branch=main")
-    File.write(File.join(@repo, "workflow.rb"), WORKFLOW)
-    git("add", "-A")
-    git("commit", "--quiet", "-m", "init")
-    Wf::Trust.from_env(@env).trust!(Wf::Loader.digest(WORKFLOW))
+    workflow(WORKFLOW)
     @pids = []
     @screen = +""
   end
@@ -73,14 +92,20 @@ class DetachKeyTest < Minitest::Test
       nil
     end
     @reader&.kill
-    @master&.close
-    @slave&.close
+    [@master, @keyboard].each { |io| io&.close }
     FileUtils.rm_rf(@tmp)
   end
 
   def git(*args)
     _, err, st = Open3.capture3(GIT_ENV, "git", "-C", @repo, *args)
     raise err unless st.success?
+  end
+
+  def workflow(source)
+    File.write(File.join(@repo, "workflow.rb"), source)
+    git("add", "-A")
+    git("commit", "--quiet", "-m", "workflow")
+    Wf::Trust.from_env(@env).trust!(Wf::Loader.digest(source))
   end
 
   def start_daemon
@@ -106,21 +131,18 @@ class DetachKeyTest < Minitest::Test
   def state(run) = Wf::Signatures.project(events(run))
   def after(run, type) = events(run).drop_while { |e| e["type"] != type }
 
-  # A terminal `wf run <workflow>` on a pty, in its own process group (the
-  # key's signal goes to the runner only); returns [pid, run] once the
-  # run's log has until_type.
-  def terminal_run(workflow, until_type)
+  # A terminal `wf run <workflow>` in the foreground of a pty of its own;
+  # returns [pid, run] once the run's log has until_type.
+  def terminal_run(workflow, until_type, env = {})
     before = store.runs
-    @master, @slave = PTY.open
+    @master, @keyboard, pid = PTY.spawn(@env.merge("WF_TEST_DETACH_SEEN" => File.join(@tmp, "seen"), **env),
+                                        RbConfig.ruby, TERMINAL, @repo, "run", workflow, "go", unsetenv_others: true)
+    @pids << pid
     @reader = Thread.new do
       loop { @screen << @master.readpartial(4096).delete("\r") }
     rescue IOError, Errno::EIO
       nil
     end
-    pid = Process.spawn(@env.merge("WF_TEST_DETACH_SEEN" => File.join(@tmp, "seen")), RbConfig.ruby, TERMINAL,
-                        @repo, "run", workflow, "go", pgroup: true, unsetenv_others: true,
-                                                      in: @slave, out: @slave, err: @slave)
-    @pids << pid
     run = nil
     wait_for do
       raise "wf run exited: #{@screen}" if Process.wait(pid, Process::WNOHANG)
@@ -131,8 +153,65 @@ class DetachKeyTest < Minitest::Test
     [pid, run]
   end
 
+  def type(key) = @keyboard.write(key)
+
+  # The terminal's herdr and git: real processes that can hang (#hang).
+  def slow_herdr = { "WF_TEST_HERDR" => "1", "HERDR_BIN_PATH" => fixture("slow-herdr"), "HERDR_ENV" => "1",
+                     "HERDR_WORKSPACE_ID" => "w1" }
+
+  def slow_git
+    bin = File.join(@tmp, "bin")
+    FileUtils.mkdir_p(bin)
+    File.symlink(fixture("slow-git"), File.join(bin, "git"))
+    real = ENV.fetch("PATH").split(":").map { |d| File.join(d, "git") }.find { |f| File.executable?(f) }
+    File.symlink(real, File.join(@tmp, "real-git"))
+    { "PATH" => "#{bin}:#{ENV.fetch("PATH")}" }
+  end
+
+  def fixture(name) = File.expand_path("fixtures/#{name}", __dir__)
+
+  # The next herdr or git call hangs for seconds.
+  def hang(seconds) = File.write(File.join(@tmp, "hang"), seconds.to_s)
+
+  # The pid of the call that hangs, once it does.
+  def in_flight
+    file = File.join(@tmp, "in-flight")
+    wait_for { File.exist?(file) }
+    File.read(file).to_i
+  end
+
+  def assert_gone(pid)
+    Process.kill(0, pid)
+    flunk "process #{pid} outlived the runner"
+  rescue Errno::ESRCH
+    pass
+  end
+
+  # Where the daemon's child finds the agent's tab: at work in it still.
+  def daemon_has_the_agents_tab
+    @env["WF_TEST_FAKE_SCRIPT"] = File.join(@tmp, "daemon.yml")
+    File.write(@env["WF_TEST_FAKE_SCRIPT"],
+               { "open_tabs" => [{ "tab" => "fake-tab-1", "pane" => "fake-pane-1", "status" => "busy" }] }.to_yaml)
+  end
+
+  def assert_detached(pid, run, waiting)
+    assert_equal 0, exit_status(pid).exitstatus, @screen
+    detached = after(run, "run.detached")
+    assert_equal ["key", waiting], detached.dig(0, "payload").values_at("via", "waiting")
+    assert_equal ["run.started", "resume"], [detached[1]["type"], detached[1].dig("payload", "cause")]
+    refute_includes types(run), "run.ended"
+    @pids << registry.all.find { |e| e["run"] == run }&.fetch("pid")
+  end
+
+  def assert_interrupted(pid, run)
+    assert_equal 130, exit_status(pid).exitstatus, @screen
+    ended = events(run).find { |e| e["type"] == "run.ended" } or flunk("no run.ended")
+    assert_equal({ "cause" => "error", "reason" => "interrupted", "rc" => 130 }, ended["payload"])
+    refute_includes types(run), "run.detached"
+  end
+
   def exit_status(pid)
-    _, status = Process.wait2(pid)
+    status = wait_for { Process.wait2(pid, Process::WNOHANG)&.last }
     @pids.delete(pid)
     status
   end
@@ -142,7 +221,7 @@ class DetachKeyTest < Minitest::Test
     pid, run = terminal_run("fix", "turn.started")
     assert_includes @screen, "wf: #{run} started (fix); wf detach #{run} or Ctrl-\\ moves it to the daemon\n"
 
-    Process.kill("QUIT", pid)
+    type DETACH_KEY
     assert_equal 0, exit_status(pid).exitstatus, @screen
     wait_for { @screen.include?("this terminal is free") }
     assert_includes @screen, "wf: #{run} detached to the daemon; this terminal is free\n"
@@ -160,7 +239,7 @@ class DetachKeyTest < Minitest::Test
   def test_with_no_daemon_the_key_says_so_and_the_run_goes_on
     pid, run = terminal_run("fix", "turn.started")
 
-    Process.kill("QUIT", pid)
+    type DETACH_KEY
     refusal = "wf: the daemon is not running; wf daemon start (or wf daemon install), then wf detach #{run}\n"
     wait_for { @screen.include?(refusal) }
     assert_nil Process.wait(pid, Process::WNOHANG), "the runner goes on"
@@ -179,7 +258,7 @@ class DetachKeyTest < Minitest::Test
     start_daemon
     pid, run = terminal_run("between", "script.started")
 
-    Process.kill("QUIT", pid)
+    type DETACH_KEY
     line = "wf: #{run} is running a script (work: until [ -f \"$HOME/release\" ]; do sleep 0.02; done); " \
            "it moves to the daemon when the script ends\n"
     wait_for { @screen.include?(line) }
@@ -197,11 +276,57 @@ class DetachKeyTest < Minitest::Test
   def test_ctrl_c_still_ends_the_run_interrupted
     pid, run = terminal_run("fix", "turn.started")
 
-    Process.kill("INT", pid)
-    assert_equal 130, exit_status(pid).exitstatus, @screen
-    ended = events(run).find { |e| e["type"] == "run.ended" } or flunk("no run.ended")
-    assert_equal({ "cause" => "error", "reason" => "interrupted", "rc" => 130 }, ended["payload"])
-    refute_includes types(run), "run.detached"
+    type CTRL_C
+    assert_interrupted(pid, run)
+  end
+
+  # The terminal signals the runner's herdr and git calls with it. Neither
+  # key's signal may end the run another way because one was under way.
+  def test_the_key_spares_a_herdr_call_under_way
+    workflow(AGENT)
+    daemon_has_the_agents_tab
+    start_daemon
+    pid, run = terminal_run("build", "turn.started", slow_herdr)
+    wait_for { events(run).any? { |e| e.dig("payload", "signal") == "busy" } }
+    hang(1)
+    in_flight
+
+    type DETACH_KEY
+    assert_detached(pid, run, "agent")
+  end
+
+  def test_the_key_spares_a_git_call_under_way
+    workflow(WORKTREE)
+    start_daemon
+    hang(1)
+    pid, run = terminal_run("fix", "run.started", slow_git)
+    in_flight
+
+    type DETACH_KEY
+    assert_detached(pid, run, nil)
+    assert_includes types(run), "worktree.created"
+  end
+
+  def test_ctrl_c_ends_the_run_and_a_herdr_call_under_way
+    workflow(AGENT)
+    pid, run = terminal_run("build", "turn.started", slow_herdr)
+    hang(100)
+    herdr = in_flight
+
+    type CTRL_C
+    assert_interrupted(pid, run)
+    assert_gone(herdr)
+  end
+
+  def test_ctrl_c_ends_the_run_and_a_git_call_under_way
+    workflow(WORKTREE)
+    hang(100)
+    pid, run = terminal_run("fix", "run.started", slow_git)
+    git = in_flight
+
+    type CTRL_C
+    assert_interrupted(pid, run)
+    assert_gone(git)
   end
 
   # Which runners trap the key: a terminal runner on a tty only. Not one

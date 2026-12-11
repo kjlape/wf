@@ -1,0 +1,34 @@
+# frozen_string_literal: true
+
+require "open3"
+
+module Wf
+  # The commands wf runs for itself, herdr's and git's. They stay in wf's own
+  # process group, so that Ctrl-C ends them with the run and git's hooks,
+  # filters and transports can ask at the terminal. The terminal sends Ctrl-\
+  # to that whole group too, so while a runner traps it (DetachSignal) they
+  # start with SIGQUIT ignored, which exec keeps.
+  module Subprocess
+    IGNORING_QUIT = ["/bin/sh", "-c", 'trap "" QUIT; exec "$@"', "sh"].freeze
+    QUIT = Signal.list.fetch("QUIT")
+
+    class << self
+      # Set while this process's Ctrl-\ is a request to detach.
+      attr_writer :quit_trapped
+
+      # Open3.capture3 of argv.
+      def capture3(*argv)
+        return Open3.capture3(*argv) unless @quit_trapped
+
+        out, err, st = Open3.capture3(*IGNORING_QUIT, *argv)
+        # Killed before the shell's trap, so argv had not started.
+        out, err, st = Open3.capture3(*IGNORING_QUIT, *argv) while st.termsig == QUIT
+        # What the shell exits with where spawning argv itself raises.
+        raise Errno::ENOENT, argv.first if st.exitstatus == 127
+        raise Errno::EACCES, argv.first if st.exitstatus == 126
+
+        [out, err, st]
+      end
+    end
+  end
+end
