@@ -18,16 +18,24 @@
 # poll reports every comment on each issue but wf's closing one, and
 # every 👍 on those comments, as they are now; close comments with the outcome
 # and closes the issue; both say when the issue was deleted (gone). A ref is "<owner>/<repo>#<number>".
+#
+# Anyone can write a marker in a public repository, so one counts only as the
+# last line of something gh's own account posted (which may be the owner's).
+require "digest"
 require_relative "../lib/wf_hook"
 
 module WfHookGithub
   TITLE_MAX = 80
+  # GitHub's own limits, in characters.
+  BODY_MAX = 65_536
+  LABEL_MAX = 50
+  LABEL_DESCRIPTION_MAX = 100
   LABEL_COLOR = "5319e7"
   PROJECT_LABEL_COLOR = "d4c5f9"
   HOW_WITH_OPTIONS = "👍 the option you pick. To add a note, comment first, then 👍 the option. " \
                      "To answer in your own words, comment and 👍 your own comment."
   HOW_WITHOUT_OPTIONS = "Comment to answer."
-  OPTION_MARKER = /<!-- wf:option (\d+) -->/
+  OPTION_MARKER = /\A<!-- wf:option (\d+) -->\z/
   CLOSED_MARKER = "<!-- wf:closed -->"
 
   module_function
@@ -47,30 +55,22 @@ module WfHookGithub
     { "ref" => "#{repo}##{issue["number"]}", "url" => issue["url"] }
   end
 
-  # Raw signals only: wf's comments are told apart by marker, never by author,
-  # and the whitelist and the 👍 rules are wf's, not the adapter's.
+  # Raw signals only: wf's comments are told apart by a trusted marker, and the
+  # whitelist and the 👍 rules are wf's, not the adapter's.
   def poll(req)
-    gone = []
-    signals = req["items"].to_a.flat_map do |item|
-      repo, number = parse_ref(item["ref"])
-      issue_signals(item["key"], repo, number)
-    rescue WfHook::Error => e
-      return { "error" => "#{item["ref"]}: #{e.message}" } unless repo && deleted?(repo, number)
-
-      gone << item["key"]
-      []
+    me unless req["items"].to_a.empty? # not logged in, or no gh: the whole poll fails
+    WfHook.collect(req["items"], gone: method(:deleted_item?)) do |item|
+      issue_signals(item["key"], *parse_ref(item["ref"]))
     end
-    gone.empty? ? { "signals" => signals } : { "signals" => signals, "gone" => gone }
   end
 
   def issue_signals(key, repo, number)
-    comments = api("repos/#{repo}/issues/#{number}/comments").reject { |c| c["body"].to_s.include?(CLOSED_MARKER) }
+    comments = api("repos/#{repo}/issues/#{number}/comments").reject { |c| marker(c) == CLOSED_MARKER }
     comments.flat_map do |c|
       id = c["id"].to_s
-      option = c["body"].to_s[OPTION_MARKER, 1]
       comment = { "key" => key, "kind" => "comment", "id" => id, "author" => c.dig("user", "login"),
                   "text" => c["body"], "at" => c["created_at"], "url" => c["html_url"],
-                  "option" => option&.to_i }
+                  "option" => option_of(c) }
       [comment, *thumbs_up(key, repo, c)]
     end
   end
@@ -89,17 +89,23 @@ module WfHookGithub
 
   # Every page of a GitHub REST list, flattened (gh api --paginate --slurp
   # prints one array per page).
-  def api(path) = JSON.parse(gh("api", path, "--paginate", "--slurp")).flatten(1)
+  def api(path) = gh_json("api", path, "--paginate", "--slurp").flatten(1)
 
   def close(req)
     repo, number = parse_ref(req.dig("item", "ref"))
-    gh("issue", "comment", number, "--repo", repo, "--body", "#{req.dig("outcome", "text")}\n\n<!-- wf:closed -->")
+    gh("issue", "comment", number, "--repo", repo, "--body", text_with(req.dig("outcome", "text").to_s, CLOSED_MARKER))
     gh("issue", "close", number, "--repo", repo)
     {}
   rescue WfHook::Error
     raise unless repo && deleted?(repo, number)
 
     { "gone" => true }
+  end
+
+  def deleted_item?(item)
+    deleted?(*parse_ref(item["ref"]))
+  rescue WfHook::Error # no ref at all
+    false
   end
 
   # GitHub answers 410 Gone for a deleted issue, to a login that can read the
@@ -113,22 +119,36 @@ module WfHookGithub
   end
 
   def issues_on?(repo)
-    JSON.parse(gh("api", "repos/#{repo}"))["has_issues"] == true
+    gh_json("api", "repos/#{repo}")["has_issues"] == true
   rescue WfHook::Error
     false
   end
 
+  # The login gh runs as, looked up once per call.
+  def me
+    @me ||= gh_json("api", "user")["login"] or raise WfHook::Error, "gh api user: no login"
+  end
+
+  # The marker line of an issue or comment, or "" when it has none or
+  # somebody else posted it.
+  def marker(item)
+    line = WfHook.last_line(item["body"])
+    line.start_with?("<!-- wf:") && (item["author"] || item["user"]).to_h["login"] == me ? line : ""
+  end
+
+  # N when the comment is wf's for option N, else nil.
+  def option_of(comment) = marker(comment)[OPTION_MARKER, 1]&.to_i
+
   # The issue already carrying the key's marker, open or closed. The search is
-  # GitHub's and loose; the body decides.
+  # GitHub's and loose; the marker decides.
   def existing(repo, key)
-    marker = key_marker(key)
-    found = JSON.parse(gh("issue", "list", "--repo", repo, "--label", "wf", "--state", "all",
-                          "--search", %("wf:key #{key}" in:body), "--json", "number,url,body"))
-    found.find { |i| i["body"].to_s.include?(marker) }
+    found = gh_json("issue", "list", "--repo", repo, "--label", "wf", "--state", "all",
+                    "--search", %("wf:key #{key}" in:body), "--json", "number,url,body,author")
+    found.find { |i| marker(i) == key_marker(key) }
   end
 
   def open_issue(repo, q)
-    labels = ["wf", "wf:#{q["project"]}"]
+    labels = ["wf", project_label(q["project"])]
     ensure_labels(repo, labels, q["project"])
     url = gh("issue", "create", "--repo", repo, "--title", title(q["text"]), "--body", body(q),
              *labels.flat_map { |l| ["--label", l] }).strip
@@ -150,16 +170,26 @@ module WfHookGithub
   def posted_options(repo, number, options)
     return [] if options.to_a.empty?
 
-    api("repos/#{repo}/issues/#{number}/comments").filter_map { |c| c["body"].to_s[OPTION_MARKER, 1]&.to_i }
+    api("repos/#{repo}/issues/#{number}/comments").filter_map { |c| option_of(c) }
   end
 
   def ensure_labels(repo, labels, project)
-    have = JSON.parse(gh("label", "list", "--repo", repo, "--search", "wf", "--json", "name", "--limit", "1000"))
-               .map { |l| l["name"] }
+    have = gh_json("label", "list", "--repo", repo, "--search", "wf", "--json", "name", "--limit", "1000")
+           .map { |l| l["name"] }
     (labels - have).each do |label|
       color, description = label == "wf" ? [LABEL_COLOR, "A question from a wf agent"] : [PROJECT_LABEL_COLOR, "wf questions from #{project}"]
-      gh("label", "create", label, "--repo", repo, "--color", color, "--description", description, "--force")
+      gh("label", "create", label, "--repo", repo, "--color", color, "--description", WfHook.clip(description, chars: LABEL_DESCRIPTION_MAX), "--force")
     end
+  end
+
+  # wf:<project>; one too long for GitHub is cut, and ends in a digest of the
+  # whole name, so no two projects share a label.
+  def project_label(project)
+    label = "wf:#{project}"
+    return label if label.length <= LABEL_MAX
+
+    digest = Digest::SHA256.hexdigest(project)[0, 6]
+    WfHook.clip(label, chars: LABEL_MAX - digest.length) + digest
   end
 
   def title(text)
@@ -167,15 +197,22 @@ module WfHookGithub
     line.length > TITLE_MAX ? "#{line[0, TITLE_MAX - 1]}…" : line
   end
 
+  # text, then the paragraphs after it (the last is a marker), text cut so that
+  # GitHub takes the whole.
+  def text_with(text, *paragraphs)
+    rest = paragraphs.map { |p| "\n\n#{p}" }.join
+    WfHook.clip(text, chars: BODY_MAX - rest.length, bytes: WfHook::ARG_BYTES - rest.bytesize) + rest
+  end
+
   def body(q)
     how = q["options"].to_a.empty? ? HOW_WITHOUT_OPTIONS : HOW_WITH_OPTIONS
-    [q["text"].to_s.strip, "run #{q["run"]} · #{q["project"]} · #{q["step"]} · #{q["role"]}", how,
-     key_marker(q["key"])].join("\n\n")
+    text_with(q["text"].to_s.strip, "run #{q["run"]} · #{q["project"]} · #{q["step"]} · #{q["role"]}", how,
+              key_marker(q["key"]))
   end
 
   def option_comment(option, n)
     text = [option["label"], option["description"]].reject { |s| s.to_s.empty? }.join(" — ")
-    "#{n}. #{text}\n\n<!-- wf:option #{n} -->"
+    text_with("#{n}. #{text}", "<!-- wf:option #{n} -->")
   end
 
   def key_marker(key) = "<!-- wf:key #{key} -->"
@@ -188,6 +225,8 @@ module WfHookGithub
   end
 
   def gh(*argv) = WfHook.sh("gh", *argv.map(&:to_s))
+
+  def gh_json(*argv) = WfHook.json(gh(*argv), "gh")
 end
 
 if $PROGRAM_NAME == __FILE__

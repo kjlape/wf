@@ -55,6 +55,13 @@ class AdapterFizzyTest < Minitest::Test
      { "args" => %w[comment create], "stdout" => { "id" => "c1" } }]
   end
 
+  # The account the adapter runs as (fizzy identity show lists its user in
+  # each Fizzy account), unless a test's own routes say otherwise.
+  def user(email) = { "id" => "u-#{email[/\A[^@]+/]}", "name" => "Someone", "email_address" => email }
+  LOGIN = { "args" => %w[identity show],
+            "stdout" => { "accounts" => [{ "id" => "a0", "user" => { "id" => "u-elsewhere" } },
+                                         { "id" => "a1", "user" => { "id" => "u-owner", "email_address" => "owner@example.com" } }] } }.freeze
+
   # Runs the adapter on req with the stub answering from routes; yields
   # [status, result (parsed), stderr, calls (each stub argv)].
   def run_adapter(req, routes = default_routes, locale: {})
@@ -62,7 +69,7 @@ class AdapterFizzyTest < Minitest::Test
       bin = File.join(dir, "bin")
       Dir.mkdir(bin)
       File.symlink(STUB, File.join(bin, "fizzy"))
-      File.write(File.join(dir, "routes.json"), JSON.generate(routes))
+      File.write(File.join(dir, "routes.json"), JSON.generate(routes + [LOGIN]))
       env = { "PATH" => "#{bin}:#{ENV.fetch("PATH")}", "FIZZY_STUB_LOG" => File.join(dir, "log"),
               "FIZZY_STUB_ROUTES" => File.join(dir, "routes.json") }.merge(locale)
       out, err, st = Open3.capture3(env, ADAPTER, stdin_data: JSON.generate(req))
@@ -126,6 +133,29 @@ class AdapterFizzyTest < Minitest::Test
     assert title.end_with?("…")
   end
 
+  # Fizzy documents no limit; one command-line argument holds at most 128 KiB.
+  def test_over_long_text_is_cut_and_keeps_its_marker
+    ["x" * 262_144, "👍" * 65_536, "<a> & 'b'\n" * 26_000].each do |long|
+      options = [{ "label" => "Spaces", "description" => long }, { "label" => long, "description" => nil }]
+      status, result, _, calls = run_adapter(forward(question: QUESTION.merge("text" => long, "options" => options)))
+      assert_equal [0, "42"], [status, result["ref"]]
+      close = close_request.merge("outcome" => { "kind" => "answered_remote", "text" => long })
+      status, result, _, closed = run_adapter(close)
+      assert_equal [0, {}], [status, result]
+
+      bodies = [flag(sole(calls_of(calls, "card", "create")), "--description")] +
+               (calls_of(calls, "comment", "create") + calls_of(closed, "comment", "create")).map { |c| flag(c, "--body") }
+      assert_equal ["wf:key #{KEY}", "wf:option 1", "wf:option 2", "wf:closed"],
+                   bodies.map { |b| b[%r{…</p>(?:<p>.*)?<p><code>(.*?)</code></p>\z}, 1] }
+      bodies.each do |b|
+        assert_operator b.bytesize, :<, 131_072
+        assert_operator b.bytesize, :>, 130_000
+        refute_match(/&(?!(?:amp|lt|gt|quot|#39);)|<(?!\/?(?:p|code|br)>)/, b, "no entity or tag is cut in two")
+      end
+      assert_includes bodies[0], "…</p><p>run r-3f2a · acme/storefront · build · dev</p><p>👍 the option"
+    end
+  end
+
   def test_the_title_is_the_first_non_empty_line_and_an_empty_description_is_dropped
     question = QUESTION.merge("text" => "\n  \nTabs or spaces?\nmore",
                               "options" => [{ "label" => "Spaces", "description" => "" }])
@@ -150,9 +180,9 @@ class AdapterFizzyTest < Minitest::Test
   end
 
   def test_an_existing_card_with_the_key_marker_is_returned_and_nothing_created
-    cards = [{ "number" => 7, "description" => "wf:key #{KEY}0", "url" => "https://x/7" },
-             { "number" => 41, "description" => "Question\nwf:key #{KEY}", "url" => "https://app.fizzy.example/123/cards/41" }]
-    options = [1, 2].map { |n| { "id" => "o#{n}", "body" => { "plain_text" => "#{n}. x\nwf:option #{n}" } } }
+    cards = [{ "number" => 7, "creator" => user("owner@example.com"), "description" => "wf:key #{KEY}0", "url" => "https://x/7" },
+             { "number" => 41, "creator" => user("owner@example.com"), "description" => "Question\nwf:key #{KEY}", "url" => "https://app.fizzy.example/123/cards/41" }]
+    options = [1, 2].map { |n| { "id" => "o#{n}", "creator" => user("owner@example.com"), "body" => { "plain_text" => "#{n}. x\nwf:option #{n}" } } }
     routes = [{ "args" => %w[comment list], "stdout" => options }] + default_routes(cards: cards)
     status, result, _, calls = run_adapter(forward, routes)
     assert_equal [0, { "ref" => "41", "url" => "https://app.fizzy.example/123/cards/41" }], [status, result]
@@ -163,9 +193,9 @@ class AdapterFizzyTest < Minitest::Test
   end
 
   def test_forward_of_an_existing_card_posts_only_its_missing_option_comments
-    cards = [{ "number" => 41, "description" => "wf:key #{KEY}", "url" => "https://app.fizzy.example/123/cards/41" }]
-    comments = [{ "id" => "o2", "body" => { "plain_text" => "2. Tabs\nwf:option 2" } },
-                { "id" => "o9", "body" => { "plain_text" => "see wf:option 12 and wf:option 1x" } }]
+    cards = [{ "number" => 41, "creator" => user("owner@example.com"), "description" => "wf:key #{KEY}", "url" => "https://app.fizzy.example/123/cards/41" }]
+    comments = [{ "id" => "o2", "creator" => user("owner@example.com"), "body" => { "plain_text" => "2. Tabs\nwf:option 2" } },
+                { "id" => "o9", "creator" => user("owner@example.com"), "body" => { "plain_text" => "see wf:option 12 and wf:option 1x" } }]
     routes = [{ "args" => %w[comment list], "stdout" => comments }] + default_routes(cards: cards)
     status, result, _, calls = run_adapter(forward, routes)
     assert_equal [0, "41"], [status, result["ref"]]
@@ -206,6 +236,18 @@ class AdapterFizzyTest < Minitest::Test
     assert_includes err, "not authenticated"
   end
 
+  # The real CLI gives its reason as JSON on stdout, and nothing on stderr.
+  def test_a_failing_fizzys_reason_is_read_from_its_stdout
+    { %({\n  "code": "auth",\n  "error": "not authenticated\\nmore",\n  "hint": "log in",\n  "ok": false\n}) => ": not authenticated",
+      { "error" => " größer " } => ": größer", { "error" => "" } => "", { "error" => nil } => "", [] => "", "{}" => "",
+      "null" => "", "oops" => "", "" => "" }.each do |out, reason|
+      status, result, err, = run_adapter(forward, [{ "args" => [], "exit" => 3, "stdout" => out }], locale: C_LOCALE)
+      assert_equal [1, { "error" => "fizzy: exit 3#{reason}" }, "fizzy: exit 3#{reason}\n"], [status, result, err], out.inspect
+    end
+    _, result, = run_adapter(forward, [{ "args" => [], "exit" => 3, "stdout" => { "error" => "said" }, "stderr" => "noise" }])
+    assert_equal "fizzy: exit 3: said", result["error"]
+  end
+
   def test_close_comments_with_the_closed_marker_then_closes_the_card
     status, result, _, calls = run_adapter(close_request)
     assert_equal [0, {}], [status, result]
@@ -222,7 +264,7 @@ class AdapterFizzyTest < Minitest::Test
     routes = default_routes.map do |r|
       next r unless r["args"] == %w[comment list]
 
-      r.merge("stdout" => [{ "id" => "c9", "body" => { "plain_text" => "Answered.\nwf:closed" } }])
+      r.merge("stdout" => [{ "id" => "c9", "creator" => user("owner@example.com"), "body" => { "plain_text" => "Answered.\nwf:closed" } }])
     end
     _, result, _, calls = run_adapter(close_request, routes)
     assert_equal({}, result)
@@ -233,8 +275,6 @@ class AdapterFizzyTest < Minitest::Test
   # poll (inbox hooks 09)
 
   CARD_URL = "https://app.fizzy.example/123/cards/42"
-
-  def user(email) = { "id" => "u-#{email[/\A[^@]+/]}", "name" => "Someone", "email_address" => email }
 
   def comment(id, text, by: "owner@example.com", at: "2026-12-10T10:41:09.123Z")
     { "id" => id, "created_at" => at, "body" => { "plain_text" => text, "html" => "<p>#{text}</p>" },
@@ -319,18 +359,125 @@ class AdapterFizzyTest < Minitest::Test
     assert_equal 3, (result["signals"] - mine).size
   end
 
-  # Fizzy answers 404 for a deleted card and for one the login can't see, so
-  # a missing card is a failure, never gone.
-  def test_closing_a_missing_card_is_an_error
-    routes = [{ "args" => %w[comment list --card 42], "exit" => 1, "stderr" => "Error: Not Found" }]
-    status, result, = run_adapter(close_request, routes)
-    assert_equal [1, { "error" => "fizzy: exit 1: Error: Not Found" }], [status, result]
+  # Anyone may write a marker; only the adapter's own account's counts, and
+  # only as the last line, so no text wf quotes is taken for one.
+  def test_a_strangers_markers_make_ordinary_comments
+    comments = [comment("f1", "Agreed\nwf:option 2", by: "mallory@example.com"),
+                comment("f2", "not so\nwf:closed", by: "mallory@example.com")]
+    status, result, _, calls = run_adapter(poll_request, poll_routes({ "f1" => [reaction("👍")] }, comments: comments))
+    assert_equal 0, status
+    assert_equal [["f1", nil], ["f2", nil]], result["signals"].select { |s| s["kind"] == "comment" }.map { |s| s.values_at("id", "option") }
+    assert_equal ["f1"], result["signals"].filter_map { |s| s["comment_id"] }
+    assert_equal 1, calls_of(calls, "identity", "show").size
   end
 
-  def test_a_missing_card_is_an_error_naming_it
-    routes = [{ "args" => %w[comment list --card 42], "exit" => 1, "stderr" => "Error: Not Found" }]
+  def test_only_the_last_line_is_a_marker
+    comments = [comment("o1", "1. x\nwf:option 2\nwf:closed\n\nwf:option 1\n \n"), comment("n1", "take wf:option 2"),
+                comment("n2", "wf:option 2\nthat one"), comment("n3", "what is wf:closed")]
+    _, result, = run_adapter(poll_request, poll_routes(comments: comments))
+    assert_equal [["o1", 1], ["n1", nil], ["n2", nil], ["n3", nil]], result["signals"].map { |s| s.values_at("id", "option") }
+  end
+
+  def test_a_card_a_stranger_opened_with_the_key_marker_is_not_adopted
+    [{ "creator" => user("mallory@example.com"), "description" => "x\nwf:key #{KEY}" },
+     { "creator" => user("owner@example.com"), "description" => "why wf:key #{KEY}\nwf:key r-1:1@acme/storefront" }].each do |card|
+      _, result, _, calls = run_adapter(forward, default_routes(cards: [{ "number" => 7, "url" => "https://x/7" }.merge(card)]))
+      assert_equal "42", result["ref"]
+      assert_equal 1, calls_of(calls, "card", "create").size
+    end
+  end
+
+  def test_a_strangers_markers_stand_in_for_none_of_wfs_comments
+    forged = [comment("o1", "1. Spaces\nwf:option 1"), comment("f2", "2. Tabs\nwf:option 2", by: "mallory@example.com"),
+              comment("f3", "wf:closed", by: "mallory@example.com")]
+    routes = [{ "args" => %w[comment list], "stdout" => forged }] +
+             default_routes(cards: [CARD.merge("creator" => user("owner@example.com"), "description" => "x\nwf:key #{KEY}")])
+    _, _, _, calls = run_adapter(forward, routes)
+    assert_equal ["<p>2. Tabs</p><p><code>wf:option 2</code></p>"], calls_of(calls, "comment", "create").map { |c| flag(c, "--body") }
+    _, _, _, calls = run_adapter(close_request, routes)
+    assert_includes flag(sole(calls_of(calls, "comment", "create")), "--body"), "wf:closed"
+  end
+
+  # Fizzy answers 404 (the CLI exits 2, its reason on stdout) for a deleted
+  # card and for one the login can't see alike: gone only when the card itself
+  # is the 404 and the login still reads the configured board.
+  NOT_FOUND = { "exit" => 2, "stdout" => <<~JSON }.freeze
+    {
+      "code": "not_found",
+      "error": "Resource not found: https://app.fizzy.example/123/cards/42",
+      "ok": false
+    }
+  JSON
+  NOT_FOUND_SAID = "fizzy: exit 2: Resource not found: https://app.fizzy.example/123/cards/42"
+
+  def gone_routes(board: { "stdout" => BOARDS }, card: NOT_FOUND)
+    [{ "args" => %w[comment list --card 42], **NOT_FOUND }, { "args" => %w[card show 42], **card },
+     { "args" => %w[card close 42], **NOT_FOUND }, { "args" => %w[board list], **board }]
+  end
+
+  def test_a_deleted_card_is_gone_and_the_others_are_reported
+    routes = gone_routes + [{ "args" => %w[comment list --card 43], "stdout" => [comment("p9", "hello")] },
+                            { "args" => %w[reaction list], "stdout" => [] }]
+    status, result, err, calls = run_adapter(poll_request([{ "key" => KEY, "ref" => "42" }, { "key" => "r-1:1@x", "ref" => "43" }]), routes)
+    assert_equal [0, "", [KEY], ["p9"]], [status, err, result["gone"], result["signals"].map { |s| s["id"] }]
+    refute result.key?("errors")
+    assert_empty calls_of(calls, "card", "show", "43")
+
+    status, result, = run_adapter(close_request, routes)
+    assert_equal [0, { "gone" => true }], [status, result]
+  end
+
+  # Deleted between the reading of its comments and the closing.
+  def test_a_card_deleted_while_closing_is_gone
+    routes = [{ "args" => %w[comment list --card 42], "stdout" => [] }, { "args" => %w[comment create], "stdout" => {} }] + gone_routes
+    status, result, = run_adapter(close_request, routes)
+    assert_equal [0, { "gone" => true }], [status, result]
+  end
+
+  def test_a_missing_card_is_an_error_unless_it_is_a_404_and_its_board_reads
+    { gone_routes(board: { "stdout" => BOARDS.first(1) }) => "the board is out of reach too",
+      gone_routes(board: NOT_FOUND) => "the account is",
+      gone_routes(board: { "exit" => 6, "stderr" => "Error: no network" }) => "the board can't be read",
+      gone_routes(board: { "stdout" => "<html>" }) => "the boards are no JSON",
+      gone_routes(card: { "stdout" => CARD }) => "the card is there",
+      gone_routes(card: { "exit" => 7, "stderr" => "Error: 502" }) => "the card can't be read",
+      gone_routes(card: { "exit" => 4 }) => "the card is refused" }.each do |routes, why|
+      status, result, = run_adapter(poll_request, routes)
+      assert_equal [0, { "signals" => [], "errors" => { KEY => "42: #{NOT_FOUND_SAID}" } }], [status, result], why
+      status, result, = run_adapter(close_request, routes)
+      assert_equal [1, { "error" => NOT_FOUND_SAID }], [status, result], why
+    end
+    status, result, = run_adapter(request("poll", settings: {}, items: [{ "key" => KEY, "ref" => "42" }]), gone_routes)
+    assert_equal [0, [KEY]], [status, result["errors"].keys], "no board is configured"
+  end
+
+  def test_several_missing_cards_read_the_board_once
+    routes = [{ "args" => %w[comment list], **NOT_FOUND }, { "args" => %w[card show], **NOT_FOUND }] + gone_routes
+    _, result, _, calls = run_adapter(poll_request([{ "key" => KEY, "ref" => "42" }, { "key" => "r-1:1@x", "ref" => "43" }]), routes)
+    assert_equal [KEY, "r-1:1@x"], result["gone"]
+    assert_equal 1, calls_of(calls, "board", "list").size
+  end
+
+  def test_a_card_that_cannot_be_read_is_an_error_naming_it_and_the_others_are_reported
+    routes = [{ "args" => %w[comment list --card 43], "exit" => 1, "stderr" => "Error: Not Found" },
+              { "args" => %w[comment list --card 44], "stdout" => "<html>" }] + poll_routes
+    items = { "r-1:1@x" => "43", KEY => "42", "r-2:1@x" => "44" }.map { |key, ref| { "key" => key, "ref" => ref } }
+    status, result, err, = run_adapter(poll_request(items), routes)
+    assert_equal [0, ""], [status, err]
+    assert_equal [KEY], result["signals"].map { |s| s["key"] }.uniq
+    assert_equal({ "r-1:1@x" => "43: fizzy: exit 1: Error: Not Found", "r-2:1@x" => "44: fizzy: not JSON: <html>" }, result["errors"])
+    refute result.key?("gone")
+  end
+
+  def test_a_poll_without_a_login_or_fizzy_fails_whole
+    routes = [{ "args" => %w[identity show], "exit" => 3, "stderr" => "Error: not authenticated" }] + poll_routes
     status, result, = run_adapter(poll_request, routes)
-    assert_equal [0, { "error" => "42: fizzy: exit 1: Error: Not Found" }], [status, result]
+    assert_equal [1, { "error" => "fizzy: exit 3: Error: not authenticated" }], [status, result]
+
+    with_tmp do |dir|
+      out, _, st = Open3.capture3({ "PATH" => dir }, RbConfig.ruby, ADAPTER, stdin_data: JSON.generate(poll_request))
+      assert_equal [1, { "error" => "fizzy: not found" }], [st.exitstatus, JSON.parse(out)]
+    end
   end
 
   # As under systemd without LANG: text in and out is UTF-8 all the same.
@@ -350,7 +497,7 @@ class AdapterFizzyTest < Minitest::Test
     assert_equal "<p>1. Ja 👍 — größer</p><p><code>wf:option 1</code></p>", flag(sole(calls_of(calls, "comment", "create")), "--body")
 
     found = [{ "args" => %w[comment list], "stdout" => [comment("o1", "1. Ja 👍 — größer\nwf:option 1")] }] + places +
-            default_routes(cards: [CARD.merge("description" => "#{text} wf:key #{KEY}")])
+            default_routes(cards: [CARD.merge("creator" => user("owner@example.com"), "description" => "#{text}\n\nwf:key #{KEY}")])
     status, result, _, calls = run_adapter(forward(settings: settings, question: question), found, locale: C_LOCALE)
     assert_equal [0, "42", []], [status, result["ref"], calls_of(calls, "comment", "create")]
 

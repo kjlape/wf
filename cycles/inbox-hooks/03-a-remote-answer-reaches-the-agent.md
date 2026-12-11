@@ -1,6 +1,6 @@
 # 03: a remote answer reaches the agent
 
-Status: done (2026-12-10). `rake test`: 1354 runs, 0 failures. Choices made while building are under "Decisions (made while building)" below; the new `ignored` reasons there are drafts for the owner's review.
+Status: done (2026-12-10). `rake test`: 1354 runs, 0 failures. Choices made while building are under "Decisions (made while building)" below.
 
 - **Depends on:** 02, 04. **Parallel with:** 05, 07, 09, 10, 11, 12 (wave 2). **Lane:** A.
 - **Size:** M, est ~195 LOC (bottom-up ~130 × 1.5: the poll phase ~20, the 👍 rules ~65, recording ~20, holding and releasing a pending answer ~10, ignored notes ~15; analogue: structured-questions 02, `wf reply --pick`). **Axis:** workflow step (the inbound half). At the breakpoint: if bottom-up passes 135 once written, split the pending hold (owner answer O4) into its own slice after 05.
@@ -54,7 +54,7 @@ A scripted comment then 👍 on option 1 from `octocat` records `question.answer
 - **Size:** ~160 lines of code in `lib/`, under the split point, so the hold stays in this slice. The poll phase is its own file, `lib/wf/hooks/poll.rb`; `pass.rb` gains one call.
 - **State, per item:** `pending: {text, pick, via: {hook, author, url}, at}` (`pick` is the option's number or null, `at` when the answer was completed); `noted: [signal ids]`, so a signal is noted once (`comment:<id>`, `thumbs_up:<comment_id>:<by>`); `first_seen: {"<comment_id> <by>": at}`, only for 👍s sent with `at_is_poll_time`. A 👍 no longer reported loses its `first_seen`, so giving it again is a new 👍.
 - **State, per hook:** `ignored: [{key, author, why, at}]`, the last 20, newest last; `at` is when wf noted it. `State#ignored` reads it (slices 11 and 12); `State#ignore!(key, id, author:, why:, at:)` adds to it, once per `id` when guarded by `State#noted?(key, id)`.
-- **`why`:** from this doc: `not on the whitelist`, `a 👍 on another person's comment answers nothing`, `an answer was already taken`, `an answer is already held`. Drafts for the owner's review: `the question was already answered` (in wf, or through another hook), `the question was already closed` (its step or run ended). Any other refusal is the first line of `wf reply`'s message.
+- **`why`:** from this doc: `not on the whitelist`, `a 👍 on another person's comment answers nothing`, `an answer was already taken`, `an answer is already held`. Also, approved by the owner: `the question was already answered` (in wf, or through another hook), `the question was already closed` (its step or run ended). Any other refusal is the first line of `wf reply`'s message.
 - **Noting a signal does not bar it from answering:** someone whitelisted after their 👍 was noted is answered on the next pass.
 - **`via.url` is the remote item's** (pitch decision 16, PROTOCOL.md), so `decide`'s answer carries no `url`.
 - **"Before" is strict:** a comment with the same `at` as the 👍 is not its note. A comment without text (an image alone) answers nothing, so it cannot block a later answer.

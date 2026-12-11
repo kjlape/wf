@@ -19,6 +19,10 @@ module WfHook
   PROTOCOL = 1
   VERBS = %w[forward poll close].freeze
 
+  # The longest one command-line argument may be, in bytes (Linux's
+  # MAX_ARG_STRLEN, less its NUL): text given to a CLI must fit.
+  ARG_BYTES = (128 * 1024) - 1
+
   class Error < StandardError; end
 
   # Reads one request from stdin, answers it with the handler for its verb
@@ -71,15 +75,47 @@ module WfHook
 
   # Runs a command (no shell) and returns its stdout; input goes to its stdin.
   # Raises Error "<command>: exit <n>: <stderr's last line>" when it fails, so
-  # an adapter's {error} says what the service's CLI said.
-  def self.sh(*argv, input: nil)
+  # an adapter's {error} says what the service's CLI said. reason: for a CLI
+  # that says why on stdout, a callable given it; nil from it means stderr.
+  def self.sh(*argv, input: nil, reason: nil)
     out, err, status = Open3.capture3(*argv, stdin_data: input.to_s)
     return utf8(out) if status.success?
 
-    last = utf8(err).lines.map(&:strip).reject(&:empty?).last
+    last = reason&.call(utf8(out)) || utf8(err).lines.map(&:strip).reject(&:empty?).last
     raise Error, ["#{argv.first}: exit #{status.exitstatus}", last].compact.join(": ")
   rescue Errno::ENOENT
     raise Error, "#{argv.first}: not found"
+  end
+
+  # What a command printed, parsed: an Error naming the command when it is not JSON.
+  def self.json(text, command)
+    JSON.parse(text)
+  rescue JSON::ParserError
+    raise Error, "#{command}: not JSON: #{clip(text.lines.first.to_s.strip, chars: 80)}"
+  end
+
+  # poll's result: the signals the block returns for each item. An item whose
+  # block raises Error is in errors by its key, the others reported all the
+  # same; or in gone, when the block given as gone says it was deleted.
+  def self.collect(items, gone:)
+    result = { "signals" => [], "gone" => [], "errors" => {} }
+    items.to_a.each do |item|
+      result["signals"].concat(yield(item))
+    rescue Error => e
+      gone.call(item) ? result["gone"] << item["key"] : result["errors"][item["key"]] = "#{item["ref"]}: #{e.message}"
+    end
+    result.reject { |field, value| field != "signals" && value.empty? }
+  end
+
+  # text's last non-blank line, stripped. A marker counts only there, where the
+  # adapter puts its own: text wf quotes (a question, a label) may hold one.
+  def self.last_line(text) = text.to_s.lines.map(&:strip).reject(&:empty?).last.to_s
+
+  # text in at most so many characters and bytes, ending in … when cut.
+  def self.clip(text, chars: text.length, bytes: ARG_BYTES)
+    return text if text.length <= chars && text.bytesize <= bytes
+
+    "#{text[0, chars - 1].byteslice(0, bytes - "…".bytesize).scrub("").rstrip}…"
   end
 
   # text's bytes read as UTF-8, any that are not replaced.
