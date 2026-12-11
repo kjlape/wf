@@ -13,11 +13,14 @@ require "open3"
 #     "close" => ->(req) { {} }
 #   )
 #
+# An adapter that speaks version 2 says so, with protocols: [1, 2] after its
+# handlers, and has an "add" handler too.
+#
 # It needs only Ruby's standard library; it does not require wf. Text in and
 # out is UTF-8 whatever the locale: a service manager may set none.
 module WfHook
-  PROTOCOL = 1
-  VERBS = %w[forward poll close].freeze
+  # The verbs of each version of the protocol.
+  VERBS = { 1 => %w[forward poll close], 2 => %w[forward poll close add] }.freeze
 
   # The longest one command-line argument may be, in bytes (Linux's
   # MAX_ARG_STRLEN, less its NUL): text given to a CLI must fit.
@@ -28,25 +31,27 @@ module WfHook
   # Reads one request from stdin, answers it with the handler for its verb
   # and exits: 0 with the handler's result (or with {error} for a protocol or
   # verb this adapter does not speak), 1 with {error} when anything raised.
-  def self.run(handlers)
+  # protocols: the versions it speaks. more: handlers given without braces,
+  # which Ruby reads as keywords.
+  def self.run(handlers = {}, protocols: [1], **more)
     Encoding.default_external = Encoding::UTF_8
     [$stdin, $stdout, $stderr].each { |io| io.set_encoding(Encoding::UTF_8) }
-    exit call(handlers, $stdin, $stdout, $stderr)
+    exit call(handlers.merge(more), $stdin, $stdout, $stderr, protocols: protocols)
   end
 
   # run's work, returning the exit status. handlers: verb => callable that
   # takes the request (a Hash with string keys) and returns a Hash.
-  def self.call(handlers, input, out, err)
+  def self.call(handlers, input, out, err, protocols: [1])
     request = parse(input.read)
-    if request["protocol"] != PROTOCOL
-      return answer(out, { "error" => "unknown protocol #{request["protocol"].inspect} (this adapter speaks #{PROTOCOL})" })
+    protocol = request["protocol"]
+    unless protocols.include?(protocol)
+      return answer(out, { "error" => "unknown protocol #{protocol.inspect} (this adapter speaks #{protocols.join(", ")})" })
     end
 
     verb = request["verb"]
-    handler = handlers[verb] if VERBS.include?(verb)
-    unless handler
-      return answer(out, { "error" => %(unknown verb #{verb.to_s.inspect} (this adapter knows #{handlers.keys.join(", ")})) })
-    end
+    known = handlers.slice(*VERBS.fetch(protocol))
+    handler = known[verb] or
+      return answer(out, { "error" => %(unknown verb #{verb.to_s.inspect} (this adapter knows #{known.keys.join(", ")})) })
 
     result = handler.call(request)
     raise Error, "#{verb} returned #{result.class}, not a JSON object" unless result.is_a?(Hash)

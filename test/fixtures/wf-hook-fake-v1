@@ -1,0 +1,7 @@
+#!/usr/bin/env -S ruby --disable-gems
+# frozen_string_literal: true
+
+# wf-hook-fake as an adapter written for version 1 of the protocol: it doesn't
+# say which versions it speaks, so the helper refuses 2 for it.
+FAKE_PROTOCOLS = {}.freeze
+load File.expand_path("wf-hook-fake", __dir__)

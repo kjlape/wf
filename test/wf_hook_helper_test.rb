@@ -12,6 +12,7 @@ class WfHookHelperTest < Minitest::Test
   include WfTestHelpers
 
   FAKE = File.expand_path("fixtures/wf-hook-fake", __dir__)
+  FAKE_V1 = "#{FAKE}-v1"
 
   REQUEST = {
     "protocol" => 1, "verb" => "forward", "hook" => { "name" => "github", "settings" => {} },
@@ -29,8 +30,8 @@ class WfHookHelperTest < Minitest::Test
   end
 
   # [status, stdout, stderr] for one request.
-  def call(env, request)
-    out, err, st = Open3.capture3(env, FAKE, stdin_data: request.is_a?(String) ? request : JSON.generate(request))
+  def call(env, request, fake: FAKE)
+    out, err, st = Open3.capture3(env, fake, stdin_data: request.is_a?(String) ? request : JSON.generate(request))
     [st.exitstatus, out, err]
   end
 
@@ -74,10 +75,52 @@ class WfHookHelperTest < Minitest::Test
       assert_equal 0, status
       assert_equal({ "error" => %(unknown verb "dismiss" (this adapter knows forward, poll, close)) }, JSON.parse(out))
 
-      status, out, = call(env, REQUEST.merge("protocol" => 2))
+      status, out, = call(env, REQUEST.merge("protocol" => 3))
       assert_equal 0, status
-      assert_equal({ "error" => "unknown protocol 2 (this adapter speaks 1)" }, JSON.parse(out))
+      assert_equal({ "error" => "unknown protocol 3 (this adapter speaks 1, 2)" }, JSON.parse(out))
       assert_equal [], logged(env), "refused before the handler"
+    end
+  end
+
+  # Trust and step hooks 02: version 2, for an adapter that says it speaks it.
+  ITEM = { "protocol" => 2, "verb" => "forward", "hook" => REQUEST["hook"],
+           "item" => { "kind" => "step", "key" => "r-1:8@acme/storefront", "project" => "acme/storefront",
+                       "title" => "Ship it?", "body" => [{ "text" => "Ship it?" }], "choices" => [{ "label" => "approve" }] } }.freeze
+  ADD = { "protocol" => 2, "verb" => "add", "hook" => REQUEST["hook"],
+          "item" => { "key" => "trust-1@acme/storefront", "ref" => "r" }, "add" => { "id" => "w-2", "body" => [] } }.freeze
+
+  def test_an_adapter_speaks_version_1_unless_it_says_so
+    with_fake do |env, _|
+      refusal = %({"error":"unknown protocol 2 (this adapter speaks 1)"}\n)
+      assert_equal [0, refusal, ""], call(env, ITEM, fake: FAKE_V1)
+      assert_equal [], logged(env), "refused before the handler"
+      assert_equal 0, call(env, REQUEST, fake: FAKE_V1).first
+
+      ref = "r-1:8@acme/storefront"
+      assert_equal [0, %({"ref":"fake:#{ref}","url":"https://example.invalid/fake/#{ref}"}\n), ""], call(env, ITEM)
+      assert_equal [REQUEST, ITEM], logged(env)
+    end
+  end
+
+  # Adapters pass their handlers without braces, which a method that takes
+  # keywords reads as keywords.
+  def test_run_takes_its_handlers_with_braces_or_without
+    helper = File.expand_path("../adapters/lib/wf_hook.rb", __dir__)
+    ['"poll" => ->(_) { {} }', '{ "poll" => ->(_) { {} } }', '"poll" => ->(_) { {} }, protocols: [1]'].each do |args|
+      out, err, = Open3.capture3(RbConfig.ruby, "-r", helper, "-e", "WfHook.run(#{args})",
+                                 stdin_data: JSON.generate(REQUEST.merge("verb" => "poll")))
+      assert_equal ["{}\n", ""], [out, err], args
+    end
+  end
+
+  def test_add_is_a_verb_only_at_version_2
+    with_fake do |env, _|
+      assert_equal [0, %({"posts":{}}\n), ""], call(env, ADD)
+      assert_equal [ADD], logged(env)
+      _, out, = call(env, ADD.merge("protocol" => 1))
+      assert_equal({ "error" => %(unknown verb "add" (this adapter knows forward, poll, close)) }, JSON.parse(out))
+      _, out, = call(env, ADD.merge("verb" => "dismiss"))
+      assert_equal({ "error" => %(unknown verb "dismiss" (this adapter knows forward, poll, close, add)) }, JSON.parse(out))
     end
   end
 
