@@ -317,7 +317,7 @@ module Wf
         # The code the directory of each run held has now: its id => a Bundle,
         # or nil when that can't be read.
         def code(request)
-          request["runs"].select { |run| Waiting.held?(run) }.to_h { |run| [run["id"], starter.code(run)] }
+          request["runs"].select { |run| Waiting.held?(run) }.to_h { |run| [run["id"], starter.code(request, run)] }
         end
 
         # Ends the request: as ends, its runs asked about anew at the code they

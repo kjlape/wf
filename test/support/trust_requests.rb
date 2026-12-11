@@ -85,6 +85,7 @@ module TrustRequests
   end
 
   def refused(words, project: "acme/storefront", dir: checkout("storefront"), code: @code, **over)
+    origin(dir, project) if File.directory?(dir)
     waiting.keep(root: File.join(@tmp, "roots", project), project: project, dir: dir, workflow: "fix", request: words,
                  inputs: {}, bundle: code, **over)
   end

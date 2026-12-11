@@ -386,7 +386,7 @@ wf: r-3f2a started in the daemon (acme/storefront, fix)
 wf: follow it with: wf show r-3f2a@acme/storefront, or wf tui
 ```
 
-Each starts once, with the request and inputs it was asked with, in the directory it was asked from, as that is now. It gets the environment `wf trust` (or `wf tui`) was typed in, as with `wf run --background`. One whose workflow has changed again since it was refused doesn't start: only the code you trusted runs, and wf checks that again as the run starts. `wf trust` says why a run didn't start, and it isn't tried again: run it yourself. Typing a waiting run yourself once its workflow is trusted takes it off the list.
+Each starts once, with the request and inputs it was asked with, in the directory it was asked from, as that is now. It gets the environment `wf trust` (or `wf tui`) was typed in, as with `wf run --background`. One whose workflow has changed again since it was refused doesn't start: only the code you trusted runs, and wf checks that again as the run starts. Nor does one whose directory is another project's by now. `wf trust` says why a run didn't start, and it isn't tried again: run it yourself. Typing a waiting run yourself once its workflow is trusted takes it off the list.
 
 Typed again while the run that trusting started is still live, the same run is turned away, once:
 

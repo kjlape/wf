@@ -45,6 +45,7 @@ class HooksTrustTest < Minitest::Test
 
   # `wf run` refuses a run.
   def refused(words, project: "acme/storefront", dir: checkout("storefront"), code: @code, workflow: "fix", **over)
+    origin(dir, project) if File.directory?(dir)
     waiting.keep(root: root(project), project: project, dir: dir, workflow: workflow, request: words, inputs: {}, bundle: code, **over)
   end
 

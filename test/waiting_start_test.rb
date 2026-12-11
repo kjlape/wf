@@ -47,6 +47,7 @@ class WaitingStartTest < Minitest::Test
   end
 
   def keep(request, project: "acme/storefront", dir: checkout("a"), code: @code, **over)
+    origin(dir, project) unless dir.include?("\0")
     waiting.keep(root: File.join(@tmp, "roots", project), project: project, dir: dir, workflow: "fix", request: request,
                  inputs: {}, bundle: code, **over)
   end
@@ -130,8 +131,32 @@ class WaitingStartTest < Minitest::Test
     assert_equal %i[failed failed failed], start.map(&:state)
     assert_empty asked
     assert_equal "#{@tmp}/gone is gone", why["dir"]
-    assert_equal "no workflow for nofile", why["file"]
+    assert_equal "no workflow for acme/storefront", why["file"]
     assert_match(/\Aworkflow.rb:1: require_relative "nowhere": /, why["helper"])
+  end
+
+  # Its directory, or what it's in, is a link to somewhere else by now.
+  def test_a_run_whose_directory_is_another_projects_is_not_started
+    %w[x y].each do |name|
+      keep(name, dir: checkout("#{name}/src"))
+      origin(checkout("elsewhere #{name}/src"), "example/app")
+    end
+    FileUtils.rm_r([File.join(@tmp, "x/src"), File.join(@tmp, "y")])
+    File.symlink("../elsewhere x/src", File.join(@tmp, "x/src"))
+    File.symlink("elsewhere y", File.join(@tmp, "y"))
+    request = requests[0]
+    assert_equal [nil, nil], request["runs"].map { |run| Wf::Waiting::Start.new(@env, clock: @clock).code(request, run) }
+    assert_equal %i[outdated outdated], start.map(&:state)
+    assert_empty asked
+  end
+
+  # So one that becomes a link between the look and the start leads nowhere else.
+  def test_it_starts_where_its_directory_really_is
+    keep("x")
+    FileUtils.mv(File.join(@tmp, "a"), File.join(@tmp, "moved"))
+    File.symlink("moved", File.join(@tmp, "a"))
+    start
+    assert_equal [File.join(@tmp, "moved")], asked.map { |r| r["dir"] }
   end
 
   def test_trusting_other_code_starts_nothing

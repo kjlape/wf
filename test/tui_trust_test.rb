@@ -213,6 +213,7 @@ class TuiTrustTest < Minitest::Test
 
   # Keeps runs refused for the workflow.rb in dir.
   def keep(dir, *requests)
+    origin(dir, "acme/storefront")
     requests.each do |request|
       Wf::Waiting.new(env(dir), clock: Wf::FakeClock.new)
                  .keep(root: File.join(dir, ".wf"), project: "acme/storefront", dir: dir, workflow: "fix", request: request,

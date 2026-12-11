@@ -89,9 +89,9 @@ module Wf
       end
 
       # The workflow a run's directory has now (a Bundle); nil when that can't
-      # be read.
-      def code(run)
-        path = Project.resolve(cwd: run["dir"], env: @env).workflow_path if File.directory?(run["dir"])
+      # be read, or the directory is another project's by now.
+      def code(request, run)
+        path = project(request, real(run["dir"]))&.workflow_path
         path && Bundle.read(path)
       rescue StandardError
         nil
@@ -99,9 +99,21 @@ module Wf
 
       private
 
-      # The Outcome, or nil when the run is another starter's by now.
+      # Where a directory's path leads now.
+      def real(dir) = File.realpath(dir)
+
+      # The project a directory is in, if it's the request's still.
+      def project(request, dir)
+        project = Project.resolve(cwd: dir, env: @env)
+        project if project.name == request["project"]
+      end
+
+      # The Outcome, or nil when the run is another starter's by now. What's
+      # looked at is where its directory's path leads, and that's where it
+      # starts, whatever becomes of the path meanwhile.
       def start(request, run)
-        if (fields = obstacle(request, run))
+        dir, fields = look(request, run)
+        if fields
           moved = @waiting.move(request, run, from: "waiting", **fields)
           return moved && outcome(request, moved)
         end
@@ -109,7 +121,7 @@ module Wf
 
         # As it is under the lock: what's marked is what's started.
         run = @waiting.claim(request, run) or return
-        fields = ask(request, run)
+        fields = ask(request, run, dir)
         begin
           @waiting.move(request, run, from: "starting", **fields)
         rescue Waiting::Error, SystemCallError
@@ -118,25 +130,23 @@ module Wf
         outcome(request, run.merge(fields.transform_keys(&:to_s)))
       end
 
-      # Why a run can't start where it is now, before asking (nil: it can).
-      # The child checks the digest again, on the bytes it runs.
-      def obstacle(request, run)
-        dir = run["dir"]
-        return failed("#{dir} is gone") unless File.directory?(dir)
-
-        project = Project.resolve(cwd: dir, env: @env)
-        path = project.workflow_path or return failed("no workflow for #{project.name}")
-        { state: "outdated" } unless Bundle.read(path).digest == request["digest"]
+      # Where a run would start now, and why it can't, before asking (nil: it
+      # can). The child checks the digest again, on the bytes it runs.
+      def look(request, run)
+        dir = real(run["dir"])
+        project = project(request, dir) or return [dir, { state: "outdated" }]
+        path = project.workflow_path or return [dir, failed("no workflow for #{project.name}")]
+        [dir, ({ state: "outdated" } unless Bundle.read(path).digest == request["digest"])]
       rescue Config::Error
         raise
       rescue StandardError => e
-        failed(e.message)
+        [dir, failed(dir ? e.message : "#{run["dir"]} is gone")]
       end
 
       # Asks the daemon to start a claimed run: its new state. Whether it
       # started when the daemon didn't answer can't be known, so it failed.
-      def ask(request, run)
-        answer = @ask.call("op" => "start", "root" => request["root"], "dir" => run["dir"], "workflow" => run["workflow"],
+      def ask(request, run, dir)
+        answer = @ask.call("op" => "start", "root" => request["root"], "dir" => dir, "workflow" => run["workflow"],
                            "request" => run["request"], "inputs" => run["inputs"], "env" => @run_env,
                            "digest" => request["digest"])
         return { state: "started", run: answer["run"].to_s } if answer["ok"]
