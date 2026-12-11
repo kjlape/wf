@@ -118,7 +118,7 @@ Request:
 }
 ```
 
-- `items` is every open item of this hook, in one call, so a poll costs one process and as few service calls as the adapter can manage. It can be empty; then the result is `{"signals": []}`.
+- `items` is every open item of this hook at this version, in one call, so a poll costs one process and as few service calls as the adapter can manage. It can be empty; then the result is `{"signals": []}`.
 
 Result:
 
@@ -192,7 +192,7 @@ Result: `{}`; `{"gone": true}` when the item was deleted on the service, told as
 
 ## Version 2
 
-Version 2 is used for steps and trust requests. Questions stay at version 1, unchanged. **An adapter that speaks 1 refuses 2, so it can never post half of one.** wf asks for `poll` at version 2 when any open item is of a version 2 kind; its result covers the questions as in version 1.
+Version 2 is used for steps and trust requests. Questions stay at version 1, unchanged. **An adapter that speaks 1 refuses 2, so it can never post half of one.** wf polls the open items of each version in a call of their own, questions at 1 and the rest at 2, so an adapter that goes back to speaking 1 keeps its questions.
 
 ### `forward` at version 2
 
