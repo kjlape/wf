@@ -789,9 +789,201 @@ class AdapterGithubTest < Minitest::Test
     assert_equal was, now
   end
 
-  def test_a_trust_request_is_refused_until_this_adapter_can_show_one
-    status, result, err, calls = run_adapter(item_request(kind: "trust", choices: [], react: "React here"), fresh_routes)
-    assert_equal [0, { "error" => "this adapter doesn't send trust requests yet" }, "", []], [status, result, err, calls]
+  # A trust request (trust-and-step-hooks 16).
+  REACT = "React here\n\n👍 trust this workflow and start every run waiting on it\n👎 decline"
+  REACT_POST = "#{REACT}\n\n<!-- wf:react -->"
+  PRIVATE = { "argv" => ["api", "repos/example/inbox"], "stdout" => JSON.generate("private" => true, "visibility" => "private") }.freeze
+  PUBLIC = { "argv" => ["api", "repos/example/inbox"], "stdout" => JSON.generate("private" => false, "visibility" => "public") }.freeze
+  IS_PUBLIC = 'example/inbox is public; trust requests go there only with public_trust = "yes"'
+  NOT_AS_SENT = { "error" => "example/inbox#12 doesn't read as it was sent", "ref" => "example/inbox#12", "url" => URL }.freeze
+  SAYS_ELSE = { "error" => "example/inbox#12 is already there for this, but says something else", "ref" => "example/inbox#12", "url" => URL }.freeze
+
+  def trust_request(body: [{ "text" => "Trust this workflow?" }, { "literal" => "puts 1\n" }], react: REACT, settings: {}, **more)
+    more = { react: react, **more } if react
+    request = item_request(kind: "trust", choices: [], body: body, title: "Trust and run fix? (acme/storefront)", **more)
+    request.merge("hook" => { "name" => "github", "settings" => SETTINGS.merge(settings) })
+  end
+
+  def add_request(body: [{ "text" => "Also waiting:" }, { "literal" => "workflow   fix" }], id: "w-2", settings: {})
+    { "protocol" => 2, "verb" => "add", "hook" => { "name" => "github", "settings" => SETTINGS.merge(settings) },
+      "item" => { "key" => KEY, "ref" => "example/inbox#12" }, "add" => { "id" => id, "body" => body } }
+  end
+
+  # The issue as GraphQL reads it: what the stub's calls posted, after these.
+  def reading(comments = [], **issue) = { "argv" => %w[api graphql], "thread" => { **issue.transform_keys(&:to_s), "comments" => comments } }
+
+  def gql_comment(id, body, edited: nil, minimized: false, user: "octocat")
+    { "id" => "IC_#{id}", "body" => body, "lastEditedAt" => edited, "isMinimized" => minimized, "author" => user && { "login" => user } }
+  end
+
+  def trust_routes = [PRIVATE, reading, *fresh_routes]
+
+  # The bodies of a trust request as it is posted.
+  def whole(request) = posted(run_adapter(request, trust_routes)[3])
+
+  # An issue there already, to REST and to GraphQL, with comments.
+  def there(body, *comments, **fields)
+    [PRIVATE, found_issue(body: body), thread(*comments),
+     reading(comments.map.with_index(2001) { |b, id| gql_comment(id, b) }, title: "Trust", body: body, **fields), *fresh_routes]
+  end
+
+  def test_a_trust_request_is_posted_whole_with_the_react_comment_last
+    status, result, err, calls = run_adapter(trust_request(body: [{ "text" => "Trust?" }, { "literal" => long_report(3) }]), trust_routes)
+    assert_equal [0, "", "example/inbox#12", URL], [status, err, result["ref"], result["url"]]
+    bodies = posted(calls)
+    parts = (2..bodies.size - 1).map { |n| "part #{n}" }
+    assert_operator parts.size, :>=, 2
+    assert_equal ["<!-- wf:key #{KEY} -->", *parts.map { |p| "<!-- wf:#{p} -->" }, "<!-- wf:react -->"], markers(bodies)
+    assert_equal REACT_POST, bodies.last
+    assert_equal ["item", *parts, "react"], result["posts"].keys
+    assert_equal bodies.size, result["posts"].values.grep(/\A\h{64}\z/).uniq.size
+    assert_operator calls.index(calls_of(calls, "api", "graphql").first), :>, calls.rindex { |c| c.first(2) == %w[issue comment] }
+  end
+
+  def test_one_too_long_posts_nothing_and_its_short_form_has_no_posts_to_check
+    status, result, _, calls = run_adapter(trust_request(body: [{ "literal" => long_report(11) }]), trust_routes)
+    assert_equal [0, { "too_long" => true }, []], [status, result, calls]
+    status, result, _, calls = run_adapter(trust_request(react: nil), trust_routes)
+    assert_equal [0, { "ref" => "example/inbox#12", "url" => URL }, 1], [status, result, posted(calls).size]
+  end
+
+  def test_a_repair_posts_no_react_comment_while_a_part_is_missing
+    request = trust_request(body: [{ "literal" => long_report(3) }])
+    first, *comments = whole(request)
+    _, result, _, calls = run_adapter(request, there(first, comments.first))
+    assert_equal comments.drop(1), posted(calls), "what's missing, the react comment last"
+    assert_equal ["item", *(2..comments.size).map { |n| "part #{n}" }, "react"], result["posts"].keys
+
+    failing = { "argv" => %w[issue comment], "stderr" => "HTTP 502\n", "exit" => 1 }
+    _, result, _, calls = run_adapter(request, [failing, *there(first, comments.first)])
+    assert_equal ["gh: exit 1: HTTP 502", ["<!-- wf:part 3 -->"]], [result["error"], markers(posted(calls))]
+
+    # What was on the react comment may have been said without the part.
+    status, result, _, calls = run_adapter(request, there(first, *comments.drop(1)))
+    assert_equal [0, SAYS_ELSE, []], [status, result, posted(calls)]
+  end
+
+  def test_a_trust_request_that_is_all_there_is_found_again
+    request = trust_request
+    _, result, _, calls = run_adapter(request, there(*whole(request)))
+    assert_equal ["example/inbox#12", %w[item react], []], [result["ref"], result["posts"]&.keys, posted(calls)]
+  end
+
+  def test_a_found_trust_request_with_another_react_comment_is_not_completed
+    request = trust_request
+    status, result, _, calls = run_adapter(request, there(whole(request).first, "React here\n\n👍 yes\n\n<!-- wf:react -->"))
+    assert_equal [0, SAYS_ELSE, []], [status, result, posted(calls)]
+  end
+
+  # What people would approve must be what was sent, so one changed before it
+  # was all out never is out.
+  def test_a_request_that_does_not_read_as_it_was_sent_is_not_out
+    request = trust_request
+    body, react = whole(request)
+    edited = "2026-12-11T10:42:00Z"
+    { "edited and put back" => [[gql_comment(1, react, edited: edited)], {}],
+      "minimized" => [[gql_comment(1, react, minimized: true)], {}],
+      "deleted" => [[], {}],
+      "somebody else's" => [[gql_comment(1, react, user: "hubot")], {}],
+      "nobody's" => [[gql_comment(1, react, user: nil)], {}],
+      "there twice" => [[gql_comment(1, react), gql_comment(2, react)], {}],
+      "says something else" => [[gql_comment(1, react.sub("trust", "burn"))], {}],
+      "its body edited and put back" => [[gql_comment(1, react)], { lastEditedAt: edited }],
+      "its body says something else" => [[gql_comment(1, react)], { body: body.sub("puts 1", "puts 2") }],
+      "its title changed and put back" => [[gql_comment(1, react)], { renames: { "totalCount" => 2 } }] }.each do |what, (comments, issue)|
+      routes = [PRIVATE, found_issue(body: body), thread(react), reading(comments, title: "Trust", body: body, **issue)]
+      status, result, = run_adapter(request, routes)
+      assert_equal [0, NOT_AS_SENT], [status, result], what
+    end
+  end
+
+  def test_a_public_repository_is_refused_without_the_setting
+    [trust_request, trust_request(react: nil), add_request].each do |request|
+      status, result, err, calls = run_adapter(request, [PUBLIC, *trust_routes])
+      assert_equal [0, { "error" => IS_PUBLIC }, "", [%w[api repos/example/inbox]]], [status, result, err, calls]
+    end
+  end
+
+  def test_a_public_repository_with_public_trust_is_sent_to
+    _, result, _, calls = run_adapter(trust_request(settings: { "public_trust" => "yes" }), [PUBLIC, *trust_routes])
+    assert_equal ["example/inbox#12", 2], [result["ref"], posted(calls).size]
+    ["no", "", "Yes", ["yes"]].each do |setting|
+      [trust_request(settings: { "public_trust" => setting }), add_request(settings: { "public_trust" => setting })].each do |request|
+        status, result, _, calls = run_adapter(request, trust_routes)
+        assert_equal [0, { "error" => %(public_trust: unknown #{setting.inspect} (known: "yes")) }, []], [status, result, calls]
+      end
+    end
+  end
+
+  def test_visibility_that_cannot_be_read_is_refused
+    [{ "stderr" => "HTTP 502\n", "exit" => 1 }, { "stdout" => "{}" }, { "stdout" => JSON.generate("visibility" => "odd") }].each do |said|
+      [trust_request, add_request].each do |request|
+        _, result, _, calls = run_adapter(request, [{ "argv" => ["api", "repos/example/inbox"], **said }, *trust_routes])
+        assert_match(/HTTP 502|\Aexample\/inbox: can't tell whether it's public\z/, result["error"])
+        assert_empty posted(calls)
+      end
+    end
+  end
+
+  def test_a_step_goes_to_a_public_repository
+    [item_request, forward_request].each do |request|
+      request["hook"]["settings"] = SETTINGS.merge("public_trust" => "odd")
+      _, result, _, calls = run_adapter(request, [PUBLIC, *fresh_routes])
+      assert_equal "example/inbox#12", result["ref"]
+      assert_empty calls_of(calls, "api", "repos/example/inbox"), "not asked"
+    end
+  end
+
+  ADDED = "Also waiting:\n\n```\nworkflow   fix\n```\n\n<!-- wf:added w-2 -->"
+
+  def test_an_added_run_is_one_comment
+    status, result, err, calls = run_adapter(add_request, [thread("somebody's"), *trust_routes])
+    assert_equal [0, "", %w[posts], ["added w-2"], [ADDED]], [status, err, result.keys, result["posts"].keys, posted(calls)]
+    assert_equal ["12", "example/inbox"], calls_of(calls, "issue", "comment").map { |c| [c[2], flag(c, "--repo")] }.first
+
+    _, again, _, calls = run_adapter(add_request, [PRIVATE, thread(ADDED), reading([gql_comment(1, ADDED)])])
+    assert_equal [["added w-2"], []], [again["posts"].keys, posted(calls)], "posted once"
+    other = run_adapter(add_request(id: "w-20"), [PRIVATE, thread(ADDED), reading([gql_comment(1, ADDED)]), *fresh_routes])
+    assert_equal [["added w-20"], 1], [other[1]["posts"].keys, posted(other[3]).size], "another is another"
+  end
+
+  # What else is on the issue is for poll to compare: it may have been edited.
+  def test_adding_a_run_says_nothing_of_the_other_posts
+    seed = [gql_comment(1, REACT_POST, edited: "2026-12-11T10:42:00Z")]
+    _, result, = run_adapter(add_request, [PRIVATE, thread(REACT_POST), reading(seed), *fresh_routes])
+    assert_equal ["added w-2"], result["posts"].keys
+  end
+
+  def test_a_long_added_run_goes_on_in_comments_of_its_own
+    _, result, _, calls = run_adapter(add_request(body: [{ "literal" => long_report(2) }]), [thread, *trust_routes])
+    assert_operator posted(calls).size, :>=, 2
+    names = ["added w-2", *(2..posted(calls).size).map { |n| "added w-2 part #{n}" }]
+    assert_equal names, result["posts"].keys
+    assert_equal names.map { |n| "<!-- wf:#{n} -->" }, markers(posted(calls))
+
+    first, *rest = posted(calls)
+    _, again, _, calls = run_adapter(add_request(body: [{ "literal" => long_report(2) }]),
+                                     [PRIVATE, thread(first), reading([gql_comment(1, first)]), *fresh_routes])
+    assert_equal [names, rest], [again["posts"].keys, posted(calls)]
+    assert_equal [0, { "too_long" => true }], run_adapter(add_request(body: [{ "literal" => long_report(11) }]), trust_routes).first(2)
+  end
+
+  def test_an_added_run_that_does_not_read_as_it_was_sent_is_an_error
+    edited = ADDED.sub("fix", "fxi")
+    _, result, _, calls = run_adapter(add_request, [PRIVATE, thread(edited), reading([gql_comment(1, edited)]), *fresh_routes])
+    assert_equal [SAYS_ELSE.slice("error"), []], [result, posted(calls)]
+    _, result, = run_adapter(add_request, [PRIVATE, thread(ADDED), reading([gql_comment(1, ADDED, minimized: true)]), *fresh_routes])
+    assert_equal NOT_AS_SENT.slice("error"), result
+  end
+
+  def test_adding_to_a_deleted_issue_says_it_is_gone
+    private_repo = { "argv" => ["api", "repos/example/inbox"], "stdout" => JSON.generate("has_issues" => true, "visibility" => "private") }
+    status, result, _, calls = run_adapter(add_request, [private_repo, *gone_routes])
+    assert_equal [0, { "gone" => true }, []], [status, result, posted(calls)]
+    failing = { "argv" => %w[api graphql], "stderr" => "HTTP 502\n", "exit" => 1 }
+    issue = { "argv" => ["api", ISSUE_PATH], "stdout" => "{}" }
+    status, result, = run_adapter(add_request, [failing, thread, issue, *trust_routes])
+    assert_equal [1, { "error" => "gh: exit 1: HTTP 502" }], [status, result]
   end
 
   def test_a_question_is_forwarded_as_before
