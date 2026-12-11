@@ -29,8 +29,9 @@ module Wf
     end
 
     # A run waiting on the owner: live, with an open owner turn that has no
-    # report yet. opened: the runner's turn.started.
-    Waiting = Struct.new(:run, :step, :exits, :question, :bound_key_id, :opened_at, keyword_init: true)
+    # report yet. turn: the id of the runner's turn.started, which is this
+    # visit's to the step (Actions::Answer's turn:); opened_at: its time.
+    Waiting = Struct.new(:run, :step, :exits, :question, :bound_key_id, :opened_at, :turn, keyword_init: true)
 
     # Every run waiting on the owner, newest run first. The inbox's waiting
     # entries and `wf answer` without --run both come from here. runs:
@@ -42,7 +43,7 @@ module Wf
 
         opened = events.reverse_each.find { |e| e["author"] == Projection::RUNNER && e["type"] == "turn.started" }
         Waiting.new(run: run, step: s.step, exits: s.exits, question: blob_text(store, opened&.dig("payload", "prompt_ref")),
-                    bound_key_id: s.principals[Projection::OWNER], opened_at: opened&.fetch("ts"))
+                    bound_key_id: s.principals[Projection::OWNER], opened_at: opened&.fetch("ts"), turn: opened&.fetch("id"))
       end
     end
 

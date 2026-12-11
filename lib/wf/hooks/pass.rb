@@ -15,6 +15,10 @@ module Wf
     # An item the adapter refuses ({error} for forward) is only not
     # forwarded: the hook is not failing for it, and the next pass tries again.
     class Pass
+      # Why an item isn't forwarded that is too long even as its kind says
+      # instead.
+      TOO_LONG = "too long to show"
+
       # What the pass did: {"forwarded" => n, ...}, in the order #did says it.
       # answered: answers recorded in this pass; held: those newly held in it.
       attr_reader :counts
@@ -111,6 +115,8 @@ module Wf
           outgoing = other
           result = @call.call("forward", outgoing.body, protocol: kind.protocol)
         end
+        raise Refused, TOO_LONG if result["too_long"] # no item, so nothing to poll or close
+
         item = @state.forwarded!(outgoing.key, kind: kind.name, root: outgoing.root, ref: result["ref"], url: result["url"], at: now)
         @counts["forwarded"] += 1
         kind.forwarded(outgoing, item, result)

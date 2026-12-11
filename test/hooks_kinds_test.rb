@@ -95,9 +95,7 @@ class HooksKindsTest < Minitest::Test
 
   # A hook whose config says what it sends.
   def hook(sends)
-    Wf::Hooks::Hook.new(name: "fake", adapter: "fake", whitelist: %w[octocat], settings: {}).tap do |h|
-      h.define_singleton_method(:sends) { sends }
-    end
+    Wf::Hooks::Hook.new(name: "fake", adapter: "fake", whitelist: %w[octocat], settings: {}, sends: sends)
   end
 
   # One pass, run r-1 live; the error it raised, or nil. @calls: each call's
@@ -173,6 +171,13 @@ class HooksKindsTest < Minitest::Test
     assert_nil pass
     assert_equal %w[forward forward poll], verbs
     assert_equal ["ref", true, 1], [item["ref"], item["short"], @pass.counts["forwarded"]]
+  end
+
+  def test_an_item_too_long_even_as_the_kind_says_is_not_forwarded
+    @answers["forward"] = { "too_long" => true }
+    assert_nil pass
+    assert_equal [%w[forward forward], {}], [verbs, state.items]
+    assert_equal({ KEY => "too long to show" }, state.not_forwarded)
   end
 
   def test_an_item_whose_update_finds_it_gone_is_tracked_no_more

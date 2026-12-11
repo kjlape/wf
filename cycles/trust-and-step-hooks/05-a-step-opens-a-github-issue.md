@@ -1,6 +1,6 @@
 # 05: a step opens a GitHub issue
 
-Status: not started.
+Status: done (the smoke test on the real service is the owner's to run).
 
 - **Depends on:** 02. **Parallel with:** 04 and 06, 08. **Lane:** D (GitHub).
 - **Size:** S, est ~110 LOC. **Axis:** data variant.
@@ -37,7 +37,12 @@ The stub shows the item, its parts and its exits in order; a version 1 question 
 
 ## Decisions (made while building)
 
-None yet.
+- **HTML in a `text` is shown as written**, not acted on (`<b>` reads `<b>`; links such as `<https://example.com>` still work): an open `<!--`, `<pre>` or `<template>` would hide everything after it, the code blocks included. In inline code that has a tag the escape shows (`&lt;b>`). A question's text is untouched.
+- **A code block in a `text` is made a block of its own** before the split, so it's code in every part it's cut into, and one left open ends with its text. A block in a list is taken out of the list.
+- **An exit whose label doesn't fit a comment** is `too_long` too: nothing at version 2 may be cut.
+- Parts are left out of a `poll` at version 2 only; at 1 nothing changes.
+- The "10 posts" are the item and its parts; exits aren't counted.
+- No change in `wf_hook.rb` or the stub `gh`.
 
 ## Deployment
 

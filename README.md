@@ -36,7 +36,7 @@ brew install kjlape/tap/wf   # macOS or Linux, with Homebrew; brew upgrade wf to
 curl -fsSL https://github.com/kjlape/wf/releases/latest/download/install.sh | sh
                      # without Homebrew: needs Ruby 3.3+ (or mise); wf self-update to update
 bin/install          # from this checkout: wf at ~/.local/bin/wf, with its own Ruby and gems
-wf --version         # wf 0.8.0 (<commit>, installed <time>)
+wf --version         # wf 0.8.1 (<commit>, installed <time>)
 wf self-update       # the latest release, beside this one (--to <version> to go back)
 wf migrate           # after an upgrade: the steps from the workflow's wf_version to this wf, as a skill
 ```
@@ -255,7 +255,7 @@ A question belongs to the step it was asked in: if the agent reports first, or t
 
 ## Inbox hooks
 
-An inbox hook sends an agent's open question (an `asked` entry) to a service you already use, such as GitHub Issues or Fizzy, so you can answer it from there. Each hook is a table in `~/.config/wf/config.toml` (`$XDG_CONFIG_HOME`):
+An inbox hook sends an agent's open question (an `asked` entry), and a step waiting for you (a `waiting` entry) if you turn that on, to a service you already use, such as GitHub Issues or Fizzy, so you can answer it from there. Each hook is a table in `~/.config/wf/config.toml` (`$XDG_CONFIG_HOME`):
 
 ```toml
 [hooks.github]
@@ -268,7 +268,7 @@ default_repo = "example/inbox"  # everything else is the adapter's own settings
 "acme/storefront" = "example/inbox"
 ```
 
-`adapter` and a non-empty `whitelist` are required. `sends` lists what the hook sends: `questions` (agents' questions), `steps` (owner steps) and `trust` (see [Trust requests](#trust-requests)). Every other key, and each sub-table (one level, whose keys may be quoted), goes to the adapter as it is. A hook covers every project on the machine. wf refuses a malformed table, naming its line, as it does anything else in the file it does not read.
+`adapter` and a non-empty `whitelist` are required. `sends` lists what the hook sends: `questions` (agents' questions), `steps` (owner steps; see [Forwarding steps](#forwarding-steps)) and `trust` (see [Trust requests](#trust-requests)). Every other key, and each sub-table (one level, whose keys may be quoted), goes to the adapter as it is. A hook covers every project on the machine. wf refuses a malformed table, naming its line, as it does anything else in the file it does not read.
 
 `wf hooks` lists each hook, its adapter, where the adapter was found (an absolute path, the first on `PATH`, or wf's bundled `adapters/`; your own copy on `PATH` wins) and how the hook is doing (see [When a hook fails](#when-a-hook-fails)):
 
@@ -282,7 +282,7 @@ An adapter is any executable that speaks the protocol in [`adapters/PROTOCOL.md`
 
 ### Forwarding questions
 
-`wf hooks poll` runs one pass of every hook and exits. Each agent's open question in a live run bound to your owner key, in any project on this machine, goes to each hook once (`forward`), keyed `<run>:<seq>@<project>`. Owner steps and blocked, stale or paused runs stay local. It needs your owner key (`wf owner init`) and prints a line per hook:
+`wf hooks poll` runs one pass of every hook and exits. Each agent's open question in a live run bound to your owner key, in any project on this machine, goes to each hook once (`forward`), keyed `<run>:<seq>@<project>`. Blocked, stale or paused runs stay local, as do owner steps unless the hook sends them. It needs your owner key (`wf owner init`) and prints a line per hook:
 
 ```
 $ wf hooks poll
@@ -296,7 +296,21 @@ It exits 1 when any hook failed: its adapter was not found, exited non-zero (wf 
 
 A question the adapter refuses (it answers `{error}`, such as for a project with no repository) is only not forwarded: the hook is not failing, the line says why after `not forwarded:` (each reason once), and the exit status is 0. Every pass tries that question again, and it does not hold up the others.
 
-Which question went to which remote item is kept per hook in `~/.local/state/wf/hooks/<name>.json` (`$XDG_STATE_HOME`), with the hook's last poll, its error while failing, and why any question was not forwarded (`not_forwarded`, cleared once the question forwards or ends). It is bookkeeping, not history: `rm -r ~/.local/state/wf/hooks` forgets it, and the next pass finds the existing items again through the key each adapter embeds in them.
+Which question went to which remote item is kept per hook in `~/.local/state/wf/hooks/<name>.json` (`$XDG_STATE_HOME`), with the hook's last poll, its error while failing, and why any question was not forwarded (`not_forwarded`, cleared once the question forwards or ends). Steps are kept the same way. It is bookkeeping, not history: `rm -r ~/.local/state/wf/hooks` forgets it, and the next pass finds the existing items again through the key each adapter embeds in them.
+
+### Forwarding steps
+
+A hook whose `sends` has `steps` also sends each step of your own (`by: :owner`) that a live run is waiting at, through the same passes. Every such step goes out, from every project; no workflow has to change. The item shows the step's question, the run's request and the latest step's report, then the step's exits, one comment each:
+
+- **Answer:** 👍 an exit. It answers the step as `wf answer` would, `via github (octocat)` in `wf show`. To add a note, comment first, then 👍 the exit.
+- A comment alone answers nothing, nor does a 👍 on your own comment: a step has to end in one of its exits.
+
+An item is for one visit to the step. When the run comes back to it, that's a new item, and a late 👍 on the old one answers nothing. A run that's paused or stale holds the answer, as below. A step too long for the service goes out without its exits, with the `wf answer` command to answer it in wf.
+
+Before you turn it on:
+
+- **The whitelist is the only safeguard.** Anyone holding a login on it can pass your gates from anywhere, and an agent that can reach such a login (the same `gh` login, say) can pass its own.
+- **What's posted can be read by whoever reads the tracker or board:** each run's request and its steps' reports, with any secrets in them, and the emails the service sends about them can't be taken back.
 
 ### Answering from the service
 
@@ -334,9 +348,11 @@ What waits is in `~/.local/state/wf/waiting/` (`$XDG_STATE_HOME`), which only yo
 
 ### GitHub Issues
 
-`adapter = "wf-hook-github"` (bundled, in `adapters/github-issues/`) talks to GitHub through the `gh` CLI and its login, so `gh auth status` must succeed for the user wf runs as. Its settings are `repos`, a sub-table mapping each project to the `owner/repo` its questions go to, and an optional `default_repo` for every other project. Without `default_repo`, a question from an unmapped project is not forwarded and the hook reports `no repo for <project>`.
+`adapter = "wf-hook-github"` (bundled, in `adapters/github-issues/`) talks to GitHub through the `gh` CLI and its login, so `gh auth status` must succeed for the user wf runs as. Its settings are `repos`, a sub-table mapping each project to the `owner/repo` its questions and steps go to, and an optional `default_repo` for every other project. Without `default_repo`, a question from an unmapped project is not forwarded and the hook reports `no repo for <project>`.
 
 Each question opens one issue in its project's repository, labelled `wf` and `wf:<project>` (the labels are created when missing). The title is the question's first line, cut at 80 characters; the body has the question in full, `run <run> · <project> · <step> · <role>`, how to answer, and a hidden `<!-- wf:key <key> -->` that lets a later forward find the issue instead of opening another. A question with options gets one comment per option (`1. Spaces — matches the rest of the repo`), each with a hidden `<!-- wf:option N -->`. Each poll reads every comment on the issue and every 👍 on those comments, by anyone, with its time; wf, not the adapter, applies the whitelist and decides which of them answer. When the question ends, wf comments how (marked `<!-- wf:closed -->`) and closes the issue. A marker counts only as the last line of something the adapter's own GitHub account posted, so nobody else's comment or issue passes for wf's; that account may be your own. Text too long for GitHub is cut, ending in `…`, and so is a label over 50 characters.
+
+An owner step opens an issue the same way, with one comment per exit (`1. approve`) and all of its text: what doesn't fit the issue goes on in comments after it (marked `<!-- wf:part N -->`), ahead of the exits. The run's request and the report are shown as code. The rest is Markdown, but HTML tags in it are shown as written, so that nothing is hidden.
 
 ### Fizzy
 
@@ -513,7 +529,7 @@ Bump `VERSION` in `lib/wf.rb` (and add `skill/wf-migrate/<version>.md` if workfl
 git tag v0.4.0 && git push origin v0.4.0
 ```
 
-`.github/workflows/release.yml` runs the tests (`rake test`, as `bin/test` does) in four jobs, each with Ruby from mise, the gems from `bundle install` and its `SHARD` of the test files. They are skipped for a commit an earlier run of the workflow passed, so tagging the commit a dry run has just passed takes seconds. When all four pass, `bin/release-assets <tag> dist` (which refuses a tag that is not `v` + `VERSION`) builds `wf.gem` and `wf.gem.sha256` beside a copy of `install.sh`, and all three go on the tag's GitHub release, where `wf self-update` finds them. Then, when the repository has a `HOMEBREW_TAP_TOKEN` secret (a token that can push to the tap), `bin/homebrew-formula` writes the tap's `Formula/wf.rb` for the tag and the workflow pushes it. The tap is the `HOMEBREW_TAP` variable, default `kjlape/homebrew-tap`, which `brew` knows as `kjlape/tap`. The formula installs the tag's source with its own `bin/install-gem`, the dependencies from resources pinned to `Gemfile.lock`'s CHECKSUMS and brew's `opt/ruby`, labelled `homebrew`; `wf self-update` leaves such a wf to `brew upgrade`.
+`.github/workflows/release.yml` runs the tests (`rake test`, as `bin/test` does) in eight jobs, each with Ruby from mise, the gems from `bundle install` and its `SHARD` of the tests. They are skipped for a commit an earlier run of the workflow passed, so tagging the commit a dry run has just passed takes seconds. When all eight pass, `bin/release-assets <tag> dist` (which refuses a tag that is not `v` + `VERSION`) builds `wf.gem` and `wf.gem.sha256` beside a copy of `install.sh`, and all three go on the tag's GitHub release, where `wf self-update` finds them. Then, when the repository has a `HOMEBREW_TAP_TOKEN` secret (a token that can push to the tap), `bin/homebrew-formula` writes the tap's `Formula/wf.rb` for the tag and the workflow pushes it. The tap is the `HOMEBREW_TAP` variable, default `kjlape/homebrew-tap`, which `brew` knows as `kjlape/tap`. The formula installs the tag's source with its own `bin/install-gem`, the dependencies from resources pinned to `Gemfile.lock`'s CHECKSUMS and brew's `opt/ruby`, labelled `homebrew`; `wf self-update` leaves such a wf to `brew upgrade`.
 
 To try the workflow before tagging, run it by hand on a branch:
 
