@@ -50,6 +50,7 @@ class DetachTest < Minitest::Test
     f.write("#{pid} #{run}#{" detach" if advertises}\n")
     f.flush
     @locks << f
+    f
   end
 
   # Asserts the refusal line and exit 1, and that the log is byte-identical.
@@ -188,6 +189,36 @@ class DetachTest < Minitest::Test
         end
         assert_equal line, err.message
       end
+  end
+
+  # The log says who took a run after its run.detached (run.started's
+  # holder): another terminal's runner is never the daemon's, even one that
+  # took the run and finished it between two polls.
+  def taken_by(holder, *then_types)
+    a_run("r-1")
+    f = hold("r-1", pid: 4242, advertises: true)
+    kill = lambda do |*|
+      @store.append("r-1", type: "run.detached", author: "runner", payload: { "step" => "build" })
+      f.close
+      @store.append("r-1", type: "run.started", author: "runner",
+                           payload: { "cause" => "resume", "pid" => 4343, "holder" => holder })
+      then_types.each { |t| @store.append("r-1", type: t, author: "runner", payload: { "cause" => "done", "rc" => 0 }) }
+      hold("r-1", pid: 4343, advertises: holder == "terminal") if then_types.empty?
+    end
+    Wf::Detach.move(store: @store, run: "r-1", shown: "r-1", env: @env, wait: 2, kill: kill)
+  end
+
+  def test_a_run_another_terminal_took_is_held_by_another_runner
+    assert_equal ["wf: r-1 is now held by another runner"], taken_by("terminal")
+  end
+
+  def test_a_run_another_terminal_took_and_finished_has_ended
+    err = assert_raises(Wf::Detach::Refused) { taken_by("terminal", "run.ended") }
+    assert_equal "wf: r-1 has ended", err.message
+  end
+
+  def test_a_run_the_daemons_child_took_is_in_the_daemon_even_once_it_ended
+    assert_match(/\Awf: r-1 is now in the daemon/, taken_by("daemon", "run.ended").first)
   end
 
   # Slice 04: a run in a script step moves when the script ends (Q6). wf

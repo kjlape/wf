@@ -61,8 +61,9 @@ module Wf
       end
 
       # Writes entry, spawns `<wf> <argv_tail>` for it with env (the request's
-      # subset plus the op's own), and waits until the run's log has more
-      # run.started events than before. A child that exits first leaves the
+      # subset plus the op's own), and waits until the run's log has a new
+      # run.started of that child's (by pid: another runner may take the run
+      # first, and is not the daemon's). A child that exits first leaves the
       # registry as it was before (with keep_previous, the entry already
       # there; otherwise no entry) and is answered with the line of its own
       # output that says why (#refusal), "refused" true. A child with no
@@ -76,7 +77,7 @@ module Wf
         st = store(entry["root"])
         run = entry["run"]
         key = @registry.key(entry["root"], run)
-        before = started(st, run)
+        before = started(st, run).size
         offset = File.size?(entry["log"]).to_i
         previous = pid = nil
         mine = false # whether this launch put key in @launching
@@ -180,16 +181,21 @@ module Wf
       end
 
       def lock_pid(st, run) = File.read(st.run_lock_path(run)).to_i
-      def started(st, run) = st.events(run).count { |e| e["type"] == "run.started" }
+      def started(st, run) = st.events(run).select { |e| e["type"] == "run.started" }
+
+      # Whether a run.started after the first `before` is pid's.
+      def started_by?(pid, st, run, before)
+        started(st, run).drop(before).any? { |e| e.dig("payload", "pid") == pid }
+      end
 
       def wait_started(st, run, before, pid, log, offset)
         deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + @wait
         loop do
-          return { "ok" => true, "run" => run } if started(st, run) > before
+          return { "ok" => true, "run" => run } if started_by?(pid, st, run, before)
 
           reap
           unless child?(pid)
-            return { "ok" => true, "run" => run } if started(st, run) > before
+            return { "ok" => true, "run" => run } if started_by?(pid, st, run, before)
 
             yield
             return { "ok" => false, "refused" => true,

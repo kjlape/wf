@@ -176,6 +176,7 @@ class DetachHandoverTest < Minitest::Test
     resumed = after(run, "run.detached")[1]
     assert_equal ["run.started", "resume"], [resumed["type"], resumed.dig("payload", "cause")]
     refute_equal pid, resumed.dig("payload", "pid")
+    assert_equal %w[terminal daemon], events(run).select { |e| e["type"] == "run.started" }.map { |e| e.dig("payload", "holder") }
     assert_equal [false], @held_at_spawn, "the terminal's runner had let the lock go before the child spawned"
     refute_includes types(run), "run.ended"
     assert_equal 1, types(run).count("turn.started"), "the daemon waits on the same owner turn"
@@ -284,6 +285,37 @@ class DetachHandoverTest < Minitest::Test
     assert_instance_of Wf::Actions::Answer::Ok, answer(run)
     assert_equal 0, exit_status(other).exitstatus, File.read(other_err)
     assert_equal :done, state(run).state
+  end
+
+  # The same, with the daemon's own child spawned too: the other runner's
+  # run.started is not the child's, so nobody says the run is in the daemon.
+  def test_a_run_another_runner_takes_before_the_daemons_child_is_not_said_to_have_moved
+    start_daemon
+    other_err = File.join(@tmp, "other.err")
+    other = nil
+    test = self
+    spawner = @daemon.children.instance_variable_get(:@spawner)
+    spawner.define_singleton_method(:spawn) do |argv, **opts|
+      unless other
+        other = test.spawn_terminal("resume", argv[1], err: other_err)
+        test.wait_for { test.store.live?(argv[1]) }
+      end
+      super(argv, **opts)
+    end
+    pid, run = terminal_run("fix", "turn.started")
+
+    code, out, err = detach(run)
+    assert_equal [0, "wf: #{run} is now held by another runner\n", ""], [code, out, err]
+    assert_equal 0, exit_status(pid).exitstatus, File.read(err_log)
+    assert_equal "wf: #{run} is now held by another runner\n", File.read(err_log).lines.last
+    refute_includes File.read(err_log), "detached to the daemon"
+    refute_includes File.read(err_log), "stays in this terminal"
+    assert_equal "terminal", events(run).reverse.find { |e| e["type"] == "run.started" }.dig("payload", "holder")
+    refute(Wf::Views::Run.header_lines(Wf::Views::Run.build(store, run: run, now: Time.now).header)
+                         .any? { |l| l.start_with?("detached") })
+
+    assert_instance_of Wf::Actions::Answer::Ok, answer(run)
+    assert_equal 0, exit_status(other).exitstatus, File.read(other_err)
   end
 
   # A daemon child that gets a stray SIGUSR1 asks its own daemon, which

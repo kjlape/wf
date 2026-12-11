@@ -123,14 +123,15 @@ module Wf
     end
 
     # The pitch's two lines, once a run.started{cause: resume} from another
-    # process follows a run.detached written after seen, and the daemon's
-    # registry names that process for the run (or, with no entry, it no
-    # longer holds the run: the daemon's child has finished it). When that
-    # process holds the run and the registry has no entry for it, another
-    # runner (not the daemon) took it in the handover's window: the runner's
-    # own line (slice 06). The op writes its entry before it spawns, so a
-    # daemon child holding the run always has one. Else nil: a launch may
-    # still be writing its entry.
+    # process, a daemon child's, follows a run.detached written after seen.
+    # When another runner (not the daemon) took the run in the handover's
+    # window and holds it: the runner's own line (slice 06); one that has let
+    # go of it again is left! to say. run.started's holder says which it was.
+    # From a wf before holder, the daemon's registry does: it names that
+    # process for the run (or, with no entry, it no longer holds the run: the
+    # daemon's child has finished it). The op writes its entry before it
+    # spawns, so a daemon child holding the run always has one. Else nil: a
+    # launch may still be writing its entry.
     def moved(events, seen, pid, store, run, env)
       fresh = events.select { |e| e["seq"] > seen }
       at = fresh.index { |e| e["type"] == "run.detached" } or return
@@ -140,11 +141,13 @@ module Wf
       return unless started
 
       by = started.dig("payload", "pid")
+      holder = started.dig("payload", "holder")
       entry = daemon_entry(env, store, run)
-      if entry.nil? && store.live?(run) && lock_holder(store, run).first == by
+      other = holder ? holder != "daemon" : entry.nil?
+      if other && store.live?(run) && lock_holder(store, run).first == by
         return ["wf: #{run} is now held by another runner"]
       end
-      return if entry && entry["pid"] != by
+      return if holder == "terminal" || (holder.nil? && entry && entry["pid"] != by)
 
       workflow = events.find { |e| e["type"] == "workflow.bound" }&.dig("payload", "workflow")
       step = fresh[at].dig("payload", "step")

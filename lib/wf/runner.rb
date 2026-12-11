@@ -115,7 +115,7 @@ module Wf
 
     def initialize(store:, definition:, workflow:, adapter:, clock:, invocation_dir:, wf_bin_dir:,
                    env: ENV.to_h, log: $stderr, poll_interval: 1, scripts: ScriptRunner.new, owner_key: nil, stop_check: nil,
-                   detach_check: nil, terminal: false, key: false)
+                   detach_check: nil, terminal: nil, key: false)
       @store = store
       @definition = definition
       @workflow = workflow
@@ -138,8 +138,9 @@ module Wf
       # (DetachSignal); nil never detaches.
       @detach_check = detach_check
       @detach_check.on_ask = method(:asked_to_detach) if @detach_check.respond_to?(:on_ask=)
-      # true when wf run or wf resume runs in the owner's terminal, not as a
-      # daemon child: its start-up line then says how to detach it.
+      # true when wf run or wf resume runs in the owner's terminal, false as
+      # a daemon child (nil: not said). A terminal's start-up line says how
+      # to detach the run; run.started records which (#holder).
       @terminal = terminal
       # true when Ctrl-\ in that terminal detaches the run (CLI#key?): only
       # then does the hint name it, as it kills a runner that doesn't trap it.
@@ -170,7 +171,7 @@ module Wf
         # dir: where wf run was invoked, so a resume from elsewhere starts there.
         started = { host: Socket.gethostname, pid: Process.pid, cause: "start", runner_version: VERSION,
                     dir: File.expand_path(@invocation_dir),
-                    request_ref: store.put_blob(request) }
+                    request_ref: store.put_blob(request), **holder }
         started[:inputs] = @inputs.transform_keys(&:to_s) unless @inputs.empty?
         append("run.started", **started)
         # Recorded resolution: replays verify the owner against this key, not
@@ -216,8 +217,10 @@ module Wf
         end
         append("run.recovered", by: "daemon", **@replay.recovered, last_event_at: events.last["ts"]) if recover
         append("run.started", host: Socket.gethostname, pid: Process.pid, cause: "resume", runner_version: VERSION,
-                              request_ref: store.put_blob(@request), **(kept ? { daemon_refused: kept } : {}))
-        unless kept
+                              request_ref: store.put_blob(@request), **holder, **(kept ? { daemon_refused: kept } : {}))
+        if kept
+          say "the daemon could not take #{run} (#{kept}); #{run} stays in this terminal"
+        else
           say "run #{run} resumed: workflow #{workflow.name}, #{@replay.left} steps from the log" \
               "#{" (in #{@workspace.subdir}/)" unless @workspace.subdir.empty?}#{"; #{detach_hint}" if @terminal}"
         end
@@ -394,7 +397,7 @@ module Wf
     # child's run.started{cause: resume}. Writes no event: the lock is not
     # held. Clears the request either way, so a later signal is a new
     # attempt. Returns nil once the daemon has the run, else the daemon's
-    # error (slice 06: the caller takes the run back).
+    # error (slice 06: the caller takes the run back, and #resume says so).
     def hand_over
       answer = begin
         Daemon::Client.request(@env, { "op" => "resume", "root" => store.root, "dir" => started_dir, "run" => run,
@@ -408,9 +411,7 @@ module Wf
         return nil
       end
 
-      error = answer["error"].to_s.delete_prefix("wf: ")
-      say "the daemon could not take #{run} (#{error}); #{run} stays in this terminal"
-      error
+      answer["error"].to_s.delete_prefix("wf: ")
     end
 
     def ordinal(n)
@@ -465,6 +466,12 @@ module Wf
     def blob(text) = store.put_blob(text)
 
     def say(message) = @log.puts("wf: #{message}")
+
+    # run.started's holder: what kind of process took the run. wf detach and
+    # wf show read it to tell the daemon's child from another terminal's
+    # runner that took a run as it was handed over. A log from a wf before
+    # this, or a runner that was not told, has none.
+    def holder = { true => { holder: "terminal" }, false => { holder: "daemon" } }.fetch(@terminal, {})
 
     # How the owner moves this terminal's run to the daemon (cycle detach 07,
     # 08: the key is Ctrl-\, SIGQUIT).

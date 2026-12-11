@@ -67,6 +67,7 @@ The runner records the move (Q3), leaves `Store#hold`, and sends the daemon's ex
 - A new runner event, `run.detached{by, via: "command" | "key", step, waiting: null | "agent" | "owner" | "question"}`, written by the terminal's runner under its lock just before it lets go. The projection lists it as changing no state.
 - `wf show`'s header gets `detached: <when> to the daemon (via wf detach)` or `detached: <when> to the daemon (via Ctrl-\)`, naming the route (owner-approved wording). A TUI detach goes through `wf detach`, so it reads `via wf detach`.
 - A detach is not counted in `resumed: n×`.
+- `run.started` records `holder: "terminal" | "daemon"`, the kind of process that took the run (review round). A `run.started` after a `run.detached` is a move to the daemon unless its holder is a terminal: another `wf resume` that took the run in the handover's window is a resume, and the terminal and `wf detach` say `wf: r-x is now held by another runner`. A log without `holder` reads as before.
 
 ### Q4. The key in the run's own terminal: Ctrl-\
 
