@@ -20,7 +20,7 @@ module Wf
         role = step.by
         unless resume && resume[:open]
           prompt = step.shows ? Render.owner(step: step, earlier: @r.shown_steps(step.shows), base: @r.workspace.base) : step.prompt
-          @r.append("turn.started", role: role, turn: TURN, round: 0, prompt_ref: @r.blob(prompt))
+          @r.append("turn.started", role: role, turn: TURN, round: 0, prompt_ref: @r.blob(prompt), **shown(step))
         end
         @r.say "#{role}, step #{step.name} asks: #{step.prompt}"
         @r.say "waiting for #{role}: wf answer #{step.exits.join("|")} \"<text>\""
@@ -37,6 +37,17 @@ module Wf
           return Runner::Reported.new(exit: report["exit"], cause_ref: report["id"], turn: TURN,
                                       text_ref: report["text_ref"])
         end
+      end
+
+      private
+
+      # The prompt cuts a long result; what goes out through a hook shows it
+      # whole (Hooks::Kinds::Step), from these: the ids of the reports shown,
+      # and what the prompt says before them.
+      def shown(step)
+        return {} unless step.shows&.any?
+
+        { opening_ref: @r.blob(Render.owner_opening(step: step, base: @r.workspace.base)), shows: step.shows }
       end
     end
   end
