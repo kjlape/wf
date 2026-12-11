@@ -49,6 +49,10 @@ module Wf
             raise Failed, "no result in #{timeout}s"
           end
           [out.value, err.value, t.value]
+        ensure
+          # The calling thread was killed (the daemon's stop): popen3 would
+          # wait the adapter out.
+          kill_group(t) if t.alive?
         end
       end
 

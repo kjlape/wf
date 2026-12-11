@@ -14,7 +14,7 @@ module Wf
   class Daemon
     class Error < StandardError; end
 
-    attr_reader :env, :clock, :paths, :pid, :started_at, :wf_argv, :children, :recovery
+    attr_reader :env, :clock, :paths, :pid, :started_at, :wf_argv, :children, :recovery, :hooks
 
     # The wf a child runs (D1): the installed shim's directory, else this
     # checkout's exe/ (as CLI#bin_dir).
@@ -131,6 +131,7 @@ module Wf
       0
     ensure
       @recovery&.stop
+      @hooks&.stop
       ChildWake.remove(@wake_w)
       previous&.each { |sig, handler| Signal.trap(sig, handler || "DEFAULT") }
       socket&.close
@@ -140,10 +141,13 @@ module Wf
     # What the daemon does before it serves. Slices add a line each:
     # 08 recovers the runs it held: the registry is swept here, and the wait
     # for herdr and the resumes run in a thread, so status answers meanwhile.
+    # Inbox hooks 10 polls each configured hook, a thread per hook.
     def boot
       @recovery = Recovery.new(self, herdr_up: @herdr_probe.observing(@herdr_up), poll: @herdr_poll, wait: @herdr_wait || Recovery::HERDR_WAIT,
                                      out: @out)
       @recovery.start
+      @hooks = HooksLoop.new(self, out: @out)
+      @hooks.start
     end
 
     def write_json
@@ -183,3 +187,4 @@ require_relative "daemon/ops/resume"
 require_relative "daemon/ops/stop"
 require_relative "daemon/recovery"
 require_relative "daemon/herdr_probe"
+require_relative "daemon/hooks_loop"

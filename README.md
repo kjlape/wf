@@ -314,6 +314,17 @@ The card says what a GitHub issue says, in the same words: the question, its run
 
 ### In the daemon
 
+While the wf daemon runs, it runs the same pass of each hook about every 30 seconds, so nobody needs to run `wf hooks poll`. Each hook has a thread of its own: a slow service holds up neither the daemon nor the other hooks. After a failure the next try is 60, 120, 240, then 300 seconds later; one pass that succeeds returns to 30. A question that is not forwarded is not a failure. The daemon's log (`wf daemon run`'s stderr) says what happened, and nothing for a pass with nothing to do:
+
+```
+wf: hooks: github forwarded 1
+wf: hooks: github not forwarded: no repo for acme/storefront
+wf: hooks: fizzy failing: exit 1: fizzy: not authenticated (next try in 60s)
+wf: hooks: fizzy ok again
+```
+
+The daemon reads the config and your owner key when it starts, so run `wf daemon restart` after changing either. A `wf hooks poll` run meanwhile takes turns with the daemon's pass of the same hook. A stopping daemon gives a pass under way 5 seconds to finish, then ends its adapter.
+
 ### When a hook fails
 
 A hook is failing when its last pass could not run: the adapter was not found, crashed, timed out or printed something wf could not read, or refused a `poll` or `close`. `wf hooks` says since when and why, and exits 1 while any hook is failing:
