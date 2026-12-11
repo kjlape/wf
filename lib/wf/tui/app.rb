@@ -348,7 +348,8 @@ module Wf
         kind = e.kind == :asked ? :reply : :answer
         with(mode: :form, text: "", form: App::Form.new(run: e.run, step: e.step, question: e.question.to_s,
                                                         exits: Array(e.exits), from: from, kind: kind, role: e.role,
-                                                        options: kind == :reply ? e.options.to_a : []))
+                                                        options: kind == :reply ? e.options.to_a : [],
+                                                        opened_by: e.opened_by))
       end
 
       def form_key(event)
@@ -369,7 +370,8 @@ module Wf
           return stop_submit if form.kind == :stop
           return with(form: form.with(message: App::OTHER_EMPTY)) if form.other? && text.strip.empty?
 
-          with(submit: App::Submit.new(run: form.run, exit: form.exit, text: text, kind: form.kind, pick: form.picked))
+          with(submit: App::Submit.new(run: form.run, exit: form.exit, text: text, kind: form.kind, pick: form.picked,
+                                       opened_by: form.opened_by))
         when String then with(text: text + event)
         else self
         end
@@ -515,10 +517,12 @@ module Wf
     # plain question. With options, its picker's choices are their labels
     # and then other (an answer outside them); choice 0, the first option, is
     # picked when it opens. An option is never an exit: exit stays nil.
+    # opened_by: the inbox entry's, so that what is submitted answers only
+    # what the owner was shown when the form opened, however long ago.
     App::Form = Data.define(:run, :step, :question, :exits, :choice, :message, :from, :kind, :role, :reason,
-                            :inputs, :values, :field, :options) do
+                            :inputs, :values, :field, :options, :opened_by) do
       def initialize(run:, step:, question:, exits:, choice: 0, message: nil, from: :inbox, kind: :answer, role: nil,
-                     reason: nil, inputs: {}, values: {}, field: 0, options: []) = super
+                     reason: nil, inputs: {}, values: {}, field: 0, options: [], opened_by: nil) = super
 
       def exit = exits[choice]
       def options? = !options.empty?
@@ -569,8 +573,9 @@ module Wf
     # or to Actions::Reply when kind is :reply.
     # pick: the option a reply picked (its label), nil for a plain reply or
     # other.
-    App::Submit = Data.define(:run, :exit, :text, :kind, :pick) do
-      def initialize(run:, exit:, text:, kind: :answer, pick: nil) = super
+    # opened_by: the form's (the visit the answer is for).
+    App::Submit = Data.define(:run, :exit, :text, :kind, :pick, :opened_by) do
+      def initialize(run:, exit:, text:, kind: :answer, pick: nil, opened_by: nil) = super
     end
     # What Actions::Answer or Actions::Reply returned: Ok or Rejected.
     App::Answered = Data.define(:result)

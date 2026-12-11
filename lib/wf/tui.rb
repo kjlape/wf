@@ -223,6 +223,8 @@ module Wf
     # `wf reply` and `wf dismiss` do.
     # A reply that picked an option passes it as pick: (`wf reply --pick`);
     # one without passes exactly what a plain `wf reply` does.
+    # An answer is for the visit its form was opened on, and refused once that
+    # is over.
     # A start goes to start (StartRun.call, as the CLI builds it).
     # With Stores (every project's root), the action goes to the run's root.
     def submit(store, s, key, answer: Actions::Answer, reply: Actions::Reply, dismiss: Actions::Dismiss, start: nil)
@@ -239,7 +241,7 @@ module Wf
       when :dismiss
         dismiss.call(store: store, run: s.run, text: s.text, key: key)
       else
-        answer.call(store: store, run: s.run, exit: s.exit, text: s.text, key: key)
+        answer.call(store: store, run: s.run, exit: s.exit, text: s.text, key: key, turn: s.opened_by)
       end
     end
 
