@@ -88,10 +88,11 @@ class AdapterFizzyTest < Minitest::Test
     assert_equal "b-inbox", flag(create, "--board")
     assert_equal "Tabs or spaces for the config file?", flag(create, "--title")
     body = flag(create, "--description")
-    assert_includes body, "Tabs or spaces for the config file?<br>The repo mixes &lt;both&gt;."
-    assert_includes body, "run r-3f2a · acme/storefront · build · dev"
-    assert_includes body, "React with 👍 on the option you pick"
-    assert_includes body, "<code>wf:key #{KEY}</code>"
+    assert_equal "<p>Tabs or spaces for the config file?<br>The repo mixes &lt;both&gt;.</p>" \
+                 "<p>run r-3f2a · acme/storefront · build · dev</p>" \
+                 "<p>👍 the option you pick. To add a note, comment first, then 👍 the option. " \
+                 "To answer in your own words, comment and 👍 your own comment.</p>" \
+                 "<p><code>wf:key #{KEY}</code></p>", body, "GitHub's wording, the marker a visible code line"
     refute_includes body, "\n\n", "a blank line would end the raw HTML block the CLI passes through"
     assert(calls.all? { |c| c.include?("--quiet") }, "every call asks for raw JSON")
     assert_empty calls_of(calls, "card", "column"), "no column set, no move"
@@ -111,7 +112,7 @@ class AdapterFizzyTest < Minitest::Test
     _, result, _, calls = run_adapter(forward(question: QUESTION.merge("options" => [])))
     assert_equal "42", result["ref"]
     body = flag(sole(calls_of(calls, "card", "create")), "--description")
-    assert_includes body, "Comment on this card to answer."
+    assert_includes body, "<p>run r-3f2a · acme/storefront · build · dev</p><p>Comment to answer.</p>"
     refute_includes body, "👍"
     assert_empty calls_of(calls, "comment", "create")
   end
@@ -122,6 +123,14 @@ class AdapterFizzyTest < Minitest::Test
     title = flag(sole(calls_of(calls, "card", "create")), "--title")
     assert_equal 80, title.length
     assert title.end_with?("…")
+  end
+
+  def test_the_title_is_the_first_non_empty_line_and_an_empty_description_is_dropped
+    question = QUESTION.merge("text" => "\n  \nTabs or spaces?\nmore",
+                              "options" => [{ "label" => "Spaces", "description" => "" }])
+    _, _, _, calls = run_adapter(forward(question: question))
+    assert_equal "Tabs or spaces?", flag(sole(calls_of(calls, "card", "create")), "--title")
+    assert_equal "<p>1. Spaces</p><p><code>wf:option 1</code></p>", flag(sole(calls_of(calls, "comment", "create")), "--body")
   end
 
   def test_forward_moves_the_card_into_the_column_by_name_or_id
