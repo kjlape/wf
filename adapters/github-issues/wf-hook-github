@@ -37,6 +37,10 @@ module WfHookGithub
                      "To answer in your own words, comment and 👍 your own comment."
   HOW_WITHOUT_OPTIONS = "Comment to answer."
   OPTION_MARKER = /\A<!-- wf:option (\d+) -->\z/
+  # The line that opens a code block in Markdown: its indent, fence and language.
+  FENCE = /\A( {0,3})(`{3,}(?=[^`]*$)|~{3,})[ \t]*([\w+#.-]*)/
+  # The < of an HTML tag or comment, and not of a link (<https://...>).
+  HTML = %r{<(?=[a-z/!?])(?!(?:https?|mailto):)}i
   CLOSED_MARKER = "<!-- wf:closed -->"
 
   module_function
@@ -229,7 +233,7 @@ module WfHookGithub
   # nil when not all of it can be shown.
   def item_posts(item)
     markers = [key_marker(item["key"]), *(2..10).map { |n| "<!-- wf:part #{n} -->" }].map { |m| "\n\n#{m}" }
-    texts = WfHook.posts(item["body"], chars: BODY_MAX - markers.map(&:length).max,
+    texts = WfHook.posts(blocks(item["body"]), chars: BODY_MAX - markers.map(&:length).max,
                                        bytes: WfHook::ARG_BYTES - markers.map(&:bytesize).max) { |block| render(block) }
     choices = item["choices"].to_a.map.with_index(1) { |choice, n| option_comment(choice, n) }
     return if texts.nil? || choices.zip(item["choices"]).any? { |post, choice| !post.include?(choice["label"]) }
@@ -237,14 +241,52 @@ module WfHookGithub
     texts.zip(markers).map(&:join) + choices
   end
 
-  # One of an item's blocks, as Markdown.
-  def render(block) = block["text"] || code(block["literal"])
+  # An item's blocks, the code blocks in a text each made one of its own
+  # ({"```ruby" => code}, or {"```" => code}): so it is never cut half in, half
+  # out of one, and one it leaves open ends with it.
+  def blocks(body)
+    body.flat_map do |block|
+      next [block] unless block["text"]
+
+      found, open = [["text", +""]], nil
+      block["text"].gsub(/\r\n?/, "\n").each_line do |line|
+        if open && line.match?(/\A {0,3}#{open[2]}#{open[2][0]}*[ \t]*$/)
+          open = nil
+          found << ["text", +""]
+        elsif open
+          found.last[1] << line.sub(/\A {0,#{open[1].size}}/, "")
+        elsif (open = FENCE.match(line))
+          found << ["```#{open[3]}", +""]
+        else
+          found.last[1] << line
+        end
+      end
+      found.reject { |kind, text| kind == "text" && text.strip.empty? }.map { |kind, text| { kind => text } }
+    end
+  end
+
+  # One block, as Markdown.
+  def render(block)
+    kind, text = block.first
+    case kind
+    when "text" then markdown(text)
+    when "literal" then code(text)
+    else code(text, language: kind.delete("`"))
+    end
+  end
+
+  # A text, with what would take in the posts' other blocks shown as it's
+  # written: an HTML tag or comment (GitHub hides what some hold, to the end
+  # of the post), and a fence (none is left, but where a line was cut).
+  def markdown(text)
+    text.gsub(/\A\n+|\n+\z/, "").gsub(HTML, "&lt;").gsub(/^ {0,3}(?=```|~~~)/, "\\0\\\\")
+  end
 
   # A code block nothing in the text can end: its fence is longer than any
   # run of backticks there.
-  def code(text)
+  def code(text, language: "")
     fence = "`" * [3, *text.scan(/`+/).map { |run| run.length + 1 }].max
-    "#{fence}\n#{text}#{"\n" unless text.end_with?("\n")}#{fence}"
+    "#{fence}#{language}\n#{text}#{"\n" unless text.end_with?("\n")}#{fence}"
   end
 
   def key_marker(key) = "<!-- wf:key #{key} -->"

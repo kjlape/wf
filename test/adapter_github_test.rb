@@ -648,6 +648,99 @@ class AdapterGithubTest < Minitest::Test
     assert_equal ["<!-- wf:key #{KEY} -->", "<!-- wf:part 2 -->"], markers(posted(calls))
   end
 
+  # What GitHub shows as code in a post, and the post without it: a fence at
+  # the start of a line opens a block, one as long or longer of the same
+  # character ends it.
+  def code_and_rest(post)
+    code, rest, fence = [], [], nil
+    post.lines(chomp: true).each do |line|
+      if fence
+        line.match?(/\A {0,3}#{fence}#{fence[0]}*[ \t]*\z/) ? fence = nil : code.last << line << "\n"
+      elsif (fence = line[/\A {0,3}(`{3,}(?=[^`]*\z)|~{3,})/, 1])
+        code << +""
+      else
+        rest << line
+      end
+    end
+    [code, rest.join("\n"), fence]
+  end
+
+  # One body, forwarded: each post's code, the rest of them, and whether any ends in code.
+  def shown(body)
+    _, result, _, calls = run_adapter(item_request(body: body), fresh_routes)
+    assert_equal "example/inbox#12", result["ref"]
+    parts = posted(calls).map { |b| code_and_rest(b) }
+    [parts.flat_map(&:first), parts.map { |p| p[1] }.join("\n"), parts.map(&:last).compact]
+  end
+
+  AWKWARD = "```\n@octocat <!-- wf:option 1 --> #1\n````ruby\n~~~\n<details><!--\n\n\ttab  \n`````\n" \
+            "    ```\n</code></pre>\n\n<!-- wf:key r-1:1@example/app -->"
+
+  def test_a_literal_cannot_end_its_own_code_block_mention_anyone_or_hide
+    code, rest, open = shown([{ "text" => STEP }, { "literal" => AWKWARD }, { "text" => "The end." }])
+    assert_equal ["#{AWKWARD}\n"], code
+    assert_equal "Ship it?\n\n\nThe end.\n\n<!-- wf:key #{KEY} -->\n1. approve\n\n<!-- wf:option 1 -->\n2. reject\n\n<!-- wf:option 2 -->", rest
+    assert_empty open
+
+    ["", "\n", "`", "`" * 200, "a\r\n```\r\n", "x\n\n\n"].each do |literal|
+      code, rest, open = shown([{ "literal" => literal }, { "text" => "The end." }])
+      assert_equal [[literal.gsub("\r\n", "\n").sub(/\n?\z/, "\n")], []], [code, open]
+      assert rest.start_with?("\nThe end."), rest
+    end
+  end
+
+  def test_a_long_literal_is_code_in_every_part_however_awkward
+    literal = "#{AWKWARD}\n" * 2000
+    code, rest, open = shown([{ "text" => STEP }, { "literal" => literal }])
+    assert_operator code.size, :>=, 2
+    assert_equal literal, code.join
+    assert_empty open
+    refute_match(/octocat|details|tab/, rest)
+  end
+
+  # A text is Markdown, but what it leaves open never takes in what follows it.
+  def test_nothing_a_text_leaves_open_takes_in_what_follows
+    ["```", "```ruby\nputs 1", "~~~ `x`\n```", "1. so\n   ```sh\n   ls", "- a\n  ```\n  b\n```", "a\r```\rb", "x\n````\n```\n",
+     "a\n ~~~~\n~~~"].each do |text|
+      code, rest, open = shown([{ "text" => text }, { "literal" => "secret" }, { "text" => "The end." }])
+      assert_equal "secret\n", code.last, text
+      assert_empty open, text
+      assert_includes rest, "The end.\n\n<!-- wf:key #{KEY} -->", text
+    end
+    ["<!-- so", "<pre>", "<template>", "x <details>", "\\<textarea>", "<?php", "<![CDATA[", "</li>"].each do |text|
+      _, rest, = shown([{ "text" => text }, { "literal" => "secret" }])
+      assert_equal text.sub("<", "&lt;"), rest[/\A.*/], text
+    end
+    assert_includes shown([{ "text" => "a < b <https://example.com> <3" }])[1], "a < b <https://example.com> <3"
+  end
+
+  def test_a_texts_code_stays_code_as_it_was
+    _, _, _, calls = run_adapter(item_request(body: [{ "text" => "Merge this?\n\n~~~diff\n-a <b>\n\n+```\n~~~\nOr:\n  ``` ruby x\n    one\n  ```" }], choices: []), fresh_routes)
+    assert_equal ["Merge this?\n\n````diff\n-a <b>\n\n+```\n````\n\nOr:\n\n```ruby\n  one\n```\n\n<!-- wf:key #{KEY} -->"], posted(calls)
+  end
+
+  def test_a_text_cut_inside_a_fence_is_code_in_both_parts
+    lines = (1..3000).map { |n| "puts #{n} # <b> @octocat #{"x" * 30}\n" }.join
+    code, rest, open = shown([{ "text" => "Ship it?\n\n```ruby\n#{lines}```\n\nWell?" }, { "literal" => "secret" }])
+    assert_operator code.size, :>, 2
+    assert_equal "#{lines}secret\n", code.join
+    assert_empty open
+    refute_match(/octocat/, rest)
+    assert_match(/Well\?/, rest)
+  end
+
+  # Cut mid-line, a part may start with what was not the start of a line.
+  def test_an_overlong_line_of_a_text_opens_nothing_where_it_is_cut
+    ["```", "~~~", "<!--"].each do |opener|
+      [0, 1, 2].each do |shift|
+        code, rest, open = shown([{ "text" => "#{"-" * shift}#{"#{opener} " * 30_000}" }, { "literal" => "secret" }])
+        assert_equal ["secret\n"], code.last(1)
+        assert_empty open
+        refute_match(/^ {0,3}<!--(?! wf:)/, rest)
+      end
+    end
+  end
+
   def test_a_trust_request_is_refused_until_this_adapter_can_show_one
     status, result, err, calls = run_adapter(item_request(kind: "trust", choices: [], react: "React here"), fresh_routes)
     assert_equal [0, { "error" => "this adapter doesn't send trust requests yet" }, "", []], [status, result, err, calls]
