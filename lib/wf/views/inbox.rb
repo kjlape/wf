@@ -23,10 +23,13 @@ module Wf
     # terminal: a waiting or asked run's runner is a terminal's, not the
     # daemon's (Views.in_terminal?); held, build's argument, says which runs
     # the daemon holds.
+    # opened_by: the id of the event that asks the owner, which an answer to
+    # what the entry shows names: a waiting run's turn.started,
+    # an asked one's question.asked.
     module Inbox
       Entry = Struct.new(:kind, :run, :workflow, :step, :started_at, :question, :exits, :waiting, :bound_key_id,
                          :read_only, :reason, :text, :last_event_at, :role, :decided, :paused_at, :why,
-                         :not_resumed, :terminal, :options, keyword_init: true)
+                         :not_resumed, :terminal, :options, :opened_by, keyword_init: true)
 
       module_function
 
@@ -54,12 +57,14 @@ module Wf
           bound = waiting.bound_key_id
           Entry.new(kind: :waiting, **base, question: waiting.question, exits: waiting.exits,
                     waiting: [(now - Time.iso8601(waiting.opened_at)).to_i, 0].max,
-                    bound_key_id: bound, read_only: owner_key_id.nil? || bound != owner_key_id, terminal: terminal)
+                    bound_key_id: bound, read_only: owner_key_id.nil? || bound != owner_key_id, terminal: terminal,
+                    opened_by: waiting.turn)
         elsif asked
           Entry.new(kind: :asked, **base, step: asked.step, role: asked.role, question: asked.question,
                     options: asked.options,
                     waiting: [(now - Time.iso8601(asked.asked_at)).to_i, 0].max, bound_key_id: asked.bound_key_id,
-                    read_only: owner_key_id.nil? || asked.bound_key_id != owner_key_id, terminal: terminal)
+                    read_only: owner_key_id.nil? || asked.bound_key_id != owner_key_id, terminal: terminal,
+                    opened_by: asked.id)
         elsif s.state == :blocked && !s.dismissed
           Entry.new(kind: :blocked, **base, reason: s.blocked_reason, text: blocked_text(store, s))
         end

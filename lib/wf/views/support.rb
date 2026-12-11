@@ -50,8 +50,9 @@ module Wf
     # A run with a question for the owner: live, with an open question that
     # has no answer yet. A question answered but not yet delivered needs
     # nothing more from the owner.
+    # id: the question's (Actions::Reply's question:).
     # options: the agent's [{label:, description:}], [] for none.
-    Asked = Struct.new(:run, :step, :role, :question, :bound_key_id, :asked_at, :seq, :options, keyword_init: true)
+    Asked = Struct.new(:run, :step, :role, :question, :bound_key_id, :asked_at, :seq, :id, :options, keyword_init: true)
 
     # Every live run with an open, unanswered question, newest run first. The
     # inbox's asked entries and `wf reply` without --run both come from here.
@@ -62,7 +63,8 @@ module Wf
         next unless live.include?(run) && q && !q[:answer_ref] && !q[:delivered]
 
         Asked.new(run: run, step: q[:step], role: q[:role], question: blob_text(store, q[:text_ref]),
-                  bound_key_id: s.principals[Projection::OWNER], seq: q[:seq], options: q[:options],
+                  bound_key_id: s.principals[Projection::OWNER], seq: q[:seq], id: q[:id],
+                  options: q[:options],
                   asked_at: events.find { |e| e["seq"] == q[:seq] }&.fetch("ts"))
       end
     end
