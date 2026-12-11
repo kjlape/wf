@@ -147,8 +147,9 @@ class DaemonEnvRecordTest < Minitest::Test
     out = StringIO.new
     err = StringIO.new
     run = ->(*argv) { argv.last == "show-environment" ? ["", "", Status.new(true)] : flunk("ran #{argv}") }
-    spawn = lambda do |spawned, *|
+    spawn = lambda do |spawned, *argv, **|
       @spawned = spawned
+      @spawned_argv = argv
       start_daemon(spawned)
     end
     code = Wf::Daemon::Command.new(env: env, cwd: env["HOME"], out: out, err: err, clock: fast_clock,
@@ -215,6 +216,65 @@ class DaemonEnvRecordTest < Minitest::Test
       refute @spawned.key?("EXAMPLE_TOKEN")
       assert_equal "/cfg", @spawned["CLAUDE_CONFIG_DIR"]
       assert_equal "wf: the new daemon's EXAMPLE_TOKEN is unset (was set)\n", err
+    end
+  end
+
+  # 05 (owner): wf daemon run in the foreground restores as start does,
+  # names what it keeps over the shell's, and --fresh-env opts out.
+  def foreground(env, *args)
+    err = StringIO.new
+    thread = Thread.new do
+      Wf::Daemon::Command.new(env: env, cwd: env["HOME"], out: StringIO.new, err: err, clock: Wf::Clock.new,
+                              bin_dir: Wf::CLI::BIN_DIR, run: ->(*) { ["", "", Status.new(false)] }).call(["run", *args])
+    end
+    wait_for { Wf::Daemon::Client.running?(env) || !thread.alive? }
+    Wf::Daemon::Client.request(env, { "op" => "stop", "id" => "s-1", "why" => "test" })
+    assert_equal 0, thread.value, err.string
+    err.string
+  end
+
+  def test_run_in_the_foreground_restores_the_last_daemons_values
+    with_env do |env|
+      config(env, %([agents]\nenv = ["EXAMPLE_*"]\n))
+      last_daemon(env, { "CLAUDE_CONFIG_DIR" => "/cfg", "EXAMPLE_TOKEN" => "t" })
+      err = foreground(env.merge("CLAUDE_CONFIG_DIR" => "/elsewhere"))
+      assert_includes err, KEPT
+      assert_equal({ "CLAUDE_CONFIG_DIR" => "/cfg", "EXAMPLE_TOKEN" => "t" }, record(env).read["env"])
+    end
+  end
+
+  def test_run_in_the_foreground_with_fresh_env_takes_this_shells
+    with_env do |env|
+      last_daemon(env, { "CLAUDE_CONFIG_DIR" => "/cfg" })
+      err = foreground(env.merge("CLAUDE_CONFIG_DIR" => "/elsewhere"), "--fresh-env")
+      refute_includes err, "kept"
+      assert_equal({ "CLAUDE_CONFIG_DIR" => "/elsewhere" }, record(env).read["env"])
+    end
+  end
+
+  # start has restored already: the daemon it detaches takes the env it is
+  # given, so start --fresh-env is not undone by the daemon's own restore.
+  def test_start_detaches_the_daemon_with_fresh_env
+    with_env do |env|
+      daemon(env.merge("CLAUDE_CONFIG_DIR" => "/cfg"), "start")
+      assert_equal %w[daemon run --fresh-env], @spawned_argv.last(3)
+    end
+  end
+
+  # 05: a config that can't be read keeps the last daemon's whitelist, so
+  # start restores all it recorded and the new record keeps them.
+  def test_a_config_it_cannot_read_keeps_the_last_daemons_whitelist
+    with_env do |env|
+      Wf::Daemon::Paths.new(env).prepare!
+      record(env).write!(pid: 1, patterns: %w[CLAUDE_CONFIG_DIR EXAMPLE_*],
+                         env: { "CLAUDE_CONFIG_DIR" => "/cfg", "EXAMPLE_TOKEN" => "t" })
+      config(env, "[agents]\nenv = [\"*\"]\n")
+      code, _, err = daemon(env, "start")
+      assert_equal 0, code, err
+      assert_equal "", err
+      assert_equal "t", @spawned["EXAMPLE_TOKEN"]
+      assert_equal({ "pid" => Process.pid, "patterns" => %w[CLAUDE_CONFIG_DIR EXAMPLE_*],
+                     "env" => { "CLAUDE_CONFIG_DIR" => "/cfg", "EXAMPLE_TOKEN" => "t" } }, record(env).read)
     end
   end
 

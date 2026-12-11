@@ -8,7 +8,8 @@ module Wf
     # (Stores.machine), never the project wf is run in.
     class Command
       USAGE = <<~TEXT
-        wf daemon run                               the daemon in the foreground (what systemd runs)
+        wf daemon run [--fresh-env]                 the daemon in the foreground (what systemd runs),
+                                                    with the last one's agent variables as start
         wf daemon start [--fresh-env]               start the daemon (its user unit when installed),
                                                     with the last one's agent variables, or with
                                                     --fresh-env this shell's

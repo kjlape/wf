@@ -104,11 +104,12 @@ module Wf
           lines.each { |line| @ctx.err.puts line }
         end
 
-        # `wf daemon run` in its own process group, its output to daemon.log.
+        # `wf daemon run` in its own process group, its output to daemon.log;
+        # --fresh-env, as env is restored already (or fresh by choice).
         def detach(env)
           paths = @ctx.paths.prepare!
           File.open(paths.log, "a") do |log|
-            @ctx.spawn.call(env, *@ctx.wf_argv, "daemon", "run", pgroup: true, chdir: paths.dir,
+            @ctx.spawn.call(env, *@ctx.wf_argv, "daemon", "run", "--fresh-env", pgroup: true, chdir: paths.dir,
                                                                   in: File::NULL, out: log, err: log)
           end
         end

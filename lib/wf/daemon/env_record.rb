@@ -16,12 +16,14 @@ module Wf
     class EnvRecord
       CLAUDE = "CLAUDE_CONFIG_DIR"
 
-      # The whitelist in env's config; AgentEnv::ALWAYS when the config
-      # can't be read, as the daemon still starts.
+      # The whitelist in env's config. When the config can't be read the
+      # daemon still starts, with the last daemon's recorded whitelist
+      # (05), else AgentEnv::ALWAYS: so a restore gives back all it
+      # recorded and the new record keeps it, rather than only ALWAYS's.
       def self.patterns(env)
         Config.load(env).agent_env
       rescue Config::Error
-        AgentEnv::ALWAYS
+        AgentEnv::ALWAYS | (new(Paths.new(env)).read&.fetch("patterns") || [])
       end
 
       # What a detached daemon starts with when it restores (04b, owner):
