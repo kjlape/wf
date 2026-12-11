@@ -1,10 +1,11 @@
 ---
-status: pitched
+status: in_progress
 pitched: 2026-12-11
-started: ~
+started: 2026-12-11
 completed: ~
 audited: ~
-slices: ~
+slices: cycles/trust-and-step-hooks/
+approved: 2026-12-11 (the owner: the pitch and its wording)
 ---
 
 # Trust and step hooks: approve a workflow or a gate from where you already work
@@ -34,7 +35,7 @@ If it runs over, cut in this order:
 - **It continues inbox hooks** (complete, 0.7.0) and reverses three of its No Gos; see below.
 - **Not Next #10 (peer to peer), #1 or #2 (signed runner events, principals).** The owner's machine still signs for a whitelisted remote person. This makes that bridge carry more weight, so it makes #2 more pressing.
 - **Not starting runs remotely.** The only runs a remote person can start are ones somebody already tried to start on the machine. Starting new ones is the next pitch in this line, and Next #6 (intake) is its neighbor.
-- **Sequencing: `detach`.** It moves a live run into the daemon, and is now on master. It changed how runs start, how the log is written, the inbox and the TUI, which this work touches too, so start from a master that has it. A detached run's open step must count as the same visit to that step; test that early.
+- **Sequencing: `detach`** is on master (0.8.0), and this branch has it. A detached run's open step counts as the same visit to that step: the daemon's child goes on waiting on the turn already open.
 
 ## What this reverses from inbox hooks
 
@@ -69,6 +70,12 @@ Everything else there stands: polling only, a hook covers every project, the �
 14. **A step's item shows the run's request and the latest step's report** with its question.
 15. **A request expires after 7 days.**
 16. **One cycle**, steps first and releasable early; Fizzy trust requests are the first thing cut.
+
+### Decided by the owner, approving the pitch (2026-12-11)
+
+17. **The same run typed again after trusting started it is turned away once.** `wf: this run already started when the workflow was trusted: r-3f2a. Run the same command once more to start another`. Typing it once more starts it. It applies only while the run that trusting started is live.
+18. **The same code in two projects is approved at once.** Each project has its own request, so one client's request never shows in another's tracker, but a 👍 on either starts both projects' waiting runs.
+19. **The wording is approved** as it stands under "Wording", with the 👍 line of "React here" as it is there.
 
 ### The risk, plainly
 
@@ -164,7 +171,7 @@ Then any follow-up comments, and last:
 ```
 React here
 
-👍 trust this workflow and start every run waiting here
+👍 trust this workflow and start every run waiting on it
 👎 decline
 ```
 
@@ -201,7 +208,7 @@ If a workflow name is mistyped or an input is missing, wf can only find that out
 
 Anyone who can read the issue tracker or board can read what's posted there: a workflow's whole source with its prompts, each run's request and inputs, secrets included, and steps' reports. It also goes out in notification emails, which can't be taken back. wf doesn't redact, since a request with something hidden can't be approved. A hook covers every project on the machine, so one client's code can reach another's board if the hook's settings map it there. The README says so beside the setting.
 
-### Wording, for the owner's approval
+### Wording, approved by the owner (2026-12-11)
 
 **Refusal, after today's line:**
 - New: `wf: or approve it in github, where a request is on its way. Either way, this run then starts by itself in the background`
@@ -209,6 +216,7 @@ Anyone who can read the issue tracker or board can read what's posted there: a w
 - The same run again: `wf: this run is already waiting for that; it starts by itself in the background once the workflow is trusted, here or in github`
 - Declined before: `wf: this run was declined in github. To run it, trust the workflow, then run it again`
 - Too many waiting: `wf: 10 runs are already waiting for this workflow to be trusted, so this one is not added. Run it again once it is`
+- Typed again after trusting started it (17): `wf: this run already started when the workflow was trusted: r-3f2a. Run the same command once more to start another`
 - Too long: `wf: this run's request is too long to show in github, so it is not waiting there. Trust the workflow, then run it again`
 - No daemon, as one more line: `wf: the daemon is not running, and nothing is sent or started until it is: wf daemon start`
 
@@ -273,19 +281,12 @@ The last line's kind appears only when some of the runs' checkouts have newer co
 - `Expired after 7 days. Nothing was trusted or started.`
 - `Closed: the project isn't where it was any more. Nothing was trusted or started.`
 
-### One question left for the owner
-
-**You type the run again after trusting it, out of habit. What happens?** Today everybody types `wf trust …`, then the run again, and scripts chain the two. Now trusting has already started it, so the second command starts a duplicate: two sets of agents building the same thing.
-- **A. The first repeat is turned away (recommended).** `wf: this run already started when the workflow was trusted: r-3f2a. Run the same command once more to start another`. It catches the habit and costs one more Enter when you mean it. It applies only while that run is live.
-- B. It starts a second run. Nothing new to learn, and the duplicate is yours to stop.
-- C. It shows the run that started and exits 0, however often it's typed. No duplicates, but the same run can't be started twice on purpose until the first ends.
-
 ### Decided while shaping
 
 Engineering choices, the owner's to overrule:
 
 - **One request per project and code.** Different runs of one project refused for the same code share it. A run is the same run when its workflow name, request, inputs and directory match.
-- **The same code in two projects makes two requests**, so one client's request never appears in another's tracker. Each shows what changed since the version its own project last trusted. Trust itself covers every project (decision 13), so approving either starts both projects' runs and closes both items. A decline covers only its own project's runs.
+- **The same code in two projects makes two requests**, so one client's request never appears in another's tracker. Each shows what changed since the version its own project last trusted. Approving either starts both projects' runs (decision 18) and closes both items. A decline covers only its own project's runs.
 - **Where runs wait.** With wf's own state for the user, not in a run log: a refused run has no id until it starts. They're kept only when some hook sends trust requests, so without one `wf run` and `wf trust` do exactly what they do now. `wf hooks` lists the runs waiting; `wf inbox` doesn't.
 - **Which runs a 👍 starts.** All that are waiting when wf reads it, including one refused after the 👍 was given but before the next pass. A run already declined or expired never starts.
 - **👍 and 👎 both there**: the earlier one counts, whoever gave it, and one taken back before wf reads it doesn't count. With no daemon an approval is held, and follows its author's latest choice as held answers do.
@@ -297,7 +298,9 @@ Engineering choices, the owner's to overrule:
 - **Runs start as if typed at the moment of approval**: same directory, the checkout as it is then, whatever its branch or uncommitted changes, and all at once. Runs of a workflow without worktrees share a checkout, as they would if typed together.
 - **Each waiting run starts once**, even when two hooks report a 👍 at once, wf is killed halfway, or somebody trusts the code in wf at the same moment. One that can't start isn't tried again, and doesn't hold up the others.
 - **Starting needs the daemon.** Code trusted in wf with no daemon is trusted at once, and its waiting runs start when the daemon does, if they haven't expired and the code is unchanged. A remote approval read without a daemon is held, trusting nothing.
-- **"Last trusted"** is the version this project last ran or trusted. wf keeps a copy of trusted code from now on; the first request after the upgrade falls back on the project's last run, else shows the workflow in full.
+- **"Last trusted"** is the code of the project's latest run whose code is trusted, which wf already keeps with the run. Code that was trusted but never run shows again as a change, which errs toward showing more. With no such run, the request shows the workflow in full.
+- **An approved run gets the daemon's environment, not the one it was asked from.** A run asked for by an agent could carry a `PATH` the request doesn't show. A run started by `wf trust` or the TUI gets the environment of whoever typed that, as `wf run --background` does.
+- **Typing a waiting run by hand takes it off the list**, so a run whose code was trusted while the daemon was down doesn't start twice.
 - **Where a trust came from** is kept with it: the hook, the person and the item. It's a note, not a signature, as trust has neither today.
 - **At most 10 runs wait per project**, so an agent retrying with a new request each time can't flood the tracker.
 - **Code is shown as code.** Everything that came from the workflow, the request or the inputs is displayed literally, with invisible characters made visible. Otherwise a comment could hide code from the reader, mention strangers, or pass for wf's own words.
