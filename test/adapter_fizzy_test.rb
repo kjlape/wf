@@ -3,8 +3,9 @@
 require "test_helper"
 require "open3"
 require "json"
+require "time"
 
-# Inbox hooks 08: adapters/fizzy/wf-hook-fizzy, forward and close, run as a
+# Inbox hooks 08 and 09: adapters/fizzy/wf-hook-fizzy, forward, poll and close, run as a
 # process as wf runs it, against test/fixtures/fizzy-stub installed as
 # `fizzy` first on PATH. No test reaches Fizzy.
 class AdapterFizzyTest < Minitest::Test
@@ -88,10 +89,11 @@ class AdapterFizzyTest < Minitest::Test
     assert_equal "b-inbox", flag(create, "--board")
     assert_equal "Tabs or spaces for the config file?", flag(create, "--title")
     body = flag(create, "--description")
-    assert_includes body, "Tabs or spaces for the config file?<br>The repo mixes &lt;both&gt;."
-    assert_includes body, "run r-3f2a · acme/storefront · build · dev"
-    assert_includes body, "React with 👍 on the option you pick"
-    assert_includes body, "<code>wf:key #{KEY}</code>"
+    assert_equal "<p>Tabs or spaces for the config file?<br>The repo mixes &lt;both&gt;.</p>" \
+                 "<p>run r-3f2a · acme/storefront · build · dev</p>" \
+                 "<p>👍 the option you pick. To add a note, comment first, then 👍 the option. " \
+                 "To answer in your own words, comment and 👍 your own comment.</p>" \
+                 "<p><code>wf:key #{KEY}</code></p>", body, "GitHub's wording, the marker a visible code line"
     refute_includes body, "\n\n", "a blank line would end the raw HTML block the CLI passes through"
     assert(calls.all? { |c| c.include?("--quiet") }, "every call asks for raw JSON")
     assert_empty calls_of(calls, "card", "column"), "no column set, no move"
@@ -111,7 +113,7 @@ class AdapterFizzyTest < Minitest::Test
     _, result, _, calls = run_adapter(forward(question: QUESTION.merge("options" => [])))
     assert_equal "42", result["ref"]
     body = flag(sole(calls_of(calls, "card", "create")), "--description")
-    assert_includes body, "Comment on this card to answer."
+    assert_includes body, "<p>run r-3f2a · acme/storefront · build · dev</p><p>Comment to answer.</p>"
     refute_includes body, "👍"
     assert_empty calls_of(calls, "comment", "create")
   end
@@ -122,6 +124,14 @@ class AdapterFizzyTest < Minitest::Test
     title = flag(sole(calls_of(calls, "card", "create")), "--title")
     assert_equal 80, title.length
     assert title.end_with?("…")
+  end
+
+  def test_the_title_is_the_first_non_empty_line_and_an_empty_description_is_dropped
+    question = QUESTION.merge("text" => "\n  \nTabs or spaces?\nmore",
+                              "options" => [{ "label" => "Spaces", "description" => "" }])
+    _, _, _, calls = run_adapter(forward(question: question))
+    assert_equal "Tabs or spaces?", flag(sole(calls_of(calls, "card", "create")), "--title")
+    assert_equal "<p>1. Spaces</p><p><code>wf:option 1</code></p>", flag(sole(calls_of(calls, "comment", "create")), "--body")
   end
 
   def test_forward_moves_the_card_into_the_column_by_name_or_id
@@ -142,12 +152,34 @@ class AdapterFizzyTest < Minitest::Test
   def test_an_existing_card_with_the_key_marker_is_returned_and_nothing_created
     cards = [{ "number" => 7, "description" => "wf:key #{KEY}0", "url" => "https://x/7" },
              { "number" => 41, "description" => "Question\nwf:key #{KEY}", "url" => "https://app.fizzy.example/123/cards/41" }]
-    status, result, _, calls = run_adapter(forward, default_routes(cards: cards))
+    options = [1, 2].map { |n| { "id" => "o#{n}", "body" => { "plain_text" => "#{n}. x\nwf:option #{n}" } } }
+    routes = [{ "args" => %w[comment list], "stdout" => options }] + default_routes(cards: cards)
+    status, result, _, calls = run_adapter(forward, routes)
     assert_equal [0, { "ref" => "41", "url" => "https://app.fizzy.example/123/cards/41" }], [status, result]
     list = sole(calls_of(calls, "card", "list"))
     assert_equal ["b-inbox", "all"], [flag(list, "--board"), flag(list, "--indexed-by")]
     assert_includes list, "--all"
     assert_empty calls_of(calls, "card", "create") + calls_of(calls, "comment", "create") + calls_of(calls, "card", "column")
+  end
+
+  def test_forward_of_an_existing_card_posts_only_its_missing_option_comments
+    cards = [{ "number" => 41, "description" => "wf:key #{KEY}", "url" => "https://app.fizzy.example/123/cards/41" }]
+    comments = [{ "id" => "o2", "body" => { "plain_text" => "2. Tabs\nwf:option 2" } },
+                { "id" => "o9", "body" => { "plain_text" => "see wf:option 12 and wf:option 1x" } }]
+    routes = [{ "args" => %w[comment list], "stdout" => comments }] + default_routes(cards: cards)
+    status, result, _, calls = run_adapter(forward, routes)
+    assert_equal [0, "41"], [status, result["ref"]]
+    assert_includes sole(calls_of(calls, "comment", "list")), "--all"
+    assert_equal "41", flag(sole(calls_of(calls, "comment", "list")), "--card")
+    posted = sole(calls_of(calls, "comment", "create"))
+    assert_equal ["41", "<p>1. Spaces — matches the rest of the repo</p><p><code>wf:option 1</code></p>"],
+                 [flag(posted, "--card"), flag(posted, "--body")]
+    assert_empty calls_of(calls, "card", "create")
+  end
+
+  def test_a_new_card_needs_no_comment_list
+    _, _, _, calls = run_adapter(forward)
+    assert_empty calls_of(calls, "comment", "list")
   end
 
   def test_an_unknown_board_or_column_is_an_error_and_creates_nothing
@@ -196,5 +228,99 @@ class AdapterFizzyTest < Minitest::Test
     assert_equal({}, result)
     assert_empty calls_of(calls, "comment", "create")
     assert_equal 1, calls_of(calls, "card", "close").size
+  end
+
+  # poll (inbox hooks 09)
+
+  CARD_URL = "https://app.fizzy.example/123/cards/42"
+
+  def user(email) = { "id" => "u-#{email[/\A[^@]+/]}", "name" => "Someone", "email_address" => email }
+
+  def comment(id, text, by: "owner@example.com", at: "2026-12-10T10:41:09.123Z")
+    { "id" => id, "created_at" => at, "body" => { "plain_text" => text, "html" => "<p>#{text}</p>" },
+      "creator" => user(by), "url" => "#{CARD_URL}/comments/#{id}" }
+  end
+
+  def reaction(content, by: "owner@example.com") = { "id" => "r-#{content}", "content" => content, "reacter" => user(by) }
+
+  def poll_request(items = [{ "key" => KEY, "ref" => "42" }]) = request("poll", items: items)
+
+  COMMENTS = [
+    { "id" => "o1", "text" => "1. Spaces — matches the rest of the repo\nwf:option 1" },
+    { "id" => "o2", "text" => "2. Tabs\nwf:option 2" },
+    { "id" => "n1", "text" => "and fix .editorconfig while you are there" },
+    { "id" => "x1", "text" => "Answered.\nwf:closed" }
+  ].freeze
+
+  def poll_routes(reactions = {}, comments: COMMENTS.map { |c| comment(c["id"], c["text"]) })
+    reactions.map { |id, list| { "args" => ["reaction", "list", "--card", "42", "--comment", id], "stdout" => list } } +
+      [{ "args" => %w[comment list --card 42], "stdout" => comments },
+       { "args" => %w[reaction list], "stdout" => [] }]
+  end
+
+  def test_poll_with_no_items_reports_nothing_and_calls_nothing
+    status, result, _, calls = run_adapter(poll_request([]), [])
+    assert_equal [0, { "signals" => [] }, []], [status, result, calls]
+  end
+
+  def test_poll_reports_every_comment_but_the_closing_one_with_its_option
+    status, result, err, calls = run_adapter(poll_request, poll_routes)
+    assert_equal [0, ""], [status, err]
+    comments = result["signals"].select { |s| s["kind"] == "comment" }
+    assert_equal({ "key" => KEY, "kind" => "comment", "id" => "o1", "author" => "owner@example.com",
+                   "text" => "1. Spaces — matches the rest of the repo\nwf:option 1", "at" => "2026-12-10T10:41:09.123Z",
+                   "url" => "#{CARD_URL}/comments/o1", "option" => 1 }, comments.first)
+    assert_equal [%w[o1 1], %w[o2 2], ["n1", nil]], comments.map { |c| [c["id"], c["option"]&.to_s] }
+    assert_equal [], result["signals"] - comments, "no reactions, no thumbs_up"
+    assert_includes sole(calls_of(calls, "comment", "list")), "--all"
+    assert_equal %w[o1 o2 n1], calls_of(calls, "reaction", "list").map { |c| flag(c, "--comment") },
+                 "the closing comment's reactions are not read"
+  end
+
+  def test_an_option_comment_posted_from_the_owners_own_account_is_still_an_option
+    comments = [comment("o1", "1. Spaces\nwf:option 1", by: "owner@example.com"),
+                comment("n1", "my own answer", by: "owner@example.com")]
+    _, result, = run_adapter(poll_request, poll_routes(comments: comments))
+    assert_equal [1, nil], result["signals"].map { |s| s["option"] }
+  end
+
+  def test_a_thumbs_up_on_a_comment_is_reported_with_who_and_the_polls_time
+    before = Time.now.utc
+    _, result, = run_adapter(poll_request, poll_routes({ "o1" => [reaction("👍"), reaction("🎉")] }))
+    after = Time.now.utc
+    thumb = sole(result["signals"].select { |s| s["kind"] == "thumbs_up" })
+    at = thumb.delete("at")
+    assert_equal({ "key" => KEY, "kind" => "thumbs_up", "comment_id" => "o1", "by" => "owner@example.com",
+                   "at_is_poll_time" => true }, thumb)
+    assert_match(/\A\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\z/, at)
+    assert_includes (before.to_i..after.to_i), Time.iso8601(at).to_i
+  end
+
+  def test_only_a_thumbs_up_counts_as_one
+    yes = ["👍", "👍🏻", "👍🏼", "👍🏽", "👍🏾", "👍🏿", "+1", ":+1:", " 👍 ", "\t+1\n"]
+    no = ["🎉", "👎", "👍👍", "👍 nice", "+1!", "+2", "1", "thumbs up", "", ":thumbsup:"]
+    reactions = (yes + no).each_with_index.map { |content, i| reaction(content, by: "u#{i}@example.com") }
+    _, result, = run_adapter(poll_request, poll_routes({ "n1" => reactions }))
+    thumbs = result["signals"].select { |s| s["kind"] == "thumbs_up" }
+    assert_equal yes.size.times.map { |i| "u#{i}@example.com" }, thumbs.map { |t| t["by"] }
+    assert(thumbs.all? { |t| t["comment_id"] == "n1" })
+  end
+
+  def test_poll_reports_each_items_signals_under_its_own_key
+    other = "r-77c0:4@example/app"
+    routes = [{ "args" => %w[comment list --card 43], "stdout" => [comment("p9", "hello", by: "dev@example.com")] },
+              { "args" => %w[reaction list --card 43 --comment p9], "stdout" => [reaction("👍", by: "dev@example.com")] }] +
+             poll_routes
+    _, result, = run_adapter(poll_request([{ "key" => KEY, "ref" => "42" }, { "key" => other, "ref" => "43" }]), routes)
+    mine = result["signals"].select { |s| s["key"] == other }
+    assert_equal [%w[comment p9 dev@example.com], ["thumbs_up", "p9", "dev@example.com"]],
+                 mine.map { |s| [s["kind"], s["id"] || s["comment_id"], s["author"] || s["by"]] }
+    assert_equal 3, (result["signals"] - mine).size
+  end
+
+  def test_a_missing_card_is_an_error_naming_it
+    routes = [{ "args" => %w[comment list --card 42], "exit" => 1, "stderr" => "Error: Not Found" }]
+    status, result, = run_adapter(poll_request, routes)
+    assert_equal [0, { "error" => "42: fizzy: exit 1: Error: Not Found" }], [status, result]
   end
 end
