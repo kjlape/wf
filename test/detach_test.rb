@@ -246,6 +246,71 @@ class DetachTest < Minitest::Test
     end.message
   end
 
+  # `wf detach <run>` in its own process, interrupted (Ctrl-C) once the block
+  # returns; returns [exit code, stdout, stderr].
+  def interrupted(run)
+    out, err = %w[out err].map { |n| File.join(@tmp, n) }
+    pid = Process.spawn(@env, RbConfig.ruby, File.expand_path("../exe/wf", __dir__), "detach", run, chdir: @tmp,
+                        pgroup: true, unsetenv_others: true, in: File::NULL, out: out, err: err)
+    yield
+    Process.kill("INT", pid)
+    [Process.wait2(pid)[1].exitstatus, File.read(out), File.read(err)].tap { pid = nil }
+  ensure
+    if pid
+      Process.kill("KILL", pid)
+      Process.wait(pid)
+    end
+  end
+
+  # Ctrl-C while wf detach waits: the runner has been asked, and will move
+  # the run at its next safe point all the same.
+  def test_ctrl_c_once_the_runner_is_asked_says_the_run_still_moves
+    asked = File.join(@tmp, "asked")
+    runner = Process.spawn(RbConfig.ruby, "-e", <<~RUBY, pgroup: true, out: File.join(@tmp, "ready"))
+      trap("USR1") { File.write(#{asked.dump}, "") }
+      puts "ready"; $stdout.flush
+      sleep
+    RUBY
+    until_true { File.size?(File.join(@tmp, "ready")) }
+    other = Wf::Store.new(File.join(@tmp, "other", ".wf"), clock: Wf::FakeClock.new)
+    Wf::Projects.new(@env).note(NoRepo.new("other", other.root, @tmp))
+    start_daemon
+    { "r-1" => @store, "r-2@other" => other }.each do |id, store|
+      run = a_run(id[/r-\d/], store: store)
+      hold(run, store: store, pid: runner, advertises: true)
+      FileUtils.rm_f(asked)
+      assert_equal [130, "", "wf: stopped waiting; #{id} still moves to the daemon when it can\n"],
+                   interrupted(id) { until_true { File.exist?(asked) } }
+    end
+  ensure
+    stop_daemon
+    if runner
+      Process.kill("KILL", runner)
+      Process.wait(runner)
+    end
+  end
+
+  # Before that nothing is claimed: here the daemon has yet to answer.
+  def test_ctrl_c_before_the_runner_is_asked_says_nothing
+    a_run("r-1")
+    hold("r-1", advertises: true)
+    paths = Wf::Daemon::Paths.new(@env).prepare!
+    File.open(paths.lock, File::RDWR | File::CREAT) do |lock|
+      lock.flock(File::LOCK_EX)
+      UNIXServer.open(paths.socket) do |server|
+        client = nil
+        assert_equal [130, "", ""], interrupted("r-1") { client = server.accept }
+        client.close
+      end
+    end
+  end
+
+  def until_true(seconds = 10)
+    deadline = Time.now + seconds
+    sleep 0.02 until (got = yield) || Time.now > deadline
+    got or flunk "timed out"
+  end
+
   # The runner let go of the run; the daemon's child has not started it.
   def test_move_that_times_out_after_the_runner_let_go_says_so
     a_run("r-1")

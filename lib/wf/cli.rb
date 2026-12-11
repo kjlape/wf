@@ -462,7 +462,8 @@ module Wf
     end
 
     # `wf detach <run>`: Detach's refusals, each one line and exit 1; else
-    # the runner is asked, and the move waited for (Detach.move).
+    # the runner is asked, and the move waited for (Detach.move). Ctrl-C
+    # exits 130, and says the run still moves once the runner was asked.
     def detach(args)
       unless args.size == 1 && !args.first.to_s.empty?
         @err.puts "usage: wf detach <run>"
@@ -477,6 +478,11 @@ module Wf
     rescue Detach::Refused, Resume::Refused, Store::Error => e
       @err.puts e.message
       1
+    rescue Detach::StoppedWaiting => e
+      @err.puts e.message
+      130
+    rescue Interrupt
+      130
     end
 
     def adapter_for(mux)

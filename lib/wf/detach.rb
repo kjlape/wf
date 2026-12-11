@@ -11,6 +11,8 @@ module Wf
   # process: the run carries on where it is.
   module Detach
     class Refused < StandardError; end
+    # Ctrl-C while #move waits, the runner asked already.
+    class StoppedWaiting < StandardError; end
 
     # The lock file's third field: the runner traps SIGUSR1 (overview Q1).
     ADVERTISED = Store::DETACH_FIELD
@@ -92,8 +94,10 @@ module Wf
     # runner still moves at its next safe point, or has let go of it and the
     # daemon is yet to start it). In a script step it does
     # not wait (Q6, slice 04): the runner moves once the script ends, and
-    # asking again only sets the flag that is already set.
+    # asking again only sets the flag that is already set. Ctrl-C once the
+    # runner is asked raises StoppedWaiting: it can't be asked not to.
     def move(store:, run:, shown:, env:, pid:, wait: WAIT, kill: Process.method(:kill))
+      sent = false
       events = store.events(run)
       # A run.detached already there, with nobody started since, is another
       # wf detach's: this one waits for the same move.
@@ -103,6 +107,7 @@ module Wf
       pid = check!(store: store, run: run, shown: shown, env: env) unless held_by?(store, run, pid)
       begin
         kill.call("USR1", pid)
+        sent = true
       rescue Errno::ESRCH
         check!(store: store, run: run, shown: shown, env: env) # it ended or crashed just now: say which
         raise Refused, gone_line(shown)
@@ -127,6 +132,10 @@ module Wf
 
         sleep POLL
       end
+    rescue Interrupt
+      raise unless sent
+
+      raise StoppedWaiting, "wf: stopped waiting; #{shown} still moves to the daemon when it can"
     rescue Errno::EPERM, Errno::EACCES # the signal, or the run's files
       raise Refused, theirs_line(shown)
     end
