@@ -266,6 +266,81 @@ class DaemonInstallTest < Minitest::Test
     refute_includes text, "TMUX"
   end
 
+  # Agent env 02c: the whitelisted agent variables go into the unit too,
+  # after PATH and CARRIED, and a name already there is not written twice.
+  def test_the_unit_carries_the_agent_variables_once
+    env = { "XDG_STATE_HOME" => "/srv/s" }
+    agents = { "CLAUDE_CONFIG_DIR" => "/srv/claude", "PATH" => "/elsewhere", "XDG_STATE_HOME" => "/srv/s" }
+    text = Wf::Daemon::Systemd.new(env: env).unit_text(bin_dir: "/b", path: "/usr/bin", agents: agents)
+    assert_equal ["Environment=PATH=/usr/bin", "Environment=XDG_STATE_HOME=/srv/s",
+                  "Environment=CLAUDE_CONFIG_DIR=/srv/claude"],
+                 text.lines(chomp: true).grep(/\AEnvironment=/)
+  end
+
+  # systemd unquotes an Environment= word, C escapes and all, outside quotes
+  # too, and expands % specifiers; $ means nothing there. So a word with a
+  # space, quote, backslash or control character is double-quoted with \\,
+  # \" and \n-style escapes, and % is doubled.
+  def test_agent_values_are_quoted_as_systemd_reads_them
+    agents = { "A" => "a b", "B" => "c\\d", "D" => "$HOME", "E" => "", "N" => "line\nbreak", "P" => "50%",
+               "Q" => "say \"hi\"", "S" => "it's", "T" => "tab\there", "X" => "bell\a" }
+    text = Wf::Daemon::Systemd.new(env: {}).unit_text(bin_dir: "/b", path: "/usr/bin", agents: agents)
+    assert_equal ["Environment=PATH=/usr/bin", 'Environment="A=a b"', 'Environment="B=c\\\\d"', "Environment=D=$HOME",
+                  "Environment=E=", 'Environment="N=line\\nbreak"', "Environment=P=50%%",
+                  'Environment="Q=say \\"hi\\""', %(Environment="S=it's"), 'Environment="T=tab\\there"',
+                  'Environment="X=bell\\x07"'],
+                 text.lines(chomp: true).grep(/\AEnvironment=/)
+  end
+
+  # Values may be secrets: the unit is the owner's alone, also one written
+  # before with a wider mode.
+  def test_the_unit_file_is_readable_by_its_owner_only
+    with_env do |env|
+      systemd = Wf::Daemon::Systemd.new(env: env, run: ->(*_argv) { ["", "", OK] })
+      FileUtils.mkdir_p(File.dirname(unit_path(env)))
+      File.write(unit_path(env), "old")
+      File.chmod(0o644, unit_path(env))
+      assert systemd.install!(bin_dir: "/b", path: "/usr/bin", user: "owner", agents: { "EXAMPLE_TOKEN" => "s3cret" })
+      assert_equal 0o600, File.stat(unit_path(env)).mode & 0o777
+      assert_includes File.read(unit_path(env)), "Environment=EXAMPLE_TOKEN=s3cret\n"
+    end
+  end
+
+  # install picks the agent variables from its own environment by the
+  # config's whitelist and names them, never their values.
+  def test_install_writes_the_whitelisted_agent_variables_and_names_them
+    with_env do |env, dir|
+      FileUtils.mkdir_p(File.join(env["XDG_CONFIG_HOME"], "wf"))
+      File.write(File.join(env["XDG_CONFIG_HOME"], "wf", "config.toml"), "[agents]\nenv = [\"EXAMPLE_*\"]\n")
+      env.merge!("CLAUDE_CONFIG_DIR" => File.join(dir, "claude"), "EXAMPLE_TOKEN" => "s3cret", "OTHER_TOKEN" => "no")
+      recorder(env) do |rec|
+        code, out, err = wf(env, "install", run: rec.to_proc)
+        assert_equal 0, code, err
+        unit = File.read(unit_path(env))
+        assert_includes unit, "Environment=CLAUDE_CONFIG_DIR=#{dir}/claude\n"
+        assert_includes unit, "Environment=EXAMPLE_TOKEN=s3cret\n"
+        refute_includes unit, "OTHER_TOKEN"
+        assert_equal "wf: the unit gives agents CLAUDE_CONFIG_DIR, EXAMPLE_TOKEN from this shell; " \
+                     "wf daemon install again updates them\n" \
+                     "wf: the daemon starts at boot and is running (wf #{Wf::VERSION}, pid #{Process.pid})\n", out
+      end
+    end
+  end
+
+  def test_install_with_a_config_it_cannot_read_writes_nothing
+    with_env do |env|
+      FileUtils.mkdir_p(File.join(env["XDG_CONFIG_HOME"], "wf"))
+      File.write(File.join(env["XDG_CONFIG_HOME"], "wf", "config.toml"), "[agents]\nenv = [\"*\"]\n")
+      calls = []
+      code, out, err = wf(env, "install", run: ->(*argv) { calls << argv && ["", "", OK] }, wait: 0.2)
+      assert_equal 1, code
+      assert_equal "", out
+      assert_match %r{\Awf: .*config\.toml:2: }, err
+      assert_empty calls
+      refute File.exist?(unit_path(env))
+    end
+  end
+
   def test_install_again_with_another_state_home_says_the_unit_changed
     with_env do |env, dir|
       recorder(env) do |rec|

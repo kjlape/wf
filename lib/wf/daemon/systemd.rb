@@ -21,6 +21,10 @@ module Wf
       # daemon sets it per child.
       CARRIED = %w[XDG_STATE_HOME XDG_CONFIG_HOME HERDR_BIN_PATH TMUX_TMPDIR].freeze
 
+      # How word escapes a character in quotes; another control character is
+      # \xNN.
+      ESCAPES = { "\n" => "\\n", "\t" => "\\t", '"' => '\\"', "\\" => "\\\\" }.freeze
+
       class Failed < StandardError; end
 
       # The user loginctl's linger is for: $USER, else the process's.
@@ -59,10 +63,12 @@ module Wf
         false
       end
 
-      # D9's unit, with PATH and each CARRIED variable set (not empty) in env.
-      # A word with a space is quoted and % is doubled, as systemd reads them.
-      def unit_text(bin_dir:, path:)
-        environment = [["PATH", path], *CARRIED.map { [_1, @env[_1]] }.reject { _2.to_s.empty? }]
+      # D9's unit, with PATH and each CARRIED variable set (not empty) in env,
+      # then agents (the whitelisted agent variables, AgentEnv.select's) not
+      # named already. Each is a word as systemd reads it (see word).
+      def unit_text(bin_dir:, path:, agents: {})
+        carried = [["PATH", path], *CARRIED.map { [_1, @env[_1]] }.reject { _2.to_s.empty? }]
+        environment = (carried + agents.reject { |name, _| name == "PATH" || CARRIED.include?(name) }.to_a)
                       .map { |name, value| "Environment=#{word("#{name}=#{value}")}" }.join("\n")
         <<~INI
           [Unit]
@@ -85,12 +91,14 @@ module Wf
       # Writes the unit, reloads systemd, enables the service (and starts it
       # when start), and turns on linger for user unless it is on. A running
       # service is not restarted. Whether the unit file changed (false when it
-      # is new).
-      def install!(bin_dir:, path:, user:, start: true)
-        text = unit_text(bin_dir: bin_dir, path: path)
+      # is new). The file is the owner's alone (0600): agents' values may be
+      # secrets.
+      def install!(bin_dir:, path:, user:, start: true, agents: {})
+        text = unit_text(bin_dir: bin_dir, path: path, agents: agents)
         before = File.file?(unit_path) ? File.read(unit_path) : nil
         FileUtils.mkdir_p(File.dirname(unit_path))
-        File.write(unit_path, text)
+        File.write(unit_path, text, perm: 0o600)
+        File.chmod(0o600, unit_path)
         check!("systemctl", "--user", "daemon-reload")
         check!("systemctl", "--user", "enable", *("--now" if start), UNIT)
         check!("loginctl", "enable-linger", user) unless linger?(user)
@@ -150,9 +158,16 @@ module Wf
         out
       end
 
+      # A word as systemd reads it (systemd.syntax(7) "Quoting"): it expands %
+      # specifiers, so % is doubled, and unquotes with C escapes, inside quotes
+      # or out, so a word with whitespace, a quote, a backslash or a control
+      # character is double-quoted with \\, \" and \n, \t or \xNN. $ means
+      # nothing in Environment=.
       def word(text)
         text = text.gsub("%", "%%")
-        text.include?(" ") ? "\"#{text.gsub(/["\\]/) { "\\#{_1}" }}\"" : text
+        return text unless text.match?(/[\s"'\\[:cntrl:]]/)
+
+        "\"#{text.gsub(/["\\[:cntrl:]]/) { ESCAPES.fetch(_1) { |c| format("\\x%02x", c.ord) } }}\""
       end
     end
   end

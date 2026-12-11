@@ -456,7 +456,7 @@ wf: hooks: fizzy failing: exit 1: fizzy: not authenticated (next try in 60s)
 wf: hooks: fizzy ok again
 ```
 
-Hooks run by the daemon use the logins `gh` and `fizzy` have stored. The daemon's systemd unit carries no tokens such as `GH_TOKEN` from your shell.
+Hooks run by the daemon use the logins `gh` and `fizzy` have stored. The daemon's systemd unit carries no tokens such as `GH_TOKEN` from your shell. It does carry the agent whitelist's variables, `CLAUDE_CONFIG_DIR` and those `[agents] env` names, with their values from the shell that ran `wf daemon install` (the unit file is readable by you alone); install prints their names, and running it again updates them.
 
 The daemon reads the config again before each pass, so a change needs no restart: somebody taken off a `whitelist` counts no more from the hook's next pass, a hook you take out stops, and one you add starts within about 30 seconds. While the config can't be read no hook passes, so nothing is accepted by settings you may have changed: the log says so once (`wf: hooks: no pass until the config is fixed: ...`), `wf hooks` fails with the error, and `wf daemon status` says `config error`. Your owner key is read once, so run `wf daemon restart` after replacing it. A `wf hooks poll` run meanwhile takes turns with the daemon's pass of the same hook. A stopping daemon gives a pass under way 5 seconds to finish, then ends its adapter.
 
