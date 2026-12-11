@@ -19,7 +19,7 @@ What is already there:
 - **CLI dispatch** is `CLI#call` (`lib/wf/cli.rb:65`); `wf daemon` is dispatched to its own command class (`:89`), the pattern `wf hooks` follows.
 - **The gem** ships `lib/**/*.rb`, `exe/*` and `skill/**/*` only (`wf.gemspec:12`); nothing under `adapters/` would be installed today.
 - **Precedent for stubbed executables and opt-in smoke tests:** fixtures in `test/fixtures/` (`stub-agent.sh`, `wf-daemon-child`) and `test/herdr_smoke_test.rb`, which skips without herdr and runs under `rake smoke` (`Rakefile:17`), excluded from `rake test` (`Rakefile:7`).
-- **LEAKS** ends at §23 (`LEAKS.md:172`); this cycle's event change is §24.
+- **LEAKS** ends at §24 (the multiplexers cycle's); this cycle's event change is §25.
 
 ## Decided (owner, 2026-12-10)
 
@@ -86,7 +86,7 @@ bin/cycle            # the slices and their Status: lines
 | 01 | [wf hooks lists the configured hooks](01-wf-hooks-lists-the-configured-hooks.md) | `[hooks.<name>]` in config, `wf hooks` listing each hook and its resolved adapter, `adapters/PROTOCOL.md`, the adapter helper, the fake adapter, adapters in the gem | none | M ~170 |
 | 02 | [a question reaches the adapter](02-a-question-reaches-the-adapter.md) | `wf hooks poll` forwards every open question once per hook, the state file, a failing adapter recorded | 01 | M ~195 |
 | 03 | [a remote answer reaches the agent](03-a-remote-answer-reaches-the-agent.md) | `poll`, the whitelist, the 👍 rules (pick with an earlier note, own comment as other, bare comment without options), first completed answer wins, recorded through `Actions::Reply` with `via`; an answer to a run that isn't live held as pending; ignored signals noted | 02, 04 | M ~195 |
-| 04 | [the answer says where it came from](04-the-answer-says-where-it-came-from.md) | `Actions::Reply`'s `via:`, `question.answered`'s `via`, `via github (octocat)` in `wf show`, `wf status`, the TUI run view and pager; LEAKS §24 | none | S ~60 |
+| 04 | [the answer says where it came from](04-the-answer-says-where-it-came-from.md) | `Actions::Reply`'s `via:`, `question.answered`'s `via`, `via github (octocat)` in `wf show`, `wf status`, the TUI run view and pager; LEAKS §25 | none | S ~60 |
 | 05 | [the remote item closes when the question ends](05-the-remote-item-closes-when-the-question-ends.md) | `close` with the outcome on every way a question ends, a held answer dropped and noted when its question ends; closed items no longer polled; the closing strings reviewed by the owner before merge | 02 (merges after 03) | S ~105 |
 | 06 | [a question opens a GitHub issue](06-a-question-opens-a-github-issue.md) | `adapters/github-issues/wf-hook-github`: `forward` (issue, labels, key marker, option comments, repo mapping) and `close` | 01 | S ~115 |
 | 07 | [a GitHub reply comes back](07-a-github-reply-comes-back.md) | the GitHub adapter's `poll`: every comment and every 👍 on any comment, with times, as signals | 06 | S ~105 |
@@ -129,7 +129,7 @@ Up to seven builders at once in wave 2. Without parallel worktrees the order is 
 | 01 | A | `lib/wf/config.rb`, *`lib/wf/hooks.rb`*, *`lib/wf/hooks/command.rb`*, `lib/wf/cli.rb` (dispatch, USAGE), `wf.gemspec`, *`adapters/PROTOCOL.md`*, *`adapters/lib/wf_hook.rb`*, *`test/fixtures/wf-hook-fake`*, README (`## Inbox hooks`), `test/config_test.rb`, *`test/hooks_command_test.rb`*, *`test/wf_hook_helper_test.rb`* |
 | 02 | A | *`lib/wf/hooks/call.rb`*, *`lib/wf/hooks/state.rb`*, *`lib/wf/hooks/pass.rb`*, `lib/wf/hooks/command.rb` (`poll`), `lib/wf/hooks.rb`, README (its subsection), *`test/hooks_forward_test.rb`*, *`test/hooks_state_test.rb`* |
 | 03 | A | *`lib/wf/hooks/answers.rb`*, `lib/wf/hooks/pass.rb` (poll phase), `lib/wf/hooks/state.rb` (`ignored`, `pending`), `adapters/PROTOCOL.md` (only if a signal field changes), README, *`test/hooks_answers_test.rb`*, *`test/hooks_poll_test.rb`* |
-| 04 | B | `lib/wf/actions/reply.rb`, `lib/wf/projection.rb` (`answer!`, `answer_rejection`), `lib/wf/views/support.rb`, `lib/wf/views/run.rb`, `LEAKS.md` (§24), `test/reply_test.rb` or *`test/reply_via_test.rb`*, `test/question_projection_test.rb`, `test/question_show_test.rb` |
+| 04 | B | `lib/wf/actions/reply.rb`, `lib/wf/projection.rb` (`answer!`, `answer_rejection`), `lib/wf/views/support.rb`, `lib/wf/views/run.rb`, `LEAKS.md` (§25), `test/reply_test.rb` or *`test/reply_via_test.rb`*, `test/question_projection_test.rb`, `test/question_show_test.rb` |
 | 05 | A | *`lib/wf/hooks/outcome.rb`*, `lib/wf/hooks/pass.rb` (close phase), `lib/wf/hooks/state.rb` (`closed_at`), README, *`test/hooks_close_test.rb`* |
 | 06 | C | *`adapters/github-issues/wf-hook-github`*, *`test/fixtures/gh-stub`*, *`test/adapter_github_test.rb`*, *`test/adapter_github_smoke_test.rb`*, `Rakefile` (`smoke:hooks`), README (its subsection) |
 | 07 | C | `adapters/github-issues/wf-hook-github` (`poll`), `test/fixtures/gh-stub` (if it needs another canned route), `test/adapter_github_test.rb`, `test/adapter_github_smoke_test.rb` |
@@ -148,7 +148,7 @@ Up to seven builders at once in wave 2. Without parallel worktrees the order is 
 | `lib/wf/daemon.rb` | 10 only | two lines (`boot`, `ensure`); the loop lives in `daemon/hooks_loop.rb` |
 | `lib/wf/tui.rb`, `lib/wf/tui/app.rb`, `lib/wf/tui/frame.rb` | 12 only | 04's `via` reaches the TUI's run view through `lib/wf/views/run.rb`, which `frame.rb` already calls; 04 does not touch the TUI files |
 | `lib/wf/cli.rb` | 01 (dispatch), 12 (`tui_machine`) | different methods; 02 and 11 work in `hooks/command.rb` instead |
-| `LEAKS.md` | 04 only | §24 |
+| `LEAKS.md` | 04 only | §25 |
 | `lib/wf/hooks/pass.rb` | 02 (creates), 03 (poll phase), 05 (close phase) | **03 and 05 collide here.** Each phase is its own file (`answers.rb`, `outcome.rb`); `pass.rb` gains one call per phase. 05 merges after 03 and rebases one line |
 | `lib/wf/hooks/state.rb` | 02 (creates), 03, 05 | **03 and 05 collide here.** P4 names every field up front; each adds its own accessors in a separate block |
 | `lib/wf/hooks/command.rb` | 01 (creates), 02 (`poll`), 11 (listing) | 02 adds a subcommand, 11 changes the listing; 11 starts after 02 merged |
@@ -208,12 +208,12 @@ Departure from `draft-slices`, as in the daemon and structured-questions cycles:
 | GitHub's or Fizzy's real JSON differs from the stubs | 07, 09 | the stubs are recorded from real `--json` output where possible; `rake smoke:hooks` and slice 13 against the real services |
 | Polling every open item every 30s hits API rate limits with many questions | 07, 09 | one `poll` call per hook per pass (decision 5); the adapter batches; questions are few. Revisit with real use |
 | A slow adapter blocks the daemon's pass for other hooks | 10 | one thread per hook in the loop, or a 60s call timeout (P2); 10 picks |
-| `via` on `question.answered` changes a signed core event | 04 | optional key: a plain answer writes exactly today's payload (AT rule); LEAKS §24 |
+| `via` on `question.answered` changes a signed core event | 04 | optional key: a plain answer writes exactly today's payload (AT rule); LEAKS §25 |
 
 ## Release
 
-- **Version:** a minor bump, **0.6.0**: a new command (`wf hooks`), new config, new daemon behavior and an additive event field. Nothing existing changes meaning.
-- **`skill/wf-migrate/0.6.0.md`: not needed.** Workflows say and do nothing new: hooks are user config, outside any `workflow.rb`, and `wf ask` / `wf reply` are unchanged. If a slice ends up changing what an agent is told (it should not: a No Go), add one then.
+- **Version:** a minor bump, **0.7.0**: a new command (`wf hooks`), new config, new daemon behavior and an additive event field. Nothing existing changes meaning.
+- **`skill/wf-migrate/0.7.0.md`: not needed.** Workflows say and do nothing new: hooks are user config, outside any `workflow.rb`, and `wf ask` / `wf reply` are unchanged. If a slice ends up changing what an agent is told (it should not: a No Go), add one then.
 - Offer the owner the release once 01–12 are merged and `rake test` passes; 13 can follow it, as structured-questions' real run was skipped before 0.5.0.
 
 ## Slice audit
@@ -239,5 +239,5 @@ Departure from `draft-slices`, as in the daemon and structured-questions cycles:
 
 - After 02: `wf hooks poll` with the fake adapter forwards a real open question from a live run on this machine.
 - After 06 and 08: `rake smoke:hooks` against a throwaway repository and board (manual, opt-in).
-- After 12: the release offer (0.6.0).
+- After 12: the release offer (0.7.0).
 - 13: the owner's real run.

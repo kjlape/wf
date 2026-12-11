@@ -20,7 +20,7 @@
 # When master has moved since the branch left it, bin/deliver says "behind: "
 # (exit 2, decision B1) and the run goes back to build: dev rebases onto
 # master, and review and tests run again. That round counts toward the cap.
-wf_version "0.4.0"
+wf_version "0.6.0"
 worktree
 agent :dev,      launch: "claude --model sonnet"
 agent :reviewer, launch: "claude --model opus"

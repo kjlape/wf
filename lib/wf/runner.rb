@@ -141,6 +141,9 @@ module Wf
         declared = { workflow: workflow.name, digest: definition.digest }
         # Recorded so wf clean knows a run has a cleanup without loading its source.
         declared[:cleanup] = definition.cleanup.script if definition.cleanup
+        # The run's multiplexer, and for tmux its server: the one record of it (D15).
+        declared[:mux] = { kind: mux_kind }
+        declared[:mux][:socket] = definition.mux.options[:socket] if definition.mux.kind == :tmux
         bound = append("workflow.bound", **declared)
         # dir: where wf run was invoked, so a resume from elsewhere starts there.
         started = { host: Socket.gethostname, pid: Process.pid, cause: "start", runner_version: VERSION,
@@ -153,7 +156,7 @@ module Wf
         if definition.human?
           append("principal.bound", role: Projection::OWNER, key_id: @owner_key.key_id, public_key: @owner_key.public_key)
         end
-        @workspace = repo ? open_worktree(repo) : Workspace.new(root: @invocation_dir, subdir: "", group: nil)
+        @workspace = repo ? open_worktree(repo) : Workspace.new(root: @invocation_dir, subdir: "", group: run_group)
         pin_scripts
         # The step being left: where the next step.entered comes from.
         @last = { step: nil, exit: "start", cause_ref: bound["id"], turn: 0 }
@@ -345,7 +348,7 @@ module Wf
       return if status_capable? || turn_timeout_chosen?(step) || @warned_status
 
       @warned_status = true
-      say "warning: the adapter reports no agent status, so turns end only by a result or turn_timeout " \
+      say "warning: #{adapter.name} reports no agent status, so turns end only by a result or turn_timeout " \
           "(#{limits[:turn_timeout]}s); set limits turn_timeout: explicitly to silence this"
     end
 
@@ -510,9 +513,9 @@ module Wf
       label = "#{run}/#{agent.name}"
       handle = adapter.launch(command: command, env: agent_env(agent, step, cwd), cwd: cwd, label: label,
                               group: @workspace.group)
-      append("session.opened", role: agent.name, command: command, cwd: cwd, tab_id: handle.tab_id,
-                               pane_id: handle.pane_id, label: label, adopted: false)
-      say "#{agent.name} launched in tab #{label} (#{handle.tab_id})"
+      append("session.opened", role: agent.name, command: command, cwd: cwd, mux: mux_kind,
+                               window_id: handle.window_id, pane_id: handle.pane_id, label: label, adopted: false)
+      say "#{agent.name} launched in tab #{label} (#{handle.window_id})"
       Session.new(role: agent.name, handle: handle, signal: nil)
     end
 
@@ -529,14 +532,15 @@ module Wf
       return unless opened
 
       p = opened["payload"]
-      handle = Adapter::Handle.new(p["tab_id"], p["pane_id"])
+      window = p["window_id"] || p["tab_id"] # tab_id: a log from before cycle multiplexers
+      handle = Adapter::Handle.new(window, p["pane_id"], run)
       adapter.adopt(handle)
       say "waiting for #{agent.name}'s agent in tab #{p["label"]} (up to #{Adapter::RESTORE_GRACE}s)"
       return unless adapter.await_agent(handle, command: p["command"], grace: Adapter::RESTORE_GRACE) == :back
 
-      append("session.opened", role: agent.name, command: p["command"], cwd: p["cwd"], tab_id: p["tab_id"],
-                               pane_id: p["pane_id"], label: p["label"], adopted: true)
-      say "#{agent.name} adopted tab #{p["label"]} (#{p["tab_id"]})"
+      append("session.opened", role: agent.name, command: p["command"], cwd: p["cwd"], mux: mux_kind,
+                               window_id: window, pane_id: p["pane_id"], label: p["label"], adopted: true)
+      say "#{agent.name} adopted tab #{p["label"]} (#{window})"
       Session.new(role: agent.name, handle: handle, signal: nil, adopted: true)
     end
 
@@ -579,12 +583,13 @@ module Wf
 
     def rebuild_workspace(events)
       created = events.find { |e| e["type"] == "worktree.created" }
-      return Workspace.new(root: @invocation_dir, subdir: "", group: nil) unless created
+      # Without a worktree only a mux that groups every run (tmux) records one.
+      group = events.find { |e| e["type"] == "group.opened" }&.dig("payload", "group_id")
+      return Workspace.new(root: @invocation_dir, subdir: "", group: group) unless created
 
       p = created["payload"]
       @repo_root = Git.toplevel(@invocation_dir)
       subdir = File.realpath(@invocation_dir).delete_prefix(@repo_root.to_s).delete_prefix("/")
-      group = events.find { |e| e["type"] == "group.opened" }&.dig("payload", "group_id")
       Workspace.new(root: p["path"], subdir: subdir, group: group, base: p["head"], base_ref: p["base"])
     end
 
@@ -630,12 +635,23 @@ module Wf
       path = Git.add_worktree(repo, path: File.join(store.root, "worktrees", run), branch: branch, sha: sha)
       append("worktree.created", path: path, branch: branch, base: base, head: sha)
       say "worktree #{path} (branch #{branch} from #{base})"
-      group = nil
-      if adapter.capabilities.include?(:group)
-        group = adapter.group(path: path, repo: repo, label: run)
-        append("group.opened", group_id: group, path: path, label: run)
-      end
+      group = open_group(path, repo) if adapter.capabilities.include?(:group)
       Workspace.new(root: path, subdir: @subdir, group: group, base: sha, base_ref: base)
+    end
+
+    # The workflow's multiplexer kind, as the log records it.
+    def mux_kind = definition.mux.kind.to_s
+
+    # A run without a worktree gets a group only from an adapter that groups
+    # every run (tmux's session per run, cycle multiplexers D20).
+    def run_group
+      open_group(File.expand_path(@invocation_dir), nil) if adapter.capabilities.include?(:group) && adapter.group_each_run?
+    end
+
+    def open_group(path, repo)
+      group = adapter.group(path: path, repo: repo, label: run)
+      append("group.opened", mux: mux_kind, group_id: group, path: path, label: run)
+      group
     end
 
     # What a callable worktree base: is given: the run's inputs and project.

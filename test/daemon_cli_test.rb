@@ -32,7 +32,8 @@ class DaemonCliTest < Minitest::Test
   end
 
   def start_daemon(env)
-    daemon = Wf::Daemon.new(env: env, out: StringIO.new, signals: [], herdr_up: ->(_env) { true })
+    daemon = Wf::Daemon.new(env: env, out: StringIO.new, signals: [], herdr_up: ->(_env) { true },
+                             mux_health: { tmux: ->(_env) { "installed (3.7b)" } })
     thread = Thread.new { daemon.run }
     wait_for { Wf::Daemon::Client.running?(env) }
     [daemon, thread]
@@ -96,13 +97,44 @@ class DaemonCliTest < Minitest::Test
           assert_match(/\Adaemon    running since \S+ \(wf #{Regexp.escape(Wf::VERSION)}, pid #{Process.pid}\)\z/,
                        lines[0])
           assert_equal "herdr     up", lines[1]
-          assert_equal "hooks     none", lines[2]
-          assert_equal "runs      1 live, 0 paused", lines[3]
-          assert_equal "  r-aaaa@alpha   fix   build   agent turn (dev)   in a terminal", lines[4]
-          assert_equal 5, lines.size
+          assert_equal "tmux      installed (3.7b)", lines[2]
+          assert_equal "hooks     none", lines[3]
+          assert_equal "runs      1 live, 0 paused", lines[4]
+          assert_equal "  r-aaaa@alpha   fix   build   agent turn (dev)   in a terminal", lines[5]
+          assert_equal 6, lines.size
         end
       end
     end
+  end
+
+  # D19: every registered multiplexer has its line, tmux's saying so when
+  # it is absent.
+  def test_status_says_a_mux_is_not_installed
+    with_env do |env, dir|
+      daemon = Wf::Daemon.new(env: env, out: StringIO.new, signals: [])
+      thread = Thread.new { daemon.run }
+      wait_for { Wf::Daemon::Client.running?(env) }
+      _, out, = wf(env, "status", cwd: dir)
+      assert_includes out, "herdr     not installed\ntmux      not installed\nhooks     none\nruns "
+    ensure
+      daemon&.stop
+      thread&.join(5)
+    end
+  end
+
+  # A daemon from before cycle multiplexers answers only "herdr": its line
+  # is shown as before.
+  def test_status_from_a_daemon_without_muxes_shows_its_herdr_line
+    original = Wf::Daemon::Server::OPS["status"]
+    Wf::Daemon::Server::OPS["status"] = ->(daemon, request) { original.call(daemon, request).except("muxes") }
+    with_env do |env, dir|
+      with_daemon(env) do
+        _, out, = wf(env, "status", cwd: dir)
+        assert_includes out, "\nherdr     up\nhooks     none\nruns "
+      end
+    end
+  ensure
+    Wf::Daemon::Server::OPS["status"] = original
   end
 
   def test_status_works_outside_any_repository

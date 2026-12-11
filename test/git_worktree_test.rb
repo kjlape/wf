@@ -179,9 +179,59 @@ class GitWorktreeTest < Minitest::Test
       def adapter.group(path:, repo:, label:) = (@groups ||= []) << [path, repo, label] && "g-1"
       store.claim_run(Wf::SequenceIds.new(["r-0001"])) { |id| r.start("x", run: id) }
       opened = store.events("r-0001").find { |e| e["type"] == "group.opened" }
-      assert_equal({ "group_id" => "g-1", "path" => File.join(dir, ".wf", "worktrees", "r-0001"), "label" => "r-0001" },
+      assert_equal({ "mux" => "herdr", "group_id" => "g-1", "path" => File.join(dir, ".wf", "worktrees", "r-0001"), "label" => "r-0001" },
                    opened["payload"])
       assert_equal "g-1", adapter.launches.first[:group]
+    end
+  end
+
+  # tmux opens a session for every run, worktree or not (cycle multiplexers, D20).
+  def test_an_adapter_that_groups_every_run_gets_a_group_without_a_worktree
+    with_tmp do |dir|
+      r, store, adapter = runner(dir, %(mux :tmux, socket: "work"\n#{HELLO}), script: { "capabilities" => %w[group],
+                                                       "on_prompt" => [[{ "post" => { "exit" => "done", "text" => "ok" } }]] })
+      def adapter.group_each_run? = true
+      def adapter.group(path:, repo:, label:) = (@grouped = [path, repo, label]) && "$3"
+      def adapter.name = "tmux"
+      store.claim_run(Wf::SequenceIds.new(["r-0001"])) { |id| r.start("x", run: id) }
+      events = store.events("r-0001")
+      assert_equal [dir, nil, "r-0001"], adapter.instance_variable_get(:@grouped)
+      assert_equal({ "kind" => "tmux", "socket" => "work" },
+                   events.find { |e| e["type"] == "workflow.bound" }.dig("payload", "mux"))
+      assert_equal({ "mux" => "tmux", "group_id" => "$3", "path" => dir, "label" => "r-0001" },
+                   events.find { |e| e["type"] == "group.opened" }["payload"])
+      assert_equal "tmux", events.find { |e| e["type"] == "session.opened" }.dig("payload", "mux")
+      refute(events.any? { |e| e["type"] == "worktree.created" })
+      assert_equal "$3", adapter.launches.first[:group]
+      assert_includes r.instance_variable_get(:@log).string,
+                      "wf: warning: tmux reports no agent status, so turns end only by a result or turn_timeout"
+    end
+  end
+
+  # Slice 07: a resumed run without a worktree launches into the session its
+  # log recorded (the tmux adapter reopens it if it is gone).
+  def test_a_resumed_run_without_a_worktree_keeps_its_recorded_group
+    with_tmp do |dir|
+      r, store, adapter = runner(dir, %(mux :tmux, socket: "work"\n#{HELLO}), script: { "capabilities" => %w[group],
+                                                       "on_prompt" => [[{ "post" => { "exit" => "done", "text" => "ok" } }]] })
+      def adapter.group_each_run? = true
+      def adapter.group(**) = "$3"
+      store.claim_run(Wf::SequenceIds.new(["r-0001"])) { |id| r.start("x", run: id) }
+      fresh, = runner(dir, %(mux :tmux, socket: "work"\n#{HELLO}))
+      workspace = fresh.send(:rebuild_workspace, store.events("r-0001"))
+      assert_equal "$3", workspace.group
+      assert_equal dir, workspace.root
+    end
+  end
+
+  def test_a_group_capable_adapter_that_groups_only_worktrees_gets_none_without_one
+    with_tmp do |dir|
+      r, store, adapter = runner(dir, HELLO, script: { "capabilities" => %w[status group],
+                                                       "on_prompt" => [[{ "post" => { "exit" => "done", "text" => "ok" } }]] })
+      def adapter.group(**) = raise("no group without a worktree")
+      store.claim_run(Wf::SequenceIds.new(["r-0001"])) { |id| r.start("x", run: id) }
+      refute(store.events("r-0001").any? { |e| e["type"] == "group.opened" })
+      assert_nil adapter.launches.first[:group]
     end
   end
 end

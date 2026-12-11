@@ -31,7 +31,7 @@ module Wf
     # clean: run -> the one line a one-run clean printed (Clean.line).
     def start(store:, owner_key_id:, stdin:, out:, clock:, key: nil, stamp: -> { CodeStamp.of },
               exec: Kernel.method(:exec), argv: own_argv, env: ENV.to_h, clean: nil, trust: nil, workflow: nil,
-              workflows: nil, start: nil, adapter: nil, resume: nil, paused: nil, stop: nil, daemon: nil)
+              workflows: nil, start: nil, adapter: nil, resolver: nil, resume: nil, paused: nil, stop: nil, daemon: nil)
       painter = Painter.new(out)
       restart = lambda do
         stdin.cooked! if stdin.tty?
@@ -40,7 +40,8 @@ module Wf
       go = lambda do
         run(store: store, owner_key_id: owner_key_id, key: key, input: Input.new(stdin), painter: painter, clock: clock,
             stamp: stamp, restart: restart, clean: clean, trust: trust, workflow: workflow, workflows: workflows,
-            start: start, adapter: adapter, resume: resume, paused: paused, stop: stop, daemon: daemon)
+            start: start, adapter: adapter, resolver: resolver, resume: resume, paused: paused, stop: stop,
+            daemon: daemon)
       end
       stdin.tty? ? stdin.raw { go.call } : go.call
     rescue Interrupt
@@ -62,18 +63,19 @@ module Wf
     # through WorkflowTrust.
     # workflows: -> App::Workflows, for n; start: (workflow, request) ->
     # StartRun::Ok or Rejected, for its ctrl-s (StartRun.via_daemon while the
-    # daemon runs, else StartRun.call, in a herdr tab).
+    # daemon runs, else StartRun.call, in a tab of the TUI's host mux).
     # resume: run -> StartRun::ResumeOk or Rejected, for y on a stale run.
     # paused: run -> StartRun::ResumeOk or Rejected, for y on a paused run
     # (in the daemon, cycle daemon 13).
     # stop: why -> the notice, for S: starts a stop of every run on the
     # machine and returns at once (never waits, never kills).
     # daemon: -> App::Machine, asked on every poll for the top line.
-    # adapter: the mux, for notifications of new inbox entries (with :notify)
-    # and g's focus.
+    # adapter: the mux, for notifications of new inbox entries (with :notify).
+    # resolver: ->(mux) { adapter } for g, given the viewed run's recorded mux
+    # ({kind:, socket:}, Muxes.of_run).
     def run(store:, owner_key_id:, input:, painter:, clock:, interval: 1, key: nil, stamp: nil, restart: nil,
-            clean: nil, trust: nil, workflow: nil, workflows: nil, start: nil, adapter: nil, resume: nil, paused: nil,
-            stop: nil, daemon: nil)
+            clean: nil, trust: nil, workflow: nil, workflows: nil, start: nil, adapter: nil, resolver: nil, resume: nil,
+            paused: nil, stop: nil, daemon: nil)
       app = App.new(owner_key_id: owner_key_id, state_dir: store.root)
       painter.open
       closed = false
@@ -106,7 +108,7 @@ module Wf
         if app.workflows
           app = app.update(workflows ? workflows.call : App::Workflows.new(names: [], error: "wf: cannot start runs here"))
         end
-        app = app.update(App::Focused.new(text: focus(adapter, app.focus))) if app.focus
+        app = app.update(App::Focused.new(text: focus(resolver, store, app.focus))) if app.focus
         app = app.update(reviewed(workflow, app.review.digest)) if app.review
         app = app.update(trust_it(workflow, trust, app.trust)) if app.trust
         if app.clean
@@ -133,21 +135,30 @@ module Wf
       result = resume ? resume.call(run) : StartRun::Rejected.new(message: "wf: cannot resume runs here")
       return result.message unless result.is_a?(StartRun::ResumeOk)
 
-      result.tab ? "resuming #{run} in tab #{result.tab}" : "resuming #{run} in the daemon"
+      result.tab ? "resuming #{run} in #{result.word} #{result.tab}" : "resuming #{run} in the daemon"
     end
 
-    # nil once focused, else why not.
-    def focus(adapter, f)
-      return "no herdr here" unless adapter
-      return "#{f.role}'s tab is closed" unless adapter.tab_exists?(f.tab)
+    # nil once focused, else why not, or the adapter's own notice (tmux's
+    # attach command, cycle multiplexers 08). Through the mux the run
+    # recorded (cycle multiplexers 03), with the run's own id in the handle.
+    def focus(resolver, store, f)
+      return "no multiplexer here" unless resolver
 
-      adapter.focus(f.tab)
-      nil
-    rescue Adapter::Error => e
+      mux = Muxes.of_run(store, f.run)
+      adapter = resolver.call(mux)
+      handle = Adapter::Handle.new(f.tab, f.pane, store.respond_to?(:route) ? store.route(f.run).last : f.run)
+      return "#{f.role}'s window is closed" unless adapter.window_exists?(handle)
+
+      begin
+        adapter.focus(handle)
+      rescue NotImplementedError
+        "wf: mux #{mux[:kind].inspect} can't focus yet"
+      end
+    rescue Adapter::Error, Store::Error => e
       e.message
     end
 
-    # One herdr notification per new waiting, asked or blocked entry (a run,
+    # One notification from the TUI's mux per new waiting, asked or blocked entry (a run,
     # a kind and a step), never twice, and none for the first poll's.
     class Notifier
       KINDS = %i[waiting asked blocked].freeze

@@ -14,6 +14,7 @@ module Wf
     Noted = Struct.new(:name, :root, :checkout, keyword_init: true)
 
     def initialize(env)
+      @env = env
       @dir = File.join(Project.state_home(env), "projects")
     end
 
@@ -26,8 +27,24 @@ module Wf
       nil # the inbox misses this project until the next note; the run goes on
     end
 
-    # Every noted root that still has runs, sorted by name.
+    # True when two paths are one directory: equal, or the same device and
+    # inode, as when a container mounts a state directory at two paths (which
+    # realpath would not see).
+    def self.same_root?(a, b) = File.expand_path(a) == File.expand_path(b) || File.identical?(a, b)
+
+    # Every noted root that still has runs, sorted by name. A root noted under
+    # two paths is listed once, by its path under this environment's state
+    # home if it has one: that is the path a run started here carries.
     def all
+      home = "#{Project.state_home(@env)}/"
+      noted.sort_by { |p| [p.root.start_with?(home) ? 0 : 1, p.root] }
+           .each_with_object([]) { |p, kept| kept << p if kept.none? { |k| Projects.same_root?(k.root, p.root) } }
+           .sort_by { |p| [p.name, p.root] }
+    end
+
+    private
+
+    def noted
       return [] unless Dir.exist?(@dir)
 
       Dir.glob(File.join(@dir, "*.json")).filter_map do |f|
@@ -35,7 +52,7 @@ module Wf
         Noted.new(name: h["name"], root: h["root"], checkout: h["checkout"]) if Dir.exist?(File.join(h["root"], "runs"))
       rescue JSON::ParserError, SystemCallError
         nil
-      end.sort_by { |p| [p.name, p.root] }
+      end
     end
   end
 end

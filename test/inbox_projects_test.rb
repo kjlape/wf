@@ -73,6 +73,43 @@ class InboxProjectsTest < Minitest::Test
     end
   end
 
+  # One state directory at two paths, as when a container mounts it twice: wf
+  # notes a root under each, but the runs are the same. A symlink stands in
+  # for the mount; its name sorts first, so order alone would pick it.
+  def noted_twice
+    two do |env, alpha, _beta, stores|
+      mount = File.join(env["HOME"], "a-mount")
+      File.symlink(env["XDG_STATE_HOME"], mount)
+      Wf::Projects.new(env).note(Wf::Project.resolve(cwd: alpha, env: env.merge("XDG_STATE_HOME" => mount)))
+      assert_equal 3, Dir.children(File.join(env["XDG_STATE_HOME"], "wf", "projects")).size
+      yield env, alpha, stores, mount
+    end
+  end
+
+  def test_a_root_noted_under_two_paths_lists_its_runs_once
+    noted_twice do |env, alpha, stores|
+      multi = Wf::Stores.for(Wf::Project.resolve(cwd: alpha, env: env), env: env, clock: Wf::FakeClock.new)
+      assert_equal [stores["alpha"].runs.first, "#{stores["beta"].runs.first}@beta"], multi.runs
+    end
+  end
+
+  def test_the_current_project_is_not_listed_again_under_its_other_path
+    noted_twice do |env, alpha, stores, mount|
+      project = Wf::Project.resolve(cwd: alpha, env: env.merge("XDG_STATE_HOME" => mount))
+      multi = Wf::Stores.for(project, env: env, clock: Wf::FakeClock.new)
+      assert_equal [stores["alpha"].runs.first, "#{stores["beta"].runs.first}@beta"], multi.runs
+    end
+  end
+
+  # The path under this environment's state home is kept: the daemon's
+  # held runs are matched by root path, and it is the one they carry.
+  def test_the_machine_stores_keep_the_path_under_the_state_home
+    noted_twice do |env, _alpha, stores|
+      multi = Wf::Stores.machine(env: env, clock: Wf::FakeClock.new)
+      assert_equal stores.values.map(&:root), multi.roots.map { |r| r.store.root }
+    end
+  end
+
   def test_the_multi_store_routes_reads_and_writes_to_the_runs_root
     two do |env, alpha, _beta, stores|
       multi = Wf::Stores.for(Wf::Project.resolve(cwd: alpha, env: env), env: env, clock: Wf::FakeClock.new)

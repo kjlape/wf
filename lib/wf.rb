@@ -3,7 +3,7 @@
 require "time"
 
 module Wf
-  VERSION = "0.5.0"
+  VERSION = "0.6.1"
   ROOT = File.expand_path("..", __dir__)
 
   # `wf --version`: the version and, installed, the build bin/install wrote
@@ -68,6 +68,7 @@ require_relative "wf/views/daemon"
 require_relative "wf/adapter"
 require_relative "wf/adapters/fake"
 require_relative "wf/adapters/herdr"
+require_relative "wf/muxes"
 require_relative "wf/replay"
 require_relative "wf/resume"
 require_relative "wf/runner"

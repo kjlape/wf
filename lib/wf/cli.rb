@@ -381,10 +381,9 @@ module Wf
     end
 
     def adapter_for(mux)
-      case mux.kind
-      when :herdr then Adapters::Herdr.new(env: @env, invocation_dir: @cwd)
-      else raise NotImplementedError, "wf: #{mux.location}: mux #{mux.kind.inspect} is not implemented yet (only :herdr)"
-      end
+      Muxes.build(mux.kind, env: @env, invocation_dir: @cwd, options: mux.options)
+    rescue Adapter::Error => e
+      raise Adapter::Error, e.message.sub(/\Awf: /, "wf: #{mux.location}: ")
     end
 
     # `wf dismiss <run> [text]`: parsing, the WF_ROLE refusal and key loading;
@@ -506,7 +505,7 @@ module Wf
       end
 
       st = store
-      Clean.new(store: st, repo: clean_repo(st), adapter: clean_adapter, out: @out, err: @err,
+      Clean.new(store: st, repo: clean_repo(st), resolver: mux_resolver, out: @out, err: @err,
                 cleanup: late_cleanup(@cwd, @err))
            .call(force: force, dry_run: !!dry_run)
     rescue Git::Error, Store::Error => e
@@ -617,7 +616,8 @@ module Wf
     end
 
     # The TUI's n: in the daemon while it runs (cycle daemon 12), else in a
-    # herdr tab as before.
+    # tab of the TUI's host mux: herdr's, or inside tmux a window of the
+    # TUI's session (cycle multiplexers 09).
     def tui_start(workflow, request)
       if Daemon::Client.running?(@env)
         return Tui::StartRun.via_daemon(workflow: workflow, request: request, cwd: @cwd, env: @env,
@@ -631,12 +631,24 @@ module Wf
     # when there is none, so the TUI offers nothing to start or trust).
     def tui_workflow = project.workflow_path || project.candidates.first
 
-    def tui_adapter = @tui_adapter ||= @adapter || Adapters::Herdr.new(env: @env, invocation_dir: @cwd)
+    # The TUI's own mux (Muxes.host): tmux inside tmux, else herdr.
+    def tui_adapter = @tui_adapter ||= @adapter || Muxes.host(@env, invocation_dir: @cwd)
 
     # The repository a run's worktree belongs to: dir's (the project's
     # checkout), else the state root's.
     def clean_repo(st, dir = @cwd) = Git.main_worktree(dir) || Git.main_worktree(st.root)
-    def clean_adapter = @adapter || Adapters::Herdr.new(env: @env, invocation_dir: @cwd)
+
+    # ->(mux) { adapter } for a run's recorded mux ({kind:, socket:}, from
+    # Muxes.of_run), each built once per resolver; an injected adapter (tests)
+    # answers for every mux.
+    def mux_resolver
+      return ->(_mux) { @adapter } if @adapter
+
+      built = {}
+      lambda do |mux|
+        built[mux] ||= Muxes.build(mux[:kind], env: @env, invocation_dir: @cwd, options: { socket: mux[:socket] })
+      end
+    end
 
     # The TUI's c: one run, as wf clean cleans it, never --force.
     def tui_clean(stores, qrun)
@@ -644,7 +656,7 @@ module Wf
       root = stores.root_for(qrun)
       dir = root.home ? @cwd : root.checkout.to_s
       # The TUI owns the terminal: the cleanup's progress lines go nowhere.
-      Clean.line(store: st, repo: clean_repo(st, dir), adapter: clean_adapter, run: run,
+      Clean.line(store: st, repo: clean_repo(st, dir), resolver: mux_resolver, run: run,
                  cleanup: late_cleanup(dir, StringIO.new))
     rescue Git::Error => e
       "#{run}: failed: #{e.message}"
@@ -692,7 +704,7 @@ module Wf
                 workflow: tui_workflow,
                 workflows: -> { Tui::StartRun.workflows(tui_workflow, trust_store, project: project.info) },
                 start: ->(workflow, request) { tui_start(workflow, request) },
-                adapter: tui_adapter, resume: ->(run) { tui_resume(st, run) },
+                adapter: tui_adapter, resolver: mux_resolver, resume: ->(run) { tui_resume(st, run) },
                 paused: ->(run) { tui_resume_paused(st, run) }, stop: ->(why) { tui_stop(why) },
                 daemon: -> { tui_machine })
     rescue OwnerKey::Error => e
@@ -738,8 +750,9 @@ module Wf
       @out.puts "worktree: #{s.worktree[:path]} (#{s.worktree[:branch]} from #{s.worktree[:head][0, 12]})" if s.worktree
       @out.puts "blocked:  #{Views.blocked(s.blocked_reason, s.halt_message)}" if s.blocked_reason
       (asked = Views.asked(st, s.question)) && @out.puts(asked)
+      mux = s.mux&.dig(:kind) || "herdr" # a log from before cycle multiplexers is herdr's
       s.sessions.each do |role, sess|
-        @out.puts "session:  #{role} tab #{sess[:tab_id]} pane #{sess[:pane_id]} status #{sess[:status] || "-"}"
+        @out.puts "session:  #{role} #{mux} window #{sess[:window_id]} pane #{sess[:pane_id]} status #{sess[:status] || "-"}"
       end
       if s.result
         text = st.blob(s.result)

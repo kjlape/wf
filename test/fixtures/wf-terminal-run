@@ -10,6 +10,10 @@
 # sees a stop's request at once rather than up to a second later.
 $LOAD_PATH.unshift File.expand_path("../../lib", __dir__)
 require "wf"
+require_relative "../support/no_tmux"
+
+# No tmux the run starts reaches a server outside the test's (no_tmux.rb).
+WfTestNoTmux.child!
 
 dir, *args = ARGV
 clock = Wf::Clock.new

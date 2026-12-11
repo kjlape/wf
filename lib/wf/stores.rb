@@ -21,7 +21,7 @@ module Wf
     def self.for(project, env:, clock:)
       home = Root.new(name: project.name, store: Store.new(project.state_root, clock: clock), checkout: project.checkout,
                       home: true)
-      others = Projects.new(env).all.reject { |p| File.expand_path(p.root) == home.store.root }.map do |p|
+      others = Projects.new(env).all.reject { |p| Projects.same_root?(p.root, home.store.root) }.map do |p|
         Root.new(name: p.name, store: Store.new(p.root, clock: clock), checkout: p.checkout, home: false)
       end
       new([home, *others])

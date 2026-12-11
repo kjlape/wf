@@ -23,6 +23,16 @@ class ProjectionTest < Minitest::Test
      ev("turn.started", "role" => "dev", "turn" => 1)]
   end
 
+  # Cycle multiplexers 02 (D15): a log from before the cycle names a tab and
+  # no mux; a new one names a window and records its mux.
+  def neutral(mux: { "kind" => "tmux", "socket" => nil })
+    [ev("workflow.bound", "workflow" => "fix", "digest" => "d", "mux" => mux), ev("run.started", "cause" => "start"),
+     ev("step.entered", "from" => nil, "to" => "build", "trigger" => "start", "turn" => 0),
+     ev("session.opened", "role" => "dev", "mux" => mux["kind"], "window_id" => "t", "pane_id" => "p"),
+     ev("agent.signaled", "role" => "dev", "signal" => "idle"),
+     ev("turn.started", "role" => "dev", "turn" => 1)]
+  end
+
   def report(exit_name = "done", step: "build", author: "agent:r-1/dev")
     ev("step.reported", { "step" => step, "exit" => exit_name, "text_ref" => "abc" }, author: author)
   end
@@ -86,7 +96,26 @@ class ProjectionTest < Minitest::Test
                         ev("run.ended", "cause" => "done", "rc" => 0)]
     h = fold(events).to_h
     assert_equal({ state: :done, step: "done", turns: 1, result: "abc", blocked_reason: nil,
-                   sessions: { "dev" => { tab_id: "t", pane_id: "p", status: "busy" } }, anomalies: [] }, h)
+                   sessions: { "dev" => { window_id: "t", pane_id: "p", status: "busy" } }, anomalies: [] }, h)
+  end
+
+  def test_old_and_new_session_fields_project_the_same_rows
+    assert_equal fold(started).sessions, fold(neutral).sessions
+    assert_equal({ "dev" => { window_id: "t", pane_id: "p", status: "idle" } }, fold(started).sessions)
+  end
+
+  def test_the_recorded_mux_is_projected_and_an_old_log_has_none
+    assert_equal({ kind: "tmux", socket: "work" }, fold(neutral(mux: { "kind" => "tmux", "socket" => "work" })).mux)
+    assert_equal({ kind: "herdr", socket: nil }, fold(neutral(mux: { "kind" => "herdr" })).mux)
+    assert_equal({ kind: "tmux", socket: nil }, fold(neutral).to_h[:mux])
+    assert_nil fold(started).mux
+    refute fold(started).to_h.key?(:mux), "an old log's to_h is unchanged"
+  end
+
+  def test_the_group_is_read_from_old_and_new_group_opened
+    group = ->(payload) { fold(started + [ev("group.opened", payload)]).group }
+    assert_equal "g-1", group.({ "group_id" => "g-1", "path" => "/w", "label" => "r-1" })
+    assert_equal "g-1", group.({ "mux" => "tmux", "group_id" => "g-1", "path" => "/w", "label" => "r-1" })
   end
 
   # Who performs a step and which exits it offers come from the log alone:

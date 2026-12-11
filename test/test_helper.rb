@@ -22,18 +22,26 @@ ENV["GIT_CONFIG_NOSYSTEM"] = "1"
 ENV["GIT_AUTHOR_NAME"] = ENV["GIT_COMMITTER_NAME"] = "wf-test"
 ENV["GIT_AUTHOR_EMAIL"] = ENV["GIT_COMMITTER_EMAIL"] = "wf-test@example.invalid"
 
-# No test asks the machine's herdr: a daemon a test starts without its own
-# herdr_up finds herdr not installed. (Daemons a test spawns get the same
-# from HERDR_BIN_PATH: the wf-daemon-child fixture sets it, as does the env
-# a test spawns exe/wf with.)
-module WfTestNoHerdr
-  NOT_INSTALLED = ->(_env) { raise Wf::Adapter::Missing, "herdr: not installed in tests" }
+# No test reaches the developer's tmux server: no TMUX or TMUX_PANE, a
+# TMUX_TMPDIR of the run's own, and a `tmux` first on PATH that keeps every
+# child there (test/support/no_tmux.rb).
+require_relative "support/no_tmux"
+WfTestNoTmux.suite!
 
-  def initialize(herdr_up: nil, **opts)
-    super(herdr_up: herdr_up || NOT_INSTALLED, **opts)
+# No test asks the machine's multiplexers: a daemon a test starts finds every
+# kind not installed unless the test injects its own probe (mux_health:, or
+# herdr_up: for herdr). (Daemons a test spawns get the same for herdr from
+# HERDR_BIN_PATH: the wf-daemon-child fixture sets it, as does the env a
+# test spawns exe/wf with.)
+module WfTestNoMux
+  NOT_INSTALLED = ->(_env) { "not installed" }
+
+  def initialize(mux_health: {}, herdr_up: nil, **opts)
+    health = Wf::Muxes::KINDS.keys.to_h { |kind| [kind, NOT_INSTALLED] }.merge(mux_health)
+    super(mux_health: health, herdr_up: herdr_up, **opts)
   end
 end
-Wf::Daemon.prepend(WfTestNoHerdr)
+Wf::Daemon.prepend(WfTestNoMux)
 
 require_relative "support/fast_polls"
 
@@ -48,6 +56,17 @@ module WfTestHelpers
       step :build, by: :dev, prompt: "Implement the request."
     end
   RUBY
+
+  # A state directory the runner wrote before cycle multiplexers (tab_id, no
+  # mux): r-old-done ended, r-old-stopped left in dev's turn, its tab
+  # fake-tab-1. Copy it before writing to it (old_herdr_log).
+  OLD_HERDR_LOG = File.join(__dir__, "fixtures", "old-herdr-log")
+
+  # A writable copy of OLD_HERDR_LOG at dir/.wf; returns its root.
+  def old_herdr_log(dir)
+    FileUtils.cp_r(OLD_HERDR_LOG, File.join(dir, ".wf"))
+    File.join(dir, ".wf")
+  end
 
   # The views print paused times in local time; UTC keeps expectations fixed.
   def in_utc

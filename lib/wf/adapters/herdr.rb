@@ -12,7 +12,6 @@ module Wf
     # matched.
     class Herdr < Adapter
       POLL = 0.5 # seconds between process-info polls while an agent restores
-      SHELLS = %w[sh bash dash zsh fish ksh mksh tcsh csh nu login].freeze
 
       # Error codes that mean the server itself is going or gone, not that the
       # command failed: server_unavailable ("server is shutting down") and
@@ -20,6 +19,8 @@ module Wf
       GONE = %w[server_unavailable server_not_running].freeze
 
       STATUS = { "working" => :busy, "blocked" => :busy, "idle" => :idle, "done" => :idle }.freeze
+
+      def unseen_hint = "herdr: check `herdr integration status`"
 
       # Runs one herdr CLI call. Injectable for tests.
       class Shell
@@ -37,7 +38,8 @@ module Wf
 
       attr_reader :workspace
 
-      def initialize(env:, invocation_dir:, bin: env["HERDR_BIN_PATH"] || "herdr", shell: Shell.new(bin),
+      # socket: is tmux's; herdr has one server and ignores it.
+      def initialize(env:, invocation_dir:, socket: nil, bin: env["HERDR_BIN_PATH"] || "herdr", shell: Shell.new(bin),
                      sleep: ->(s) { Kernel.sleep(s) }, now: -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) })
         super()
         @env = env
@@ -51,7 +53,7 @@ module Wf
         @group_roots = {}
       end
 
-      def capabilities = %i[status group notify]
+      def capabilities = %i[status group notify restore]
 
       # Refuses an incompatible server and finds the workspace to open tabs in.
       def bind!
@@ -89,7 +91,7 @@ module Wf
         env.each { |k, v| args.push("--env", "#{k}=#{v}") unless k == "PATH" }
         res = herdr(*args).fetch("result")
         handle = Handle.new(res.dig("tab", "tab_id"), res.dig("root_pane", "pane_id"))
-        raise Error, "herdr: tab create returned no tab or pane id" unless handle.tab_id && handle.pane_id
+        raise Error, "herdr: tab create returned no tab or pane id" unless handle.window_id && handle.pane_id
 
         # herdr opens the tab in $HOME when --cwd is unusable, without an error.
         # Refuse to start the agent anywhere but where it was asked to run.
@@ -165,23 +167,6 @@ module Wf
         running || (!@seen_running[handle.pane_id] && !@adopted[handle.pane_id])
       end
 
-      # The program a recorded launch command starts: the basename of its first
-      # word that is not env, exec or NAME=value. nil when there is none, the
-      # command is more than one shell command, or that word is a shell (the
-      # pane's own login shell would match it) or a wrapper's flag
-      # (`env -i ...`): the agent is then found as a launcher's.
-      def self.agent_name(command)
-        unquoted = command.to_s.gsub(/'[^']*'|"(?:\\.|[^"\\])*"/, "")
-        return if unquoted.match?(/[;|]|&&/)
-
-        words = Shellwords.split(command.to_s)
-        word = words.find { |w| !%w[env exec].include?(w) && !w.match?(/\A[A-Za-z_][A-Za-z0-9_]*=/) }
-        name = word && File.basename(word)
-        name unless name.nil? || name.start_with?("-") || SHELLS.include?(name)
-      rescue ArgumentError
-        nil
-      end
-
       # After a reboot herdr answers with its saved agent status before the
       # agent's process exists, and the pane shows its shell meanwhile. So a
       # resumed tab is back only once the launched agent holds the foreground;
@@ -193,7 +178,7 @@ module Wf
       # herdr respawns it (about 1.5 s after its server answers), so that is
       # waited out like the shell.
       def await_agent(handle, command:, grace:)
-        return :lost unless tab_exists?(handle.tab_id)
+        return :lost unless window_exists?(handle)
 
         name = self.class.agent_name(command)
         deadline = @now.call + grace
@@ -220,8 +205,18 @@ module Wf
         false
       end
 
+      # The daemon's status line: "up", "unreachable" (not running, or an
+      # answer wf can't read) or "not installed".
+      def health
+        server_up? ? "up" : "unreachable"
+      rescue Missing
+        "not installed"
+      rescue Error
+        "unreachable"
+      end
+
       def close(handle)
-        herdr("tab", "close", handle.tab_id)
+        herdr("tab", "close", handle.window_id)
       rescue CommandError => e
         raise unless %w[tab_not_found pane_not_found].include?(e.code)
       end
@@ -230,12 +225,14 @@ module Wf
         herdr("notification", "show", title, "--body", body, "--sound", "request")
       end
 
-      def focus(tab_id)
-        herdr("tab", "focus", tab_id)
+      def focus(handle)
+        herdr("tab", "focus", handle.window_id)
+        nil
       end
 
-      def tab_exists?(tab_id)
-        herdr("tab", "get", tab_id)
+      # herdr calls a window a tab.
+      def window_exists?(handle)
+        herdr("tab", "get", handle.window_id)
         true
       rescue CommandError => e
         raise unless e.code == "tab_not_found"

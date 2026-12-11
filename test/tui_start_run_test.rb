@@ -230,6 +230,7 @@ class TuiStartRunTest < Minitest::Test
 
   def test_an_adapter_that_cannot_bind_gives_the_shell_command_and_launches_nothing
     adapter = fake
+    adapter.define_singleton_method(:name) { "herdr" }
     adapter.define_singleton_method(:bind!) { raise Wf::Adapter::Error, "herdr: no server is running (start herdr first)" }
     r = Wf::Tui::StartRun.call(workflow: "fix", request: "do it", cwd: "/my repo", env: {}, adapter: adapter,
                                bin: "/opt/wf/exe")
@@ -238,6 +239,37 @@ class TuiStartRunTest < Minitest::Test
                  "cd '/my repo' && '/opt/wf/exe/wf' run 'fix' 'do it'\n" \
                  "(herdr: no server is running (start herdr first))", r.message
     assert_empty adapter.launches
+  end
+
+  # Multiplexers 05 (D24): the rejection names the adapter's multiplexer,
+  # not installed apart from not running; the command follows as before.
+  def test_the_rejections_name_the_adapters_multiplexer
+    adapter = fake
+    adapter.define_singleton_method(:name) { "tmux" }
+    adapter.define_singleton_method(:bind!) { raise Wf::Adapter::Missing, "tmux: not found" }
+    r = Wf::Tui::StartRun.call(workflow: "fix", request: "do it", cwd: "/repo", env: {}, adapter: adapter, bin: "/w")
+    assert_equal "tmux is not installed; start it in a shell:\ncd '/repo' && '/w/wf' run 'fix' 'do it'\n(tmux: not found)",
+                 r.message
+    r = Wf::Tui::StartRun.resume(run: "r-1", cwd: "/repo", env: {}, adapter: adapter, bin: "/w")
+    assert_equal "tmux is not installed; start it in a shell:\ncd '/repo' && '/w/wf' resume 'r-1'\n(tmux: not found)",
+                 r.message
+
+    adapter.define_singleton_method(:bind!) { raise Wf::Adapter::Error, "tmux: no server" }
+    r = Wf::Tui::StartRun.call(workflow: "fix", request: "do it", cwd: "/repo", env: {}, adapter: adapter, bin: "/w")
+    assert r.message.start_with?("tmux is not running; start it in a shell:\ncd '/repo' && "), r.message
+    r = Wf::Tui::StartRun.resume(run: "r-1", cwd: "/repo", env: {}, adapter: adapter, bin: "/w")
+    assert r.message.start_with?("tmux is not running; start it in a shell:\ncd '/repo' && "), r.message
+    assert_empty adapter.launches
+  end
+
+  # TMUX_TMPDIR moves tmux's default socket, so a launched run reaches the
+  # caller's default server; the caller's own TMUX and TMUX_PANE never go
+  # (D12, D18).
+  def test_a_launched_run_gets_tmux_tmpdir_and_never_tmux
+    adapter = fake
+    env = { "PATH" => "/bin", "TMUX_TMPDIR" => "/srv/tmux", "TMUX" => "/tmp/t,1,0", "TMUX_PANE" => "%1" }
+    Wf::Tui::StartRun.call(workflow: "fix", request: "x", cwd: "/repo", env: env, adapter: adapter, bin: "/w")
+    assert_equal({ "PATH" => "/bin", "TMUX_TMPDIR" => "/srv/tmux" }, adapter.launches.first[:env])
   end
 
   # The loop

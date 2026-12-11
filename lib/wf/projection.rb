@@ -29,15 +29,16 @@ module Wf
     State = Struct.new(:run, :workflow, :state, :step, :turns, :result, :blocked_reason, :sessions, :anomalies,
                        :turn, :turn_open, :report, :worktree, :group, :completed, :turn_role, :exits,
                      :principals, :script_step, :halt_message, :entered, :dismissed, :question, :closed_question,
-                     :last_turn, :paused, :not_resumed, keyword_init: true) do
-      # worktree appears only for runs that have one, so the iteration-1 shape
-      # is unchanged for runs without it.
+                     :last_turn, :paused, :not_resumed, :mux, keyword_init: true) do
+      # worktree appears only for runs that have one, and mux only for runs
+      # that recorded it, so the iteration-1 shape is unchanged without them.
       def to_h
         h = {
           state: state, step: step, turns: turns, result: result, blocked_reason: blocked_reason,
           sessions: sessions.transform_values(&:dup), anomalies: anomalies.map(&:dup)
         }
         h[:worktree] = worktree.dup if worktree
+        h[:mux] = mux.dup if mux
         h
       end
 
@@ -256,6 +257,8 @@ module Wf
       when "workflow.bound"
         s.run = e["run"]
         s.workflow = p["workflow"]
+        # Cycle multiplexers D15: {kind, socket}; nil in a log from before it (herdr).
+        s.mux = { kind: p.dig("mux", "kind"), socket: p.dig("mux", "socket") } if p["mux"]
       when "run.started"
         s.state = :running
         s.paused = nil
@@ -288,12 +291,13 @@ module Wf
         s.turn_role = nil
         s.report = nil
       when "session.opened"
-        s.sessions[p["role"]] = { tab_id: p["tab_id"], pane_id: p["pane_id"], status: nil }
+        # window_id since cycle multiplexers (D15); tab_id in older logs.
+        s.sessions[p["role"]] = { window_id: p["window_id"] || p["tab_id"], pane_id: p["pane_id"], status: nil }
         # A new tab has been shown nothing; turns in the old one do not count.
         # An adopted one is the same tab, taken over by a resumed runner.
         s.last_turn.delete(p["role"]) unless p["adopted"] == true
       when "agent.signaled"
-        (s.sessions[p["role"]] ||= { tab_id: nil, pane_id: nil, status: nil })[:status] = p["signal"]
+        (s.sessions[p["role"]] ||= { window_id: nil, pane_id: nil, status: nil })[:status] = p["signal"]
       when "turn.started"
         s.turns += 1
         s.turn = p["turn"]
