@@ -664,6 +664,12 @@ An agent that asks the owner something can offer the likely answers as options; 
 - README's session-name example is `wf-storefront-r-c41a`, as built: the project part is `$WF_PROJECT` when the runner's own environment has it, else the invocation directory's name (slice 06), not `owner/name` as D16's `wf-acme_storefront-r-c41a` example had it.
 - ROADMAP is unchanged: the slice does not ask for it, and the cycle is not closed until the owner's real-run checkpoint.
 
+## Fast tests and releases
+
+- The release workflow took over two minutes, nearly all of it `rake test` running 122 files one after another in one process. `rake test` now runs each file in a process of its own, side by side (`test/support/parallel.rb`, forked from one that has loaded wf), and the workflow shares the files out over four jobs (`SHARD`), and skips them for a commit (the exact SHA) that a run of it already passed: the dry run before a tag used to test the same commit twice.
+- A file that prints no minitest counts (it died, or exited early) fails the run: an exit status of 0 alone would let it pass unseen.
+- The stub CLIs run `ruby --disable-gems`, since the adapter tests start hundreds of them. `wf` loads `net/http` and `prism` on first use, which nearly halves the start of every command.
+
 ## Cycle inbox-hooks (agents' questions go out to other services, the owner's answers come back)
 
 An agent's open question goes out to the services the owner configured as hooks, and an answer given there is recorded as the owner's own, as if by `wf reply` (`pitches/inbox-hooks.md`). The owner's decisions are 1 to 18 in the pitch; the plan's own are P1 to P9 and O1 to O5 in `cycles/archive/inbox-hooks/00-overview.md`, and each slice's file (`cycles/archive/inbox-hooks/NN-*.md`) records the smaller choices made while building it. Where a slice and this entry differ, this entry is what shipped (0.7.0). What a reader of the code needs:

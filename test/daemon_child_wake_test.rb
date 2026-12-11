@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "timeout"
 
 # SIGCHLD wakes a serving daemon's loop; the trap is shared by the daemons
 # serving in one process and puts back the handler that was there before.

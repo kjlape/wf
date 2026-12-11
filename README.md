@@ -498,7 +498,7 @@ Bump `VERSION` in `lib/wf.rb` (and add `skill/wf-migrate/<version>.md` if workfl
 git tag v0.4.0 && git push origin v0.4.0
 ```
 
-`.github/workflows/release.yml` installs Ruby and herdr with mise and the gems with `bundle install`, runs the tests (`rake test`, as `bin/test` does), then `bin/release-assets <tag> dist` (which refuses a tag that is not `v` + `VERSION`) builds `wf.gem` and `wf.gem.sha256` beside a copy of `install.sh`, and all three go on the tag's GitHub release, where `wf self-update` finds them. Then, when the repository has a `HOMEBREW_TAP_TOKEN` secret (a token that can push to the tap), `bin/homebrew-formula` writes the tap's `Formula/wf.rb` for the tag and the workflow pushes it. The tap is the `HOMEBREW_TAP` variable, default `kjlape/homebrew-tap`, which `brew` knows as `kjlape/tap`. The formula installs the tag's source with its own `bin/install-gem`, the dependencies from resources pinned to `Gemfile.lock`'s CHECKSUMS and brew's `opt/ruby`, labelled `homebrew`; `wf self-update` leaves such a wf to `brew upgrade`.
+`.github/workflows/release.yml` runs the tests (`rake test`, as `bin/test` does) in four jobs, each with Ruby from mise, the gems from `bundle install` and its `SHARD` of the test files. They are skipped for a commit an earlier run of the workflow passed, so tagging the commit a dry run has just passed takes seconds. When all four pass, `bin/release-assets <tag> dist` (which refuses a tag that is not `v` + `VERSION`) builds `wf.gem` and `wf.gem.sha256` beside a copy of `install.sh`, and all three go on the tag's GitHub release, where `wf self-update` finds them. Then, when the repository has a `HOMEBREW_TAP_TOKEN` secret (a token that can push to the tap), `bin/homebrew-formula` writes the tap's `Formula/wf.rb` for the tag and the workflow pushes it. The tap is the `HOMEBREW_TAP` variable, default `kjlape/homebrew-tap`, which `brew` knows as `kjlape/tap`. The formula installs the tag's source with its own `bin/install-gem`, the dependencies from resources pinned to `Gemfile.lock`'s CHECKSUMS and brew's `opt/ruby`, labelled `homebrew`; `wf self-update` leaves such a wf to `brew upgrade`.
 
 To try the workflow before tagging, run it by hand on a branch:
 
@@ -513,7 +513,8 @@ That dry run runs the tests and builds the assets for `v` + `VERSION`, and publi
 The dev toolchain (Ruby and herdr) is pinned to exact versions in `mise.toml` and locked, with each platform's download URL and checksum, in `mise.lock`; the gems are locked in `Gemfile.lock`. `mise install` then `bundle install` sets it up. After changing a version in `mise.toml`, run `mise lock` and commit both files.
 
 ```sh
-rake            # unit tests + acceptance tests (fake adapter, fake clock, no network)
+rake            # unit tests + acceptance tests (fake adapter, fake clock, no network), files side by side;
+                # JOBS=<n> at once, TEST=<file> for one, TESTOPTS='-n /name/' to filter, SHARD=1/4 for a share
 rake at         # acceptance tests only (acceptance/NNN-*/)
 rake smoke      # real herdr, stub agent, no model; skips when herdr is absent
 rake smoke:tmux # real tmux on its own -L server (killed after), stub agent, no model; skips when tmux is absent
