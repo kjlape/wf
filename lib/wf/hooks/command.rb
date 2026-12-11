@@ -3,8 +3,9 @@
 module Wf
   module Hooks
     # `wf hooks`: each configured hook, its adapter, where the adapter
-    # resolved and its health (slice 11). Reads the user config and the hooks'
-    # state files; runs no adapter.
+    # resolved and its health (slice 11), with the runs that wait for a workflow
+    # to be trusted. Reads the user config, the hooks' state files and those
+    # runs; runs no adapter.
     class Command
       USAGE = <<~TEXT
         wf hooks                                    the inbox hooks in the user config, where each
@@ -41,10 +42,11 @@ module Wf
         return none(config) if config.hooks.empty?
 
         now = @clock.now
+        waiting = waiting_for_trust
         rows = config.hooks.map do |h|
           path = Hooks.resolve(h.adapter, @env, bundled: @bundled)
           [h.name, h.adapter, path ? Config.tilde(path, @env) : "adapter not found on PATH",
-           Health.new(State.read(h.name, @env), now: now)]
+           Health.new(State.read(h.name, @env), now: now, waiting: h.sends.include?("trust") ? waiting : [])]
         end
         widths = rows.transpose.take(3).map { |col| col.map(&:length).max }
         rows.each do |*cols, health|
@@ -52,6 +54,15 @@ module Wf
           health.notes.each { |line| @out.puts "  #{line}" }
         end
         rows.any? { |*, health| health.failing? } ? 1 : 0
+      end
+
+      # [request, run] for each run that starts once its workflow is trusted,
+      # the one that waits longest first.
+      def waiting_for_trust
+        kept = Waiting.new(@env, clock: @clock)
+        trust = Trust.from_env(@env)
+        kept.requests.reject { |r| trust.trusted?(r["digest"]) }.flat_map { |r| kept.startable(r["digest"], [r]) }
+            .sort_by { |_, run| run["at"] }
       end
 
       def none(config)

@@ -49,6 +49,14 @@ class VisibleTest < Minitest::Test
     assert_equal "caf\u{E9}<0xFF>", Wf::Visible.line("caf\u{E9}\xFF".b)
   end
 
+  def test_in_brief_it_is_one_line_cut_at_200_characters
+    assert_equal "add a button", Wf::Visible.brief("add\n\n a\tbutton")
+    assert_equal "a" * 200, Wf::Visible.brief("a" * 200)
+    assert_equal "#{"a" * 199}…", Wf::Visible.brief("a" * 201)
+    assert_equal "no<U+202E>", Wf::Visible.brief("no\u202E")
+    assert_equal "<U+0040>o <b><U+202E>", Wf::Visible.brief("@o <b>\u202E", naming: /@/)
+  end
+
   def test_tabs_and_newlines_stay
     assert_equal "\tone  \n\ttwo\n", shown("\tone  \n\ttwo\n")
   end

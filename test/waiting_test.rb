@@ -34,7 +34,7 @@ class WaitingTest < Minitest::Test
   def test_a_run_waits_under_its_projects_request_for_that_code
     assert_equal :asked, keep(inputs: { "pr" => "42" }, asked_by: { "role" => "dev", "run" => "r-77c0" })
     request = waiting.requests.fetch(0)
-    assert_match(/\Atrust-\h{4}\z/, request["id"])
+    assert_match(/\Atrust-\h{16}\z/, request["id"])
     assert_equal({ "id" => request["id"], "root" => "/roots/alpha", "project" => "acme/storefront", "digest" => @code.digest,
                    "opened_at" => "2026-12-11T09:00:00Z", "sent_at" => nil, "ended" => nil, "ended_at" => nil,
                    "runs" => [{ "id" => "w-1", "dir" => "/src/alpha", "workflow" => "fix", "request" => "add a button",
@@ -73,6 +73,54 @@ class WaitingTest < Minitest::Test
                  waiting.requests.map { |r| r.values_at("root", "project") }
     assert_equal 3, waiting.requests.map { |r| r["id"] }.uniq.size
     assert_equal [@code.digest], Dir.children(File.join(dir, "code"))
+  end
+
+  # A hook sends nothing again under a key it once closed, and an adapter takes
+  # an item with the same key for the request's.
+  def test_a_requests_id_is_never_one_there_was_before
+    ids = Array.new(400) do |i|
+      keep(root: "/roots/#{i}")
+      waiting.change { |requests| requests.shift["id"] }
+    end
+    assert_equal 400, ids.uniq.size
+  end
+
+  def test_a_request_sent_again_starts_its_seven_days_over
+    keep
+    request = waiting.requests[0]
+    [["2026-12-11T09:01:00Z", false], ["2026-12-11T09:02:00Z", false]].each { |at, again| waiting.sent(request, at, again: again) }
+    assert_equal "2026-12-11T09:01:00Z", waiting.requests[0]["sent_at"]
+    waiting.sent(request, "2026-12-11T09:03:00Z", again: true)
+    assert_equal "2026-12-11T09:03:00Z", waiting.requests[0]["sent_at"]
+    waiting.sent({ **request, "id" => "trust-0000" }, "2026-12-11T09:04:00Z")
+    assert_equal "2026-12-11T09:03:00Z", waiting.requests[0]["sent_at"]
+  end
+
+  def test_a_request_says_when_a_run_was_last_refused_for_it
+    keep
+    assert_nil waiting.requests[0]["refused_at"]
+    keep
+    assert_equal "2026-12-11T09:00:00Z", waiting.requests[0]["refused_at"]
+    @clock.sleep(60)
+    keep("another")
+    assert_equal "2026-12-11T09:01:00Z", waiting.requests[0]["refused_at"]
+  end
+
+  def test_a_request_is_ended_only_as_it_was_seen
+    keep
+    seen = waiting.requests[0]
+    keep("another")
+    assert_nil waiting.end!(seen, "gone", runs: "withdrawn")
+    seen = waiting.requests[0]
+    set("starting")
+    assert_nil waiting.end!(seen, "gone", runs: "withdrawn")
+    assert_nil waiting.requests[0]["ended"]
+    set("waiting")
+    assert_equal "gone", waiting.end!(seen, "gone", runs: "withdrawn")["ended"]
+    assert_equal [%w[gone 2026-12-11T09:00:00Z], %w[withdrawn withdrawn]],
+                 [waiting.requests[0].values_at("ended", "ended_at"), each_run.map { |r| r["state"] }]
+    assert_nil waiting.end!(seen, "expired", runs: "expired")
+    assert_equal :asked, keep
   end
 
   def test_the_bundle_comes_back_byte_for_byte_or_not_at_all

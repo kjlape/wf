@@ -17,10 +17,11 @@ module Wf
   # starts anything (Waiting::Start does, 09), and evaluates nothing.
   #
   # A request is one project's question whether to trust one workflow:
-  #   id "trust-<4 hex>", root (the state root), project, digest, opened_at,
+  #   id "trust-<16 hex>", root (the state root), project, digest, opened_at,
+  #   refused_at (when a run was last refused that it was open for already),
   #   sent_at (nil until a hook sent it), ended (how, nil while it's open:
-  #   "trusted" once trusting it has left no run waiting or starting) and
-  #   ended_at, and runs, each:
+  #   "trusted" once trusting it has left no run waiting or starting;
+  #   "expired"; or "gone", its runs' directories) and ended_at, and runs, each:
   #     id "w-<n>", dir, workflow, request, inputs, branch (or nil), asked_by
   #     ({role, run} as its environment claims, or nil), at, and state:
   #     waiting, starting, started (then run), failed (then why), declined,
@@ -46,7 +47,7 @@ module Wf
     MAX = 10 # runs waiting per project
     LONGEST = 20_000 # characters of a run's workflow name, request and inputs
     WEEK = 7 * 24 * 60 * 60
-    ID = /\Atrust-\h{4}\z/
+    ID = /\Atrust-\h{4,16}\z/
     RUN_ID = /\Aw-[1-9][0-9]*\z/
     # The states of a run that trusting the workflow starts, or is starting.
     HELD = %w[waiting starting].freeze
@@ -98,15 +99,16 @@ module Wf
       of = { "root" => utf8!(root), "project" => utf8!(project), "digest" => bundle.digest }
       change do |requests|
         mine = requests.select { |r| r >= of }
+        open = mine.find { |r| r["ended"].nil? && held(r).any? }
+        open["refused_at"] = now if open
         already = mine.flat_map { |r| r["runs"] }.select { |r| same?(r, run) }.map { |r| r["state"] }
         next :declined if already.include?("declined")
         next :waiting if already.intersect?(HELD)
         next :full if requests.select { |r| r["root"] == of["root"] }.sum { |r| held(r).size } >= MAX
 
         keep_code(bundle)
-        open = mine.find { |r| r["ended"].nil? && held(r).any? }
         outcome = open ? :added : :asked
-        requests << open = new_request(of, requests) unless open
+        requests << open = new_request(of) unless open
         run["id"] = "w-#{open["runs"].map { |r| r["id"].delete_prefix("w-").to_i }.max.to_i + 1}"
         open["runs"] << run
         outcome
@@ -135,6 +137,30 @@ module Wf
       end
     end
 
+    # Notes that a hook sent the request, at that time: the first one's counts,
+    # or the one that sent it again.
+    def sent(request, at, again: false)
+      change do |requests|
+        ours = current(requests, request)
+        ours["sent_at"] = at if ours && (again || ours["sent_at"].nil?)
+      end
+    end
+
+    # Ends a request that's still as it was seen, open and with the same runs,
+    # none of them starting: its runs get the state given. The request, or nil.
+    def end!(request, how, runs:)
+      change do |requests|
+        ours = current(requests, request)
+        next unless ours && ours["ended"].nil? && held(ours) == held(request) && held(ours).none? { |r| r["state"] == "starting" }
+
+        held(ours).each { |run| run["state"] = runs }
+        ours.merge!("ended" => how, "ended_at" => now)
+      end
+    end
+
+    # Whether a request's 7 days are over.
+    def expired?(request) = week_old?(request["sent_at"] || request["opened_at"])
+
     # Marks a startable run `starting`: the run, or nil when it no longer is
     # startable. Whoever gets it alone may start it, inside #starting.
     def claim(request, run)
@@ -148,7 +174,7 @@ module Wf
     # the run, or nil.
     def move(request, run, from:, **fields)
       change do |requests|
-        ours = requests.find { |r| r.values_at("id", "digest") == request.values_at("id", "digest") } or next
+        ours = current(requests, request) or next
         found = ours["runs"].find { |x| x["id"] == run["id"] && x["state"] == from }
         found && set(ours, found, fields.transform_keys(&:to_s))
       end
@@ -219,6 +245,7 @@ module Wf
     def code_dir = File.join(@dir, "code")
     def code(digest) = File.join(code_dir, digest)
     def now = @clock.now.utc.iso8601
+    def current(requests, request) = requests.find { |r| r.values_at("id", "digest") == request.values_at("id", "digest") }
     def held(request) = request["runs"].select { |r| self.class.held?(r) }
     # What makes a run the same run.
     def words(dir:, workflow:, request:, inputs:)
@@ -284,8 +311,10 @@ module Wf
       run
     end
 
-    def new_request(of, requests)
-      id = "trust-#{SecureRandom.hex(2)}" until id && requests.none? { |r| r["id"] == id }
+    # Its id is one there never was: a hook's state, and a service, know items
+    # by it long after the request is gone.
+    def new_request(of)
+      id = "trust-#{SecureRandom.hex(8)}"
       { "id" => id, **of, "opened_at" => now, "sent_at" => nil, "ended" => nil, "ended_at" => nil, "runs" => [] }
     end
 
@@ -349,7 +378,7 @@ module Wf
 
     def request?(r)
       r.is_a?(Hash) && text?(r, "id", "root", "project", "digest", "opened_at") &&
-        text_or_nil?(r, "sent_at", "ended", "ended_at") &&
+        text_or_nil?(r, "refused_at", "sent_at", "ended", "ended_at") &&
         r["id"].match?(ID) && r["digest"].match?(Trust::DIGEST) && r["runs"].is_a?(Array) && r["runs"].all? { |x| run?(x) }
     end
 
@@ -376,9 +405,6 @@ module Wf
         (r["ended"] || held(r).empty?) && week_old?(r["ended_at"] || r["sent_at"] || r["opened_at"])
       end
     end
-
-    # Whether a request's 7 days are over.
-    def expired?(request) = week_old?(request["sent_at"] || request["opened_at"])
 
     # A time that can't be read is long past.
     def week_old?(time)

@@ -344,6 +344,18 @@ wf: or approve it in github, where a request is on its way. Either way, this run
 
 Runs refused for the same code in one project wait together, at most 10 per project, for 7 days. The same run (its workflow, request, inputs and directory) waits once, and one that was declined isn't asked about again for 7 days unless the code changes. A request and inputs over 20,000 characters aren't kept. A refused `wf resume` isn't either, nor a run the TUI's form turns away.
 
+The next pass sends each request through every hook with `trust` in its `sends`, as one item: the runs that wait on it, and the workflow in full, or what changed since the version the project last ran that you still trust. A run refused for the same code later is added to the item as a comment. A workflow too long for the service goes out without its code, to be trusted in wf. Trusting the workflow in wf closes the item, saying which runs started; so does the end of its 7 days, or the runs' directories being gone. If you delete the item on the service, it isn't sent again until a run is refused for that code again.
+
+`wf hooks` lists the first three runs that wait, under each such hook:
+
+```
+  waiting for trust: fix "rename the export menu" (acme/storefront), 2h ago
+```
+
+The bundled adapters don't send trust requests yet (`wf hooks` says so), and a reaction to one does nothing yet.
+
+Whoever can read the tracker or board can read what's posted there: the workflow's source with its prompts, and each run's request and inputs, with any secrets in them, also in the emails the service sends.
+
 Trusting the workflow starts the runs that wait for it, in every project, in the background:
 
 ```
