@@ -54,17 +54,34 @@ module WfHookFizzy
       raise Refusal, %(no board "#{name}" on fizzy)
     column = settings["column"] && find_column(board, name, settings["column"])
 
-    existing = card_with_key(board["id"], q["key"])
-    return ref(existing) if existing
+    if (existing = card_with_key(board["id"], q["key"]))
+      number = existing["number"].to_s
+      have = comments(number).filter_map { |c| option_of(c) }
+      post_options(number, q, skip: have)
+      return ref(existing)
+    end
 
     card = fizzy("card", "create", "--board", board["id"], "--title", title(q["text"]), "--description", body(q))
     number = card["number"].to_s
     fizzy("card", "column", number, "--column", column["id"]) if column
-    q["options"].each.with_index(1) do |option, n|
-      fizzy("comment", "create", "--card", number, "--body", paragraph(option_text(option, n)) + marker("wf:option #{n}"))
-    end
+    post_options(number, q)
     ref(card)
   end
+
+  # One comment per option, in order, but for the option numbers in skip:
+  # a card found again by its key gets back only what it lacks.
+  def post_options(number, q, skip: [])
+    q["options"].to_a.each.with_index(1) do |option, n|
+      next if skip.include?(n)
+
+      fizzy("comment", "create", "--card", number, "--body", paragraph(option_text(option, n)) + marker("wf:option #{n}"))
+    end
+  end
+
+  def comments(number) = fizzy("comment", "list", "--card", number, "--all")
+
+  # N when the comment carries wf:option N, else nil.
+  def option_of(comment) = comment.dig("body", "plain_text").to_s[/wf:option (\d+)(?!\S)/, 1]&.to_i
 
   def find_column(board, board_name, name)
     fizzy("column", "list", "--board", board["id"]).find { |c| [c["id"], c["name"]].include?(name) } or
@@ -98,8 +115,7 @@ module WfHookFizzy
 
   def close(req)
     number = req.dig("item", "ref").to_s
-    posted = fizzy("comment", "list", "--card", number, "--all")
-             .any? { |c| c.dig("body", "plain_text").to_s.match?(/wf:closed(?!\S)/) }
+    posted = comments(number).any? { |c| c.dig("body", "plain_text").to_s.match?(/wf:closed(?!\S)/) }
     unless posted
       fizzy("comment", "create", "--card", number, "--body",
             paragraph(req.dig("outcome", "text")) + marker("wf:closed"))

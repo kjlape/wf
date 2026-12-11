@@ -151,12 +151,34 @@ class AdapterFizzyTest < Minitest::Test
   def test_an_existing_card_with_the_key_marker_is_returned_and_nothing_created
     cards = [{ "number" => 7, "description" => "wf:key #{KEY}0", "url" => "https://x/7" },
              { "number" => 41, "description" => "Question\nwf:key #{KEY}", "url" => "https://app.fizzy.example/123/cards/41" }]
-    status, result, _, calls = run_adapter(forward, default_routes(cards: cards))
+    options = [1, 2].map { |n| { "id" => "o#{n}", "body" => { "plain_text" => "#{n}. x\nwf:option #{n}" } } }
+    routes = [{ "args" => %w[comment list], "stdout" => options }] + default_routes(cards: cards)
+    status, result, _, calls = run_adapter(forward, routes)
     assert_equal [0, { "ref" => "41", "url" => "https://app.fizzy.example/123/cards/41" }], [status, result]
     list = sole(calls_of(calls, "card", "list"))
     assert_equal ["b-inbox", "all"], [flag(list, "--board"), flag(list, "--indexed-by")]
     assert_includes list, "--all"
     assert_empty calls_of(calls, "card", "create") + calls_of(calls, "comment", "create") + calls_of(calls, "card", "column")
+  end
+
+  def test_forward_of_an_existing_card_posts_only_its_missing_option_comments
+    cards = [{ "number" => 41, "description" => "wf:key #{KEY}", "url" => "https://app.fizzy.example/123/cards/41" }]
+    comments = [{ "id" => "o2", "body" => { "plain_text" => "2. Tabs\nwf:option 2" } },
+                { "id" => "o9", "body" => { "plain_text" => "see wf:option 12 and wf:option 1x" } }]
+    routes = [{ "args" => %w[comment list], "stdout" => comments }] + default_routes(cards: cards)
+    status, result, _, calls = run_adapter(forward, routes)
+    assert_equal [0, "41"], [status, result["ref"]]
+    assert_includes sole(calls_of(calls, "comment", "list")), "--all"
+    assert_equal "41", flag(sole(calls_of(calls, "comment", "list")), "--card")
+    posted = sole(calls_of(calls, "comment", "create"))
+    assert_equal ["41", "<p>1. Spaces — matches the rest of the repo</p><p><code>wf:option 1</code></p>"],
+                 [flag(posted, "--card"), flag(posted, "--body")]
+    assert_empty calls_of(calls, "card", "create")
+  end
+
+  def test_a_new_card_needs_no_comment_list
+    _, _, _, calls = run_adapter(forward)
+    assert_empty calls_of(calls, "comment", "list")
   end
 
   def test_an_unknown_board_or_column_is_an_error_and_creates_nothing
