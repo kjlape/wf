@@ -419,4 +419,20 @@ class TmuxSmokeTest < Minitest::Test
       end
     end
   end
+
+  # A server keeps the environment of what started it, for every window: the
+  # daemon's child's WF_STATE_DIR is one project's root, where the owner may
+  # open a window of another. The agent's own window has it.
+  def test_a_server_the_daemons_child_starts_has_no_wf_state_dir
+    with_tmp do |dir|
+      write_workflow(dir, format(GATED, launch: STUB.inspect))
+      with_daemon(dir) do |env|
+        Wf::Trust.from_env(env).trust!(Wf::Loader.digest(File.read(File.join(dir, "workflow.rb"))))
+        out, err, st = Open3.capture3(env, WF, "run", "fix", "--background", "x", chdir: dir, unsetenv_others: true)
+        assert st.success?, out + err
+        assert_equal({ "cause" => "done", "rc" => 0 }, await_events(dir, "run.ended").first["payload"])
+        refute_match(/^WF_(STATE_DIR|DAEMON)/, tmux("show-environment", "-g"))
+      end
+    end
+  end
 end

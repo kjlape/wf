@@ -33,6 +33,19 @@ class DetachPromptTest < Minitest::Test
   # Runs until the runner lets the run go, then as the daemon resumes it.
   # Yields the run before that, and returns its events at the end.
   def detached(on_prompt, owner: nil, asked: "turn.started")
+    at_run(on_prompt, owner) do |a, start|
+      start.call { a.detach_check = Asked.new(a, asked) }
+      assert_equal ["run.detached", "agent"], [a.events.last["type"], a.events.last.dig("payload", "waiting")]
+      yield a.events if block_given?
+
+      a.resume_again
+      assert_equal 0, a.rc, a.log.string
+      a.events
+    end
+  end
+
+  # Yields the run, set up, and what starts it.
+  def at_run(on_prompt, owner)
     with_tmp do |tmp|
       dir = File.join(tmp, "at")
       FileUtils.mkdir_p(dir)
@@ -41,13 +54,8 @@ class DetachPromptTest < Minitest::Test
       File.write(File.join(dir, "script.yml"), JSON.parse(JSON.generate(script)).to_yaml)
       work = File.join(tmp, "work")
       FileUtils.mkdir_p(work)
-      at = AcceptanceRun.new(dir, work).call { |a| a.detach_check = Asked.new(a, asked) }
-      assert_equal ["run.detached", "agent"], [at.events.last["type"], at.events.last.dig("payload", "waiting")]
-      yield at.events if block_given?
-
-      at.resume_again
-      assert_equal 0, at.rc, at.log.string
-      at.events
+      at = AcceptanceRun.new(dir, work)
+      yield at, ->(&setup) { at.call(&setup) }
     end
   end
 
@@ -74,5 +82,26 @@ class DetachPromptTest < Minitest::Test
       assert_in_delta Wf::Executors::Agent::PROMPT_GRACE, waited(before, "turn.started"), 1
     end
     assert_equal %w[no_result reported], outcomes(events)
+  end
+
+  # An agent that keeps working once the owner has answered: the answer is
+  # typed in by the daemon's runner, once the agent is idle.
+  WORKS_ON = [{ "status" => "busy" }, { "ask" => { "text" => "Tabs?" } }, { "wait" => 4 }, { "status" => "idle" }].freeze
+  ANSWERED = { "on_question" => [[{ "reply" => { "text" => "Spaces." } }]] }.freeze
+
+  def test_the_run_moves_while_the_agent_works_on_past_the_owners_answer
+    events = detached([WORKS_ON, STARTS_LATE], owner: ANSWERED, asked: "question.answered") do |before|
+      assert_equal 0, before.count { |e| e["type"] == "question.delivered" }
+    end
+    assert_equal 1, events.count { |e| e["type"] == "question.delivered" }
+    assert_equal ["reported"], outcomes(events), "no reminder"
+  end
+
+  def test_a_stop_wins_over_a_detach_then
+    at_run([WORKS_ON, STARTS_LATE], ANSWERED) do |a, start|
+      start.call { a.detach_check = a.stop_check = Asked.new(a, "question.answered") }
+      types = a.events.map { |e| e["type"] }
+      assert_equal [0, 0, 1], [a.rc, types.count("run.detached"), types.count("question.delivered")], a.log.string
+    end
   end
 end

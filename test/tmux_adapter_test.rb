@@ -95,6 +95,43 @@ class TmuxAdapterTest < Minitest::Test
     end
   end
 
+  # Nor which project's state the run's is, which the daemon told the child; a
+  # terminal's run is the owner's, who may have set it there.
+  def test_only_a_server_the_daemons_child_starts_is_not_told_wf_state_dir
+    with_tmp do |dir|
+      bin = File.join(dir, "tmux")
+      File.write(bin, "#!/bin/sh\necho \"tmux ${WF_STATE_DIR-unset}\"\n")
+      File.chmod(0o755, bin)
+      ENV["WF_STATE_DIR"] = "/p/.wf"
+      { { Wf::Daemon::CHILD_MARK => "1" } => "unset", {} => "/p/.wf" }.each do |env, told|
+        tmux = Wf::Adapters::Tmux.new(env: env.merge("WF_STATE_DIR" => "/p/.wf"), invocation_dir: dir, bin: bin)
+        assert_equal "installed (#{told})", tmux.health
+      end
+    ensure
+      ENV.delete("WF_STATE_DIR")
+    end
+  end
+
+  # A daemon from before the mark gives it only by being the parent.
+  def test_a_server_the_child_of_an_older_wfs_daemon_starts_is_not_told_wf_state_dir
+    with_tmp do |dir|
+      bin = File.join(dir, "tmux")
+      File.write(bin, "#!/bin/sh\necho \"tmux ${WF_STATE_DIR-unset}\"\n")
+      File.chmod(0o755, bin)
+      env = { "WF_STATE_DIR" => "/p/.wf", "XDG_STATE_HOME" => dir }
+      lock = Wf::Daemon::Paths.new(env).lock
+      FileUtils.mkdir_p(File.dirname(lock))
+      File.write(lock, "#{Process.ppid}\n")
+      ENV["WF_STATE_DIR"] = "/p/.wf"
+      File.open(lock) do |f|
+        f.flock(File::LOCK_EX)
+        assert_equal "installed (unset)", Wf::Adapters::Tmux.new(env: env, invocation_dir: dir, bin: bin).health
+      end
+    ensure
+      ENV.delete("WF_STATE_DIR")
+    end
+  end
+
   def test_a_failed_command_raises_command_error_with_status_and_stderr
     a = adapter(ScriptedShell.new { ["", "unknown command: nope\n", 1] })
     e = assert_raises(Wf::Adapters::Tmux::CommandError) { a.bind! }

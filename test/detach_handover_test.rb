@@ -219,6 +219,44 @@ class DetachHandoverTest < Minitest::Test
     assert_equal 1, events(run).count { |e| e["type"] == "step.entered" && e.dig("payload", "to") == "work" }
   end
 
+  # A daemon from before WF_DAEMON_CHILD, still running after wf was upgraded
+  # under it, spawns this wf without the mark.
+  def test_a_run_moves_to_a_daemon_of_an_older_wf
+    start_daemon(wf_argv: ["env", "-u", Wf::Daemon::CHILD_MARK, RbConfig.ruby, CHILD])
+    pid, run = terminal_run("fix", "turn.started")
+
+    code, out, err = detach(run)
+    assert_equal [0, "wf: #{run} is now in the daemon (notes, fix, at approve)\n", ""], [code, out.lines.first, err]
+    assert_equal 0, exit_status(pid).exitstatus, File.read(err_log)
+    assert_equal "daemon", events(run).reverse.find { |e| e["type"] == "run.started" }.dig("payload", "holder")
+    child = registry.all.find { |e| e["run"] == run }&.fetch("pid") or flunk("the daemon does not hold #{run}")
+    @pids << child
+    assert_equal "#{child} #{run}", File.read(store.run_lock_path(run)).strip, "the daemon's child can't be detached"
+    header = Wf::Views::Run.header_lines(Wf::Views::Run.build(store, run: run, now: Time.now).header)
+    assert_equal 1, header.count { |l| l.start_with?("detached:") }, header.join("\n")
+    assert_equal 0, header.grep(/resumed/).size, header.join("\n")
+  end
+
+  # What a run of that daemon's starts is a terminal's: its parent is the
+  # run's, not the daemon.
+  def test_a_wf_run_started_in_a_run_of_an_older_wfs_daemon_is_a_terminals
+    nested = "exec #{RbConfig.ruby} #{TERMINAL} #{@repo} run quick y"
+    source = "#{WORKFLOW}\nscript :nest, run: #{nested.inspect}\n" \
+             "workflow(:outer) { step :nest, by: :nest }\nworkflow(:quick) { step :finish, by: :finish }\n"
+    File.write(File.join(@repo, "workflow.rb"), source)
+    Wf::Trust.from_env(@env).trust!(Wf::Loader.digest(source))
+    start_daemon(wf_argv: ["env", "-u", Wf::Daemon::CHILD_MARK, RbConfig.ruby, CHILD])
+    code = Wf::CLI.start(%w[run outer --background x], env: @env, cwd: @repo, out: StringIO.new, err: (err = StringIO.new))
+    assert_equal 0, code, err.string
+
+    wait_for { store.runs.size == 2 && store.runs.all? { |r| state(r).state == :done } }
+    holders = store.runs.to_h do |r|
+      [events(r).find { |e| e["type"] == "workflow.bound" }.dig("payload", "workflow"),
+       events(r).find { |e| e["type"] == "run.started" }.dig("payload", "holder")]
+    end
+    assert_equal({ "outer" => "daemon", "quick" => "terminal" }, holders)
+  end
+
   def answer(run) = Wf::Actions::Answer.call(store: store, run: run, exit: "done", text: "ship it", key: @key)
 
   def started_pids(run) = events(run).select { |e| e["type"] == "run.started" }.map { |e| e.dig("payload", "pid") }

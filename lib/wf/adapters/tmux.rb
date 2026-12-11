@@ -29,17 +29,21 @@ module Wf
       # plain `tmux` never drifts to the server the caller sits in (D18),
       # unless env: gives them (the TUI's host, and its switch-client), and
       # without what the daemon tells its children: a server the call starts
-      # keeps its environment for every window, the owner's too.
+      # keeps its environment for every window, the owner's too. That is its
+      # mark and run id, and in the daemon's child (daemon_child:) also
+      # WF_STATE_DIR, the run's project's; a terminal's is the owner's own.
       # Injectable for tests.
       class Shell
         UNSET = { "TMUX" => nil, "TMUX_PANE" => nil }.freeze
 
-        def initialize(bin)
+        def initialize(bin, daemon_child: false)
           @bin = bin
+          @unset = { Daemon::CHILD_MARK => nil, "WF_DAEMON_RUN" => nil }
+          @unset["WF_STATE_DIR"] = nil if daemon_child
         end
 
         def call(*args, stdin: nil, env: UNSET)
-          env = { Daemon::CHILD_MARK => nil, "WF_DAEMON_RUN" => nil }.merge(env)
+          env = @unset.merge(env)
           out, err, st = Subprocess.capture3(env, @bin, *args, stdin_data: stdin.to_s)
           [out, err, st.exitstatus]
         rescue Errno::ENOENT
@@ -66,7 +70,8 @@ module Wf
 
       # host: the TUI's own tmux (Muxes.host): every call keeps the env's TMUX
       # and TMUX_PANE, so it reaches $TMUX's server; socket: is ignored.
-      def initialize(env:, invocation_dir:, socket: nil, bin: "tmux", shell: Shell.new(bin), tpgid: TPGID,
+      def initialize(env:, invocation_dir:, socket: nil, bin: "tmux",
+                     shell: Shell.new(bin, daemon_child: Daemon.child?(env)), tpgid: TPGID,
                      sleep: ->(s) { Kernel.sleep(s) }, now: -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) },
                      host: false)
         super()

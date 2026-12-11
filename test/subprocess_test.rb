@@ -78,6 +78,26 @@ class SubprocessTest < Minitest::Test
     assert_raises(Errno::EACCES) { Wf::Subprocess.capture3(__FILE__) }
   end
 
+  # As git does when a hook of the repository's calls a command that is not there.
+  def test_a_command_that_exits_127_or_126_itself_is_not_taken_for_one_that_is_missing
+    [127, 126].each do |rc|
+      _, err, st = ruby("warn 'hook: foo: not found'; exit #{rc}")
+      assert_equal ["hook: foo: not found\n", rc], [err, st.exitstatus]
+    end
+  end
+
+  # The PATH searched is the one the command is given.
+  def test_a_command_is_looked_for_on_the_path_it_is_given
+    Dir.mktmpdir do |dir|
+      File.write(File.join(dir, "wf-test-cmd"), "#!/bin/sh\nexit ${1:-127}\n")
+      run = ->(path) { Wf::Subprocess.capture3({ "PATH" => path }, "wf-test-cmd").last.exitstatus }
+      assert_raises(Errno::EACCES) { run.(dir) }
+      File.chmod(0o755, File.join(dir, "wf-test-cmd"))
+      assert_equal 127, run.("/nonexistent:#{dir}")
+      assert_raises(Errno::ENOENT) { run.("/nonexistent") }
+    end
+  end
+
   # The key in the moment before the shell ignores it.
   def test_a_command_killed_by_sigquit_before_it_started_is_run_again
     Dir.mktmpdir do |dir|

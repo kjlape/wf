@@ -257,7 +257,11 @@ module Wf
     end
 
     # wf run or wf resume in the owner's terminal, not as the daemon's child.
-    def terminal? = @env[Daemon::CHILD_MARK].to_s.empty?
+    # Asked once: the daemon may exit before the run does.
+    def terminal?
+      @terminal = !Daemon.child?(@env) if @terminal.nil?
+      @terminal
+    end
 
     # Ctrl-\ (SIGQUIT) detaches the run (cycle detach 08): a terminal runner
     # on a tty only, so a daemon child keeps SIGQUIT's default.
@@ -458,7 +462,8 @@ module Wf
     end
 
     # `wf detach <run>`: Detach's refusals, each one line and exit 1; else
-    # the runner is asked, and the move waited for (Detach.move).
+    # the runner is asked, and the move waited for (Detach.move). Ctrl-C
+    # exits 130, and says the run still moves once the runner was asked.
     def detach(args)
       unless args.size == 1 && !args.first.to_s.empty?
         @err.puts "usage: wf detach <run>"
@@ -473,6 +478,11 @@ module Wf
     rescue Detach::Refused, Resume::Refused, Store::Error => e
       @err.puts e.message
       1
+    rescue Detach::StoppedWaiting => e
+      @err.puts e.message
+      130
+    rescue Interrupt
+      130
     end
 
     def adapter_for(mux)

@@ -371,10 +371,12 @@ module Wf
     end
 
     # Raises Detach when the owner asked to detach the run, at the same safe
-    # points as pause_if_stopping! and after it: a stop wins over a detach.
+    # points as pause_if_stopping! and after it: a stop wins over a detach,
+    # also where an agent at work keeps the stop waiting.
     def detach_if_asked!(waiting: nil)
       request = @detach_check&.request or return
       return if request[:via] == "key" && !daemon_takes_it?
+      return if @stop_check&.request
 
       # From here on Ctrl-C waits for the handover: one that broke it off
       # would leave the run with nobody holding it. The first one is
