@@ -40,6 +40,8 @@ module Wf
 
     ASK_LINE = 'To ask the owner something without ending this step, run:  wf ask "<question>"  ' \
                "(it also works for a question you can keep working around). " \
+               'Offer choices with --option "<label>: <why>" (2 to 4; your recommendation first, and say so); ' \
+               "the owner can always answer outside them. " \
                "If something only the owner can fix stops you (a locked signing key, a login, a permission prompt, " \
                "a missing secret), run wf ask with what you need and stop; the owner's reply arrives as your next " \
                "message, then carry on."
@@ -47,19 +49,39 @@ module Wf
     def ask_line(wf = "wf") = wf == "wf" ? ASK_LINE : ASK_LINE.sub("wf ask \"") { "#{wf} ask \"" }
 
     # What the runner types into the agent's tab once the owner has replied
-    # to its question (cycle ask-the-owner 01).
-    def answer(question:, answer:, step:, wf: "wf")
+    # to its question (cycle ask-the-owner 01). With a pick (cycle
+    # structured-questions 02) the answer names the option the owner picked,
+    # from the question's options, and the answer text is their note. A plain
+    # answer to a question with options (03) is "none of your options".
+    def answer(question:, answer:, step:, wf: "wf", options: [], pick: nil)
+      reply = if pick then picked(options, pick, answer)
+              elsif options.any? then other(answer, wf)
+              else answer.strip
+              end
       <<~TEXT
         ## The owner's answer
         You asked: #{question.strip}
 
-        #{answer.strip}
+        #{reply}
 
         Continue step "#{step.name}".
         #{finish_lines(step, owner: true, wf: wf)}
         Run exactly one of these, then stop.
         #{ask_line(wf)}
       TEXT
+    end
+
+    def picked(options, pick, note)
+      n = options.index { |o| o[:label] == pick }
+      description = options[n][:description] if n
+      lines = ["picked: #{pick}", "The owner picked option #{n + 1}: #{pick}#{" (#{description})" if description}."]
+      lines << "Their note: #{note.strip}" unless note.strip.empty?
+      lines.join("\n")
+    end
+
+    def other(answer, wf)
+      "picked: other\nThe owner chose none of your options. Their answer: #{answer.strip}\n" \
+        "Reconsider how you framed the question before you carry on; if you still need a decision, ask again with #{wf} ask."
     end
 
     # An owner step with shows: (cycle prompt-shaping 03): its question, then

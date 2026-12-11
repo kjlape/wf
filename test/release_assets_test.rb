@@ -51,12 +51,13 @@ class ReleaseAssetsTest < Minitest::Test
   end
 
   # The workflow publishes on a version tag, through bin/release-assets, the
-  # two files Wf::SelfUpdate fetches.
+  # two files Wf::SelfUpdate fetches; the gems are installed before the tests.
   def test_the_release_workflow_publishes_what_self_update_fetches
     flow = YAML.safe_load_file(File.join(ROOT, ".github", "workflows", "release.yml"))
-    assert_equal({ "push" => { "tags" => ["v*"] } }, flow["on"] || flow[true])
-    runs = flow.dig("jobs", "release", "steps").filter_map { |s| s["run"] }.join("\n")
-    assert_includes runs, "rake test"
+    assert_equal({ "push" => { "tags" => ["v*"] }, "workflow_dispatch" => nil }, flow["on"] || flow[true])
+    runs = flow.dig("jobs", "release", "steps").filter_map { |s| s["run"] }
+    assert_operator runs.index("bundle install"), :<, runs.index { |r| r.include?("rake test") }
+    runs = runs.join("\n")
     assert_includes runs, 'bin/release-assets "$TAG" dist'
     assert_includes runs, "gh release create \"$TAG\" dist/wf.gem dist/wf.gem.sha256 dist/install.sh"
   end
@@ -67,9 +68,24 @@ class ReleaseAssetsTest < Minitest::Test
     flow = YAML.safe_load_file(File.join(ROOT, ".github", "workflows", "release.yml"))
     step = flow.dig("jobs", "release", "steps").find { |s| s["name"] == "Update the Homebrew tap" }
     assert step
-    assert_equal "env.HOMEBREW_TAP_TOKEN != ''", step["if"]
+    assert_equal "github.event_name == 'push' && env.HOMEBREW_TAP_TOKEN != ''", step["if"]
     assert_includes step["run"], 'bin/homebrew-formula "$TAG" "$sha" --repo "$GITHUB_REPOSITORY" > tap/Formula/wf.rb'
     assert_includes step["run"], "archive/refs/tags/$TAG.tar.gz"
+  end
+
+  # Run by hand (workflow_dispatch), it is a dry run: the tests and the assets
+  # for the tag VERSION would get, and nothing published.
+  def test_a_dry_run_builds_for_this_version_and_publishes_nothing
+    flow = YAML.safe_load_file(File.join(ROOT, ".github", "workflows", "release.yml"))
+    steps = flow.dig("jobs", "release", "steps")
+    publishing = steps.select { |s| s["run"].to_s.match?(/gh release create|git -C tap push/) }
+    assert_equal 2, publishing.size
+    publishing.each { |s| assert_includes s["if"].to_s, "github.event_name == 'push'" }
+    tag = steps.find { |s| s["name"] == "Tag" }
+    out, st = Open3.capture2e({ "EVENT" => "workflow_dispatch", "REF_NAME" => "some-branch", "GITHUB_ENV" => File::NULL },
+                              "bash", "-e", "-c", tag["run"].sub(">> \"$GITHUB_ENV\"", ""), chdir: ROOT)
+    assert st.success?, out
+    assert_equal "TAG=v#{Wf::VERSION}\n", out
   end
 
   def test_says_how_to_use_it

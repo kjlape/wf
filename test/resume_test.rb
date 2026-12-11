@@ -203,7 +203,7 @@ class ResumeTest < Minitest::Test
       refute_equal [0], at.adapter.post_results.first(1), "the post while stale is refused"
       sessions = events.select { |e| e["type"] == "session.opened" }
       assert_equal [["dev", "fake-tab-1", false], ["dev", "fake-tab-1", true], ["reviewer", "fake-tab-2", false]],
-                   sessions.map { |e| e["payload"].values_at("role", "tab_id", "adopted") }
+                   sessions.map { |e| e["payload"].values_at("role", "window_id", "adopted") }
       turns = events.select { |e| e["type"] == "turn.started" && e["payload"]["role"] == "dev" }
       assert_equal [1, 2], turns.map { |e| e["payload"]["turn"] }
       ended = events.select { |e| e["type"] == "turn.ended" && e["payload"]["role"] == "dev" }
@@ -215,6 +215,35 @@ class ResumeTest < Minitest::Test
 
   # daemon 14: herdr restores an agent after a reboot without the env its tab
   # was opened with, so wf's commands to an adopted agent spell the run's.
+  # Cycle multiplexers 02: a log written before the cycle (tab_id, no mux)
+  # still resumes; its open tab is adopted by window, and the copy is new-style.
+  def test_an_old_logs_open_tab_is_adopted_and_recorded_in_neutral_words
+    with_tmp do |tmp|
+      root = old_herdr_log(tmp)
+      clock = Wf::FakeClock.new
+      store = Wf::Store.new(root, clock: clock)
+      run = "r-old-stopped"
+      source = store.blob(store.events(run).first.dig("payload", "digest"))
+      definition, = trusted_definition(tmp, source)
+      agent = { "WF_STATE_DIR" => root, "WF_RUN" => run, "WF_ROLE" => "dev", "PATH" => ENV.fetch("PATH") }
+      post = lambda do |env, exit_name, text|
+        Wf::WritePath.new(env: env, clock: clock).call(["step.reported", "exit=#{exit_name}", text], out: StringIO.new, err: StringIO.new)
+      end
+      script = { "open_tabs" => [{ "tab" => "fake-tab-1", "pane" => "fake-pane-1", "status" => "busy", "env" => agent,
+                                   "queue" => [{ "post" => { "exit" => "done", "text" => "built" } }, { "status" => "idle" }] }],
+                 "roles" => { "reviewer" => REVIEWER } }
+      adapter = Wf::Adapters::Fake.new(script, clock: clock, post: post)
+      runner = Wf::Runner.new(store: store, definition: definition, workflow: definition.workflow("fix"), adapter: adapter,
+                              clock: clock, invocation_dir: tmp, wf_bin_dir: Wf::CLI::BIN_DIR,
+                              env: { "PATH" => ENV.fetch("PATH") }, log: (log = StringIO.new))
+      assert_equal 0, store.hold_run(run) { runner.resume(run: run) }, log.string
+      opened = store.events(run).select { |e| e["type"] == "session.opened" }.map { |e| e["payload"] }
+      assert_equal [[nil, "fake-tab-1", nil, false], ["herdr", nil, "fake-tab-1", true], ["herdr", nil, "fake-tab-2", false]],
+                   opened.map { |o| o.values_at("mux", "tab_id", "window_id", "adopted") }
+      assert_equal 1, adapter.launches.size, "dev's tab was adopted, only the reviewer's launched"
+    end
+  end
+
   def test_the_reminder_to_an_adopted_agent_carries_the_runs_environment
     resumed_with(BUSY_DEV, stale_ticks: 2, roles: roles(dev: [turn("done", "too late"), turn("done", "built")])) do |at, events|
       assert_equal 0, at.rc
@@ -267,7 +296,7 @@ class ResumeTest < Minitest::Test
     resumed_with(BUSY_DEV, roles: roles, before: kill) do |at, events|
       assert_equal 0, at.rc
       sessions = events.select { |e| e["type"] == "session.opened" && e["payload"]["role"] == "dev" }
-      assert_equal [["fake-tab-1", false], ["fake-tab-2", false]], sessions.map { |e| e["payload"].values_at("tab_id", "adopted") }
+      assert_equal [["fake-tab-1", false], ["fake-tab-2", false]], sessions.map { |e| e["payload"].values_at("window_id", "adopted") }
       lost = events.find { |e| e["type"] == "turn.ended" && e["payload"]["outcome"] == "error" }
       assert_equal [1, "tab lost while no runner ran"], lost["payload"].values_at("turn", "message")
       turns = events.select { |e| e["type"] == "turn.started" && e["payload"]["role"] == "dev" }
@@ -287,7 +316,7 @@ class ResumeTest < Minitest::Test
     resumed_with(BUSY_DEV, roles: roles, before: restoring(3)) do |at, events|
       assert_equal 0, at.rc
       sessions = events.select { |e| e["type"] == "session.opened" && e["payload"]["role"] == "dev" }
-      assert_equal [["fake-tab-1", false], ["fake-tab-1", true]], sessions.map { |e| e["payload"].values_at("tab_id", "adopted") }
+      assert_equal [["fake-tab-1", false], ["fake-tab-1", true]], sessions.map { |e| e["payload"].values_at("window_id", "adopted") }
       assert_equal 1, at.adapter.launches.count { |l| l[:env]["WF_ROLE"] == "dev" }, "one dev launch in all"
       assert_equal "done", events.last["payload"]["cause"]
     end
@@ -298,7 +327,7 @@ class ResumeTest < Minitest::Test
     resumed_with(BUSY_DEV, roles: roles, before: restoring(1000)) do |at, events|
       assert_equal 0, at.rc
       sessions = events.select { |e| e["type"] == "session.opened" && e["payload"]["role"] == "dev" }
-      assert_equal [["fake-tab-1", false], ["fake-tab-2", false]], sessions.map { |e| e["payload"].values_at("tab_id", "adopted") }
+      assert_equal [["fake-tab-1", false], ["fake-tab-2", false]], sessions.map { |e| e["payload"].values_at("window_id", "adopted") }
     end
   end
 

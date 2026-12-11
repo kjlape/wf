@@ -606,7 +606,7 @@ class DetachHandoverTest < Minitest::Test
     assert_equal ["run.started", "resume"], [resumed["type"], resumed.dig("payload", "cause")]
     refute_equal pid, resumed.dig("payload", "pid")
     assert_equal [false], @held_at_spawn, "the terminal's runner had let the lock go before the child spawned"
-    opened = events(run).select { |e| e["type"] == "session.opened" }.map { |e| e["payload"].values_at("tab_id", "adopted") }
+    opened = events(run).select { |e| e["type"] == "session.opened" }.map { |e| e["payload"].values_at("window_id", "adopted") }
     assert_equal [["fake-tab-1", false], ["fake-tab-1", true]], opened
     child = registry.all.find { |e| e["run"] == run }
     @pids << child["pid"] if child

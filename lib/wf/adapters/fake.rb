@@ -14,7 +14,8 @@ module Wf
     #     - - { status: busy }
     #       - { post: { exit: done, text: "..." } }
     #       - { post: { exit: done, text: "...", from: dev } }   # posted with dev's env
-    #       - { ask: { text: "..." } }     # wf ask, with the tab's env
+    #       - { ask: { text: "...", options: ["Spaces: why", "Tabs"] } }
+    #                                      # wf ask, with the tab's env (options: optional, each an --option)
     #       - { wait: 2 }
     #       - { write: { path: bin/test, text: "..." } }   # relative to the launch cwd
     #       - { commit: "message" }        # git add -A and commit in the launch cwd
@@ -23,8 +24,9 @@ module Wf
     #   open_tabs: [t1, t2]            # tabs some earlier run left open (wf clean)
     #   open_tabs:                     # one an earlier process launched, its agent still at work
     #     - { tab: fake-tab-1, pane: fake-pane-1, status: busy, env: { WF_RUN: ... }, queue: [ ...actions ] }
-    #   unreachable: true              # tab_exists? and close raise, like a stopped herdr
+    #   unreachable: true              # window_exists? and close raise, like a stopped herdr
     #   bind_error: "herdr: ..."       # bind! raises it
+    #   unseen_hint: "herdr: ..."      # the agent_unseen hint (default none)
     #   roles:                         # per-role scripts, keyed by WF_ROLE
     #     reviewer:
     #       status_after_launch: idle
@@ -45,7 +47,7 @@ module Wf
       attr_reader :post_results, :ask_results, :prompts, :launches, :notifications, :focused
 
       # post: ->(env, exit, text) { exit_code } — the real write path, in-process.
-      # ask: ->(env, text) { exit_code } — wf ask's write path, in-process.
+      # ask: ->(env, text, options) { exit_code } — wf ask's write path, in-process.
       def initialize(script, clock:, post:, ask: nil)
         super()
         @script = script
@@ -72,10 +74,12 @@ module Wf
 
       def capabilities = Array(@script.fetch("capabilities", ["status"])).map(&:to_sym)
 
+      def unseen_hint = @script["unseen_hint"]
+
       def launch(command:, env:, cwd:, label:, group: nil)
         gone!
         @launches << { command: command, env: env, cwd: cwd, label: label, group: group }
-        n = @launches.size
+        n = @tabs.size + 1 # after any open_tabs, so a launch never reuses their ids
         role = env["WF_ROLE"].to_s
         after = @roles.dig(role, "status_after_launch") || @script.fetch("status_after_launch", "idle")
         tab = Tab.new(handle: Handle.new("fake-tab-#{n}", "fake-pane-#{n}"), role: role, env: env, cwd: cwd,
@@ -103,7 +107,7 @@ module Wf
       def close(handle)
         gone!
         unreachable!
-        tab = @tabs.find { |t| t.handle.tab_id == handle.tab_id }
+        tab = @tabs.find { |t| t.handle.window_id == handle.window_id }
         return unless tab
 
         tab.alive = false
@@ -111,18 +115,18 @@ module Wf
       end
 
       def notify(title:, body:) = @notifications << { title: title, body: body }
-      def focus(tab_id) = @focused << tab_id
+      def focus(handle) = (@focused << handle.window_id) && nil
 
-      def tab_exists?(tab_id)
+      def window_exists?(handle)
         gone!
         unreachable!
-        @tabs.any? { |t| t.handle.tab_id == tab_id && t.alive }
+        @tabs.any? { |t| t.handle.window_id == handle.window_id && t.alive }
       end
 
       # Plays a reboot: herdr has the tab, its agent's process comes back
       # after polls polls of #await_agent, idle and with its turn cut off.
       def restoring(tab_id, polls)
-        tab = @tabs.find { |t| t.handle.tab_id == tab_id } or raise Error, "fake adapter: unknown tab #{tab_id}"
+        tab = @tabs.find { |t| t.handle.window_id == tab_id } or raise Error, "fake adapter: unknown tab #{tab_id}"
         tab.alive = false
         tab.status = :idle
         tab.queue.clear
@@ -133,7 +137,7 @@ module Wf
       # Herdr::POLL seconds), :lost otherwise; no clock tick passes meanwhile.
       def await_agent(handle, command:, grace:) # rubocop:disable Lint/UnusedMethodArgument
         gone!
-        tab = @tabs.find { |t| t.handle == handle } or return :lost
+        tab = @tabs.find { |t| same?(t.handle, handle) } or return :lost
         if tab.restoring && tab.restoring <= grace / RESTORE_POLL
           tab.restoring = nil
           tab.alive = true
@@ -166,8 +170,11 @@ module Wf
 
       def entries(list) = Array(list).map { |entry| Array(entry) }
 
+      # The fake tags nothing, so a handle's run is not compared.
+      def same?(a, b) = a.window_id == b.window_id && a.pane_id == b.pane_id
+
       def tab!(handle)
-        @tabs.find { |t| t.handle == handle } or raise Error, "fake adapter: unknown handle #{handle.to_a.inspect}"
+        @tabs.find { |t| same?(t.handle, handle) } or raise Error, "fake adapter: unknown handle #{handle.to_a.inspect}"
       end
 
       # One action per tab per poll, in launch order. Steps are sequential, so
@@ -201,7 +208,7 @@ module Wf
         when "ask"
           raise Error, "fake adapter: an ask action, but no ask write path was given" unless @ask
 
-          @ask_results << @ask.call(tab.env, value.fetch("text").to_s)
+          @ask_results << @ask.call(tab.env, value.fetch("text").to_s, Array(value["options"]).map(&:to_s))
         when "write"
           path = File.expand_path(value.fetch("path"), tab.cwd)
           raise Error, "fake adapter: write outside the agent's cwd: #{path}" unless path.start_with?("#{tab.cwd}/")

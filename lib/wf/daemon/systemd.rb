@@ -15,10 +15,11 @@ module Wf
       UNIT = "wf-daemon.service"
       RUN = ->(*argv) { Open3.capture3(*argv) }
       # The installer's variables that move where the daemon reads and writes
-      # (its state dir, the project list, config) or which herdr it calls, so
-      # the service and the CLI agree. WF_STATE_DIR is one project's root,
-      # not the daemon's: the daemon sets it per child.
-      CARRIED = %w[XDG_STATE_HOME XDG_CONFIG_HOME HERDR_BIN_PATH].freeze
+      # (its state dir, the project list, config), which herdr it calls or
+      # where tmux's default server is (TMUX_TMPDIR), so the service and the
+      # CLI agree. WF_STATE_DIR is one project's root, not the daemon's: the
+      # daemon sets it per child.
+      CARRIED = %w[XDG_STATE_HOME XDG_CONFIG_HOME HERDR_BIN_PATH TMUX_TMPDIR].freeze
 
       class Failed < StandardError; end
 

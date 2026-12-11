@@ -26,7 +26,7 @@ module Wf
     module Inbox
       Entry = Struct.new(:kind, :run, :workflow, :step, :started_at, :question, :exits, :waiting, :bound_key_id,
                          :read_only, :reason, :text, :last_event_at, :role, :decided, :paused_at, :why,
-                         :not_resumed, :terminal, keyword_init: true)
+                         :not_resumed, :terminal, :options, keyword_init: true)
 
       module_function
 
@@ -57,6 +57,7 @@ module Wf
                     bound_key_id: bound, read_only: owner_key_id.nil? || bound != owner_key_id, terminal: terminal)
         elsif asked
           Entry.new(kind: :asked, **base, step: asked.step, role: asked.role, question: asked.question,
+                    options: asked.options,
                     waiting: [(now - Time.iso8601(asked.asked_at)).to_i, 0].max, bound_key_id: asked.bound_key_id,
                     read_only: owner_key_id.nil? || asked.bound_key_id != owner_key_id, terminal: terminal)
         elsif s.state == :blocked && !s.dismissed
@@ -96,7 +97,8 @@ module Wf
               when :asked
                 ["asked    #{e.run}  #{e.step}  #{e.role} (#{age(e.waiting)})  #{TERMINAL_TAG if e.terminal}" \
                  "#{first_line(e.question)}",
-                 INDENT + reply_line(e, owner_key_id)]
+                 *Views.option_lines(e.options.to_a).map { |l| "#{INDENT}  #{l}" },
+                 *reply_lines(e, owner_key_id).map { |l| INDENT + l }]
               when :blocked
                 ["blocked  #{e.run}  #{e.step}  #{e.reason}", *(INDENT + first_line(e.text) if e.text)]
               when :stale
@@ -123,10 +125,20 @@ module Wf
         read_only_line(e, owner_key_id)
       end
 
-      def reply_line(e, owner_key_id)
-        return "reply: wf reply --run #{e.run} \"<text>\"" unless e.read_only
+      # A question with options gets two (cycle structured-questions 02,
+      # owner decision 10): its --pick command, then the plain reply.
+      def reply_lines(e, owner_key_id)
+        return [read_only_line(e, owner_key_id)] if e.read_only
 
-        read_only_line(e, owner_key_id)
+        first, other = reply_commands(e.run, e.options)
+        ["reply: #{first}", *("   or: #{other}" if other)]
+      end
+
+      # The wf reply commands that answer a run's question: with options,
+      # the --pick one first, then the plain one.
+      def reply_commands(run, options)
+        plain = "wf reply --run #{run} \"<text>\""
+        options.to_a.empty? ? [plain] : ["wf reply --run #{run} --pick <n> [\"<note>\"]", plain]
       end
 
       def read_only_line(e, owner_key_id)

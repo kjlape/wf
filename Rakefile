@@ -4,7 +4,7 @@ require "rake/testtask"
 
 Rake::TestTask.new(:test) do |t|
   t.libs << "lib" << "test"
-  t.test_files = FileList["test/**/*_test.rb"].exclude("test/herdr_smoke_test.rb")
+  t.test_files = FileList["test/**/*_test.rb"].exclude("test/herdr_smoke_test.rb", "test/tmux_smoke_test.rb")
   t.warning = false
 end
 
@@ -18,6 +18,15 @@ desc "Adapter smoke test against a real herdr (skips when herdr is absent)"
 Rake::TestTask.new(:smoke) do |t|
   t.libs << "lib" << "test"
   t.test_files = ["test/herdr_smoke_test.rb"]
+end
+
+namespace :smoke do
+  desc "Adapter smoke test against a real tmux, on an isolated -L server (skips when tmux is absent)"
+  Rake::TestTask.new(:tmux) do |t|
+    t.libs << "lib" << "test"
+    t.test_files = ["test/tmux_smoke_test.rb"]
+    t.warning = false
+  end
 end
 
 task default: :test

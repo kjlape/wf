@@ -57,6 +57,39 @@ class AskRunnerTest < Minitest::Test
     end
   end
 
+  def test_a_plain_reply_to_a_question_with_options_is_typed_in_as_none_of_them
+    options = ["Spaces: matches the repo", "Tabs"]
+    play({ "on_prompt" => [turn_with({ "ask" => { "text" => "Tabs or spaces?", "options" => options } }), turn_with(done)],
+           "owner" => { "on_question" => [[reply]] } }, workflow: OWNED) do |at, events|
+      assert_equal 0, at.rc
+      assert_equal [0], at.adapter.ask_results
+      asked = events.find { |e| e["type"] == "question.asked" }["payload"]
+      assert_equal [{ "label" => "Spaces", "description" => "matches the repo" }, { "label" => "Tabs", "description" => nil }],
+                   asked["options"]
+      text = at.adapter.prompts.last[:text]
+      assert_includes text, "picked: other\nThe owner chose none of your options. Their answer: Spaces.\n" \
+                            "Reconsider how you framed the question before you carry on; " \
+                            "if you still need a decision, ask again with "
+      assert_empty at.normalized_projection["anomalies"]
+    end
+  end
+
+  # Cycle structured-questions 02: the owner picks option 2 with a note.
+  def test_a_pick_is_typed_in_naming_the_option_and_the_note
+    options = ["Spaces: matches the repo", "Tabs: matches .editorconfig"]
+    play({ "on_prompt" => [turn_with({ "ask" => { "text" => "Tabs or spaces?", "options" => options } }), turn_with(done)],
+           "owner" => { "on_question" => [[{ "reply" => { "pick" => 2, "text" => "and fix .editorconfig" } }]] } },
+         workflow: OWNED) do |at, events|
+      assert_equal 0, at.rc
+      assert_equal [0], at.owner.reply_results
+      assert_equal "Tabs", events.find { |e| e["type"] == "question.answered" }["payload"]["pick"]
+      text = at.adapter.prompts.last[:text]
+      assert_includes text, "picked: Tabs\nThe owner picked option 2: Tabs (matches .editorconfig).\n" \
+                            "Their note: and fix .editorconfig\n"
+      assert_empty at.normalized_projection["anomalies"]
+    end
+  end
+
   def test_ask_keep_working_report_first_closes_the_question
     play({ "roles" => { "dev" => { "on_prompt" => [[{ "status" => "busy" }, ask, done, { "status" => "idle" }]] },
                         "reviewer" => { "on_prompt" => [turn_with({ "wait" => 6 }, done("fine"))] } },

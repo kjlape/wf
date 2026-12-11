@@ -29,15 +29,16 @@ module Wf
     State = Struct.new(:run, :workflow, :state, :step, :turns, :result, :blocked_reason, :sessions, :anomalies,
                        :turn, :turn_open, :report, :worktree, :group, :completed, :turn_role, :exits,
                      :principals, :script_step, :halt_message, :entered, :dismissed, :question, :closed_question,
-                     :last_turn, :paused, :not_resumed, keyword_init: true) do
-      # worktree appears only for runs that have one, so the iteration-1 shape
-      # is unchanged for runs without it.
+                     :last_turn, :paused, :not_resumed, :mux, keyword_init: true) do
+      # worktree appears only for runs that have one, and mux only for runs
+      # that recorded it, so the iteration-1 shape is unchanged without them.
       def to_h
         h = {
           state: state, step: step, turns: turns, result: result, blocked_reason: blocked_reason,
           sessions: sessions.transform_values(&:dup), anomalies: anomalies.map(&:dup)
         }
         h[:worktree] = worktree.dup if worktree
+        h[:mux] = mux.dup if mux
         h
       end
 
@@ -146,13 +147,17 @@ module Wf
 
     # An agent asks the owner mid-turn (cycle ask-the-owner 01). The question
     # belongs to the step it was asked in: step.entered and run.ended close
-    # it, a turn ending does not.
+    # it, a turn ending does not. Its options, if the agent offered any, are
+    # [{label, description}] (cycle structured-questions 01); else []. pick:
+    # the label of the option the owner's answer picked (02), else nil.
     def ask!(s, e)
       return s.anomalies << anomaly(e, question_rejection(s, e)) if question_rejection(s, e)
 
       p = e["payload"]
       s.question = { seq: e["seq"], id: e["id"], role: AGENT_AUTHOR.match(e["author"])[:role], step: p["step"],
-                     turn: p["turn"], text_ref: p["text_ref"], answer_ref: nil, answer_seq: nil, delivered: false }
+                     turn: p["turn"], text_ref: p["text_ref"], answer_ref: nil, answer_seq: nil, delivered: false,
+                     options: Array(p["options"]).map { |o| { label: o["label"], description: o["description"] } },
+                     pick: nil }
     end
 
     # Why an agent-authored question.asked would not be accepted in state s,
@@ -188,7 +193,8 @@ module Wf
       why = answer_rejection(s, e, verified)
       return s.anomalies << anomaly(e, why) if why
 
-      s.question = s.question.merge(answer_ref: e.dig("payload", "text_ref"), answer_seq: e["seq"])
+      s.question = s.question.merge(answer_ref: e.dig("payload", "text_ref"), answer_seq: e["seq"],
+                                    pick: e.dig("payload", "pick"))
     end
 
     def answer_rejection(s, e, verified)
@@ -197,6 +203,11 @@ module Wf
       id = e.dig("payload", "question")
       return "question #{id} is not the run's open question; ignored" unless s.question && s.question[:id] == id
       return "question #{id} was already answered at ##{s.question[:answer_seq]}; ignored" if s.question[:answer_seq]
+
+      pick = e.dig("payload", "pick")
+      if pick && s.question[:options].none? { |o| o[:label] == pick }
+        return "pick #{pick.to_s.inspect} is not an option of question #{id}; ignored"
+      end
 
       nil
     end
@@ -234,6 +245,8 @@ module Wf
       when "workflow.bound"
         s.run = e["run"]
         s.workflow = p["workflow"]
+        # Cycle multiplexers D15: {kind, socket}; nil in a log from before it (herdr).
+        s.mux = { kind: p.dig("mux", "kind"), socket: p.dig("mux", "socket") } if p["mux"]
       when "run.started"
         s.state = :running
         s.paused = nil
@@ -266,12 +279,13 @@ module Wf
         s.turn_role = nil
         s.report = nil
       when "session.opened"
-        s.sessions[p["role"]] = { tab_id: p["tab_id"], pane_id: p["pane_id"], status: nil }
+        # window_id since cycle multiplexers (D15); tab_id in older logs.
+        s.sessions[p["role"]] = { window_id: p["window_id"] || p["tab_id"], pane_id: p["pane_id"], status: nil }
         # A new tab has been shown nothing; turns in the old one do not count.
         # An adopted one is the same tab, taken over by a resumed runner.
         s.last_turn.delete(p["role"]) unless p["adopted"] == true
       when "agent.signaled"
-        (s.sessions[p["role"]] ||= { tab_id: nil, pane_id: nil, status: nil })[:status] = p["signal"]
+        (s.sessions[p["role"]] ||= { window_id: nil, pane_id: nil, status: nil })[:status] = p["signal"]
       when "turn.started"
         s.turns += 1
         s.turn = p["turn"]
