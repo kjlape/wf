@@ -200,11 +200,12 @@ module Wf
 end
 
 require_relative "kinds/question"
+require_relative "kinds/step"
 
 module Wf
   module Hooks
     module Kinds
-      ALL = [Question].freeze
+      ALL = [Question, Step].freeze
     end
   end
 end
