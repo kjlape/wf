@@ -45,6 +45,7 @@ The stub shows the item, its parts and its exits in order; a version 1 question 
 - A `text` isn't cut by `paragraph`, which a version 1 question's is: cutting would hide from `WfHook.posts` that it doesn't fit.
 - `question` and `step` each say what a card is to hold, and `put` finds or makes it. A question's calls and their order are unchanged.
 - **A card found by its key must say what's being sent**, as on GitHub (05): `card 41 is already there for this, but says something else`. Fizzy's plain text is compared with the HTML's, but for spaces and line ends, which it makes its own.
+- **`posts` for a step** (after the security review, 04), as on GitHub (05): the card's and comments' HTML, as 17 has it, which this adapter has from there. Two more calls a poll for each step. An edit put back before wf looks doesn't show.
 - Version 1's `poll` still reports a comment that says `wf:part N`.
 
 For 17: a comment's `updated_at` changes on an edit **and on a reaction**, so it can't tell that a post was edited. A card has only `last_active_at`.

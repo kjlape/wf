@@ -13,7 +13,9 @@ require "time"
 # forwards a question, deletes one option comment and forwards again (the
 # comment comes back, once), polls (the option comments come back as
 # signals), then closes the card. Then a step, whose code must come back from
-# Fizzy as it was. It leaves two closed cards on that board.
+# Fizzy as it was. A trust request does too: it is reacted to, added to, closed
+# and edited, and only the edits must show. It leaves three closed cards on that
+# board.
 #
 # With WF_SMOKE_WAIT=<seconds> it also prints the card's URL and waits up to
 # that long for a person to 👍 an option comment there, then checks that poll
@@ -137,15 +139,71 @@ class AdapterFizzySmokeTest < Minitest::Test
     assert_equal item, call(forward), "a second forward finds the card, its part and its exits"
     assert_equal comments.size, fizzy("comment", "list", "--card", item["ref"], "--all").size
 
-    poll = { "protocol" => 2, "verb" => "poll", "hook" => hook, "items" => [{ "key" => key, "ref" => item["ref"], "kind" => "step" }] }
+    poll = { "protocol" => 2, "verb" => "poll", "hook" => hook, "items" => [{ "key" => key, "ref" => item["ref"], "kind" => "step", "posts" => true }] }
     assert_equal [1, 2], call(poll)["signals"].filter_map { |s| s["option"] }.sort
+    sent = item["posts"]
+    assert_equal [["item", "option 1", "option 2", "part 2"], sent], [sent.keys.sort, call(poll)["posts"][key]], "its posts read the same"
     assert_equal comments.size - 1, call(poll)["signals"].size, "the part is not reported"
+
+    exit_one = comments.find { |c| c.dig("body", "plain_text").end_with?("wf:option 1") }
+    edited = "<p>1. rework</p><p><code>wf:option 1</code></p>"
+    fizzy("comment", "update", exit_one["id"], "--card", item["ref"], "--body", edited)
+    assert_equal ["option 1"], changed(sent, call(poll)["posts"][key]), "an edited exit shows"
   ensure
     if item
       call({ "protocol" => 2, "verb" => "close", "hook" => hook, "item" => { "key" => key, "ref" => item["ref"] },
              "outcome" => { "kind" => "run_ended", "text" => "Closed by wf's smoke test." } })
     end
   end
+
+  # Fizzy gives its posts back as they were sent, and only an edit changes what
+  # it says of them (trust-and-step-hooks 17).
+  def test_a_trust_request_is_reacted_to_and_an_edit_shows
+    key = "smoke-#{SecureRandom.hex(3)}:3@example/app"
+    hook = { "name" => "fizzy", "settings" => { "board" => @board } }
+    title = %(wf smoke test: trust  <b>this</b> &amp; "that"?)
+    literal = AWKWARD + (1..4000).map { |n| "line #{n} \u00a0 #{"x" * 40}\n" }.join
+    item = { "kind" => "trust", "key" => key, "project" => "example/app", "title" => title, "choices" => [],
+             "body" => [{ "text" => "Trust \"this\"? Safe to ignore; it closes itself." }, { "literal" => literal }],
+             "react" => "React here\n\n👍 trust\n👎 decline" }
+    forward = { "protocol" => 2, "verb" => "forward", "hook" => hook, "item" => item }
+    forwarded = call(forward)
+    number = forwarded["ref"]
+    polled = { "key" => key, "ref" => number, "kind" => "trust", "react" => true }
+    poll = -> { call({ "protocol" => 2, "verb" => "poll", "hook" => hook, "items" => [polled] }) }
+    add = { "id" => "w-2", "body" => [{ "text" => "Also waiting:" }, { "literal" => AWKWARD }] }
+    added = call({ "protocol" => 2, "verb" => "add", "hook" => hook, "item" => polled.slice("key", "ref"), "add" => add })
+    sent = forwarded["posts"].merge(added["posts"])
+    assert_equal ["item", "part 2", "react", "added w-2"], sent.keys
+    assert_equal sent, poll.call["posts"][key], "said again, the same"
+    assert_equal forwarded, call(forward), "found again"
+
+    part, react = fizzy("comment", "list", "--card", number, "--all").first(2).map { |c| c["id"] }
+    ["👍", "👎"].each { |content| fizzy("reaction", "create", "--card", number, "--comment", react, "--content", content) }
+    fizzy("reaction", "create", "--card", number, "--comment", part, "--content", "👍")
+    fizzy("comment", "create", "--card", number, "--body", "somebody's")
+    %w[golden close reopen postpone].each { |verb| fizzy("card", verb, number) }
+    said = poll.call
+    assert_equal sent, said["posts"][key], "a reaction, a comment, closing or postponing is no edit"
+    assert_equal %w[thumbs_down thumbs_up], said["signals"].filter_map { |s| s["kind"] if s["comment_id"] == react }.sort
+    assert_equal [react], said["signals"].filter_map { |s| s["id"] if s["react"] }
+
+    html = fizzy("comment", "show", part, "--card", number).dig("body", "html")
+    fizzy("comment", "update", part, "--card", number, "--body", html.sub("<pre>", '<pre style="display:none">').delete("\n"))
+    assert_equal ["part 2"], changed(sent, poll.call["posts"][key]), "hidden by its style alone"
+    ["other", title].each { |t| fizzy("card", "update", number, "--title", t) }
+    assert_equal ["item", "part 2"], changed(sent, poll.call["posts"][key]), "a title put back shows"
+    _, err, st = capture("fizzy", "comment", "delete", react, "--card", number)
+    assert st.success?, err
+    refute_includes poll.call["posts"][key].keys, "react"
+  ensure
+    if number
+      call({ "protocol" => 2, "verb" => "close", "hook" => hook, "item" => polled.slice("key", "ref"),
+             "outcome" => { "kind" => "gone", "text" => "Closed by wf's smoke test." } })
+    end
+  end
+
+  def changed(was, now) = was.keys.reject { |name| was[name] == now[name] }
 
   def wait_for_a_thumbs_up(poll, url, option_ids)
     wait = ENV.fetch("WF_SMOKE_WAIT", "0").to_i

@@ -44,6 +44,7 @@ The stub shows the item, its parts and its exits in order; a version 1 question 
 - The "10 posts" are the item and its parts; exits aren't counted.
 - **An issue found by its key must say what's being sent** (its body, and each part and exit it has), or it gets nothing and the step is not forwarded: `example/inbox#12 is already there for this, but says something else`. It may be the short form of a step sent in full now. Compared with `WfHook.fingerprint`. A question's is completed as before.
 - No change in `wf_hook.rb` or the stub `gh`.
+- **`posts` for a step** (after the security review, 04): `forward` reads the issue, its parts and its exits back (`option N` in `posts`) and refuses one that doesn't read as it was sent; a poll of an item with `"posts": true` says what they read now, after its 👍s. One GraphQL call each, 16's, which this adapter has from there with the rest of 16.
 
 ## Deployment
 

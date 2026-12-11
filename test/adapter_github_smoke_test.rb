@@ -12,8 +12,11 @@ require "time"
 # checks the issue, its labels, its marker and its option comments, forwards
 # it again (the same issue comes back), polls it (inbox hooks 07: its option
 # comments come back as signals), then closes it. A step with awkward code goes
-# the same way, and is checked as GitHub shows it. It leaves two closed issues
-# and the wf labels in that repository.
+# the same way, and is checked as GitHub shows it; editing one of its exits must
+# show. A trust request does too: it
+# is reacted to, added to, and its posts edited and put back, which must show.
+# It leaves three closed issues and the wf labels in that repository, which must
+# be private.
 #
 # With WF_SMOKE_WAIT=<seconds> it also prints the issue's URL and waits up to
 # that long for a person to 👍 an option comment there, then checks that poll
@@ -116,7 +119,7 @@ class AdapterGithubSmokeTest < Minitest::Test
              "choices" => [{ "label" => "approve" }, { "label" => "reject" }] }
     forwarded = call("forward", protocol: 2, "item" => item)
     number = forwarded["ref"][/#(\d+)\z/, 1]
-    polled = { "key" => key, "ref" => forwarded["ref"], "kind" => "step" }
+    polled = { "key" => key, "ref" => forwarded["ref"], "kind" => "step", "posts" => true }
     puts "\n  opened #{forwarded["url"]}"
 
     html = ["-H", "Accept: application/vnd.github.html+json"]
@@ -131,11 +134,65 @@ class AdapterGithubSmokeTest < Minitest::Test
     assert_includes shown.last, "Part 2 of 2"
     refute_match(/<details|user-mention|issue-link|href=/, shown.join)
 
-    signals = call("poll", protocol: 2, "items" => [polled])["signals"]
-    assert_equal [1, 2], signals.map { |s| s["option"] }, "its exits alone"
+    poll = -> { call("poll", protocol: 2, "items" => [polled]) }
+    said = poll.call
+    assert_equal [1, 2], said["signals"].map { |s| s["option"] }, "its exits alone"
+    sent = forwarded["posts"]
+    assert_equal [["item", "option 1", "option 2", "part 2"], sent], [sent.keys.sort, said["posts"][key]], "said again, the same"
+
+    exit_one = gh_json("api", "repos/#{@repo}/issues/#{number}/comments")[1]
+    gh_json("api", "repos/#{@repo}/issues/comments/#{exit_one["id"]}/reactions", "-f", "content=+1")
+    assert_equal sent, poll.call["posts"][key], "a reaction is no edit"
+    ["1. reject", exit_one["body"]].each do |text|
+      gh_json("api", "-X", "PATCH", "repos/#{@repo}/issues/comments/#{exit_one["id"]}", "-f", "body=#{text}")
+    end
+    assert_equal ["option 1"], changed(sent, poll.call["posts"][key]), "an edit put back shows"
   ensure
     call("close", "item" => polled, "outcome" => { "kind" => "run_ended", "text" => "wf smoke test done." }) if polled
   end
+
+  # GitHub says when a post was last edited, and a reaction, a label, a comment
+  # or closing doesn't change that (trust-and-step-hooks 16).
+  def test_a_trust_request_is_reacted_to_and_an_edit_put_back_shows
+    key = "smoke-#{Time.now.utc.strftime("%Y%m%d%H%M%S")}:3@#{PROJECT}"
+    literal = AWKWARD + (1..1000).map { |n| "line #{n} #{"x" * 70}\n" }.join
+    item = { "kind" => "trust", "key" => key, "project" => PROJECT, "title" => "wf smoke test: trust this?", "choices" => [],
+             "body" => [{ "text" => "Trust this?" }, { "literal" => literal }], "react" => "React here\n\n👍 trust\n👎 decline" }
+    forwarded = call("forward", protocol: 2, "item" => item)
+    number = forwarded["ref"][/#(\d+)\z/, 1]
+    puts "\n  opened #{forwarded["url"]}"
+    polled = { "key" => key, "ref" => forwarded["ref"], "kind" => "trust", "react" => true }
+    poll = -> { call("poll", protocol: 2, "items" => [polled]) }
+    add = { "id" => "w-2", "body" => [{ "text" => "Also waiting:" }, { "literal" => AWKWARD }] }
+    sent = forwarded["posts"].merge(call("add", protocol: 2, "item" => polled.slice("key", "ref"), "add" => add)["posts"])
+    assert_equal ["item", "part 2", "react", "added w-2"], sent.keys
+    assert_equal sent, poll.call["posts"][key], "said again, the same"
+
+    part, react = gh_json("api", "repos/#{@repo}/issues/#{number}/comments").first(2)
+    %w[+1 -1].each { |content| gh_json("api", "repos/#{@repo}/issues/comments/#{react["id"]}/reactions", "-f", "content=#{content}") }
+    gh_json("api", "repos/#{@repo}/issues/#{number}/reactions", "-f", "content=+1")
+    capture("gh", "issue", "edit", number, "--repo", @repo, "--remove-label", "wf")
+    capture("gh", "issue", "comment", number, "--repo", @repo, "--body", "somebody's")
+    said = poll.call
+    assert_equal sent, said["posts"][key], "a reaction, a label or a comment is no edit"
+    assert_equal [["comment", true], ["thumbs_up", nil], ["thumbs_down", nil], ["comment", nil]],
+                 said["signals"].map { |s| s.values_at("kind", "react") }
+
+    patch = ->(path, field, text) { gh_json("api", "-X", "PATCH", "repos/#{@repo}/issues/#{path}", "-f", "#{field}=#{text}") }
+    put_back = ->(path, field, text) { ["other", text].each { |t| patch.(path, field, t) } }
+    put_back.("comments/#{part["id"]}", "body", part["body"])
+    assert_equal ["part 2"], changed(sent, poll.call["posts"][key])
+    put_back.(number, "title", item["title"])
+    assert_equal ["item", "part 2"], changed(sent, poll.call["posts"][key])
+
+    minimize = "mutation($id: ID!) { minimizeComment(input: {subjectId: $id, classifier: OUTDATED}) { clientMutationId } }"
+    gh_json("api", "graphql", "-f", "query=#{minimize}", "-f", "id=#{react["node_id"]}")
+    refute_includes poll.call["posts"][key].keys, "react", "hidden"
+  ensure
+    call("close", "item" => polled, "outcome" => { "kind" => "run_ended", "text" => "wf smoke test done." }) if polled
+  end
+
+  def changed(was, now) = was.keys.reject { |name| was[name] == now[name] }
 
   def wait_for_a_thumbs_up(item, url, option_ids)
     wait = ENV.fetch("WF_SMOKE_WAIT", "0").to_i

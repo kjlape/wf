@@ -307,6 +307,10 @@ A hook whose `sends` has `steps` also sends each step of your own (`by: :owner`)
 
 An item is for one visit to the step. When the run comes back to it, that's a new item, and a late 👍 on the old one answers nothing. A run that's paused or stale holds the answer, as below. A step too long for the service, or with a result wf can't read in full, goes out without its exits, with the `wf answer` command to answer it in wf.
 
+**When an item is no longer what wf posted.** On GitHub and Fizzy others can edit wf's posts: a comment `1. approve` made to say `2. changes` would have your 👍 answer the opposite of what you read. So as wf reads a 👍, each of its posts on the item (the item itself, its further parts, its exits) must still read as it was sent. If one was edited or deleted, or on GitHub hidden, the 👍 answers nothing: the item closes, saying so (`Edited: a post here was changed or deleted after wf sent it. Nothing was answered. A new one follows.`), and the next pass sends a new one for the same visit. A held answer is dropped the same way. Other people's comments may be edited freely. An edit put back still counts on GitHub; Fizzy doesn't say when a post was edited, so there **an edit put back before wf looks doesn't show**. wf sends at most 3 new items for a visit. After that `wf hooks` says `not forwarded: its posts were changed 4 times; answer it in wf`, and you answer it there. An answer in wf always counts, whatever was edited.
+
+A hook whose adapter can't say what its posts read (one of your own that predates this) is sent the step, but no 👍 counts: `not forwarded: the adapter doesn't say what its posts read`.
+
 Before you turn it on:
 
 - **The whitelist is the only safeguard.** Anyone holding a login on it can pass your gates from anywhere, and an agent that can reach such a login (the same `gh` login, say) can pass its own.
@@ -314,7 +318,7 @@ Before you turn it on:
 
 ### Answering from the service
 
-The same pass then polls each hook for what people said on the forwarded questions (`poll`). Only the identities on the hook's `whitelist` count, compared ignoring case. The 👍 is the send button:
+The same pass then polls each hook for what people said on the forwarded questions (`poll`). Only the identities on the hook's `whitelist` count, compared ignoring the case of ASCII letters. The 👍 is the send button:
 
 - **Pick an option:** 👍 its comment. To add a note, comment first, then 👍 the option; a comment made after the 👍 is not part of the answer.
 - **Answer in your own words:** comment, then 👍 your own comment. On a question with options, the agent hears that you chose none of them.
@@ -338,7 +342,7 @@ If you delete an item on the service and the adapter can tell, wf stops tracking
 
 Each question opens one issue in its project's repository, labelled `wf` and `wf:<project>` (the labels are created when missing). The title is the question's first line, cut at 80 characters; the body has the question in full, `run <run> · <project> · <step> · <role>`, how to answer, and a hidden `<!-- wf:key <key> -->` that lets a later forward find the issue instead of opening another. A question with options gets one comment per option (`1. Spaces — matches the rest of the repo`), each with a hidden `<!-- wf:option N -->`. Each poll reads every comment on the issue and every 👍 on those comments, by anyone, with its time; wf, not the adapter, applies the whitelist and decides which of them answer. When the question ends, wf comments how (marked `<!-- wf:closed -->`) and closes the issue. A marker counts only as the last line of something the adapter's own GitHub account posted, so nobody else's comment or issue passes for wf's; that account may be your own. Text too long for GitHub is cut, ending in `…`, and so is a label over 50 characters.
 
-An owner step opens an issue the same way, with one comment per exit (`1. approve`) and all of its text: what doesn't fit the issue goes on in comments after it (marked `<!-- wf:part N -->`), ahead of the exits. The question, the results, the run's request and the report are shown as code, and only wf's own lines are Markdown.
+An owner step opens an issue the same way, with one comment per exit (`1. approve`) and all of its text: what doesn't fit the issue goes on in comments after it (marked `<!-- wf:part N -->`), ahead of the exits. The question, the results, the run's request and the report are shown as code, and only wf's own lines are Markdown. Each poll also reads what wf's posts on it say now, with when GitHub says each was last edited or that its title was changed, so an edit put back still shows; a comment that was deleted or is hidden counts as gone. (A comment hidden and shown again before wf looks doesn't show.) A step that doesn't read as it was sent while wf is still posting it stays `not forwarded`.
 
 ### Fizzy
 
@@ -352,7 +356,7 @@ board = "Inbox"                    # a board's name or id (required)
 column = "Asked"                   # a column on it, name or id (optional)
 ```
 
-The card says what a GitHub issue says, in the same words: the question, its run, project, step and role, and how to answer; each option is a comment below it. An unknown board or column is the hook's error, and nothing is created. wf's markers are visible, as short code lines: `wf:key <key>` on the card, `wf:option N` on an option's comment, `wf:closed` on the comment wf leaves when the question ends, when it also closes the card. A later forward that finds the card puts back any option comment that was deleted. A step is a card too, with a comment for each of its exits. Its question, results, request and report are code blocks, shown exactly: lines, spaces and blank lines as they are, with nothing in them a link, a mention or markup. A long line scrolls sideways. What doesn't fit the card goes on in comments marked `wf:part N`, above the exits. Each poll reads every comment on the card and every 👍 on those comments, by anyone. A 👍 is a reaction of 👍 (any skin tone), `+1` or `:+1:`; other reactions are not answers. Fizzy does not say when a reaction was given, so a 👍 counts from the poll that first sees it. `rake smoke:hooks` with `WF_SMOKE_FIZZY_BOARD` set to a throwaway board tries the adapter against real Fizzy, and `WF_SMOKE_WAIT=<seconds>` waits for you to 👍 an option there.
+The card says what a GitHub issue says, in the same words: the question, its run, project, step and role, and how to answer; each option is a comment below it. An unknown board or column is the hook's error, and nothing is created. wf's markers are visible, as short code lines: `wf:key <key>` on the card, `wf:option N` on an option's comment, `wf:closed` on the comment wf leaves when the question ends, when it also closes the card. A later forward that finds the card puts back any option comment that was deleted. A step is a card too, with a comment for each of its exits. Its question, results, request and report are code blocks, shown exactly: lines, spaces and blank lines as they are, with nothing in them a link, a mention or markup. A long line scrolls sideways. What doesn't fit the card goes on in comments marked `wf:part N`, above the exits. For a step, a poll also reads what each of wf's posts on the card says now, styles included, since a style can hide text; a new title, a picture or a to-do list on the card is an edit of it, while moving, closing or postponing it isn't. A step that doesn't read as it was sent while wf is still posting it stays `not forwarded`. Each poll reads every comment on the card and every 👍 on those comments, by anyone. A 👍 is a reaction of 👍 (any skin tone), `+1` or `:+1:`; other reactions are not answers. Fizzy does not say when a reaction was given, so a 👍 counts from the poll that first sees it. `rake smoke:hooks` with `WF_SMOKE_FIZZY_BOARD` set to a throwaway board tries the adapter against real Fizzy, and `WF_SMOKE_WAIT=<seconds>` waits for you to 👍 an option there.
 
 ### In the daemon
 
@@ -367,7 +371,7 @@ wf: hooks: fizzy ok again
 
 Hooks run by the daemon use the logins `gh` and `fizzy` have stored. The daemon's systemd unit carries no tokens such as `GH_TOKEN` from your shell.
 
-The daemon reads the config and your owner key when it starts, so run `wf daemon restart` after changing either. A `wf hooks poll` run meanwhile takes turns with the daemon's pass of the same hook. A stopping daemon gives a pass under way 5 seconds to finish, then ends its adapter.
+The daemon reads the config again before each pass, so a change needs no restart: somebody taken off a `whitelist` counts no more from the hook's next pass, a hook you take out stops, and one you add starts within about 30 seconds. While the config can't be read no hook passes, so nothing is accepted by settings you may have changed: the log says so once (`wf: hooks: no pass until the config is fixed: ...`), `wf hooks` fails with the error, and `wf daemon status` says `config error`. Your owner key is read once, so run `wf daemon restart` after replacing it. A `wf hooks poll` run meanwhile takes turns with the daemon's pass of the same hook. A stopping daemon gives a pass under way 5 seconds to finish, then ends its adapter.
 
 ### When a hook fails
 

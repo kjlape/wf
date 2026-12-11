@@ -8,6 +8,7 @@
 #   adapter = "wf-hook-github"
 #   whitelist = ["octocat"]
 #   default_repo = "example/inbox"     # optional: for projects not mapped below
+#   public_trust = "yes"               # optional: trust requests may go to a public repository
 #
 #   [hooks.github.repos]
 #   "acme/storefront" = "example/inbox"
@@ -15,10 +16,14 @@
 # forward opens one issue per question or owner step in its project's
 # repository, labelled wf and wf:<project>, with the key's marker in its body,
 # then a comment for each part that didn't fit and one per option (an issue
-# found by its marker gets only the comments it lacks);
-# poll reports every comment on each issue but wf's parts and closing one, and
-# every 👍 on those comments, as they are now; close comments with the outcome
-# and closes the issue; both say when the issue was deleted (gone). A ref is "<owner>/<repo>#<number>".
+# found by its marker gets only the comments it lacks). A trust request's last
+# comment is the one to react to, and it goes to a public repository only when
+# public_trust says so; add comments on one.
+# poll reports every comment on each issue but wf's parts, added runs and
+# closing one, every 👍 on those comments, 👎s too on the one to react to, and
+# what wf's own posts on a step or a trust request say, as they are now; close
+# comments with the outcome and closes the issue; all but forward say when the issue was
+# deleted (gone). A ref is "<owner>/<repo>#<number>".
 #
 # Anyone can write a marker in a public repository, so one counts only as the
 # last line of something gh's own account posted (which may be the owner's).
@@ -38,11 +43,36 @@ module WfHookGithub
   HOW_WITHOUT_OPTIONS = "Comment to answer."
   OPTION_MARKER = /\A<!-- wf:option (\d+) -->\z/
   PART_MARKER = /<!-- wf:part \d+ -->/
+  ADDED_MARKER = /<!-- wf:added .+ -->/
   # The line that opens a code block in Markdown: its indent, fence and language.
   FENCE = /\A( {0,3})(`{3,}(?=[^`]*$)|~{3,})[ \t]*([\w+#.-]*)/
   # The < of an HTML tag or comment, and not of a link (<https://...>).
   HTML = %r{<(?=[a-z/!?])(?!(?:https?|mailto):)}i
   CLOSED_MARKER = "<!-- wf:closed -->"
+  REACT_MARKER = "<!-- wf:react -->"
+  THUMBS = { "+1" => "thumbs_up", "-1" => "thumbs_down" }.freeze
+  # The marker of a comment of wf's whose words are checked before a 👍 counts:
+  # in it, what posts calls it.
+  POST_MARKER = /\A<!-- wf:(part \d+|option \d+|react|added .+) -->\z/
+  IS_PUBLIC = %(%s is public; trust requests go there only with public_trust = "yes")
+
+  # An issue and its comments, a page of them at a time. lastEditedAt is null
+  # until somebody edits the text, and only that changes it: not a reaction, a
+  # label, a comment or closing. The title's changes are events of their own.
+  THREAD = <<~GRAPHQL
+    query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
+      repository(owner: $owner, name: $name) {
+        issue(number: $number) {
+          id title body lastEditedAt author { login }
+          renames: timelineItems(itemTypes: [RENAMED_TITLE_EVENT]) { totalCount }
+          comments(first: 100, after: $endCursor) {
+            nodes { id body lastEditedAt isMinimized author { login } }
+            pageInfo { hasNextPage endCursor }
+          }
+        }
+      }
+    }
+  GRAPHQL
 
   module_function
 
@@ -56,8 +86,6 @@ module WfHookGithub
   # Version 2: an item in wf's own words, whole or not at all.
   def forward_item(req)
     item = req.fetch("item")
-    return { "error" => "this adapter doesn't send trust requests yet" } if item["react"]
-
     posts = item_posts(item) or return { "too_long" => true }
     put(req, item, item["title"], posts, whole: true)
   end
@@ -66,16 +94,20 @@ module WfHookGithub
   # completes the one it has. The posts are the issue's body, then its comments,
   # in order. whole: what the issue has already must be just what's being sent,
   # or it gets nothing: it may be the short form of an item sent in full now,
-  # and the whole one's exits under it would be answered unseen.
+  # and the whole one's exits under it would be answered unseen. One whose
+  # comments are to be reacted to is done only once all of it reads as it was sent.
   def put(req, item, heading, posts, whole: false)
     settings = req.dig("hook", "settings") || {}
     repo = (settings["repos"] || {})[item["project"]] || settings["default_repo"]
     return { "error" => "no repo for #{item["project"]}" } if repo.to_s.empty?
 
+    refusal = private_only(repo, settings) if item["kind"] == "trust"
+    return { "error" => refusal } if refusal
+
     body, *comments = posts
     issue = existing(repo, item["key"])
     have = issue && comments.any? ? posted(repo, issue["number"]) : {}
-    if issue && whole && !same?(body, issue["body"], comments, have)
+    if issue && whole && !completes?(body, issue["body"], comments, have)
       return { "error" => "#{repo}##{issue["number"]} #{WfHook::SAYS_ELSE}", **ref(repo, issue) }
     end
 
@@ -83,17 +115,113 @@ module WfHookGithub
     comments.each do |text|
       comment(repo, issue["number"], text) unless have.key?(WfHook.last_line(text))
     end
-    ref(repo, issue)
+    return ref(repo, issue) unless item["react"] || item["choices"].to_a.any?
+
+    sent_posts(repo, issue["number"], item["key"], posts).merge(ref(repo, issue))
   rescue WfHook::Error => e
     e.item = ref(repo, issue) if issue
     raise
   end
 
-  # Whether an issue's body, and what it has (posted) of the comments, are these.
-  def same?(body, has, comments, have)
-    there = comments.filter_map { |text| [text, have[WfHook.last_line(text)]] if have.key?(WfHook.last_line(text)) }
-    [[body, has], *there].all? { |sent, found| WfHook.fingerprint(sent) == WfHook.fingerprint(found) }
+  # Version 2: a comment on an open trust request, in wf's own words.
+  def add(req)
+    added = req.fetch("add")
+    repo, number = parse_ref(req.dig("item", "ref"))
+    texts = body_posts(added["body"], added_markers(added["id"])) or return { "too_long" => true }
+    refusal = private_only(repo, req.dig("hook", "settings") || {})
+    return { "error" => refusal } if refusal
+
+    or_gone(repo, number) do
+      have = posted(repo, number)
+      next { "error" => "#{repo}##{number} #{WfHook::SAYS_ELSE}" } unless all_same?(texts, have)
+
+      texts.each { |text| comment(repo, number, text) unless have.key?(WfHook.last_line(text)) }
+      sent_posts(repo, number, req.dig("item", "key"), texts)
+    end
   end
+
+  def added_markers(id) = ["<!-- wf:added #{id} -->", *(2..10).map { |n| "<!-- wf:added #{id} part #{n} -->" }]
+
+  # The block's result, or that the issue was deleted when that's why it fails.
+  def or_gone(repo, number)
+    yield
+  rescue WfHook::Error
+    raise unless deleted?(repo, number)
+
+    { "gone" => true }
+  end
+
+  # Whether an issue may have the comments it lacks: what it has is what's
+  # being sent, and nobody can have reacted to a request some of which is gone.
+  def completes?(body, has, comments, have)
+    lacking = comments.reject { |text| have.key?(WfHook.last_line(text)) }
+    same?(body, has, comments, have) && (lacking.empty? || !have.key?(REACT_MARKER))
+  end
+
+  # Why a trust request doesn't go to a repository, or nil: it holds the
+  # workflow's code, and a public one is for anybody to read.
+  def private_only(repo, settings)
+    case settings["public_trust"]
+    when "yes" then return
+    when nil then nil
+    else return %(public_trust: unknown #{settings["public_trust"].inspect} (known: "yes"))
+    end
+
+    case gh_json("api", "repos/#{repo}")["visibility"]
+    when "private", "internal" then nil
+    when "public" then format(IS_PUBLIC, repo)
+    else "#{repo}: can't tell whether it's public"
+    end
+  end
+
+  # These posts of wf's on an issue as {"posts"}, or {"error"} unless each is
+  # there once, as it was sent: wf never edits one.
+  def sent_posts(repo, number, key, texts)
+    found = thread_posts(repo, number, key)
+    sent = texts.to_h { |text| [post_name(WfHook.last_line(text), key), text] }
+    good = sent.all? do |name, text|
+      post, *others = found[name]
+      post && others.empty? && !edited?(post) && same_text?(text, post["body"])
+    end
+    return { "error" => "#{repo}##{number} doesn't read as it was sent" } unless good
+
+    { "posts" => fingerprints(found.slice(*sent.keys)) }
+  end
+
+  # What wf's own posts on an issue say now, each by its name a list, of one
+  # unless somebody has copied it. One hidden (minimized) is not among them.
+  def thread_posts(repo, number, key)
+    owner, name = repo.split("/", 2)
+    pages = gh_json("api", "graphql", "--paginate", "--slurp", "-f", "owner=#{owner}", "-f", "name=#{name}",
+                    "-F", "number=#{number}", "-f", "query=#{THREAD}")
+    issues = pages.map { |page| page.dig("data", "repository", "issue") }
+    raise WfHook::Error, "gh api graphql: no issue" if issues.empty? || !issues.all? { |issue| issue&.dig("comments", "nodes") }
+
+    comments = issues.flat_map { |issue| issue["comments"]["nodes"] }.reject { |c| c["isMinimized"] }
+    [issues.first, *comments].group_by { |post| post_name(marker(post), key) }.reject { |post, _| post.nil? }
+  end
+
+  # What posts calls the post of wf's with that marker; nil for any other.
+  def post_name(marker, key) = marker == key_marker(key) ? "item" : marker[POST_MARKER, 1]
+
+  # Each post's, by its name. A copy posted in a post's place has another id.
+  def fingerprints(posts)
+    posts.transform_values do |all|
+      WfHook.fingerprint(all.map { |p| [p["id"], p["lastEditedAt"], p["title"], renames(p), p["body"]].join("\n") }.join("\n"))
+    end
+  end
+
+  def edited?(post) = !post["lastEditedAt"].nil? || renames(post).positive?
+  def renames(post) = post.dig("renames", "totalCount").to_i
+
+  # Whether an issue's body, and what it has (posted) of the comments, are these.
+  def same?(body, has, comments, have) = same_text?(body, has) && all_same?(comments, have)
+
+  def all_same?(comments, have)
+    comments.all? { |text| !have.key?(WfHook.last_line(text)) || same_text?(text, have[WfHook.last_line(text)]) }
+  end
+
+  def same_text?(sent, found) = WfHook.fingerprint(sent) == WfHook.fingerprint(found)
 
   def ref(repo, issue) = { "ref" => "#{repo}##{issue["number"]}", "url" => issue["url"] }
 
@@ -101,32 +229,40 @@ module WfHookGithub
   # whitelist and the 👍 rules are wf's, not the adapter's.
   def poll(req)
     me unless req["items"].to_a.empty? # not logged in, or no gh: the whole poll fails
-    silent = req["protocol"] == 2 ? [CLOSED_MARKER, PART_MARKER] : [CLOSED_MARKER]
-    WfHook.collect(req["items"], gone: method(:deleted_item?)) do |item|
-      issue_signals(item["key"], *parse_ref(item["ref"]), silent: Regexp.union(silent))
+    silent = req["protocol"] == 2 ? [CLOSED_MARKER, PART_MARKER, ADDED_MARKER] : [CLOSED_MARKER]
+    posts = {}
+    result = WfHook.collect(req["items"], gone: method(:deleted_item?)) do |item|
+      key, issue = item["key"], parse_ref(item["ref"])
+      signals = issue_signals(key, *issue, silent: Regexp.union(silent), react: item["react"])
+      # Read after the 👍s: a change made before one is never missed.
+      posts[key] = fingerprints(thread_posts(*issue, key)) if item["react"] || item["posts"]
+      signals
     end
+    posts.empty? ? result : { **result, "posts" => posts }
   end
 
-  # silent: the markers of the comments that say nothing to wf.
-  def issue_signals(key, repo, number, silent:)
+  # silent: the markers of the comments that say nothing to wf. react: whether
+  # wf posted a comment to react to; a second one would be a copy of it.
+  def issue_signals(key, repo, number, silent:, react: false)
     comments = api("repos/#{repo}/issues/#{number}/comments").reject { |c| marker(c).match?(/\A(?:#{silent})\z/) }
+    to_react = comments.find { |c| marker(c) == REACT_MARKER } if react
     comments.flat_map do |c|
       id = c["id"].to_s
       comment = { "key" => key, "kind" => "comment", "id" => id, "author" => c.dig("user", "login"),
                   "text" => c["body"], "at" => c["created_at"], "url" => c["html_url"],
                   "option" => option_of(c) }
-      [comment, *thumbs_up(key, repo, c)]
+      c.equal?(to_react) ? [{ **comment, "react" => true }, *thumbs(key, repo, c, THUMBS)] : [comment, *thumbs(key, repo, c, THUMBS.slice("+1"))]
     end
   end
 
-  # The comment's +1 reactions. GitHub's per-comment counts spare a call for
-  # each comment without a +1.
-  def thumbs_up(key, repo, comment)
+  # The comment's reactions that kinds names, each with the kind of signal it
+  # is. GitHub's per-comment counts spare a call for each comment without one.
+  def thumbs(key, repo, comment, kinds)
     counts = comment["reactions"]
-    return [] if counts && counts["+1"].to_i.zero?
+    return [] if counts && kinds.keys.all? { |content| counts[content].to_i.zero? }
 
-    api("repos/#{repo}/issues/comments/#{comment["id"]}/reactions").select { |r| r["content"] == "+1" }.map do |r|
-      { "key" => key, "kind" => "thumbs_up", "comment_id" => comment["id"].to_s, "by" => r.dig("user", "login"),
+    api("repos/#{repo}/issues/comments/#{comment["id"]}/reactions").select { |r| kinds.key?(r["content"]) }.map do |r|
+      { "key" => key, "kind" => kinds[r["content"]], "comment_id" => comment["id"].to_s, "by" => r.dig("user", "login"),
         "at" => r["created_at"] }
     end
   end
@@ -137,13 +273,11 @@ module WfHookGithub
 
   def close(req)
     repo, number = parse_ref(req.dig("item", "ref"))
-    comment(repo, number, text_with(req.dig("outcome", "text").to_s, CLOSED_MARKER))
-    gh("issue", "close", number, "--repo", repo)
-    {}
-  rescue WfHook::Error
-    raise unless repo && deleted?(repo, number)
-
-    { "gone" => true }
+    or_gone(repo, number) do
+      comment(repo, number, text_with(req.dig("outcome", "text").to_s, CLOSED_MARKER))
+      gh("issue", "close", number, "--repo", repo)
+      {}
+    end
   end
 
   def deleted_item?(item)
@@ -249,16 +383,25 @@ module WfHookGithub
     text_with("#{n}. #{text}", "<!-- wf:option #{n} -->")
   end
 
-  # The text of each post an item takes: the issue's, its parts', its choices';
-  # nil when not all of it can be shown.
+  # The text of each post an item takes: the issue's, its parts', its choices',
+  # its react comment's; nil when not all of it can be shown.
   def item_posts(item)
-    markers = [key_marker(item["key"]), *(2..10).map { |n| "<!-- wf:part #{n} -->" }].map { |m| "\n\n#{m}" }
-    texts = WfHook.posts(blocks(item["body"]), chars: BODY_MAX - markers.map(&:length).max,
-                                       bytes: WfHook::ARG_BYTES - markers.map(&:bytesize).max) { |block| render(block) }
+    texts = body_posts(item["body"], [key_marker(item["key"]), *(2..10).map { |n| "<!-- wf:part #{n} -->" }])
     choices = item["choices"].to_a.map.with_index(1) { |choice, n| option_comment(choice, n) }
-    return if texts.nil? || choices.zip(item["choices"]).any? { |post, choice| !post.include?(choice["label"]) }
+    react = [item["react"]].compact.map { |text| text_with(text, REACT_MARKER) }
+    words = [*item["choices"].to_a.map { |choice| choice["label"] }, *item["react"]]
+    return if texts.nil? || [*choices, *react].zip(words).any? { |post, said| !post.include?(said) }
 
-    texts.zip(markers).map(&:join) + choices
+    texts + choices + react
+  end
+
+  # The text of each post a body takes, each with its marker; nil when there
+  # are more than the markers.
+  def body_posts(body, markers)
+    ends = markers.map { |m| "\n\n#{m}" }
+    texts = WfHook.posts(blocks(body), chars: BODY_MAX - ends.map(&:length).max, max: ends.size,
+                                       bytes: WfHook::ARG_BYTES - ends.map(&:bytesize).max) { |block| render(block) }
+    texts&.zip(ends)&.map(&:join)
   end
 
   # An item's blocks, the code blocks in a text each made one of its own
@@ -328,6 +471,7 @@ if $PROGRAM_NAME == __FILE__
     "forward" => WfHookGithub.method(:forward),
     "poll" => WfHookGithub.method(:poll),
     "close" => WfHookGithub.method(:close),
+    "add" => WfHookGithub.method(:add),
     protocols: [1, 2]
   )
 end

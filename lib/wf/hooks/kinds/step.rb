@@ -18,6 +18,13 @@ module Wf
       # that opened the visit, which a resume or a detach does not repeat. Its
       # answer is recorded with Actions::Answer, as the owner's, and only on
       # that visit.
+      #
+      # A 👍 counts only while every post of wf's on the item reads as it was
+      # sent: the exits are comments that others there may edit. If one doesn't,
+      # the item closes and a new one goes out for the visit, its key's seq
+      # followed by .2, .3 and so on. Besides every item's fields its item has:
+      # posts, what the adapter said they read; edited, once one didn't;
+      # no_choices, when it has no exits, so that nothing on it is an answer.
       class Step < Kind
         NAME = "step"
 
@@ -37,6 +44,17 @@ module Wf
         ENDED = "the step already ended"
         WHY_VIA = "the step was answered via %<hook>s"
         WHY_HERE = "the step was answered in wf"
+        WHY_EDITED = "a post was changed or deleted"
+
+        # The closing comment of an item that was edited, and of the last.
+        EDITED = "Edited: a post here was changed or deleted after wf sent it. Nothing was answered. A new one follows."
+        EDITED_LAST = "Edited: a post here was changed or deleted after wf sent it. Nothing was answered. Answer it in wf."
+
+        # How many new items a visit gets in place of edited ones; and why a step
+        # isn't forwarded: those are used up, or no 👍 on it could be checked.
+        ANEW = 3
+        TOO_OFTEN = "its posts were changed %<n>d times; answer it in wf"
+        UNCHECKED = "the adapter doesn't say what its posts read"
 
         # One visit, from its run's log. report: its answer as the projection
         # keeps it, or nil; ended_by: the runner's event that ended it, or nil.
@@ -57,7 +75,9 @@ module Wf
           end
         end
 
-        def sent?(outgoing, items) = out_already?(outgoing, items)
+        # Not by one that was edited, nor by one whose posts an older wf didn't
+        # keep: forwarded again, its adapter finds that one and says what they read.
+        def sent?(outgoing, items) = out_already?(outgoing, items.reject { |_, item| item["edited"] || unchecked?(item) })
         def follow(items) = follow_roots(items, "turn.started")
 
         # Too long to show whole: its question, to be answered in wf.
@@ -69,11 +89,20 @@ module Wf
         end
 
         # An item without choices can't be answered on the service.
-        def forwarded(outgoing, item, _result)
-          item["no_choices"] = true if outgoing.body[:item][:choices].empty?
+        def forwarded(outgoing, item, result)
+          choices = outgoing.body[:item][:choices].size
+          return item["no_choices"] = true if choices.zero?
+          return item["posts"] = result["posts"] if all_posts?(result["posts"], choices)
+
+          item["unfinished"] = true
+          raise Refused, UNCHECKED
         end
 
+        def poll_fields(_key, item) = item["no_choices"] ? {} : { posts: true }
+
         def open(key, item)
+          return if item["edited"] || unchecked?(item)
+
           visit = visit(store_of(item).events(run_of(key)), id_of(key)) or return
 
           Target.new(open: visit.open?, options: item["no_choices"] ? 0 : visit.exits.size, about: visit)
@@ -93,8 +122,15 @@ module Wf
         end
 
         # Held while the run isn't live. A refusal is its first line, unless
-        # the run just stopped.
-        def record(key, item, said, _reading)
+        # the run just stopped. An answer held on an item since deleted was
+        # checked by each poll that read it.
+        def record(key, item, said, reading)
+          unless item["gone_at"]
+            as_sent = as_sent?(item, reading.posts)
+            return if as_sent.nil?
+            return edited(item) unless as_sent
+          end
+
           store = store_of(item)
           return :hold unless goes_on?(store, key)
 
@@ -120,7 +156,8 @@ module Wf
         # again.
         def ended(key, item)
           visit = visit(store_of(item).events(run_of(key)), id_of(key))
-          return if visit.nil? || visit.open?
+          return if visit.nil?
+          return (closing_edited(key, item) if item["edited"]) if visit.open?
           return answered(visit.report) if visit.report
 
           if visit.ended_by["type"] == "run.ended"
@@ -144,13 +181,51 @@ module Wf
           waiting, = Views.waiting_on_owner(store, [run])
           return unless waiting
 
-          key = "#{waiting.turn}@#{project}"
+          edited = edited_before(waiting.turn, store.root)
+          key = "#{waiting.turn}#{".#{edited + 1}" if edited.positive?}@#{project}"
+          if edited > ANEW
+            @refuse.("#{waiting.turn}@#{project}", format(TOO_OFTEN, n: edited))
+            return
+          end
           Outgoing.new(root: store.root, key: key, body: { item: item(store, project, key, waiting, events, state) })
         rescue SystemCallError => e
           opened = events.reverse_each.find { |ev| ev["author"] == Projection::RUNNER && ev["type"] == "turn.started" }
           out = Outgoing.new(root: store.root, key: "#{opened["id"]}@#{project}", body: nil)
           @refuse.(out.key, "cannot read run #{id}: #{Hooks.reason(e)}") unless sent?(out, @state.out)
           nil
+        end
+
+        # How many items about a visit were edited.
+        def edited_before(id, root)
+          @state.items.count { |key, item| item["edited"] && id_of(key) == id && Projects.same_root?(item["root"], root) }
+        end
+
+        # An open item with exits whose posts nothing was kept of.
+        def unchecked?(item) = !item.values_at("posts", "no_choices", "closed_at", "gone_at").any?
+
+        # Whether an adapter said what the item and each of its exits read.
+        def all_posts?(posts, choices)
+          posts.is_a?(Hash) && posts.values.all?(String) &&
+            ["item", *(1..choices).map { |n| "option #{n}" }].all? { |post| posts.key?(post) }
+        end
+
+        # Whether each of wf's posts on the item says now what it said as it
+        # was sent; nil when that can't be told.
+        def as_sent?(item, now)
+          return unless now.is_a?(Hash)
+
+          item["posts"].all? { |post, says| now[post] == says }
+        end
+
+        # A 👍 on an item that was edited, as #record returns it.
+        def edited(item)
+          item["edited"] = true
+          item["pending"] ? format(Outcome::DROPPED, why: WHY_EDITED) : WHY_EDITED
+        end
+
+        def closing_edited(key, item)
+          anew = sent_by_hook? && edited_before(id_of(key), item["root"]) <= ANEW
+          Outcome.ended("edited", anew ? EDITED : EDITED_LAST, WHY_EDITED)
         end
 
         # A blob of the run's that is missing, or isn't what was written.
@@ -228,10 +303,10 @@ module Wf
 
         # A whitelisted 👍 on its giver's own comment. (Answers notes others'.)
         def own_comment?(signal, signals)
-          return false unless signal["kind"] == "thumbs_up" && @hook.whitelist.any? { |w| w.casecmp?(signal["by"]) }
+          return false unless signal["kind"] == "thumbs_up" && @hook.whitelist.any? { |w| Hooks.same_name?(w, signal["by"]) }
 
           on = signals.find { |s| s["kind"] == "comment" && s["id"] == signal["comment_id"] }
-          !on.nil? && !on["option"] && on["author"].casecmp?(signal["by"])
+          !on.nil? && !on["option"] && Hooks.same_name?(on["author"], signal["by"])
         end
 
         # Whether the run can take an answer now. Not a paused run, though its

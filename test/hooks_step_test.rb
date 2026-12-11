@@ -439,6 +439,16 @@ class HooksStepTest < Minitest::Test
     assert_equal [[KEY, "mallory", "not on the whitelist"]] * 3, notes
   end
 
+  def test_a_name_that_only_looks_alike_is_not_on_the_whitelist
+    config(whitelist: %w[kim@example.com])
+    waiting
+    wf_poll
+    alike = "\u212Aim@example.com"
+    signals(*exits, comment("c1", alike, "01:00"), up("c1", alike, "02:00"), up("o1", alike, "03:00"))
+    wf_poll
+    assert_equal [[], [[KEY, alike, "not on the whitelist"]] * 3], [answers, notes]
+  end
+
   # -- one visit, one item --
 
   def test_the_next_visit_to_the_step_is_a_new_item_and_the_old_ones_thumbs_up_is_late
@@ -668,6 +678,208 @@ class HooksStepTest < Minitest::Test
     config(sends: %w[questions])
     signals(*exits, up("o1", "octocat", "03:00"))
     assert_equal [0, "fake  forwarded 0, answered 1, closed 1\n"], wf_poll
+  end
+
+  # -- a post changed after it was sent --
+
+  EDITED = "Edited: a post here was changed or deleted after wf sent it. Nothing was answered. A new one follows."
+  EDITED_LAST = "Edited: a post here was changed or deleted after wf sent it. Nothing was answered. Answer it in wf."
+  WHY_EDITED = "a post was changed or deleted"
+  AS_SENT = { "item" => "as sent", "option 1" => "as sent", "option 2" => "as sent" }.freeze
+
+  # What the service reports where wf's posts on an item say this now.
+  def reads(posts, *signals, key: KEY)
+    script(poll: { signals: signals, posts: { key => posts } })
+  end
+
+  def edited(*signals, **) = reads(AS_SENT.merge("option 1" => "edited"), *signals, **)
+
+  def test_a_thumbs_up_where_a_post_was_changed_or_deleted_answers_nothing_and_a_new_item_follows
+    { "an exit" => AS_SENT.merge("option 1" => "edited"), "another exit" => AS_SENT.except("option 2"),
+      "its body" => AS_SENT.merge("item" => "edited") }.each do |what, posts|
+      waiting
+      wf_poll
+      reads(posts, *exits, up("o1", "octocat", "03:00"))
+      assert_equal [0, "fake  forwarded 0, closed 1\n"], wf_poll, what
+      assert_equal [[], [[KEY, EDITED]], [[KEY, "octocat", WHY_EDITED]]], [answers, outcomes, notes], what
+
+      # The same step, asked anew; what's said on the old item is no more read.
+      wf_poll
+      fresh = "r-1:9.2@alpha"
+      first, second = requests("forward").map { |r| r["item"] }
+      assert_equal [fresh, first.except("key")], [second["key"], second.except("key")], what
+      assert_equal [fresh], requests("poll").last["items"].map { |i| i["key"] }
+      signals(*exits(key: fresh), up("o2", "octocat", "04:00", key: fresh))
+      assert_equal [0, "fake  forwarded 0, answered 1, closed 1\n"], wf_poll, what
+      assert_equal [%w[changes], [fresh, "Answered via fake (octocat): picked changes."]],
+                   [answers.map { |e| e["payload"]["exit"] }, outcomes.last]
+      assert_equal URL.sub(KEY, fresh), answers.last.dig("payload", "via", "url")
+      FileUtils.rm_rf([store.root, @env["WF_HOOK_FAKE_SCRIPT"], @env["WF_HOOK_FAKE_LOG"], Wf::Hooks::State.dir(@env)])
+      root_of("alpha")
+    end
+  end
+
+  def test_the_notes_name_the_run_of_an_item_sent_anew
+    waiting
+    wf_poll
+    edited(*exits, up("o1", "octocat", "03:00"))
+    2.times { wf_poll }
+    signals(*exits(key: "r-1:9.2@alpha"), up("o1", "mallory", "04:00", key: "r-1:9.2@alpha"))
+    wf_poll
+    out = StringIO.new
+    Wf::CLI.start(%w[hooks], env: @env, out: out, err: out, clock: @clock)
+    assert_includes out.string, "ignored: octocat on r-1@alpha (#{WHY_EDITED})"
+    assert_includes out.string, "ignored: mallory on r-1@alpha (not on the whitelist)"
+  end
+
+  # An edit is nobody's answer: only a 👍 is checked.
+  def test_an_edit_without_a_thumbs_up_changes_nothing
+    waiting
+    wf_poll
+    edited(*exits, up("o1", "mallory", "02:00"), comment("c1", "octocat", "03:00"))
+    2.times { wf_poll }
+    assert_equal [[], 1], [requests("close"), requests("forward").size]
+  end
+
+  # Somebody else's posts are theirs to edit: the adapter reports only wf's.
+  def test_posts_that_cannot_be_told_are_no_edit_and_the_next_pass_tries_again
+    waiting
+    wf_poll
+    [{}, { KEY => nil }, { KEY => "?" }, "?"].each do |posts|
+      script(poll: { signals: [*exits, up("o1", "octocat", "03:00")], posts: posts })
+      assert_equal [0, "fake  forwarded 0\n"], wf_poll
+      assert_equal [[], [], []], [answers, notes, requests("close")]
+      refute item.key?("pending")
+    end
+    signals(*exits, up("o1", "octocat", "03:00"))
+    wf_poll
+    assert_equal 1, answers.size
+  end
+
+  def test_only_an_item_with_exits_is_asked_what_its_posts_say
+    waiting
+    agent_asks
+    store.hold_run("r-2") { 2.times { wf_poll } }
+    assert_equal [[{ "key" => "r-2:6@alpha", "ref" => "fake:r-2:6@alpha" }],
+                  [{ "key" => KEY, "ref" => "fake:#{KEY}", "kind" => "step", "posts" => true }]], requests("poll").last(2).map { |r| r["items"] }
+  end
+
+  def test_a_held_answer_is_dropped_once_a_post_is_changed
+    waiting
+    wf_poll
+    paused
+    signals(*exits, up("o1", "octocat", "03:00"))
+    wf_poll(live: false)
+    assert_equal 1, item.dig("pending", "pick")
+
+    # What can't be told drops nothing.
+    script(poll: { signals: [*exits, up("o1", "octocat", "03:00")], posts: {} })
+    wf_poll(live: false)
+    assert_equal 1, item.dig("pending", "pick")
+
+    edited(*exits, up("o1", "octocat", "03:00"))
+    assert_equal "fake  forwarded 0, closed 1\n", wf_poll(live: false).last
+    refute item.key?("pending")
+    assert_equal [[KEY, EDITED]], outcomes
+    assert_equal [[KEY, "octocat", "held answer dropped: #{WHY_EDITED}"]], notes
+
+    append("run.resumed", { "by" => "owner" })
+    append("run.started", { "cause" => "resume" })
+    wf_poll
+    assert_equal [[KEY, "r-1:9.2@alpha"], []], [requests("forward").map { |r| r["item"]["key"] }, answers]
+  end
+
+  # It was checked by every poll that read it.
+  def test_an_answer_held_on_an_item_since_deleted_is_recorded
+    waiting
+    wf_poll
+    signals(*exits, up("o1", "octocat", "03:00"))
+    wf_poll(live: false)
+    script(poll: { signals: [], gone: [KEY] })
+    wf_poll(live: false)
+    wf_poll
+    assert_equal 1, answers.size
+  end
+
+  def test_a_step_answered_in_wf_is_answered_whatever_was_edited
+    waiting
+    wf_poll
+    answer("changes")
+    edited(*exits, up("o1", "octocat", "03:00"))
+    2.times { wf_poll }
+    assert_equal [[[KEY, "Answered in wf."]], 1], [outcomes, requests("forward").size]
+  end
+
+  # As it's answered in wf between the 👍 being read and the item closing.
+  def test_a_step_answered_in_wf_before_the_edited_item_closes_is_answered
+    waiting
+    wf_poll
+    script(poll: { signals: [*exits, up("o1", "octocat", "03:00")], posts: { KEY => {} } }, close: { error: "HTTP 502" })
+    wf_poll
+    answer("changes")
+    signals
+    2.times { wf_poll }
+    assert_equal [KEY, "Answered in wf."], outcomes.last
+    assert_equal [KEY], requests("forward").map { |r| r["item"]["key"] }
+  end
+
+  # Somebody who goes on editing can't have wf post for ever.
+  def test_a_step_is_sent_anew_three_times_at_most
+    waiting
+    wf_poll
+    [KEY, "r-1:9.2@alpha", "r-1:9.3@alpha", "r-1:9.4@alpha"].each do |key|
+      assert_equal [key], state.tracked.keys
+      edited(*exits(key: key), up("o1", "octocat", "03:00", key: key), key: key)
+      2.times { wf_poll }
+    end
+    assert_equal [0, "fake  forwarded 0; not forwarded: its posts were changed 4 times; answer it in wf\n"], wf_poll
+    assert_equal [EDITED, EDITED, EDITED, EDITED_LAST], outcomes.map(&:last)
+    assert_equal [4, [], ["r-1:9@alpha"]], [requests("forward").size, answers, state.not_forwarded.keys]
+
+    # The next visit starts over.
+    answer("changes")
+    come_back
+    script
+    wf_poll
+    assert_equal [{}, "r-1:17@alpha"], [state.not_forwarded, requests("forward").last["item"]["key"]]
+  end
+
+  # The question itself isn't an event of any of those.
+  def test_a_hook_that_no_longer_sends_steps_sends_no_new_one
+    waiting
+    wf_poll
+    config(sends: %w[questions])
+    edited(*exits, up("o1", "octocat", "03:00"))
+    2.times { wf_poll }
+    assert_equal [[[KEY, EDITED_LAST]], 1], [outcomes, requests("forward").size]
+  end
+
+  # One sent by an older wf has nothing to compare: it's sent again, under its
+  # own key, so that its adapter says what its posts read.
+  def test_an_item_sent_before_its_posts_were_kept_is_sent_again_before_it_is_answered
+    waiting
+    wf_poll
+    Wf::Hooks::State.with("fake", @env) { |s| s.items[KEY].delete("posts") }
+    signals(*exits, up("o1", "octocat", "03:00"))
+    wf_poll(live: false)
+    assert_equal [[], false], [answers, item.key?("pending")]
+    assert_equal [0, "fake  forwarded 1, answered 1, closed 1\n"], wf_poll
+    assert_equal [KEY, KEY], requests("forward").map { |r| r["item"]["key"] }
+  end
+
+  # wf takes nothing it can't check.
+  def test_an_adapter_that_does_not_say_what_its_posts_read_gets_no_answer
+    waiting
+    [nil, {}, { "item" => "x", "option 1" => "x" }, AS_SENT.merge("option 2" => nil)].each do |posts|
+      script(forward: { ref: "example/inbox#12", url: "u", **(posts ? { posts: posts } : {}) },
+             poll: { signals: [*exits, up("o1", "octocat", "03:00")], posts: { KEY => posts } })
+      assert_equal [0, "fake  forwarded 0; not forwarded: the adapter doesn't say what its posts read\n"], wf_poll
+    end
+    assert_empty answers
+
+    # Whatever it left is closed as the step ends.
+    answer
+    assert_equal "Answered in wf.", closed_text
   end
 
   # -- too long --

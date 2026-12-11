@@ -41,6 +41,7 @@ class DaemonHooksTest < Minitest::Test
     @clock = Wf::FakeClock.new
     @out = StringIO.new
     @sleeper = StepSleeper.new
+    @lookout = StepSleeper.new # the sleep between two looks for hooks added
     @stores = {}
     config(%([hooks.fake]\nadapter = "#{FAKE}"\nwhitelist = ["octocat"]\n))
   end
@@ -97,7 +98,7 @@ class DaemonHooksTest < Minitest::Test
   def daemon_stub = Struct.new(:env, :clock).new(@env, @clock)
 
   def start_loop(**opts)
-    @loop = Wf::Daemon::HooksLoop.new(daemon_stub, out: @out, sleeper: @sleeper, **opts)
+    @loop = Wf::Daemon::HooksLoop.new(daemon_stub, out: @out, sleeper: @sleeper, lookout: @lookout, **opts)
     @loop.start
     @loop
   end
@@ -221,7 +222,134 @@ class DaemonHooksTest < Minitest::Test
   def test_a_config_wf_cannot_read_is_logged_and_starts_nothing
     config("[hooks.fake]\n")
     assert_equal 0, start_loop.running
-    assert_match(/\Awf: hooks: not started: .*\[hooks.fake\] has no adapter\z/, lines.join)
+    assert_match(/\Awf: hooks: no pass until the config is fixed: .*\[hooks.fake\] has no adapter\z/, lines.join)
+  end
+
+  # -- the config, read anew for every pass --
+
+  FAKE_HOOK = %([hooks.%s]\nadapter = "#{FAKE}"\nwhitelist = ["%s"]\n%s)
+  def hook(name = "fake", whitelist: "octocat", more: "") = format(FAKE_HOOK, name, whitelist, more)
+
+  # The hook's threads' next pass, and the delay after it.
+  def next_pass
+    @sleeper.go
+    @sleeper.next_delay
+  end
+
+  # A look at the config for hooks added.
+  def look
+    @lookout.go
+    assert_equal 30, @lookout.next_delay
+  end
+
+  def answer_by(author)
+    { "key" => "r-1:6@alpha", "kind" => "comment", "id" => "c1", "author" => author, "text" => "Tabs",
+      "at" => "2026-12-10T10:00:00Z", "option" => nil }
+  end
+
+  def test_someone_taken_off_the_whitelist_counts_no_more_from_the_next_pass
+    asked("alpha", "r-1")
+    live("alpha", "r-1") do
+      start_loop
+      assert_equal 30, @sleeper.next_delay
+      config(hook(whitelist: "hubot"))
+      script("poll" => { "signals" => [answer_by("octocat")] })
+      assert_equal 30, next_pass
+      assert_equal [["octocat", "not on the whitelist"]], Wf::Hooks::State.read("fake", @env).ignored.map { |i| i.values_at("author", "why") }
+      refute(store("alpha").events("r-1").any? { |e| e["type"] == "question.answered" })
+
+      config(hook)
+      assert_equal 30, next_pass
+      assert(store("alpha").events("r-1").any? { |e| e["type"] == "question.answered" })
+    end
+  end
+
+  def test_what_a_hook_sends_and_its_adapters_settings_change_with_the_next_pass
+    asked("alpha", "r-1")
+    config(hook(more: %(sends = ["steps"]\n)))
+    live("alpha", "r-1") do
+      start_loop
+      assert_equal 30, @sleeper.next_delay
+      assert_empty forwards
+      config(hook(more: %(board = "Inbox"\n)))
+      assert_equal 30, next_pass
+      assert_equal [{ "board" => "Inbox" }], forwards.map { |r| r.dig("hook", "settings") }
+    end
+  end
+
+  def test_a_hook_taken_out_stops_and_one_added_starts
+    config("")
+    assert_equal 0, start_loop.running
+    assert_equal 30, @lookout.next_delay
+
+    config(hook)
+    look
+    assert_equal [30, 1], [@sleeper.next_delay, @loop.running]
+    look
+    assert_equal 1, @loop.running, "it has its thread"
+
+    config(hook("other"))
+    look
+    assert_equal [30, 2], [@sleeper.next_delay, @loop.running]
+    # Either's thread may be the one woken.
+    wait_for do
+      @sleeper.go
+      @sleeper.next_delay(0.05)
+      @loop.running == 1
+    end
+
+    config(hook("other") + hook)
+    look
+    assert_equal [30, 2], [@sleeper.next_delay, @loop.running], "and it may come back"
+    assert_empty lines
+  end
+
+  # Nothing is accepted by settings wf can't read, nor by those it last read.
+  def test_no_hook_passes_while_the_config_cannot_be_read
+    config(hook + hook("other"))
+    start_loop
+    assert_equal [30, 30, 30], [@sleeper.next_delay, @sleeper.next_delay, @lookout.next_delay]
+    polls = -> { [logged.size, *%w[fake other].map { |name| Wf::Hooks::State.read(name, @env).last_poll }] }
+    before = polls.call
+    @clock.sleep(60)
+    broken = "[hooks.fake]\n"
+    config(broken)
+    2.times { assert_equal [30, 30], [next_pass, next_pass] }
+    look
+    assert_equal [before, 2], [polls.call, @loop.running]
+    why = "no pass until the config is fixed: #{Wf::Config.path(@env)}:1: [hooks.fake] has no adapter"
+    assert_equal ["wf: hooks: #{why}"], lines, "said once"
+
+    config("#{hook}whitelist = [")
+    assert_equal 30, next_pass
+    assert_match(/no pass until the config is fixed: .*:4: not read/, lines.last)
+
+    config(hook + hook("other"))
+    3.times { assert_equal 30, next_pass }
+    assert_equal "wf: hooks: the config is read again", lines.last
+    assert_equal 3, lines.size
+    refute_equal before, polls.call
+  end
+
+  # Made once the daemon was up: no restart needed for that either.
+  def test_hooks_start_once_there_is_an_owner_key
+    FileUtils.rm_rf(Wf::OwnerKey.dir(@env))
+    assert_equal 0, start_loop.running
+    assert_equal 30, @lookout.next_delay
+    look
+    assert_equal ["wf: hooks: no owner key; run wf owner init"], lines
+    Wf::OwnerKey.init!(Wf::OwnerKey.dir(@env))
+    look
+    assert_equal [30, 1], [@sleeper.next_delay, @loop.running]
+  end
+
+  def test_stop_ends_the_look_for_hooks_too
+    config("")
+    start_loop
+    assert_equal 30, @lookout.next_delay
+    assert_operator elapsed { @loop.stop }, :<, 1
+    config(hook)
+    assert_equal 0, @loop.running
   end
 
   def test_one_thread_per_hook
