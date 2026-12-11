@@ -210,7 +210,7 @@ Version 2 is used for steps and trust requests. Questions stay at version 1, unc
 
 - wf writes every word. The adapter posts them **whole or not at all**: what doesn't fit one post goes on in follow-up comments, marked `wf:part N`, and what would take more than 10 posts is answered `{"too_long": true}`, nothing posted. `…` is never allowed. Titles alone may be cut.
 - `text` is a paragraph; `literal` is shown exactly, as code: no markup, mention, link or hidden character in it may act or disappear. (wf has already made invisible characters visible.)
-- `choices` is a list of `{"label"}`, each a comment `N. label` marked `wf:option N`, as a question's options. `react`, when there, is the last comment, marked `wf:react`. The order is: item, parts, choices, react. A `forward` for a key that has an item completes it, as in version 1, and never posts `react` while a part is missing.
+- `choices` is a list of `{"label"}`, each a comment `N. label` marked `wf:option N`, as a question's options. `react`, when there, is the last comment, marked `wf:react`. The order is: item, parts, choices, react. A `forward` for a key that has an item completes it, as in version 1, and never posts `react` while a part is missing. It completes only one whose posts so far say what it would post: the item there may be the short form wf sends for one that was `too_long`, and choices under it would be answered unseen. If they don't, it posts nothing and answers `{"error", "ref", "url"}` (the item's).
 - Result: `{"ref", "url"}`, plus `"posts"` (below) for an item with `react`.
 
 ### `add` at version 2
