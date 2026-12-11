@@ -17,13 +17,13 @@
 # repository, labelled wf and wf:<project>, with the key's marker in its body,
 # then a comment for each part that didn't fit and one per option (an issue
 # found by its marker gets only the comments it lacks). A trust request's last
-# comment is the one to react to, and it isn't sent to a public repository
-# unless public_trust says so;
+# comment is the one to react to, and it goes to a public repository only when
+# public_trust says so; add comments on one.
 # poll reports every comment on each issue but wf's parts, added runs and
-# closing one, every 👍 on those comments and 👎 on the one to react to, and what
-# wf's own posts on a trust request say, as they are now; add comments on a
-# trust request; close comments with the outcome
-# and closes the issue; both say when the issue was deleted (gone). A ref is "<owner>/<repo>#<number>".
+# closing one, every 👍 on those comments, 👎s too on the one to react to, and
+# what wf's own posts on a trust request say, as they are now; close comments
+# with the outcome and closes the issue; all but forward say when the issue was
+# deleted (gone). A ref is "<owner>/<repo>#<number>".
 #
 # Anyone can write a marker in a public repository, so one counts only as the
 # last line of something gh's own account posted (which may be the owner's).

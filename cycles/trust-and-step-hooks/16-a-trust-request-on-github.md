@@ -1,6 +1,6 @@
 # 16: a trust request on GitHub
 
-Status: not started.
+Status: done.
 
 - **Depends on:** 05. **Parallel with:** 13, 14, 15. **Lane:** D (GitHub). **Merges into:** `remote-owner-trust`.
 - **Size:** M, est ~170 LOC (bottom-up ~113 × 1.5). **Axis:** data variant. Past 135, split `poll` (reactions and posts) off.
@@ -27,7 +27,15 @@ The stub shows the request in order and reports reactions and edits; the smoke t
 
 ## Decisions (made while building)
 
-None yet.
+- **The assumption holds**, tried on the real service: `lastEditedAt` is null until the text is edited, is set by an edit and stays set when it's put back. A reaction given or taken back, a label, another comment, closing and reopening leave it alone. Editing a **title** doesn't set it, so the number of the issue's `RenamedTitleEvent`s is in the fingerprint too.
+- **Each post's id is in its fingerprint**, and so is a copy of one by the adapter's own account: a post deleted and posted again, or posted twice, isn't the one that was sent.
+- **A minimized (hidden) comment is left out of `posts`**, as a deleted one is. GitHub records no edit for it, so one shown again before wf looks doesn't show.
+- **`forward` reads it all back**, and answers `example/inbox#12 doesn't read as it was sent` unless every post is there once, with the words sent and never edited. Otherwise what somebody changed meanwhile would be what wf compares with. For the same reason an issue that has the react comment but lacks a part gets nothing (`... says something else`): a 👍 there may have been given without it.
+- **`add` says only its own posts**, not the issue's others, which may have been edited since `forward`. A long one's parts are marked `wf:added w-2 part 2`, and called `added w-2 part 2` in `posts`.
+- **`poll` reads the posts after the 👍s**, so a change made before one is never missed. Of two comments marked `wf:react` by the adapter's account only the first is `react`, and the fingerprint covers both.
+- **The short form of a request too long** holds its runs' requests, so it's held back from a public repository too.
+- **`internal` repositories aren't public.** With `public_trust = "yes"` GitHub isn't asked.
+- **The setting's error:** `public_trust: unknown "no" (known: "yes")`.
 
 ## Deployment
 

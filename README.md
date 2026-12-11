@@ -352,7 +352,7 @@ The next pass sends each request through every hook with `trust` in its `sends`,
   waiting for trust: fix "rename the export menu" (acme/storefront), 2h ago
 ```
 
-The bundled adapters don't send trust requests yet (`wf hooks` says so), and a reaction to one does nothing yet.
+The bundled [GitHub adapter](#github-issues) sends them, the Fizzy one not yet (`wf hooks` says so), and a reaction to one does nothing yet.
 
 Whoever can read the tracker or board can read what's posted there: the workflow's source with its prompts, and each run's request and inputs, with any secrets in them, also in the emails the service sends.
 
@@ -384,6 +384,10 @@ What waits is in `~/.local/state/wf/waiting/` (`$XDG_STATE_HOME`), which only yo
 Each question opens one issue in its project's repository, labelled `wf` and `wf:<project>` (the labels are created when missing). The title is the question's first line, cut at 80 characters; the body has the question in full, `run <run> · <project> · <step> · <role>`, how to answer, and a hidden `<!-- wf:key <key> -->` that lets a later forward find the issue instead of opening another. A question with options gets one comment per option (`1. Spaces — matches the rest of the repo`), each with a hidden `<!-- wf:option N -->`. Each poll reads every comment on the issue and every 👍 on those comments, by anyone, with its time; wf, not the adapter, applies the whitelist and decides which of them answer. When the question ends, wf comments how (marked `<!-- wf:closed -->`) and closes the issue. A marker counts only as the last line of something the adapter's own GitHub account posted, so nobody else's comment or issue passes for wf's; that account may be your own. Text too long for GitHub is cut, ending in `…`, and so is a label over 50 characters.
 
 An owner step opens an issue the same way, with one comment per exit (`1. approve`) and all of its text: what doesn't fit the issue goes on in comments after it (marked `<!-- wf:part N -->`), ahead of the exits. The question, the results, the run's request and the report are shown as code, and only wf's own lines are Markdown.
+
+A trust request goes the same way, all of it, and its last comment is the one to react to, headed `React here` (marked `<!-- wf:react -->`); a run refused later is a comment of its own (`<!-- wf:added ... -->`). Each poll also reads the 👎s on that comment, and what each of wf's posts on the issue says now, with when GitHub says it was last edited or that its title was: an edit put back still shows, and a comment that was deleted or is hidden counts as gone. (A comment hidden and shown again before wf looks doesn't show.) A request that doesn't read as it was sent while wf is still posting it stays `not forwarded`.
+
+A trust request goes to a public repository only with `public_trust = "yes"` in the hook's table. Without it, `wf hooks` says `not forwarded: example/inbox is public; trust requests go there only with public_trust = "yes"`. wf asks GitHub each time it posts one, so a repository made public later is noticed; what was already posted there stays. Questions and steps aren't held back.
 
 ### Fizzy
 
