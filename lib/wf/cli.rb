@@ -634,19 +634,7 @@ module Wf
     # became of each. The trust itself worked, whatever goes wrong here.
     def start_waiting(digest)
       outcomes = Waiting::Start.new(@env, clock: @clock, run_env: @env.slice(*Daemon::ENV_KEYS)).call(digest)
-      started, rest = outcomes.partition { |o| o.state == :started }
-      waiting, failed = rest.partition { |o| o.state == :waiting }
-      started.each { |o| @out.puts o.to_s }
-      if started.size == 1
-        @out.puts "wf: follow it with: wf show #{started[0].run}#{Stores::SEP}#{started[0].project}, or wf tui"
-      elsif started.any?
-        @out.puts "wf: follow them with: wf tui"
-      end
-      failed.each { |o| @out.puts o.to_s }
-      return if waiting.empty?
-
-      @out.puts "wf: #{waiting.size == 1 ? "1 waiting run starts" : "#{waiting.size} waiting runs start"} " \
-                "once the daemon runs (wf daemon start)"
+      Waiting::Start.lines(outcomes).each { |line| @out.puts line }
     rescue StandardError => e
       @err.puts e.message
     end

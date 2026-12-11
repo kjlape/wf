@@ -37,6 +37,24 @@ module Wf
         end
       end
 
+      # The lines that tell the owner what became of the runs: `wf trust`'s,
+      # and the TUI's when it ends before it could say.
+      def self.lines(outcomes)
+        started, rest = outcomes.partition { |o| o.state == :started }
+        waiting, failed = rest.partition { |o| o.state == :waiting }
+        lines = started.map(&:to_s)
+        if started.size == 1
+          lines << "wf: follow it with: wf show #{started[0].run}#{Stores::SEP}#{started[0].project}, or wf tui"
+        elsif started.any?
+          lines << "wf: follow them with: wf tui"
+        end
+        lines.concat(failed.map(&:to_s))
+        return lines if waiting.empty?
+
+        lines << "wf: #{waiting.size == 1 ? "1 waiting run starts" : "#{waiting.size} waiting runs start"} " \
+                 "once the daemon runs (wf daemon start)"
+      end
+
       # run_env: what the run gets of the caller's environment (as the start
       # op's env); none, and it gets the daemon's own. ask: the start op, a
       # request to its answer, when that's not over the daemon's socket.
