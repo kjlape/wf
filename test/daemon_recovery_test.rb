@@ -367,11 +367,12 @@ class DaemonRecoveryTest < Minitest::Test
   end
 
   # Recovery's polls are the probe's answers too: herdr up for recovery is
-  # up for status at once, not an older probe's answer.
+  # up for status at once, not an older probe's answer. (An answer is kept
+  # here for longer than the resume can take.)
   def test_status_follows_recoverys_latest_answer
     at = stale_agent("a")
     @up = false
-    start_daemon
+    start_daemon(herdr_ttl: 3600)
     wait_for { status["herdr"] == "waiting" }
     @up = true
     wait_for { state(at).state == :done }
