@@ -39,20 +39,24 @@ module Wf
       [store, qrun]
     end
 
-    # Raises Refused with the line for the first reason the run can't move:
-    # the run's own state first, then the daemon's (overview Q6). shown: the
-    # id as the owner typed it.
+    # The pid of the run's runner, which may be asked to detach it. Raises
+    # Refused with the line for the first reason the run can't move: the
+    # run's own state first, then the daemon's (overview Q6). shown: the id
+    # as the owner typed it.
     def check!(store:, run:, shown:, env:, proc_dir: "/proc")
       events = store.events(run)
       state = Signatures.project(events)
       started = events.reverse.find { |e| e["type"] == "run.started" }&.fetch("payload", {}) || {}
-      check_run!(store, run, shown, state, started, env, proc_dir)
+      pid = check_run!(store, run, shown, state, started, env, proc_dir, events)
       check_daemon!(env, shown)
+      pid
     end
 
-    def check_run!(store, run, shown, state, started, env, proc_dir)
+    def check_run!(store, run, shown, state, started, env, proc_dir, events)
       raise Refused, "wf: #{shown} has ended" unless [nil, :running, :paused].include?(state.state)
       if state.state != :paused && !store.live?(run)
+        raise Refused, not_started_line(shown) if handing_over?(store, run, env, events)
+
         raise Refused, "wf: #{shown} is stale (no runner holds it); wf resume #{shown} --background"
       end
       raise Refused, "wf: #{shown} is paused; wf resume #{shown} --background" if state.state == :paused
@@ -63,7 +67,7 @@ module Wf
       raise Refused, "wf: #{shown} is held by a runner on #{host}; detach it there" if host && host != Socket.gethostname
 
       raise Refused, "wf: #{shown} is held by another user's runner" if pid && other_user?(pid, proc_dir)
-      return if advertised
+      return pid if pid && advertised
 
       version = started["runner_version"]
       from = version ? "wf #{version}, before detach" : "a wf before detach"
@@ -78,19 +82,22 @@ module Wf
       raise Refused, "wf: the daemon is stopping; try again once it's running" if status["stopping"]
     end
 
-    # Asks the run's runner to detach it (SIGUSR1 to the lock-file pid, once
-    # check! has passed) and waits until the daemon's child has started it
+    # Asks the run's runner to detach it (SIGUSR1 to pid, the one check!
+    # answered) and waits until the daemon's child has started it
     # after the runner's run.detached. Returns the lines to print; raises
     # Refused when the run ended or paused first, the runner went away
     # without handing it over, or nothing came within wait seconds (the
     # runner still moves at its next safe point). In a script step it does
     # not wait (Q6, slice 04): the runner moves once the script ends, and
     # asking again only sets the flag that is already set.
-    def move(store:, run:, shown:, env:, wait: WAIT, kill: Process.method(:kill))
+    def move(store:, run:, shown:, env:, pid:, wait: WAIT, kill: Process.method(:kill))
       events = store.events(run)
-      seen = events.last&.fetch("seq") || 0
+      # A run.detached already there, with nobody started since, is another
+      # wf detach's: this one waits for the same move.
+      seen = handed_off(events)&.then { |e| e["seq"] - 1 } || events.last&.fetch("seq") || 0
       script = Views::Daemon.open_script(events)
-      pid, = lock_holder(store, run)
+      # Another process may hold it by now (the daemon's child, say).
+      pid = check!(store: store, run: run, shown: shown, env: env) unless held_by?(store, run, pid)
       begin
         kill.call("USR1", pid)
       rescue Errno::ESRCH
@@ -113,6 +120,30 @@ module Wf
 
         sleep POLL
       end
+    end
+
+    def held_by?(store, run, pid) = store.live?(run) && lock_holder(store, run).first == pid
+
+    # The run.detached no runner has started the run after, or nil: its
+    # terminal's runner has let it go, or is about to.
+    def handed_off(events)
+      last = events.reverse_each.find { |e| %w[run.detached run.started run.ended].include?(e["type"]) }
+      last if last && last["type"] == "run.detached"
+    end
+
+    # Whether a run nobody holds is on its way to the daemon: handed off
+    # (events, or the log since), by a runner that still waits on the daemon
+    # or with the daemon's launch of it under way.
+    def handing_over?(store, run, env, events)
+      return false unless handed_off(events) || handed_off(store.events(run))
+
+      pid, = lock_holder(store, run)
+      (pid && alive?(pid)) || !daemon_entry(env, store, run).nil?
+    end
+
+    # Owner-approved wording (review round).
+    def not_started_line(shown)
+      "wf: #{shown} left its terminal, but the daemon has not started it yet; check wf show #{shown}"
     end
 
     # What is said of a run asked to detach while a script runs (slice 04;

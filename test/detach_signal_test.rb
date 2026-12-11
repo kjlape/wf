@@ -74,6 +74,18 @@ class DetachSignalTest < Minitest::Test
     after = Signal.trap("USR1", before)
     assert_equal before, after
   end
+
+  # A daemon child's: a stray SIGUSR1 does nothing, where its default action
+  # would kill the runner.
+  def test_a_deaf_signal_is_trapped_and_asks_nothing
+    flag = Wf::DetachSignal.new(deaf: true).install
+    Process.kill("USR1", Process.pid)
+    sleep 0.05
+    assert_nil flag.request
+  ensure
+    flag&.restore
+  end
+
   # Cycle detach 08: Ctrl-\ in the run's terminal is SIGQUIT, trapped only
   # by a runner whose terminal can send it.
   def test_sigquit_asks_via_the_key_when_the_key_is_trapped

@@ -22,8 +22,11 @@ module Wf
     # Called with via, on a thread of its own, the first time the owner asks.
     attr_writer :on_ask
 
-    def initialize(signals = SIGNALS)
+    # deaf: a daemon child's, which can't be detached: the signals are
+    # trapped, so a stray one doesn't kill the runner, and ask nothing.
+    def initialize(signals = SIGNALS, deaf: false)
       @signals = signals
+      @deaf = deaf
       @previous = {}
       @via = nil
       @on_ask = nil
@@ -44,7 +47,7 @@ module Wf
     # What the trap does; true for the first ask. A second ask changes
     # nothing.
     def asked!(via)
-      return false if @via
+      return false if @via || @deaf
 
       @via = via
       true

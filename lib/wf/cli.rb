@@ -230,7 +230,7 @@ module Wf
 
       st = store
       Projects.new(@env).note(project)
-      detach = DetachSignal.new(DetachSignal.signals(key: key?)).install
+      detach = detach_signal.install
       runner = Runner.new(store: st, definition: definition, workflow: workflow,
                           adapter: @adapter || adapter_for(definition.mux),
                           clock: @clock, invocation_dir: @cwd, wf_bin_dir: bin_dir, env: @env, log: @err,
@@ -239,7 +239,7 @@ module Wf
                           terminal: terminal?, key: key?)
       # Claimed before the run's first event; the run holds its lock until it
       # ends, or until it is detached (handed over once the lock is let go).
-      rc = st.claim_run(run_ids, detach: true) { |id| runner.start(request, run: id, inputs: inputs) }
+      rc = st.claim_run(run_ids, detach: terminal?) { |id| runner.start(request, run: id, inputs: inputs) }
       handed_over(st, runner, rc, detach)
     rescue RunInputs::Error => e
       @err.puts "#{e.message}\nusage: wf run <workflow> [--input name=value]... <request>"
@@ -258,6 +258,10 @@ module Wf
     # Ctrl-\ (SIGQUIT) detaches the run (cycle detach 08): a terminal runner
     # on a tty only, so a daemon child keeps SIGQUIT's default.
     def key? = terminal? && @stdin.respond_to?(:tty?) && @stdin.tty?
+
+    # The runner's detach request: a daemon child's is deaf, and its lock
+    # doesn't advertise detach (wf detach signals no such runner).
+    def detach_signal = DetachSignal.new(DetachSignal.signals(key: key?), deaf: !terminal?)
 
     # [--background given?, the rest]: the flag may come anywhere among the
     # leading --input flags, before the request's words.
@@ -342,9 +346,9 @@ module Wf
       Projects.new(@env).note(project)
       plan = Resume.prepare(store: st, run: run, trust: trust_store, cwd: @cwd, project: project.info,
                             load_key: -> { OwnerKey.load(OwnerKey.dir(@env)) })
-      detach = DetachSignal.new(DetachSignal.signals(key: key?)).install
+      detach = detach_signal.install
       runner = resume_runner(st, plan, detach)
-      rc = st.hold_run(run, detach: true) { runner.resume(run: run, recover: recover) }
+      rc = st.hold_run(run, detach: terminal?) { runner.resume(run: run, recover: recover) }
       handed_over(st, runner, rc, detach)
     rescue Resume::Refused, Store::Error, Loader::Untrusted, DSL::Error, Adapter::Error, Runner::Error, Git::Error,
            OwnerKey::Error, NotImplementedError => e
@@ -378,7 +382,7 @@ module Wf
         plan = Resume.prepare(store: st, run: run, trust: trust_store, cwd: @cwd, project: project.info,
                               load_key: -> { OwnerKey.load(OwnerKey.dir(@env)) })
         runner = resume_runner(st, plan, detach)
-        rc = st.hold_run(run, detach: true) { runner.resume(run: run, kept: kept) }
+        rc = st.hold_run(run, detach: terminal?) { runner.resume(run: run, kept: kept) }
       end
       rc
     rescue Store::Locked
@@ -436,8 +440,8 @@ module Wf
       end
       qrun = args.first
       st, run = Detach.locate(store: -> { store }, stores: -> { stores }, qrun: qrun)
-      Detach.check!(store: st, run: run, shown: qrun, env: @env)
-      lines = Detach.move(store: st, run: run, shown: qrun, env: @env)
+      pid = Detach.check!(store: st, run: run, shown: qrun, env: @env)
+      lines = Detach.move(store: st, run: run, shown: qrun, env: @env, pid: pid)
       lines.each { |l| @out.puts l }
       0
     rescue Detach::Refused, Resume::Refused, Store::Error => e

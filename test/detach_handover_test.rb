@@ -183,7 +183,8 @@ class DetachHandoverTest < Minitest::Test
 
     child = registry.all.find { |e| e["run"] == run } or flunk("the daemon does not hold #{run}")
     @pids << child["pid"]
-    assert_equal "#{child["pid"]} #{run} detach", File.read(store.run_lock_path(run)).strip
+    assert_equal "#{child["pid"]} #{run}", File.read(store.run_lock_path(run)).strip, "the daemon's child can't be detached"
+    assert_equal [1, "", "wf: #{run} is already in the daemon\n"], detach(run)
 
     assert_instance_of Wf::Actions::Answer::Ok,
                        Wf::Actions::Answer.call(store: store, run: run, exit: "done", text: "ship it", key: @key)
@@ -318,20 +319,20 @@ class DetachHandoverTest < Minitest::Test
     assert_equal 0, exit_status(other).exitstatus, File.read(other_err)
   end
 
-  # A daemon child that gets a stray SIGUSR1 asks its own daemon, which
-  # answers that it already holds the run: the child keeps it.
-  def test_a_daemon_child_sent_the_detach_signal_keeps_its_run
+  # A stray SIGUSR1 does nothing to a daemon child: its default action would
+  # kill it.
+  def test_a_daemon_child_sent_the_detach_signal_goes_on
     start_daemon
     _, run = terminal_run("fix", "turn.started")
     assert_equal 0, detach(run)[0]
     child = registry.all.find { |e| e["run"] == run }&.fetch("pid") or flunk("the daemon does not hold #{run}")
     @pids << child
-    before = types(run).count("run.started")
+    before = events(run)
 
     Process.kill("USR1", child)
-    wait_for { types(run).count("run.started") > before }
-    assert_equal [child, child], started_pids(run).last(2)
-    assert_equal "#{child} #{run} detach", File.read(store.run_lock_path(run)).strip
+    sleep 0.3
+    assert_equal before, events(run)
+    assert_equal "#{child} #{run}", File.read(store.run_lock_path(run)).strip
     assert_equal child, registry.all.find { |e| e["run"] == run }&.fetch("pid")
 
     assert_instance_of Wf::Actions::Answer::Ok, answer(run)
