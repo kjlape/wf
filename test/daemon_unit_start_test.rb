@@ -64,7 +64,7 @@ class DaemonUnitStartTest < Minitest::Test
     # A short prefix: a unix socket path is limited to 107 bytes.
     @tmp = File.realpath(Dir.mktmpdir("wfd"))
     @env = { "XDG_STATE_HOME" => File.join(@tmp, "s"), "XDG_CONFIG_HOME" => File.join(@tmp, "c"), "HOME" => @tmp,
-             "PATH" => "/usr/bin" }
+             "PATH" => "/usr/bin", "CLAUDE_CONFIG_DIR" => File.join(@tmp, "claude") }
     unit = File.join(@tmp, ".config", "systemd", "user", UNIT)
     FileUtils.mkdir_p(File.dirname(unit))
     File.write(unit, "[Service]\n")

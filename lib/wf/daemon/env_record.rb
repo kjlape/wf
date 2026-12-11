@@ -47,6 +47,12 @@ module Wf
         lines.sort.map { |n, said| "wf: the new daemon's #{n} #{said}" }
       end
 
+      # What is said of a new daemon's env with no record to compare it
+      # with: only a missing CLAUDE_CONFIG_DIR, worded as changes words it.
+      def self.unrecorded(env)
+        env.key?(CLAUDE) ? [] : ["wf: the new daemon's #{CLAUDE} is unset; agents will use ~/.claude"]
+      end
+
       # wf daemon status's line: each pattern in order, a name as set or
       # unset, a glob as the names it matched or none. Only
       # CLAUDE_CONFIG_DIR's value is shown; others may be tokens.

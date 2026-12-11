@@ -93,13 +93,14 @@ module Wf
         def record = EnvRecord.new(@ctx.paths)
 
         # Names each agent variable the daemon (pid) recorded otherwise than
-        # the last daemon: nothing when either has no record (the first
-        # daemon; one from before Agent env).
+        # the last daemon. With no last record (the first daemon; one from
+        # before Agent env) only a missing CLAUDE_CONFIG_DIR is said (05);
+        # nothing when the new daemon recorded none.
         def changes(last, pid, unit)
           now = record.read
-          return unless last && now && now["pid"] == pid
+          return unless now && now["pid"] == pid
 
-          lines = EnvRecord.changes(last["env"], now["env"])
+          lines = last ? EnvRecord.changes(last["env"], now["env"]) : EnvRecord.unrecorded(now["env"])
           lines << UNIT_SETS if unit && !lines.empty?
           lines.each { |line| @ctx.err.puts line }
         end

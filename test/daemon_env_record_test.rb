@@ -299,6 +299,26 @@ class DaemonEnvRecordTest < Minitest::Test
     end
   end
 
+  # 05: with no record to compare (the first daemon, or one from before
+  # Agent env), a new daemon without CLAUDE_CONFIG_DIR is still said.
+  UNSET = "wf: the new daemon's CLAUDE_CONFIG_DIR is unset; agents will use ~/.claude\n"
+
+  def test_start_without_a_record_says_when_the_new_daemon_lacks_claude_config_dir
+    with_env do |env|
+      code, _, err = daemon(env, "start")
+      assert_equal 0, code, err
+      assert_equal UNSET, err
+    end
+  end
+
+  def test_restart_without_a_record_says_when_the_new_daemon_lacks_claude_config_dir
+    with_env do |env|
+      code, _, err = daemon(env, "restart")
+      assert_equal 0, code, err
+      assert_equal "wf: no record of the last daemon's agent variables; the new daemon gets this shell's\n#{UNSET}", err
+    end
+  end
+
   # The repro: a restart from a shell without CLAUDE_CONFIG_DIR left agents
   # logged out.
   def test_restart_from_a_shell_that_lacks_a_recorded_variable_gives_the_new_daemon_its_value
