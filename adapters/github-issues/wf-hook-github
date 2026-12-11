@@ -14,7 +14,8 @@
 #
 # forward opens one issue per question in its project's repository, labelled
 # wf and wf:<project>, with the key's marker in its body, then one comment per
-# option; poll reports every comment on each issue but wf's closing one, and
+# option (an issue found by its marker gets only the option comments it lacks);
+# poll reports every comment on each issue but wf's closing one, and
 # every 👍 on those comments, as they are now; close comments with the outcome
 # and closes the issue. A ref is "<owner>/<repo>#<number>".
 require_relative "../lib/wf_hook"
@@ -37,7 +38,12 @@ module WfHookGithub
     repo = (settings["repos"] || {})[q["project"]] || settings["default_repo"]
     return { "error" => "no repo for #{q["project"]}" } if repo.to_s.empty?
 
-    issue = existing(repo, q["key"]) || open_issue(repo, q)
+    issue = existing(repo, q["key"])
+    if issue
+      post_options(repo, issue["number"], q["options"], posted: posted_options(repo, issue["number"], q["options"]))
+    else
+      issue = open_issue(repo, q)
+    end
     { "ref" => "#{repo}##{issue["number"]}", "url" => issue["url"] }
   end
 
@@ -103,10 +109,24 @@ module WfHookGithub
     url = gh("issue", "create", "--repo", repo, "--title", title(q["text"]), "--body", body(q),
              *labels.flat_map { |l| ["--label", l] }).strip
     number = url[%r{/issues/(\d+)\z}, 1] or raise WfHook::Error, "gh issue create: no issue URL in #{url.inspect}"
-    q["options"].to_a.each.with_index(1) do |option, n|
-      gh("issue", "comment", number, "--repo", repo, "--body", option_comment(option, n))
-    end
+    post_options(repo, number, q["options"])
     { "number" => number, "url" => url }
+  end
+
+  # One comment per option, in order, but for the numbers already posted.
+  def post_options(repo, number, options, posted: [])
+    options.to_a.each.with_index(1) do |option, n|
+      gh("issue", "comment", number, "--repo", repo, "--body", option_comment(option, n)) unless posted.include?(n)
+    end
+  end
+
+  # The option numbers whose marked comments are on the issue already, so a
+  # forward cut short is completed and never duplicated. Read only when the
+  # question has options.
+  def posted_options(repo, number, options)
+    return [] if options.to_a.empty?
+
+    api("repos/#{repo}/issues/#{number}/comments").filter_map { |c| c["body"].to_s[OPTION_MARKER, 1]&.to_i }
   end
 
   def ensure_labels(repo, labels, project)

@@ -108,10 +108,40 @@ class AdapterGithubTest < Minitest::Test
     found = [{ "number" => 7, "url" => "https://github.com/example/inbox/issues/7",
                "body" => "Other?\n\n<!-- wf:key r-3f2a:99@acme/storefront -->" },
              { "number" => 12, "url" => URL, "body" => "Tabs?\n\n<!-- wf:key #{KEY} -->" }]
-    routes = [{ "argv" => %w[issue list], "stdout" => JSON.generate(found) }]
+    options = [{ "id" => 2001, "body" => "1. Spaces — matches the rest of the repo\n\n<!-- wf:option 1 -->" },
+               { "id" => 2002, "body" => "2. Tabs\n\n<!-- wf:option 2 -->" }]
+    routes = [{ "argv" => %w[issue list], "stdout" => JSON.generate(found) },
+              { "argv" => ["api", "repos/example/inbox/issues/12/comments"], "stdout" => JSON.generate([options]) }]
     status, result, err, calls = run_adapter(forward_request, routes)
     assert_equal [0, ""], [status, err]
     assert_equal({ "ref" => "example/inbox#12", "url" => URL }, result)
+    assert_equal [%w[issue list], %w[api repos/example/inbox/issues/12/comments]], calls.map { |c| c.first(2) }
+  end
+
+  # A forward cut short after the issue was created (an option comment failed)
+  # is completed by the next forward: the missing option comments are posted,
+  # the ones there are not posted again.
+  def test_a_found_issue_missing_option_comments_gets_only_the_missing_ones
+    found = [{ "number" => 12, "url" => URL, "body" => "Tabs?\n\n<!-- wf:key #{KEY} -->" }]
+    comments = [{ "id" => 2001, "body" => "1. Spaces — matches the rest of the repo\n\n<!-- wf:option 1 -->" },
+                { "id" => 2003, "body" => "the owner, quoting wf:option 2 without the marker" }]
+    routes = [{ "argv" => %w[issue list], "stdout" => JSON.generate(found) },
+              { "argv" => ["api", "repos/example/inbox/issues/12/comments"],
+                "stdout" => JSON.generate([[comments.first], [comments.last]]) },
+              { "argv" => %w[issue comment], "stdout" => "#{URL}#issuecomment-2004\n" }]
+    status, result, err, calls = run_adapter(forward_request, routes)
+    assert_equal [0, "", { "ref" => "example/inbox#12", "url" => URL }], [status, err, result]
+    assert_empty calls_of(calls, "issue", "create")
+    posted = calls_of(calls, "issue", "comment")
+    assert_equal [%w[12 example/inbox]], posted.map { |c| [c[2], flag(c, "--repo")] }
+    assert_equal ["2. Tabs\n\n<!-- wf:option 2 -->"], posted.map { |c| flag(c, "--body") }
+  end
+
+  def test_a_found_issue_for_a_question_without_options_reads_no_comments
+    found = [{ "number" => 12, "url" => URL, "body" => "Tabs?\n\n<!-- wf:key #{KEY} -->" }]
+    routes = [{ "argv" => %w[issue list], "stdout" => JSON.generate(found) }]
+    status, result, _, calls = run_adapter(forward_request(options: []), routes)
+    assert_equal [0, { "ref" => "example/inbox#12", "url" => URL }], [status, result]
     assert_equal [%w[issue list]], calls.map { |c| c.first(2) }
   end
 
