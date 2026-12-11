@@ -3,6 +3,7 @@
 require_relative "../store"
 require_relative "../signatures"
 require_relative "../write_path"
+require_relative "via"
 require_relative "../views/support"
 require_relative "../views/inbox"
 
@@ -14,19 +15,28 @@ module Wf
     # with `key`, and appends. Returns Ok(event) or Rejected(code, message);
     # an expected rejection never raises and records nothing. Callers render
     # the message unchanged. The store carries the clock for the event's ts.
+    #
+    # via: {hook, author, url} of an answer given through a hook.
+    #
+    # turn: the event id of the runner's turn.started that opened the visit the
+    # answer is for, when it was given elsewhere a while ago (a hook's); refused
+    # once that visit is over, though the run be waiting in the same step again.
+    # The answer is then appended only to the very log that was checked.
     module Answer
       Ok = Data.define(:event)
       Rejected = Data.define(:code, :message)
 
       module_function
 
-      def call(store:, run:, exit:, text:, key:)
-        Ok.new(answer(store, run, exit, text.to_s, key))
+      def call(store:, run:, exit:, text:, key:, via: nil, turn: nil)
+        Ok.new(answer(store, run, exit, text.to_s, key, via, turn))
+      rescue Store::Moved # the log grew meanwhile: check it again
+        retry
       rescue WritePath::Rejected => e
         Rejected.new(e.code, e.message)
       end
 
-      def answer(store, run, exit_name, text, key)
+      def answer(store, run, exit_name, text, key, via = nil, turn = nil)
         reject WritePath::ENV_MISSING, "usage: wf answer [--run <id>] <exit> [text]" if exit_name.to_s.empty?
         reject WritePath::ENV_MISSING, "wf: there is no owner key. Run: wf owner init" unless key
 
@@ -39,6 +49,9 @@ module Wf
         reject WritePath::BAD_STATE, "wf: no run #{run} in #{store.root}." if events.empty?
 
         state = Signatures.project(events)
+        unless turn.nil? || open_visit?(events, state, turn)
+          reject WritePath::BAD_STATE, "wf: step #{visited(events, turn) || state.step} is no longer waiting for that answer in run #{run}."
+        end
         bound = state.principals[Projection::OWNER]
         unless state.running? && state.turn_open && state.turn_role == Projection::OWNER && bound && !state.report
           reject WritePath::BAD_STATE, "wf: no owner step is waiting for an answer in run #{run}#{" (it is #{state.state})" unless state.running?}."
@@ -62,14 +75,33 @@ module Wf
         if (why = Projection.report_rejection(state, { "author" => Projection::OWNER, "payload" => payload }))
           reject WritePath::BAD_STATE, "wf: #{why}."
         end
+        payload["via"] = Via.payload(via) unless via.nil?
 
         begin
           store.append(run, type: "step.reported", author: Projection::OWNER,
-                            payload: payload.merge("text_ref" => store.put_blob(text)), signer: key)
+                            payload: payload.merge("text_ref" => store.put_blob(text)), signer: key,
+                            after: turn && events.last["seq"])
+        rescue Store::Moved
+          raise
         rescue Store::Error => e
           reject WritePath::STORE_FAILED, "wf: could not record the answer: #{e.message}", "wf: run the same command again."
         end
       end
+
+      # Whether the visit that turn opened is the one open now: the run's last
+      # turn, the owner's, with no answer yet. A paused run's is.
+      def open_visit?(events, state, turn)
+        last = events.reverse_each.find { |e| turn_started?(e) }
+        last && last["id"] == turn && state.turn_open && state.turn_role == Projection::OWNER && !state.report
+      end
+
+      # The step of the visit that turn opened, or nil when no turn has that id.
+      def visited(events, turn)
+        i = events.index { |e| turn_started?(e) && e["id"] == turn } or return
+        events.first(i).reverse_each.find { |e| e["author"] == Projection::RUNNER && e["type"] == "step.entered" }&.dig("payload", "to")
+      end
+
+      def turn_started?(event) = event["author"] == Projection::RUNNER && event["type"] == "turn.started"
 
       # With no --run: the one run waiting on this owner's key. A run bound to
       # another key could not take this answer, so it is not counted.

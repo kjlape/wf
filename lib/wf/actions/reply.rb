@@ -3,6 +3,7 @@
 require_relative "../store"
 require_relative "../signatures"
 require_relative "../write_path"
+require_relative "via"
 require_relative "../views/support"
 require_relative "../views/inbox"
 
@@ -77,7 +78,7 @@ module Wf
         end
         payload = { "question" => question[:id], "text_ref" => nil }
         payload["pick"] = resolve(pick, question[:options], run) unless pick.nil?
-        payload["via"] = via_payload(via) unless via.nil?
+        payload["via"] = Via.payload(via) unless via.nil?
 
         begin
           payload["text_ref"] = store.put_blob(text)
@@ -113,23 +114,6 @@ module Wf
         shown = name.match?(/\A\d+\z/) ? name.to_i.to_s : name.inspect
         reject WritePath::BAD_SHAPE, "wf: no option #{shown}; the options are:",
                *Views.option_lines(options).map { |l| "  #{l}" }, "wf: nothing was recorded."
-      end
-
-      # via as the payload records it, or a refusal saying what was wrong.
-      def via_payload(via)
-        field = ->(name) { via[name.to_sym] || via[name] if via.is_a?(Hash) }
-        if %w[hook author].any? { |f| !field.(f).is_a?(String) || field.(f).strip.empty? }
-          reject WritePath::BAD_SHAPE, "wf: the answer's via needs a hook and an author."
-        end
-        %w[hook author url].to_h do |f|
-          value = field.(f)
-          reject WritePath::BAD_SHAPE, "wf: the answer's via #{f} is not a string." unless value.nil? || value.is_a?(String)
-          if value && value.bytesize > Store::INLINE_CAP
-            reject WritePath::BAD_SHAPE, "wf: the answer's via #{f} is #{value.bytesize} bytes; " \
-                                         "the limit is #{Store::INLINE_CAP}."
-          end
-          [f, value]
-        end
       end
 
       # With no run: the one live run whose open question is bound to this
