@@ -234,16 +234,19 @@ class ConfigTest < Minitest::Test
   end
 
   # Agent env 01: [agents] env, the whitelist of variables agents need.
-  def test_agents_env_is_a_list_of_names_and_globs
-    load(%([agents]\nenv = ["CLAUDE_CONFIG_DIR", "EXAMPLE_*"] # for every agent\n)) do |c|
-      assert_equal %w[CLAUDE_CONFIG_DIR EXAMPLE_*], c.agent_env
+  # CLAUDE_CONFIG_DIR always goes to agents (owner); env adds to it.
+  def test_agents_env_adds_names_and_globs_to_claude_config_dir
+    load(%([agents]\nenv = ["EXAMPLE_*", "OTHER"] # for every agent\n)) do |c|
+      assert_equal %w[CLAUDE_CONFIG_DIR EXAMPLE_* OTHER], c.agent_env
     end
-    load(%([agents]\nenv = []\n)) { |c| assert_equal [], c.agent_env }
+    load(%([agents]\nenv = ["EXAMPLE_*", "CLAUDE_CONFIG_DIR"]\n)) { |c| assert_equal %w[CLAUDE_CONFIG_DIR EXAMPLE_*], c.agent_env }
+    load(%([agents]\nenv = []\n)) { |c| assert_equal %w[CLAUDE_CONFIG_DIR], c.agent_env }
   end
 
-  def test_no_agents_env_is_an_empty_list
-    load(%([agents]\n)) { |c| assert_equal [], c.agent_env }
-    with_tmp { |tmp| assert_equal [], Wf::Config.load(env_for(tmp)).agent_env }
+  def test_no_agents_env_is_claude_config_dir_alone
+    assert_equal %w[CLAUDE_CONFIG_DIR], Wf::AgentEnv::ALWAYS
+    load(%([agents]\n)) { |c| assert_equal %w[CLAUDE_CONFIG_DIR], c.agent_env }
+    with_tmp { |tmp| assert_equal %w[CLAUDE_CONFIG_DIR], Wf::Config.load(env_for(tmp)).agent_env }
   end
 
   def test_a_bad_agents_env_is_refused_by_line

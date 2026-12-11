@@ -697,6 +697,7 @@ An agent's open question goes out to the services the owner configured as hooks,
 An agent got `CLAUDE_CONFIG_DIR` and the like only by inheritance: from the shell that last ran `wf daemon start` or `restart`, or from the tmux server's global environment. A restart from a shell without them left agents logged out, silently. The owner's fix: the config names a whitelist of the variables agents need; the daemon records their values at start, a restart reuses them, and each agent launch passes them explicitly.
 
 - **Config** (01). `[agents]` with `env`, a list; `Config#agent_env`, `[]` without it. Entries are refused by line unless they match `[A-Za-z_*][A-Za-z0-9_*]*` with something besides `*`: a bare `*` would pass the whole environment, secrets and all, which defeats a whitelist.
+- **`CLAUDE_CONFIG_DIR` always** (01, owner). It is carried whether or not the config names it; `env` adds to it. `AgentEnv::ALWAYS` holds it, and `Config#agent_env` is the whole whitelist, `ALWAYS` first, then `env` in file order without repeats: the one place later code reads it from.
 - **Globs** (01). `*` is any run of characters, none included; nothing else is special (no `?`, no classes). Names match case and all, as the environment's do.
 - **`Wf::AgentEnv`** (01, pure). `select(env, patterns)` is the matching variables, in name order; a value set empty is kept, since set empty is not unset. `diff(before, now)` names what `changed`, went `unset` and was `added`, by name only, as some values are secrets.
 

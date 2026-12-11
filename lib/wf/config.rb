@@ -16,7 +16,7 @@ module Wf
   #   stop_timeout = "15m"
   #
   #   [agents]
-  #   env = ["CLAUDE_CONFIG_DIR", "EXAMPLE_*"]  # a whitelist; * is any run of characters (AgentEnv)
+  #   env = ["EXAMPLE_*"]  # a whitelist added to CLAUDE_CONFIG_DIR; * is any run of characters (AgentEnv)
   #
   #   [hooks.github]          # an inbox hook (Hooks::Hook)
   #   adapter = "wf-hook-github"
@@ -46,6 +46,7 @@ module Wf
     BAD_DURATION = %(must be "none" or a duration like "15m")
     BAD_AGENT_ENV = "must be a list of variable names, each may have * (any run of characters)"
 
+    # agent_env: the whole whitelist, AgentEnv::ALWAYS then [agents] env.
     attr_reader :path, :workflow_repos, :daemon_stop_timeout, :agent_env, :hooks
 
     # Seconds for "<n>s", "<n>m" or "<n>h" (n >= 1); nil for "none", which
@@ -251,7 +252,7 @@ module Wf
 
       @workflow_repos = repos.map { |r| File.expand_path(r.sub(/\A~(?=\/|\z)/, home)) }.freeze
       @daemon_stop_timeout = values.fetch("daemon", {})["stop_timeout"]
-      @agent_env = values.fetch("agents", {}).fetch("env", []).freeze
+      @agent_env = (AgentEnv::ALWAYS | values.fetch("agents", {}).fetch("env", [])).freeze
       @hooks = values.fetch("hooks", {}).map do |name, table|
         Hooks::Hook.new(name: name, adapter: table["adapter"], whitelist: table["whitelist"],
                         sends: table["sends"], settings: table.except(*WF_HOOK_KEYS, "sends")).freeze

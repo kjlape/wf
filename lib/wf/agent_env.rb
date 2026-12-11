@@ -9,6 +9,9 @@ module Wf
   # since some values are secrets.
   module AgentEnv
     PATTERN = /\A[A-Za-z_*][A-Za-z0-9_*]*\z/
+    # Carried to every agent whatever the config says (owner): without it an
+    # agent is logged out. [agents] env adds to these.
+    ALWAYS = %w[CLAUDE_CONFIG_DIR].freeze
 
     # What changed from one pick to the next: names, in order.
     Diff = Data.define(:changed, :unset, :added) do
