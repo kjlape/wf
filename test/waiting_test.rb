@@ -1,0 +1,272 @@
+# frozen_string_literal: true
+
+require "test_helper"
+
+# Trust and step hooks 08: the runs refused because their workflow isn't
+# trusted, kept in $XDG_STATE_HOME/wf/waiting until it is.
+class WaitingTest < Minitest::Test
+  include WfTestHelpers
+
+  HELPED = { "workflow.rb" => %(require_relative "lib/é"\n), "lib/é.rb" => %(# "quoted" \\ and\r\nlone \r\n) }.freeze
+
+  def setup
+    @tmp = File.realpath(Dir.mktmpdir("wf-test"))
+    @env = { "XDG_STATE_HOME" => File.join(@tmp, "state"), "HOME" => @tmp }
+    @clock = Wf::FakeClock.new(Time.utc(2026, 12, 11, 9, 0, 0))
+    @code = Wf::Bundle.new("workflow.rb" => HELLO)
+  end
+
+  def teardown = FileUtils.rm_rf(@tmp)
+
+  def waiting = Wf::Waiting.new(@env, clock: @clock)
+  def dir = File.join(@tmp, "state", "wf", "waiting")
+  def file = File.join(dir, "requests.json")
+  def days(n) = @clock.sleep(n * 24 * 60 * 60)
+
+  def keep(request = "add a button", **over)
+    waiting.keep(root: "/roots/alpha", project: "acme/storefront", dir: "/src/alpha", workflow: "fix", request: request,
+                 inputs: {}, branch: "main", bundle: @code, **over)
+  end
+
+  def each_run(requests = waiting.requests) = requests.flat_map { |r| r["runs"] }
+  def set(state, n = 0) = waiting.change { |requests| each_run(requests)[n]["state"] = state }
+
+  def test_a_run_waits_under_its_projects_request_for_that_code
+    assert_equal :asked, keep(inputs: { "pr" => "42" }, asked_by: { "role" => "dev", "run" => "r-77c0" })
+    request = waiting.requests.fetch(0)
+    assert_match(/\Atrust-\h{4}\z/, request["id"])
+    assert_equal({ "id" => request["id"], "root" => "/roots/alpha", "project" => "acme/storefront", "digest" => @code.digest,
+                   "opened_at" => "2026-12-11T09:00:00Z", "sent_at" => nil, "ended" => nil, "ended_at" => nil,
+                   "runs" => [{ "id" => "w-1", "dir" => "/src/alpha", "workflow" => "fix", "request" => "add a button",
+                                "inputs" => { "pr" => "42" }, "branch" => "main",
+                                "asked_by" => { "role" => "dev", "run" => "r-77c0" },
+                                "at" => "2026-12-11T09:00:00Z", "state" => "waiting" }] }, request)
+
+    assert_equal :added, keep("another")
+    assert_equal %w[w-1 w-2], each_run.map { |r| r["id"] }
+    assert_equal 1, waiting.requests.size
+  end
+
+  def test_the_same_run_waits_once
+    keep(inputs: { "a" => "1", "b" => "2" })
+    assert_equal :waiting, keep(inputs: { "b" => "2", "a" => "1" }, branch: "other", asked_by: { "role" => "dev", "run" => "r-1" })
+    set("starting")
+    assert_equal :waiting, keep(inputs: { "a" => "1", "b" => "2" })
+    assert_equal 1, each_run.size
+  end
+
+  def test_a_different_request_input_or_directory_is_another_run
+    assert_equal :asked, keep
+    assert_equal :added, keep("add a button ")
+    assert_equal :added, keep(inputs: { "pr" => "42" })
+    assert_equal :added, keep(dir: "/src/alpha/sub")
+    assert_equal :added, keep(workflow: "gated")
+    assert_equal 5, each_run.size
+  end
+
+  def test_two_projects_with_the_same_code_have_a_request_each
+    assert_equal :asked, keep
+    assert_equal :asked, keep(root: "/roots/beta", project: "example/app")
+    # A state root set by hand (WF_STATE_DIR) may hold several projects' runs.
+    assert_equal :asked, keep(project: "example/app")
+    assert_equal [%w[/roots/alpha acme/storefront], %w[/roots/beta example/app], %w[/roots/alpha example/app]],
+                 waiting.requests.map { |r| r.values_at("root", "project") }
+    assert_equal 3, waiting.requests.map { |r| r["id"] }.uniq.size
+    assert_equal [@code.digest], Dir.children(File.join(dir, "code"))
+  end
+
+  def test_the_bundle_comes_back_byte_for_byte_or_not_at_all
+    [@code, Wf::Bundle.new("workflow.rb" => "\xFF\x00\r\n"), Wf::Bundle.new(HELPED)].each do |code|
+      keep(bundle: code)
+      back = waiting.bundle(code.digest)
+      assert_equal [code.bytes, code.digest, code.files], [back.bytes, back.digest, back.files]
+    end
+
+    path = File.join(dir, "code", @code.digest)
+    File.write(path, HELLO + "# more")
+    assert_nil waiting.bundle(@code.digest)
+    File.delete(path)
+    assert_nil waiting.bundle(@code.digest)
+    assert_nil waiting.bundle("../requests.json")
+
+    # A file that no longer is what its name says is written again.
+    File.write(path, "other")
+    keep("again")
+    assert_equal @code.bytes, waiting.bundle(@code.digest).bytes
+  end
+
+  def test_the_eleventh_run_is_not_kept
+    9.times { |i| keep("run #{i}") }
+    # Another version of the code is another request of the same project.
+    assert_equal :asked, keep(bundle: Wf::Bundle.new("workflow.rb" => "#{HELLO}# v2"))
+    assert_equal :full, keep("run 10")
+    assert_equal :waiting, keep("run 3")
+    assert_equal 10, each_run.size
+    assert_equal :asked, keep("run 10", root: "/roots/beta", project: "example/app")
+
+    set("withdrawn")
+    assert_equal :added, keep("run 10")
+  end
+
+  def test_two_processes_adding_at_once_keep_both
+    ready, go = IO.pipe
+    pids = Array.new(6) do |i|
+      fork do
+        go.close
+        ready.close
+        keep("run #{i}")
+        exit!(0)
+      end
+    end
+    [ready, go].each(&:close)
+    assert(pids.map { |pid| Process.wait2(pid).last.success? }.all?)
+    assert_equal 1, waiting.requests.size
+    assert_equal (0..5).map { |i| "run #{i}" }, each_run.map { |r| r["request"] }.sort
+    assert_equal 6, each_run.map { |r| r["id"] }.uniq.size
+  end
+
+  def test_a_declined_run_is_remembered_until_its_code_changes
+    keep
+    waiting.change do |requests|
+      requests[0].merge!("ended" => "declined", "ended_at" => "2026-12-11T10:00:00Z")
+      requests[0]["runs"][0]["state"] = "declined"
+    end
+    assert_equal :declined, keep
+    assert_equal :asked, keep("something else")
+    assert_equal :declined, keep
+    assert_equal :asked, keep(bundle: Wf::Bundle.new("workflow.rb" => "#{HELLO}# v2"))
+
+    days 8
+    assert_equal :asked, keep
+  end
+
+  def test_an_ended_request_is_kept_seven_days_and_its_code_with_it
+    keep
+    waiting.change { |requests| requests[0].merge!("ended" => "declined", "ended_at" => @clock.now.iso8601) }
+    other = Wf::Bundle.new("workflow.rb" => "#{HELLO}# v2")
+    days 6
+    keep(bundle: other)
+    assert_equal 2, waiting.requests.size
+    days 2
+    keep("another", bundle: other)
+    assert_equal [other.digest], waiting.requests.map { |r| r["digest"] }
+    assert_equal [other.digest], Dir.children(File.join(dir, "code"))
+  end
+
+  # Whether or not a hook ever sent it, so one that never goes out doesn't
+  # hold its project's ten places for good.
+  def test_a_run_waits_seven_days_and_refused_again_is_asked_again
+    keep
+    days 5
+    waiting.change { |requests| requests[0]["sent_at"] = @clock.now.iso8601 }
+    days 6
+    assert_equal :waiting, keep
+    days 2
+    assert_equal :asked, keep
+    assert_equal [["expired", %w[expired]], [nil, %w[waiting]]], waiting.requests.map { |r| [r["ended"], each_run([r]).map { |x| x["state"] }] }
+
+    waiting.change { |requests| requests[1]["opened_at"] = "someday" }
+    waiting.change { |requests| assert_equal %w[expired expired], requests.map { |r| r["ended"] } }
+  end
+
+  def test_a_request_with_no_run_left_takes_none
+    keep
+    set("started")
+    assert_equal :asked, keep("another")
+    assert_equal 2, waiting.requests.size
+    days 8
+    waiting.change { nil }
+    assert_equal %w[another], each_run.map { |r| r["request"] }
+  end
+
+  def test_a_request_too_long_is_not_kept
+    assert_equal :too_long, keep("x" * 20_001)
+    assert_equal :too_long, keep("x" * 10_000, inputs: { "a" => "y" * 10_000 })
+    assert_equal :too_long, keep("x", workflow: "y" * 20_000)
+    refute Dir.exist?(dir)
+    assert_equal :asked, keep("é" * 19_997)
+  end
+
+  # What the shell gives under LC_ALL=C is the same bytes, not marked UTF-8.
+  def test_text_is_kept_as_utf_8_or_not_at_all
+    keep("añadir un botón".dup.force_encoding("US-ASCII"), dir: "/src/né".b)
+    assert_equal ["añadir un botón", "/src/né"], each_run.first.values_at("request", "dir")
+    assert_equal :waiting, keep("añadir un botón", dir: "/src/né")
+    assert_raises(Wf::Waiting::Error) { keep("\xFF") }
+    assert_raises(Wf::Waiting::Error) { keep("x", inputs: { "a" => "\xFF".b }) }
+    assert_equal 1, each_run.size
+  end
+
+  # Who asked is shown, never trusted, and not worth refusing a run for.
+  def test_an_asker_with_a_name_out_of_all_measure_is_left_out
+    keep(asked_by: { "role" => "x" * 300, "run" => "r-1" })
+    keep("2", asked_by: { "role" => "\xFF", "run" => "r-1" })
+    keep("3", asked_by: { "role" => "dev", "run" => nil })
+    assert_equal [nil, nil, nil], each_run.map { |r| r["asked_by"] }
+  end
+
+  def test_an_unreadable_file_reads_empty
+    assert_empty waiting.requests
+    refute Dir.exist?(dir), "reading writes nothing"
+    keep
+    good = waiting.requests.fetch(0)
+    bad = [{}, [], "x", nil, good.merge("id" => "../x"), good.merge("digest" => "x"), good.merge("root" => nil),
+           good.merge("runs" => {}), good.merge("runs" => [nil]), good.merge("sent_at" => 3), good.merge("ended" => []),
+           good.merge("runs" => [good["runs"][0].merge("inputs" => { "a" => 1 })]),
+           good.merge("runs" => [good["runs"][0].merge("id" => "w-1\nx")]),
+           good.merge("runs" => [good["runs"][0].merge("asked_by" => "dev")]),
+           good.merge("runs" => [good["runs"][0].merge("state" => nil)])]
+    File.write(file, JSON.generate("requests" => [*bad, good]))
+    assert_equal [good], waiting.requests
+    ["", "{", "[]", "3", "{\"requests\":{}}", "\xFF", "[" * 200].each do |text|
+      File.binwrite(file, text)
+      assert_empty waiting.requests, text
+    end
+    File.binwrite(file, %({"requests": [{"id": "\\ud800"}]}))
+    assert_empty waiting.requests
+    assert_equal :asked, keep
+    assert_equal 1, each_run.size
+  end
+
+  def test_only_its_owner_can_read_it
+    old = File.umask(0)
+    FileUtils.mkdir_p(dir)
+    File.chmod(0o777, dir)
+    keep
+    modes = Dir.glob("#{dir}/**/*").to_h { |f| [f.delete_prefix("#{dir}/"), File.stat(f).mode & 0o777] }
+    assert_equal({ "lock" => 0o600, "requests.json" => 0o600, "code" => 0o700, "code/#{@code.digest}" => 0o600 }, modes)
+    assert_equal 0o700, File.stat(dir).mode & 0o777
+  ensure
+    File.umask(old)
+  end
+
+  def test_a_directory_that_is_a_link_is_not_used
+    elsewhere = File.join(@tmp, "elsewhere")
+    FileUtils.mkdir_p([elsewhere, File.dirname(dir)])
+    File.symlink(elsewhere, dir)
+    assert_raises(Wf::Waiting::Error) { keep }
+    assert_empty Dir.children(elsewhere)
+  end
+
+  def test_a_change_that_raises_changes_nothing
+    keep
+    before = File.read(file)
+    assert_raises(RuntimeError) do
+      waiting.change do |requests|
+        requests.clear
+        raise "midway"
+      end
+    end
+    assert_equal before, File.read(file)
+    assert_equal %w[code lock requests.json], Dir.children(dir).sort
+  end
+
+  def test_a_lock_that_is_never_let_go_is_not_waited_for_forever
+    keep
+    File.open(File.join(dir, "lock")) do |held|
+      held.flock(File::LOCK_EX)
+      assert_raises(Wf::Waiting::Error) { Wf::Waiting.new(@env, clock: @clock, patience: 0.05).change { flunk } }
+    end
+    assert_equal :waiting, keep
+  end
+end
