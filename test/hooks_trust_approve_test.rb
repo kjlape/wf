@@ -96,7 +96,7 @@ class HooksTrustApproveTest < Minitest::Test
   def test_what_is_posted_of_why_a_run_did_not_start
     posted = Wf::Hooks::Kinds::Trust.method(:posted)
     { "wf stopped while it was starting" => "wf stopped while it was starting",
-      "/home/someone/src/app is gone" => "its directory is gone",
+      "/srv/src/app is gone" => "its directory is gone",
       "no workflow for acme/storefront" => "no workflow for its project",
       "no workflow :fxi in workflow.rb (declared: fix, ship)" => "no workflow :fxi",
       "no workflow :fxi" => "no workflow :fxi",
@@ -107,7 +107,7 @@ class HooksTrustApproveTest < Minitest::Test
       "the daemon did not answer within 60 s" => "the daemon did not answer",
       "the daemon did not answer (Broken pipe)" => "the daemon did not answer",
       "the daemon closed the connection without an answer" => "the daemon did not answer",
-      "workflow.rb:1: require_relative \"nowhere\": cannot load /home/someone/nowhere.rb" => "its reason stays on the machine, in wf's output",
+      "workflow.rb:1: require_relative \"nowhere\": cannot load /srv/src/nowhere.rb" => "its reason stays on the machine, in wf's output",
       "no workflow :a/b" => "its reason stays on the machine, in wf's output",
       "token=s3cret: Permission denied" => "its reason stays on the machine, in wf's output" }.each do |why, said|
       assert_equal said, posted.(why), why
