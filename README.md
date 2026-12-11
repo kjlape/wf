@@ -278,13 +278,15 @@ An adapter is any executable that speaks the protocol in [`adapters/PROTOCOL.md`
 
 ```
 $ wf hooks poll
-github  forwarded 1
+github  forwarded 1; not forwarded: no repo for acme/storefront
 fizzy   failing: exit 1: fizzy: not authenticated
 ```
 
-It exits 1 when any hook failed: its adapter was not found, exited non-zero (wf shows its stderr's last line), printed something other than one JSON object, gave no result within 60 seconds, or answered `{error}`, as it does for one question it cannot forward (such as a project with no repository). A failing hook is tried again on the next pass, and a question one hook cannot forward does not hold up the others.
+It exits 1 when any hook failed: its adapter was not found, exited non-zero (wf shows its stderr's last line), printed something other than one JSON object, or gave no result within 60 seconds. A failing hook is tried again on the next pass.
 
-Which question went to which remote item is kept per hook in `~/.local/state/wf/hooks/<name>.json` (`$XDG_STATE_HOME`), with the hook's last poll and error. It is bookkeeping, not history: `rm -r ~/.local/state/wf/hooks` forgets it, and the next pass finds the existing items again through the key each adapter embeds in them.
+A question the adapter refuses (it answers `{error}`, such as for a project with no repository) is only not forwarded: the hook is not failing, the line says why after `not forwarded:` (each reason once), and the exit status is 0. Every pass tries that question again, and it does not hold up the others.
+
+Which question went to which remote item is kept per hook in `~/.local/state/wf/hooks/<name>.json` (`$XDG_STATE_HOME`), with the hook's last poll, its error while failing, and why any question was not forwarded (`not_forwarded`, cleared once the question forwards or ends). It is bookkeeping, not history: `rm -r ~/.local/state/wf/hooks` forgets it, and the next pass finds the existing items again through the key each adapter embeds in them.
 
 ### Answering from the service
 
