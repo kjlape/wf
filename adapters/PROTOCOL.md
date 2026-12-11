@@ -224,6 +224,8 @@ Each of `items` also has `"kind"`, and `"react": true` for an item that has that
 - `thumbs_down`, shaped as `thumbs_up`, for every 👎 on it;
 - `"posts": {"<key>": {"item": "<fingerprint>", "part 2": "...", "react": "...", "added w-2": "..."}}`: what each of wf's own posts on that item says **now**. A post that was deleted is left out. Where the service records when a post was last edited, that time is part of the fingerprint, so an edit put back still shows. An adapter that can't read them puts the item in `errors`.
 
+In `posts`, the further parts of an added run are `added w-2 part 2`, and on.
+
 wf's own comments that are parts or added runs are never reported as comments. `close` is as in version 1.
 
 ## Results and failures
