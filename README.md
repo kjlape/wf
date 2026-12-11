@@ -278,9 +278,11 @@ An adapter is any executable that speaks the protocol in [`adapters/PROTOCOL.md`
 
 ```
 $ wf hooks poll
-github  forwarded 1; not forwarded: no repo for acme/storefront
+github  forwarded 1, answered 2, held 1, closed 1; not forwarded: no repo for acme/storefront
 fizzy   failing: exit 1: fizzy: not authenticated
 ```
+
+`forwarded` always shows; `answered` (answers recorded in this pass), `held` (answers newly held in it) and `closed` (items closed) only above 0; the sections below say what they are.
 
 It exits 1 when any hook failed: its adapter was not found, exited non-zero (wf shows its stderr's last line), printed something other than one JSON object, or gave no result within 60 seconds. A failing hook is tried again on the next pass.
 
@@ -302,9 +304,11 @@ Replies that do not count (from someone not on the whitelist, or after an answer
 
 ### Closing the remote item
 
-Last, the pass closes the item of each question that has ended, with a comment saying how (`close`): answered through a hook, answered in wf (`wf reply` or the TUI), or unanswered because its step or its run ended. `wf hooks poll` counts them (`github  forwarded 0, closed 1`). A closed item is not polled again, so later replies to it are ignored.
+Last, the pass closes the item of each question that has ended, with a comment saying how (`close`): answered through a hook, answered in wf (`wf reply` or the TUI), or unanswered because its step or its run ended. For an answer given in wf the comment is only `Answered in wf.`: what you typed stays on your machine. A closed item is not polled again, so later replies to it are ignored.
 
 A stale or paused run's question has not ended: its item stays open, and an answer held for it waits. If the question ends first, the item is closed as above, and the held answer is dropped and noted under `ignored`. An item that cannot be closed makes the hook failing, and the next pass tries it again.
+
+If you delete an item on the service and the adapter can tell, wf stops tracking it: the hook's other questions carry on, the question stays open in wf and is not forwarded again, and `wf hooks` and the TUI note it once (`r-3f2a@acme/storefront: remote item deleted; no longer tracked`). An answer already held on it is still recorded. The GitHub adapter can tell (from an issue's 410 Gone, in a repository whose issues are on). The Fizzy adapter can't: Fizzy says the same of a deleted card and of one your login can't see, so either makes the hook failing.
 
 ### GitHub Issues
 
@@ -328,10 +332,10 @@ The card says what a GitHub issue says, in the same words: the question, its run
 
 ### In the daemon
 
-While the wf daemon runs, it runs the same pass of each hook about every 30 seconds, so nobody needs to run `wf hooks poll`. Each hook has a thread of its own: a slow service holds up neither the daemon nor the other hooks. After a failure the next try is 60, 120, 240, then 300 seconds later; one pass that succeeds returns to 30. A question that is not forwarded is not a failure. The daemon's log (`wf daemon run`'s stderr) says what happened, and nothing for a pass with nothing to do:
+While the wf daemon runs, it runs the same pass of each hook about every 30 seconds, so nobody needs to run `wf hooks poll`. Each hook has a thread of its own: a slow service holds up neither the daemon nor the other hooks. After a failure the next try is 60, 120, 240, then 300 seconds later; one pass that succeeds returns to 30. A question that is not forwarded is not a failure. The daemon's log (`wf daemon run`'s stderr) says what happened, in `wf hooks poll`'s words, and nothing for a pass with nothing to do:
 
 ```
-wf: hooks: github forwarded 1
+wf: hooks: github forwarded 1, answered 1, closed 1
 wf: hooks: github not forwarded: no repo for acme/storefront
 wf: hooks: fizzy failing: exit 1: fizzy: not authenticated (next try in 60s)
 wf: hooks: fizzy ok again

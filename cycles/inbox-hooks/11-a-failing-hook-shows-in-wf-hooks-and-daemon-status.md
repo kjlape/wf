@@ -1,6 +1,6 @@
 # 11: a failing hook shows in wf hooks and daemon status
 
-Status: done (wording awaiting the owner's review).
+Status: done; the wording approved by the owner.
 
 - **Depends on:** 02 (the state file's health fields). **Parallel with:** 03, 05, 07, 09, 10, 12 (wave 2). **Lane:** F (surfacing).
 - **Size:** S, est ~75 LOC (bottom-up ~50 × 1.5: `wf hooks` columns ~30, `wf daemon status` lines ~20; analogue: daemon 01's status). **Axis:** entry method (the CLI's views of hook health).
@@ -30,7 +30,7 @@ Pitch decision 15's CLI half. Both read the hook state files directly, so they w
 
 ## Decisions (made while building)
 
-- **Every string in one place:** `Hooks::Health` (`lib/wf/hooks/health.rb`) holds what both commands print about a hook's health, as constants, so a wording change is one file. All of it is a draft for the owner's review, including the not-forwarded line as 02b drafted it.
+- **Every string in one place:** `Hooks::Health` (`lib/wf/hooks/health.rb`) holds what both commands print about a hook's health, as constants, so a wording change is one file. All of it is approved by the owner, including the not-forwarded line as 02b drafted it.
 - **`wf hooks` row:** 01's columns (name, adapter, where; each padded) then `ok  <n> open[, <n> held], last poll <ago> ago`, `failing since <time>: <error>` or `never polled`. A failing row shows only since when and why, as the pitch's example does. `<time>` is local `HH:MM` today, else `YYYY-MM-DD HH:MM` (as the daemon's `running since`).
 - **Under a hook:** the last three `ignored` entries, then the first three `not_forwarded` keys, each indented two spaces; keys show as `<run>@<project>` (the `:<seq>` dropped), as `wf reply --run` takes them. Shown under a failing hook too.
 - **`held`** counts open items with `pending`, without checking the run's liveness: 03 clears `pending` once the run is live and the answer is recorded.
