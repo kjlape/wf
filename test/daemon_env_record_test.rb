@@ -1,0 +1,246 @@
+# frozen_string_literal: true
+
+require "test_helper"
+
+# Agent env 02b: the daemon records the agent variables it was started with
+# (values, 0600), start and restart name what changed from the last
+# daemon's, restart starts the new one with the recorded values, and status
+# lists them.
+class DaemonEnvRecordTest < Minitest::Test
+  Status = Struct.new(:success?)
+
+  # A short prefix: a unix socket path is limited to 107 bytes.
+  def with_env
+    Dir.mktmpdir("wfd") do |dir|
+      dir = File.realpath(dir)
+      env = { "XDG_STATE_HOME" => File.join(dir, "s"), "XDG_CONFIG_HOME" => File.join(dir, "c"), "HOME" => dir,
+              "PATH" => ENV.fetch("PATH"), "HERDR_BIN_PATH" => NO_HERDR }
+      yield env, dir
+    end
+  end
+
+  def config(env, text)
+    path = Wf::Config.path(env)
+    FileUtils.mkdir_p(File.dirname(path))
+    File.write(path, text)
+  end
+
+  def record(env) = Wf::Daemon::EnvRecord.new(Wf::Daemon::Paths.new(env))
+
+  def wait_for(seconds = 10)
+    deadline = Time.now + seconds
+    until yield
+      raise "timed out" if Time.now > deadline
+
+      sleep 0.02
+    end
+  end
+
+  def start_daemon(env)
+    daemon = Wf::Daemon.new(env: env, out: StringIO.new, signals: [], herdr_up: ->(_env) { true })
+    thread = Thread.new { daemon.run }
+    wait_for { Wf::Daemon::Client.running?(env) }
+    @started << [daemon, thread]
+  end
+
+  def setup = @started = []
+
+  def teardown
+    @started.each do |daemon, thread|
+      daemon.stop
+      thread.join(5)
+    end
+  end
+
+  # --- the record ---
+
+  def test_a_record_is_written_private_and_read_back
+    with_env do |env|
+      paths = Wf::Daemon::Paths.new(env).prepare!
+      assert_equal File.join(paths.dir, "agent-env.json"), paths.agent_env
+      assert_nil record(env).read
+
+      record(env).write!(pid: 42, patterns: ["CLAUDE_CONFIG_DIR", "EXAMPLE_*"], env: { "EXAMPLE_TOKEN" => "t" })
+      assert_equal 0o600, File.stat(paths.agent_env).mode & 0o777
+      assert_equal({ "pid" => 42, "patterns" => ["CLAUDE_CONFIG_DIR", "EXAMPLE_*"], "env" => { "EXAMPLE_TOKEN" => "t" } },
+                   record(env).read)
+      File.write(paths.agent_env, "{")
+      assert_nil record(env).read, "an unreadable record is no record"
+    end
+  end
+
+  def test_what_changed_is_said_by_name_never_by_value
+    lines = Wf::Daemon::EnvRecord.changes({ "CLAUDE_CONFIG_DIR" => "/secret-a", "B" => "1", "C" => "x" },
+                                          { "B" => "2", "D" => "y" })
+    assert_equal ["wf: the new daemon's B differs from the last daemon's",
+                  "wf: the new daemon's C is unset (was set)",
+                  "wf: the new daemon's CLAUDE_CONFIG_DIR is unset (was set); agents will use ~/.claude",
+                  "wf: the new daemon's D is set (was unset)"], lines
+    refute lines.join.include?("secret")
+    assert_equal [], Wf::Daemon::EnvRecord.changes({ "B" => "1" }, { "B" => "1" })
+  end
+
+  # --- the daemon records its own at boot ---
+
+  def test_the_daemon_records_the_whitelisted_variables_it_was_started_with
+    with_env do |env|
+      config(env, %([agents]\nenv = ["EXAMPLE_*"]\n))
+      start_daemon(env.merge("CLAUDE_CONFIG_DIR" => "/cfg", "EXAMPLE_TOKEN" => "t", "OTHER" => "o"))
+      assert_equal({ "pid" => Process.pid, "patterns" => ["CLAUDE_CONFIG_DIR", "EXAMPLE_*"],
+                     "env" => { "CLAUDE_CONFIG_DIR" => "/cfg", "EXAMPLE_TOKEN" => "t" } }, record(env).read)
+    end
+  end
+
+  # --- start and restart ---
+
+  # wf daemon <args> with no unit installed: the detached daemon is one in
+  # a thread, started with the environment start would have spawned it
+  # with, kept in @spawned.
+  def daemon(env, *args)
+    out = StringIO.new
+    err = StringIO.new
+    run = ->(*argv) { argv.last == "show-environment" ? ["", "", Status.new(true)] : flunk("ran #{argv}") }
+    spawn = lambda do |spawned, *|
+      @spawned = spawned
+      start_daemon(spawned)
+    end
+    code = Wf::Daemon::Command.new(env: env, cwd: env["HOME"], out: out, err: err, clock: fast_clock,
+                                   bin_dir: Wf::CLI::BIN_DIR, run: run, spawn: spawn, wait: 5).call(args)
+    [code, out.string, err.string]
+  end
+
+  def fast_clock = Wf::FakeClock.new.tap { |c| c.on_tick { sleep 0.01 } }
+
+  def last_daemon(env, vars)
+    Wf::Daemon::Paths.new(env).prepare!
+    record(env).write!(pid: 1, patterns: ["CLAUDE_CONFIG_DIR"], env: vars)
+  end
+
+  def test_start_names_what_changed_from_the_last_daemons_record
+    with_env do |env|
+      last_daemon(env, { "CLAUDE_CONFIG_DIR" => "/cfg" })
+      code, out, err = daemon(env, "start")
+      assert_equal 0, code, err
+      assert_equal "wf: the daemon is running (wf #{Wf::VERSION}, pid #{Process.pid})\n", out
+      assert_equal "wf: the new daemon's CLAUDE_CONFIG_DIR is unset (was set); agents will use ~/.claude\n", err
+      refute @spawned.key?("CLAUDE_CONFIG_DIR"), "start uses the caller's environment"
+      assert_equal({}, record(env).read["env"])
+    end
+  end
+
+  def test_start_says_nothing_when_nothing_changed_or_there_was_no_record
+    with_env do |env|
+      env = env.merge("CLAUDE_CONFIG_DIR" => "/cfg")
+      _, _, err = daemon(env, "start")
+      assert_equal "", err
+      daemon, thread = @started.pop
+      daemon.stop
+      thread.join(5)
+      _, _, err = daemon(env, "start")
+      assert_equal "", err
+    end
+  end
+
+  def test_restart_starts_the_new_daemon_with_the_recorded_values
+    with_env do |env|
+      last_daemon(env, { "CLAUDE_CONFIG_DIR" => "/cfg" })
+      code, out, err = daemon(env.merge("CLAUDE_CONFIG_DIR" => "/elsewhere"), "restart")
+      assert_equal 0, code, err
+      assert_equal "", err
+      assert_match(/^wf: the daemon is on wf /, out)
+      assert_equal "/cfg", @spawned["CLAUDE_CONFIG_DIR"]
+      assert_equal({ "CLAUDE_CONFIG_DIR" => "/cfg" }, record(env).read["env"])
+    end
+  end
+
+  def test_restart_fresh_env_uses_the_callers_and_says_what_changed
+    with_env do |env|
+      last_daemon(env, { "CLAUDE_CONFIG_DIR" => "/cfg" })
+      code, _, err = daemon(env, "restart", "--fresh-env")
+      assert_equal 0, code, err
+      assert_equal "wf: the new daemon's CLAUDE_CONFIG_DIR is unset (was set); agents will use ~/.claude\n", err
+      refute @spawned.key?("CLAUDE_CONFIG_DIR")
+    end
+  end
+
+  def test_restart_without_a_record_uses_the_callers_and_says_so
+    with_env do |env|
+      code, _, err = daemon(env.merge("CLAUDE_CONFIG_DIR" => "/cfg"), "restart")
+      assert_equal 0, code, err
+      assert_equal "wf: no record of the last daemon's agent variables; the new daemon gets this shell's\n", err
+      assert_equal "/cfg", @spawned["CLAUDE_CONFIG_DIR"]
+    end
+  end
+
+  # Under the user unit the daemon gets the unit's environment, which
+  # neither restart nor this shell changes: what changed is said, and how
+  # to change it.
+  def test_under_the_unit_restart_says_what_changed_and_that_install_sets_them
+    with_env do |env|
+      unit = File.join(env["HOME"], ".config", "systemd", "user", "wf-daemon.service")
+      FileUtils.mkdir_p(File.dirname(unit))
+      File.write(unit, "[Service]\n")
+      last_daemon(env, { "CLAUDE_CONFIG_DIR" => "/cfg" })
+      run = lambda do |*argv|
+        start_daemon(env) if argv.include?("start")
+        ["", "", Status.new(true)]
+      end
+      err = StringIO.new
+      code = Wf::Daemon::Command.new(env: env, cwd: env["HOME"], out: StringIO.new, err: err, clock: fast_clock,
+                                     bin_dir: Wf::CLI::BIN_DIR, run: run, spawn: ->(*) { flunk("spawned") },
+                                     wait: 5).call(["restart"])
+      assert_equal 0, code, err.string
+      assert_equal "wf: the new daemon's CLAUDE_CONFIG_DIR is unset (was set); agents will use ~/.claude\n" \
+                   "wf: the daemon's unit sets its agent variables; wf daemon install sets them from this shell\n",
+                   err.string
+    end
+  end
+
+  def test_restart_usage_names_fresh_env
+    with_env do |env|
+      code, _, err = daemon(env, "restart", "--bogus")
+      assert_equal 64, code
+      assert_includes err, "[--fresh-env]"
+    end
+  end
+
+  # --- status ---
+
+  def status(env)
+    out = StringIO.new
+    Wf::CLI.start(%w[daemon status], env: env, cwd: env["HOME"], out: out, err: StringIO.new, clock: Wf::Clock.new)
+    out.string[/^agents .*$/]
+  end
+
+  def test_status_lists_the_agent_variables_with_only_claude_config_dirs_value
+    with_env do |env|
+      config(env, %([agents]\nenv = ["EXAMPLE_TOKEN", "MISSING", "EXAMPLE_*", "NONE_*"]\n))
+      start_daemon(env.merge("CLAUDE_CONFIG_DIR" => "/cfg", "EXAMPLE_TOKEN" => "secret", "EXAMPLE_USER" => "u"))
+      assert_equal "agents    CLAUDE_CONFIG_DIR=/cfg, EXAMPLE_TOKEN set, MISSING unset, EXAMPLE_USER set, NONE_* none",
+                   status(env)
+    end
+  end
+
+  def test_status_says_claude_config_dir_is_unset
+    with_env do |env|
+      start_daemon(env)
+      assert_equal "agents    CLAUDE_CONFIG_DIR unset", status(env)
+    end
+  end
+
+  def test_status_of_a_daemon_that_recorded_nothing_says_so
+    with_env do |env|
+      start_daemon(env)
+      record(env).write!(pid: 1, patterns: [], env: {})
+      assert_equal "agents    not recorded (wf daemon restart records them)", status(env)
+    end
+  end
+
+  def test_a_config_it_cannot_read_still_records_claude_config_dir
+    with_env do |env|
+      config(env, "[agents]\nenv = [\"*\"]\n")
+      start_daemon(env.merge("CLAUDE_CONFIG_DIR" => "/cfg", "EXAMPLE_TOKEN" => "t"))
+      assert_equal({ "CLAUDE_CONFIG_DIR" => "/cfg" }, record(env).read["env"])
+    end
+  end
+end

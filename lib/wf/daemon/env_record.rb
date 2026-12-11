@@ -1,0 +1,79 @@
+# frozen_string_literal: true
+
+require "json"
+require "securerandom"
+require_relative "../agent_env"
+
+module Wf
+  class Daemon
+    # The agent variables (AgentEnv) a daemon was started with, values and
+    # all (Agent env 02b): written by the daemon at boot, kept after it
+    # exits, so a restart can start the next one with them and start and
+    # restart can say what changed. Mode 0600, as values may be secrets;
+    # what is said about them names variables, never values.
+    # {"pid", "patterns", "env"}.
+    class EnvRecord
+      CLAUDE = "CLAUDE_CONFIG_DIR"
+
+      # The whitelist in env's config; AgentEnv::ALWAYS when the config
+      # can't be read, as the daemon still starts.
+      def self.patterns(env)
+        Config.load(env).agent_env
+      rescue Config::Error
+        AgentEnv::ALWAYS
+      end
+
+      # One line per variable that differs between two records' env, in
+      # name order.
+      def self.changes(before, now)
+        d = AgentEnv.diff(before, now)
+        lines = d.changed.map { |n| [n, "differs from the last daemon's"] } +
+                d.unset.map { |n| [n, "is unset (was set)#{"; agents will use ~/.claude" if n == CLAUDE}"] } +
+                d.added.map { |n| [n, "is set (was unset)"] }
+        lines.sort.map { |n, said| "wf: the new daemon's #{n} #{said}" }
+      end
+
+      # wf daemon status's line: each pattern in order, a name as set or
+      # unset, a glob as the names it matched or none. Only
+      # CLAUDE_CONFIG_DIR's value is shown; others may be tokens.
+      def self.summary(record)
+        env = record["env"]
+        seen = []
+        record["patterns"].flat_map do |pattern|
+          matched = AgentEnv.select(env, [pattern]).keys
+          next ["#{pattern} #{pattern.include?("*") ? "none" : "unset"}"] if matched.empty?
+
+          names = matched - seen
+          seen.concat(names)
+          names.map { |n| n == CLAUDE ? "#{n}=#{env[n]}" : "#{n} set" }
+        end.join(", ")
+      end
+
+      def initialize(paths)
+        @paths = paths
+      end
+
+      # The record, or nil when there is none or it can't be read.
+      def read
+        h = JSON.parse(File.read(@paths.agent_env))
+        h if h.is_a?(Hash) && h["env"].is_a?(Hash) && h["patterns"].is_a?(Array)
+      rescue SystemCallError, JSON::ParserError
+        nil
+      end
+
+      def write!(pid:, patterns:, env:)
+        tmp = "#{@paths.agent_env}.tmp-#{SecureRandom.hex(4)}"
+        File.open(tmp, File::WRONLY | File::CREAT | File::EXCL, 0o600) do |f|
+          f.write("#{JSON.generate("pid" => pid, "patterns" => patterns, "env" => env)}\n")
+        end
+        File.rename(tmp, @paths.agent_env)
+      end
+
+      # What a daemon started with env records.
+      def record!(pid:, env:)
+        patterns = EnvRecord.patterns(env)
+        write!(pid: pid, patterns: patterns, env: AgentEnv.select(env, patterns))
+      end
+    end
+  end
+end

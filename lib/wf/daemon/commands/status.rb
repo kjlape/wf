@@ -41,6 +41,7 @@ module Wf
                         "pid #{answer["pid"]}#{"; #{note}" if note})"
           (answer["muxes"] || { "herdr" => answer["herdr"] }).each { |kind, said| @ctx.out.puts "#{kind.ljust(10)}#{said}" }
           @ctx.out.puts "hooks     #{hooks(now)}"
+          @ctx.out.puts "agents    #{agents(answer["pid"])}"
           live, paused = runs(answer["held"] || [], now)
           @ctx.out.puts "runs      #{live.size} live, #{paused.size} paused"
           (live + paused).each { |line| @ctx.out.puts "  #{line}" }
@@ -57,6 +58,15 @@ module Wf
           end.join(", ")
         rescue Config::Error
           Hooks::Health::CONFIG_ERROR
+        end
+
+        # The agent variables the daemon recorded at boot (EnvRecord), or
+        # that it recorded none (a daemon from before Agent env).
+        def agents(pid)
+          record = EnvRecord.new(@ctx.paths).read
+          return EnvRecord.summary(record) if record && record["pid"] == pid
+
+          "not recorded (wf daemon restart records them)"
         end
 
         # "running since <when>", or "stopping (<why>)" during a stop (09).
