@@ -20,6 +20,12 @@ module Wf
 
     # sources: { relative path => source }, the workflow first.
     def initialize(sources)
+      # Such a file's bytes, and so its digest, could be another bundle's:
+      # trusting the one would trust the other, whose code reads differently.
+      if sources.size == 1 && sources.values.first.b.start_with?(HEADER)
+        raise DSL::Error, "wf: #{sources.keys.first} starts as wf's own bundles do (#{HEADER.chomp}); take that line out"
+      end
+
       @sources = sources.freeze
       @bytes = if sources.size == 1
                  sources.values.first.b

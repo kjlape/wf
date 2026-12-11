@@ -251,12 +251,52 @@ module Wf
     rescue RunInputs::Error => e
       @err.puts "#{e.message}\nusage: wf run <workflow> [--input name=value]... <request>"
       64
-    rescue Store::Error, Loader::Untrusted, DSL::Error, Adapter::Error, Runner::Error, Git::Error, OwnerKey::Error,
+    rescue Loader::Untrusted => e
+      @err.puts e.message
+      wait_for_trust(e.bundle, workflow: name, request: request, inputs: inputs)
+      1
+    rescue Store::Error, DSL::Error, Adapter::Error, Runner::Error, Git::Error, OwnerKey::Error,
            Project::NoWorkflow, Config::Error, NotImplementedError => e
       @err.puts e.message
       1
     ensure
       detach&.restore
+    end
+
+    # What became of a refused run (Waiting#keep), with %s the hooks that
+    # send trust requests.
+    REFUSED = {
+      asked: "wf: or approve it in %s, where a request is on its way. Either way, this run then starts by itself in the background",
+      added: "wf: or approve it in %s, where this run is being added to the waiting request. " \
+             "Either way, it then starts by itself in the background",
+      waiting: "wf: this run is already waiting for that; it starts by itself in the background " \
+               "once the workflow is trusted, here or in %s",
+      declined: "wf: this run was declined in %s. To run it, trust the workflow, then run it again",
+      full: "wf: #{Waiting::MAX} runs are already waiting for this workflow to be trusted, so this one is not added. " \
+            "Run it again once it is",
+      too_long: "wf: this run's request is too long to show in %s, so it is not waiting there. " \
+                "Trust the workflow, then run it again"
+    }.freeze
+    NOTHING_SENT = "wf: the daemon is not running, and nothing is sent or started until it is: wf daemon start"
+
+    # Keeps a run refused because its workflow isn't trusted, and says so, if
+    # some hook sends trust requests. The refusal was said first, and whatever
+    # goes wrong here leaves it at that.
+    def wait_for_trust(bundle, workflow:, request:, inputs:)
+      *names, last = project.config.hooks.select { |h| h.sends.include?("trust") }.map(&:name)
+      return unless bundle && last && OwnerKey.load(OwnerKey.dir(@env))
+
+      asked_by = { "role" => @env["WF_ROLE"], "run" => @env["WF_RUN"] } unless @env["WF_ROLE"].to_s.empty?
+      kept = Waiting.new(@env, clock: @clock)
+                    .keep(root: project.state_root, project: project.name, dir: @cwd, workflow: workflow, request: request,
+                          inputs: inputs, bundle: bundle, branch: Git.branch(@cwd), asked_by: asked_by)
+      @err.puts format(REFUSED.fetch(kept), [names.join(", "), last].reject(&:empty?).join(" or "))
+      return unless %i[asked added waiting].include?(kept)
+
+      Projects.new(@env).note(project)
+      @err.puts NOTHING_SENT unless Daemon.lock_held?(Daemon::Paths.new(@env).lock)
+    rescue StandardError
+      nil
     end
 
     # wf run or wf resume in the owner's terminal, not as the daemon's child.

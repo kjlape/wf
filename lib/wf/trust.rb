@@ -38,7 +38,15 @@ module Wf
 
   # Reads, trust-checks and evaluates workflow files.
   module Loader
-    class Untrusted < StandardError; end
+    # bundle: the code that was refused.
+    class Untrusted < StandardError
+      attr_reader :bundle
+
+      def initialize(message = nil, bundle: nil)
+        super(message)
+        @bundle = bundle
+      end
+    end
 
     def self.digest(bytes) = Trust.digest(bytes)
 
@@ -60,7 +68,8 @@ module Wf
       digest = bundle.digest
       unless trust.trusted?(digest)
         covers = "; covers #{bundle.files.join(", ")}" if bundle.files.size > 1
-        raise Untrusted, "wf: #{display} is not trusted (sha256 #{digest}#{covers}). Review it, then run: wf trust #{digest}"
+        raise Untrusted.new("wf: #{display} is not trusted (sha256 #{digest}#{covers}). Review it, then run: wf trust #{digest}",
+                            bundle: bundle)
       end
 
       DSL.load(bundle.main, path: bundle.main_path, digest: digest, project: project, helpers: bundle.sources,
