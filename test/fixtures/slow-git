@@ -11,8 +11,10 @@ esac
 case "$hang" in
 ?*)
   if mv "$HOME/$hang" "$HOME/hung" 2>/dev/null; then
-    echo $$ > "$HOME/in-flight.tmp" && mv "$HOME/in-flight.tmp" "$HOME/in-flight"
-    sleep "$(cat "$HOME/hung")" || exit
+    seconds=$(cat "$HOME/hung")
+    # A builtin last: bash, interrupted while a command ends well, goes on.
+    echo $$ > "$HOME/in-flight"
+    sleep "$seconds" || exit
   fi
   ;;
 esac

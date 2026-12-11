@@ -345,9 +345,10 @@ class DaemonStopTest < Minitest::Test
       assert_equal "wf: pausing 2 runs; no new steps will start", lines[0]
       s, o = "#{script_run}@acme/storefront", "#{owner_run}@acme/storefront"
       # The owner run sees the request within 10 ms, so by the time the stop
-      # prints it, it may still wait on the owner or have paused already.
+      # prints it, it may still wait on the owner or have paused already, and
+      # its paused line may come before the script run's first.
       assert(lines[1..2].any? { |l| l.start_with?("  #{o}   owner   ") })
-      assert(lines[1..2].any? { |l| l.start_with?("  #{s}   script   work   script (until ") })
+      assert(lines.any? { |l| l.start_with?("  #{s}   script   work   script (until ") })
       assert_includes lines, "  #{s}   script   paused (after work)"
       assert_includes lines, "  #{o}   owner   paused (waiting on the owner)"
       assert_equal "wf: 2 runs paused; the daemon stopped. wf daemon start, then wf daemon resume --all", lines.last

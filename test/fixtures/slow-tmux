@@ -9,8 +9,10 @@ name=$(basename "$0")
 echo "$name $*" >> "$HOME/tmux-calls"
 hang() {
   if mv "$HOME/hang-$name" "$HOME/hung" 2>/dev/null; then
-    echo $$ > "$HOME/in-flight.tmp" && mv "$HOME/in-flight.tmp" "$HOME/in-flight"
-    sleep "$(cat "$HOME/hung")" || exit
+    seconds=$(cat "$HOME/hung")
+    # A builtin last: bash, interrupted while a command ends well, goes on.
+    echo $$ > "$HOME/in-flight"
+    sleep "$seconds" || exit
   fi
 }
 case "$name $1" in

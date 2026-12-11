@@ -48,6 +48,10 @@ clock.define_singleton_method(:sleep) do |seconds|
   super([seconds, 0.01].min)
   ticks.each(&:call)
 end
+# Nor does a prompt wait for a real agent to settle in its tmux pane.
+Wf::Adapters::Tmux.send(:remove_const, :SETTLE)
+Wf::Adapters::Tmux.const_set(:SETTLE, 0.01)
+
 # $WF_TEST_HERDR: the real herdr adapter, over the herdr $HERDR_BIN_PATH names.
 adapter = Wf::Adapters::Fake.new(script, clock: clock, post: ->(*) { 0 }) unless ENV.key?("WF_TEST_HERDR")
 exit Wf::CLI.start(args, env: ENV.to_h, cwd: dir, out: $stdout, err: $stderr, clock: clock, adapter: adapter)

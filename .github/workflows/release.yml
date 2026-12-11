@@ -1,5 +1,5 @@
 # A release: on a v* tag naming lib/wf.rb's VERSION, the tests (shared
-# out over four jobs, and skipped for a commit an earlier run of this workflow
+# out over eight jobs, and skipped for a commit an earlier run of this workflow
 # passed, as a dry run just before the tag does), then wf.gem
 # and wf.gem.sha256 (bin/release-assets) on the tag's GitHub release, where
 # `wf self-update` finds them (latest/download/ and download/<tag>/); then,
@@ -20,36 +20,32 @@ permissions:
   contents: read
 
 jobs:
-  # Whether a run of this workflow has passed for this very commit.
-  check:
-    runs-on: ubuntu-latest
+  test:
     permissions:
       actions: read
-    outputs:
-      tested: ${{ steps.passed.outputs.tested }}
+      contents: read
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+    env:
+      SHARD: ${{ matrix.shard }}/8
     steps:
-      - id: passed
+      # Whether a run of this workflow has passed for this very commit.
+      - id: earlier
+        name: Passed before?
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/release.yml/runs?head_sha=$GITHUB_SHA&status=success" --jq .total_count)
-          if [ "$passed" -gt 0 ]; then tested=true; else tested=false; fi
-          echo "tested=$tested" | tee -a "$GITHUB_OUTPUT"
+          echo "passed=$passed" | tee -a "$GITHUB_OUTPUT"
 
-  test:
-    needs: check
-    if: needs.check.outputs.tested != 'true'
-    runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        shard: [1, 2, 3, 4]
-    env:
-      SHARD: ${{ matrix.shard }}/4
-    steps:
       - uses: actions/checkout@v7
+        if: steps.earlier.outputs.passed == '0'
 
       # Ruby at mise.toml's pin; the tests need no herdr.
       - uses: jdx/mise-action@v5
+        if: steps.earlier.outputs.passed == '0'
         with:
           install_args: ruby
           # Only master's cache is one a tag's run can read.
@@ -58,20 +54,18 @@ jobs:
       # The gems in Gemfile.lock, into the Ruby's own gem directory (as on a
       # dev machine), where the install tests find their .gem files.
       - name: Install gems
+        if: steps.earlier.outputs.passed == '0'
         run: bundle install
 
       - name: Test
+        if: steps.earlier.outputs.passed == '0'
         run: |
           git config --global user.name "wf release"
           git config --global user.email "release@example.invalid"
           rake test
 
   release:
-    needs: [check, test]
-    # Not if any test failed or was cancelled; skipped only when already passed.
-    if: >-
-      !cancelled() && needs.check.result == 'success' &&
-      (needs.test.result == 'success' || (needs.test.result == 'skipped' && needs.check.outputs.tested == 'true'))
+    needs: test
     runs-on: ubuntu-latest
     permissions:
       contents: write
