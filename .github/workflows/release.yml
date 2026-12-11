@@ -1,5 +1,5 @@
 # A release: on a v* tag naming lib/wf.rb's VERSION, the tests (shared
-# out over four jobs, and skipped for a commit an earlier run of this workflow
+# out over eight jobs, and skipped for a commit an earlier run of this workflow
 # passed, as a dry run just before the tag does), then wf.gem
 # and wf.gem.sha256 (bin/release-assets) on the tag's GitHub release, where
 # `wf self-update` finds them (latest/download/ and download/<tag>/); then,
@@ -27,9 +27,9 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
     env:
-      SHARD: ${{ matrix.shard }}/4
+      SHARD: ${{ matrix.shard }}/8
     steps:
       # Whether a run of this workflow has passed for this very commit.
       - id: earlier
