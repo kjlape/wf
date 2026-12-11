@@ -13,7 +13,7 @@ module Wf
       Row = Data.define(:text, :hits)
 
       KEYS = { "up" => :up, "down" => :down, "enter" => :enter, "tab" => :tab, "esc" => :escape,
-               "ctrl-s" => :submit, "ctrl-o" => :open, "pgup" => :page_up, "pgdn" => :page_down,
+               "ctrl-s" => :submit, "ctrl-o" => :open, "ctrl-r" => :restore, "pgup" => :page_up, "pgdn" => :page_down,
                "home" => :home, "end" => :end }.freeze
 
       module_function
@@ -59,6 +59,8 @@ module Wf
       REPLY_PICK = bar("tab pick", "enter newline", "ctrl-o read all", "ctrl-s submit", "esc cancel")
       DISMISS = bar("enter newline", "ctrl-o read all", "ctrl-s dismiss", "esc cancel")
       STOP = bar("enter stop", "esc cancel")
+      # On an answer or reply form while its run has a draft (App#draft).
+      DRAFT = bar("ctrl-r bring back draft")
       START = bar("tab workflow", "up down field", "enter newline", "ctrl-s start", "esc cancel")
       RUNS = bar("up", "down", "enter view", "c clean", "n new run", "esc back", "q quit")
       RUNS_TERMINAL = bar("up", "down", "enter view", "D detach", "c clean", "n new run", "esc back", "q quit")

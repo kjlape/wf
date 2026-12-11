@@ -106,7 +106,7 @@ module Wf
       def footer(app, width)
         return [Buttons::Row.new(text: "error: #{app.shown_error}", hits: [[0, width, ACK]])] if app.shown_error
         return [plain(confirm_line(app.confirm)), *Buttons.rows(confirm_bar(app.confirm), width)] if app.confirm
-        return Buttons.rows(form_bar(app.form), width) if app.mode == :form
+        return Buttons.rows(form_bar(app), width) if app.mode == :form
         return [Buttons::Row.new(text: app.notice, hits: [[0, width, ACK]])] if app.notice
 
         Buttons.rows(bar(app), width)
@@ -125,8 +125,13 @@ module Wf
         end
       end
 
-      # A reply with options has a picker, so its bar has tab.
-      def form_bar(f) = f.options? ? Buttons::REPLY_PICK : FORM_BARS.fetch(f.kind)
+      # A reply with options has a picker, so its bar has tab. A draft to
+      # bring back has its button before the last one, esc.
+      def form_bar(app)
+        f = app.form
+        bar = f.options? ? Buttons::REPLY_PICK : FORM_BARS.fetch(f.kind)
+        app.draft ? [*bar[0...-1], *Buttons::DRAFT, bar.last] : bar
+      end
 
       def plain(text) = Buttons::Row.new(text: text, hits: [])
 
