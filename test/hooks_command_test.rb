@@ -212,6 +212,38 @@ class HooksCommandTest < Minitest::Test
     end
   end
 
+  # Trust and step hooks 13: the runs that wait for their workflow to be
+  # trusted, under each hook that sends trust requests.
+  def test_the_first_three_runs_waiting_for_trust_are_listed_under_a_hook_that_sends_them
+    with_env do |env, dir|
+      config(env, "#{hook("github", "a")}sends = [\"trust\"]\n#{hook("fizzy", "b")}")
+      list = -> { wf(env)[1].lines(chomp: true).map { |l| l[/  .*/] if l.start_with?("  ") }.compact }
+      refuse = lambda do |request, ago, code: HELLO, workflow: "fix"|
+        Wf::Waiting.new(env, clock: Wf::FakeClock.new(NOW - ago))
+                   .keep(root: "/r", project: "acme/storefront", dir: dir, workflow: workflow, request: request, inputs: {},
+                         bundle: Wf::Bundle.new("workflow.rb" => code))
+      end
+      assert_empty list.call
+      refute Dir.exist?(Wf::Waiting.dir(env)), "listing writes nothing"
+
+      trusted = Wf::Bundle.new("workflow.rb" => "# trusted\n")
+      refuse.call("for the daemon to start", 9000, code: trusted.main)
+      Wf::Trust.from_env(env).trust!(trusted.digest)
+      refuse.call("rename the export menu", 7200)
+      refuse.call("by hand", 7200)
+      Wf::Waiting.new(env, clock: Wf::FakeClock.new(NOW)).change { |r| r[1]["runs"][1]["state"] = "withdrawn" }
+      refuse.call("two\n\nlines \u202E #{"x" * 200}", 60)
+      refuse.call("a", 12, workflow: "e\u0000")
+      refuse.call("the fourth", 5)
+      assert_equal ["  waiting for trust: fix \"rename the export menu\" (acme/storefront), 2h ago",
+                    "  waiting for trust: fix \"two lines <U+202E> #{"x" * 187}…\" (acme/storefront), 1m ago",
+                    "  waiting for trust: e<U+0000> \"a\" (acme/storefront), 12s ago"], list.call
+      code, out, = wf(env)
+      assert_equal 0, code
+      assert_match(/\Agithub .*\n(  waiting for trust: .*\n){3}fizzy .*\n\z/, out)
+    end
+  end
+
   def test_an_unreadable_state_file_is_never_polled
     with_env do |env, dir|
       two_hooks(env, dir)
