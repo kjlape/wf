@@ -1,6 +1,6 @@
 # 03: a step's answer says where it came from, and can't land on a later visit
 
-Status: not started.
+Status: done (built 2026-12-11; `rake test` passes under C.UTF-8 and C; `wf status` prints nothing new, see Decisions).
 
 - **Depends on:** none. **Parallel with:** 01, 02 (wave 0). **Lane:** C (event).
 - **Size:** S, est ~80 LOC (bottom-up ~53 × 1.5; analogue: inbox-hooks 04). **Axis:** data variant.
@@ -28,7 +28,10 @@ A step answered with `via` shows `via github (octocat)` in `wf show`; answering 
 
 ## Decisions (made while building)
 
-None yet.
+- **`via` is in the exit's cell** of the step's row (`approve  via github (octocat)`), not at the row's end, where a narrow terminal would cut it.
+- **The row reads the fold's `via`**, never the payload's, so one an agent wrote isn't shown.
+- **A refusal names the visit's step**, not the one the run has moved on to. A visit still open in a paused or stale run gets today's refusals ("it is paused", "is not live"), not "no longer waiting".
+- **Open: `wf status` has no step rows**, so there is no row to put `via` in. Left as it was; whether it should say it, and where, is the owner's to say.
 
 ## Deployment
 
