@@ -300,12 +300,12 @@ Which question went to which remote item is kept per hook in `~/.local/state/wf/
 
 ### Forwarding steps
 
-A hook whose `sends` has `steps` also sends each step of your own (`by: :owner`) that a live run is waiting at, through the same passes. Every such step goes out, from every project; no workflow has to change. The item shows the step's question, the run's request and the latest step's report, then the step's exits, one comment each:
+A hook whose `sends` has `steps` also sends each step of your own (`by: :owner`) that a live run is waiting at, through the same passes. Every such step goes out, from every project; no workflow has to change. The item shows the step's question, with the results its `shows:` names, then the run's request and the latest step's report, then the step's exits, one comment each. A result is there in full, going on in comments if need be, where `wf inbox` shows a long one's opening:
 
 - **Answer:** 👍 an exit. It answers the step as `wf answer` would, `via github (octocat)` in `wf show`. To add a note, comment first, then 👍 the exit.
 - A comment alone answers nothing, nor does a 👍 on your own comment: a step has to end in one of its exits.
 
-An item is for one visit to the step. When the run comes back to it, that's a new item, and a late 👍 on the old one answers nothing. A run that's paused or stale holds the answer, as below. A step too long for the service goes out without its exits, with the `wf answer` command to answer it in wf.
+An item is for one visit to the step. When the run comes back to it, that's a new item, and a late 👍 on the old one answers nothing. A run that's paused or stale holds the answer, as below. A step too long for the service, or with a result wf can't read in full, goes out without its exits, with the `wf answer` command to answer it in wf.
 
 Before you turn it on:
 

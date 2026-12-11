@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
+require "digest"
 require_relative "../../projection"
+require_relative "../../render"
 require_relative "../../signatures"
 require_relative "../../visible"
 require_relative "../../actions/answer"
@@ -20,6 +22,7 @@ module Wf
         NAME = "step"
 
         # What the item says.
+        RESULT = "### %<step>s (%<exit>s)" # as Render's
         REQUEST = "The run's request:"
         REPORT = "The latest report (%<step>s, %<exit>s):"
         NO_TEXT = "(no text)"
@@ -63,12 +66,10 @@ module Wf
 
         # Too long to show whole: its question, to be answered in wf.
         def instead(outgoing, result)
-          return unless result["too_long"]
-
           item = outgoing.body[:item]
-          exits = item[:choices].map { |c| c[:label] }.join("|")
-          text = format(TOO_LONG, run: Hooks.run_of(outgoing.key), exits: exits)
-          outgoing.with(body: { item: { **item, body: [{ text: text }], choices: [] } })
+          return if !result["too_long"] || item[:choices].empty?
+
+          outgoing.with(body: { item: short(item) })
         end
 
         # An item without choices can't be answered on the service.
@@ -138,25 +139,67 @@ module Wf
 
         private
 
+        # A blob of the run's that can't be read whole.
+        class Unread < StandardError; end
+
         # The item a forward sends. Every word of it that isn't wf's is made
         # visible, and what isn't the step's own question is shown as it is.
+        # With anything in it that wf can't read whole, it's the short one.
         def item(store, project, key, waiting, events, state, _started_at)
-          text = waiting.question.to_s
+          item = { kind: NAME, key: key, project: project, title: Visible.call(waiting.step), body: [],
+                   choices: waiting.exits.map { |label| { label: Visible.call(label) } } }
+          turn = events.find { |e| e["id"] == waiting.turn }["payload"]
+          question = question(store, turn)
+          title = Visible.call(question).strip.lines.first.to_s.strip
+          item[:title] = title unless title.empty?
+          body = [{ text: question }, *results(store, turn, state, question), *request_and_report(store, events, state),
+                  { text: ["run #{waiting.run}", project, state.workflow, waiting.step].join(" · ") }, { text: HOW }]
+          { **item, body: body.map { |block| block.transform_values { |v| Visible.call(v) } } }
+        rescue Unread
+          short(item)
+        end
+
+        # The item without what it shows or its exits, which only wf can take.
+        def short(item)
+          exits = item[:choices].map { |c| c[:label] }.join("|")
+          { **item, body: [{ text: format(TOO_LONG, run: Hooks.run_of(item[:key]), exits: exits) }], choices: [] }
+        end
+
+        # What the step asks: its prompt, up to the results it shows.
+        def question(store, turn) = whole(store, turn[turn["shows"] ? "opening_ref" : "prompt_ref"])
+
+        # The results it shows (shows:), in full. The prompt may have only a
+        # result's opening, and the log of an older wf doesn't say whose.
+        def results(store, turn, state, question)
+          raise Unread if !turn["shows"] && question.scrub.match?(Render::EARLIER_CUT)
+
+          turn["shows"].to_a.flat_map do |id|
+            report = state.completed.find { |c| c["id"] == id } or raise Unread
+            shown(store, format(RESULT, **said(report)), report["text_ref"])
+          end
+        end
+
+        # The run's request, and its latest report.
+        def request_and_report(store, events, state)
           request = events.find { |e| e["type"] == "run.started" }&.dig("payload", "request_ref")
           report = state.completed.last
-          about = report && format(REPORT, step: report["step"], exit: report["exit"])
-          body = [{ text: text }, *shown(store, REQUEST, request), *(shown(store, about, report["text_ref"]) if report),
-                  { text: ["run #{waiting.run}", project, state.workflow, waiting.step].join(" · ") }, { text: HOW }]
-          title = Visible.call(text).strip.lines.first.to_s.strip
-          { kind: NAME, key: key, project: project, title: title.empty? ? waiting.step : title,
-            body: body.map { |block| block.transform_values { |v| Visible.call(v) } },
-            choices: waiting.exits.map { |label| { label: Visible.call(label) } } }
+          [*shown(store, REQUEST, request), *(shown(store, format(REPORT, **said(report)), report["text_ref"]) if report)]
         end
+
+        def said(report) = { step: report["step"], exit: report["exit"] }
 
         # A heading and a blob under it.
         def shown(store, heading, ref)
-          text = Views.blob_text(store, ref).to_s
+          text = ref ? whole(store, ref) : ""
           [{ text: heading }, text.scrub.strip.empty? ? { text: NO_TEXT } : { literal: text }]
+        end
+
+        # A blob's text, or Unread unless that is what was written.
+        def whole(store, ref)
+          text = store.blob(ref)
+          Digest::SHA256.hexdigest(text) == ref ? text : raise(Unread)
+        rescue Store::Error, SystemCallError
+          raise Unread
         end
 
         # A whitelisted 👍 on its giver's own comment. (Answers notes others'.)

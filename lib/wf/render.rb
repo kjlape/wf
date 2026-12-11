@@ -13,6 +13,8 @@ module Wf
     EARLIER_TEXT_LIMIT = 2000
     EARLIER_HEAD_LINES = 20
     EARLIER_HEAD_CHARS = 1000
+    # The line after an opening.
+    EARLIER_CUT = /^\[wf: \d+ characters in all; read the whole result: /
 
     # earlier: [{step:, exit:, text:, path:}] for each completed step, oldest
     # first. base: the commit the run's worktree started from, if any.
@@ -90,25 +92,17 @@ module Wf
       "#{step.prompt}\n#{earlier_section(earlier, base, fresh: :chosen)}"
     end
 
+    # What that prompt says before its results.
+    def owner_opening(step:, base: nil)
+      "#{step.prompt}\n#{earlier_head(base, fresh: :chosen).join("\n")}\n"
+    end
+
     NOT_REPEATED = "Results you were shown before are not repeated; wf show $WF_RUN lists them all."
 
     def earlier_section(earlier, base, fresh: true, wf: "wf", run: nil)
       return "" if earlier.empty?
 
-      base_line = if run
-                    "The run started from commit #{base}; `git diff #{base}` shows the run's changes so far."
-                  else
-                    "The run started from commit #{base} ($WF_BASE); `git diff $WF_BASE` shows the run's changes so far."
-                  end
-      not_repeated = run ? NOT_REPEATED.sub("wf show $WF_RUN") { "#{wf} show #{run}" } : NOT_REPEATED
-      lines = if fresh == :chosen
-                ["", "## Earlier steps (chosen for this step)", *(base_line if base)]
-              elsif fresh
-                ["", "## Earlier steps",
-                 *(base_line if base)]
-              else
-                ["", "## Earlier steps (new since your last turn)", not_repeated]
-              end
+      lines = earlier_head(base, fresh: fresh, wf: wf, run: run)
       earlier.each do |e|
         text = e[:text].to_s.strip
         lines << ""
@@ -120,6 +114,23 @@ module Wf
         end
       end
       "#{lines.join("\n")}\n"
+    end
+
+    # The section's lines before its results.
+    def earlier_head(base, fresh: true, wf: "wf", run: nil)
+      base_line = if run
+                    "The run started from commit #{base}; `git diff #{base}` shows the run's changes so far."
+                  else
+                    "The run started from commit #{base} ($WF_BASE); `git diff $WF_BASE` shows the run's changes so far."
+                  end
+      not_repeated = run ? NOT_REPEATED.sub("wf show $WF_RUN") { "#{wf} show #{run}" } : NOT_REPEATED
+      if fresh == :chosen
+        ["", "## Earlier steps (chosen for this step)", *(base_line if base)]
+      elsif fresh
+        ["", "## Earlier steps", *(base_line if base)]
+      else
+        ["", "## Earlier steps (new since your last turn)", not_repeated]
+      end
     end
 
     def opening(text)

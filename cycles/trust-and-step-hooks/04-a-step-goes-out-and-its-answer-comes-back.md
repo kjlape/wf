@@ -67,6 +67,10 @@ The note for a 👍 on one's own comment: `a step is answered by a 👍 on one o
 - **The too-long text names the run as `<run>@<project>`,** which works from any directory.
 - **A report or request with no text** shows as `(no text)`.
 - **Strings beyond the approved ones, for the owner:** the note `a step is answered by a 👍 on one of its exits`; questions' notes in a step's words (`the step was already answered`, `the step already ended`, `held answer dropped: the step was answered via github`, `... in wf`); `too long to show`; `(no text)`.
+- **What a step shows (`shows:`) is shown in full** (the owner's decision, 2026-12-11), not wf's opening of a long result and the path of its file. An owner step's `turn.started` with `shows:` now records `shows` (the reports' ids) and `opening_ref` (what the prompt says before them), since the prompt has only the openings. wf's own displays keep the prompt, so `wf show`'s event tail, which lists an event's fields, lists these two as well.
+- **Each result is its heading (`### review (done)`), then a `literal`,** as the request and the report are, rather than `text` as it was inside the question. The approved layout is unchanged, as it says nothing of `shows:`; but in full, as Markdown, a result would have had far more room to pass for the rest of the item.
+- **What wf can't read in full sends the short form:** a result, report, request or question whose blob is missing, unreadable or not what was written (its digest), a shown report the log lacks, and a prompt from an older wf that cuts a result. Its words are those for too long. If the question is what can't be read, its title is the step's name.
+- **The latest report and the request were already in full.** A script's output over 256 KB is cut when it's captured, and says so in its first line; nothing has the rest.
 
 ## Deployment
 

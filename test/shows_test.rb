@@ -105,6 +105,26 @@ class ShowsTest < Minitest::Test
     end
   end
 
+  # What goes out through a hook shows the results whole, so the log says which
+  # they are, and what the prompt says before them.
+  def test_an_owner_step_with_shows_records_which_results_it_shows
+    top = %(agent :reviewer, launch: "claude"\nhuman :owner\n)
+    body = <<~RUBY
+      r = step :review, by: :reviewer, prompt: "Review."
+      step :approve, by: :owner, prompt: "Ship it?", shows: [r]
+    RUBY
+    script = { "roles" => { "reviewer" => { "on_prompt" => [post("done", "Looks right.")] } },
+               "owner" => { "on_turn" => [[{ "post" => { "as" => "owner", "exit" => "done", "text" => "yes" } }]] } }
+    play(script, workflow: workflow(body, top: top)) do |at, _events|
+      turn = at.events.select { |e| e["type"] == "turn.started" }.last["payload"]
+      review = at.events.find { |e| e["type"] == "step.reported" }
+      assert_equal [review["id"]], turn["shows"]
+      opening = at.store.blob(turn["opening_ref"])
+      assert_equal "Ship it?\n\n## Earlier steps (chosen for this step)\n", opening
+      assert at.store.blob(turn["prompt_ref"]).start_with?(opening)
+    end
+  end
+
   def test_an_owner_step_without_shows_is_unchanged
     top = %(agent :reviewer, launch: "claude"\nhuman :owner\n)
     body = <<~RUBY
@@ -116,6 +136,7 @@ class ShowsTest < Minitest::Test
     play(script, workflow: workflow(body, top: top)) do |at, _events|
       turn = at.events.select { |e| e["type"] == "turn.started" }.last
       assert_equal "Ship it?", at.store.blob(turn["payload"]["prompt_ref"])
+      assert_empty turn["payload"].keys & %w[shows opening_ref]
     end
   end
 
