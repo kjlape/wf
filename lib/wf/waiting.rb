@@ -168,7 +168,13 @@ module Wf
     # Takes a run that somebody typed by hand off the list, when it waits for
     # this code: it runs now, so it isn't to start by itself as well.
     def withdraw(dir:, workflow:, request:, inputs:, digest:)
-      run = words(dir: dir, workflow: workflow, request: request, inputs: inputs)
+      return if startable(digest).empty?
+
+      run = begin
+        words(dir: dir, workflow: workflow, request: request, inputs: inputs)
+      rescue Error
+        return # one that isn't UTF-8 was never kept
+      end
       same = ->(requests) { startable(digest, requests).select { |_, r| same?(r, run) } }
       return if same.(requests).empty?
 
