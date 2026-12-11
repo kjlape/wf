@@ -4,7 +4,7 @@ require "test_helper"
 
 # Trust and step hooks 13: a run refused because nobody trusts its workflow
 # asks for that through each hook that sends trust requests
-# (Hooks::Kinds::Trust). One request, one item; nothing on it is an answer yet.
+# (Hooks::Kinds::Trust). One request, one item. Answers are in hooks_trust_approve_test.rb.
 class HooksTrustTest < Minitest::Test
   include WfTestHelpers
 
@@ -376,24 +376,6 @@ class HooksTrustTest < Minitest::Test
     @answers["add"] = { "posts" => { "added w-2" => "c" } }
     pass
     assert_equal({ "item" => "a", "react" => "b", "added w-2" => "c" }, item["posts"])
-  end
-
-  # -- not an answer yet --
-
-  def test_nothing_said_on_it_is_an_answer
-    refused("add a button")
-    pass
-    @answers["poll"] = { "signals" => [
-      { "key" => key, "kind" => "comment", "id" => "c", "author" => "octocat", "text" => "React here", "at" => "2026-12-11T09:00:00Z",
-        "react" => true },
-      { "key" => key, "kind" => "thumbs_up", "comment_id" => "c", "by" => "octocat", "at" => "2026-12-11T09:01:00Z" },
-      { "key" => key, "kind" => "thumbs_down", "comment_id" => "c", "by" => "octocat", "at" => "2026-12-11T09:02:00Z" }
-    ], "posts" => {} }
-    before = item
-    assert_nil pass
-    assert_equal [before, [], 0, 0], [item, state.ignored, @pass.counts["answered"], @pass.counts["held"]]
-    refute trust.trusted?(@code.digest)
-    assert_equal [%w[waiting], nil], [states, request["ended"]]
   end
 
   # -- the end --
