@@ -66,7 +66,7 @@ module Wf
 
     def self.load(env)
       path = path(env)
-      values = File.exist?(path) ? parse(File.read(path), path) : {}
+      values = File.exist?(path) ? parse(File.read(path, encoding: "UTF-8"), path) : {}
       new(path, values, home(env))
     end
 

@@ -31,6 +31,17 @@ class ConfigTest < Minitest::Test
     end
   end
 
+  # As under systemd without LANG.
+  def test_a_value_is_read_as_utf_8_whatever_the_locale
+    load(%([hooks.fizzy]\nadapter = "wf-hook-fizzy"\nwhitelist = ["größe@example.com"]\nboard = "Anfragen 👍" # für später\n)) do |_, tmp|
+      script = 'hook, = Wf::Config.load(ENV.to_h).hooks; print JSON.generate([hook.whitelist, hook.settings])'
+      out, err, status = Open3.capture3(env_for(tmp).merge("LC_ALL" => "C"), RbConfig.ruby, "-I", File.expand_path("../lib", __dir__),
+                                        "-rwf", "-e", script)
+      assert status.success?, err
+      assert_equal [["größe@example.com"], { "board" => "Anfragen 👍" }], JSON.parse(out.force_encoding("UTF-8"))
+    end
+  end
+
   def test_none_and_absent_mean_no_limit
     load(%([daemon]\nstop_timeout = "none"\n)) { |c| assert_nil c.daemon_stop_timeout }
     load(%([daemon]\n)) { |c| assert_nil c.daemon_stop_timeout }
