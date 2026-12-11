@@ -5,11 +5,12 @@ module Wf
     module Commands
       # `wf daemon install`: the systemd user unit with linger (D9), so the
       # daemon starts at boot with no login and restarts after a crash. The
-      # unit gives agents the config's whitelisted variables from this shell
-      # and, for a name this shell lacks, from the last daemon's record
-      # (EnvRecord), as restart restores them; --fresh-env takes this
-      # shell's alone. Where each came from is named on out, and a name the
-      # unit leaves unset on err, never a value.
+      # unit gives agents the config's whitelisted variables: the last
+      # daemon's record (EnvRecord) over this shell's, by start's rule
+      # (EnvRecord.restore, 05), each kept over another of the shell's
+      # named on err as start names it; --fresh-env takes this shell's
+      # alone. Where each came from is named on out, and a name the unit
+      # leaves unset on err, never a value.
       class Install
         USAGE = "usage: wf daemon install [--fresh-env]"
         DETACHED = "wf: the daemon was started without systemd; wf daemon restart moves it under systemd"
@@ -35,8 +36,10 @@ module Wf
 
           patterns = Config.load(@ctx.env).agent_env
           shell = AgentEnv.select(@ctx.env, patterns)
-          recorded = fresh ? {} : recorded(patterns).reject { |name, _| shell.key?(name) }
-          agents = shell.merge(recorded).sort.to_h
+          last = EnvRecord.new(@ctx.paths).read unless fresh
+          env, kept = last ? EnvRecord.restore(@ctx.env, last, patterns) : [@ctx.env, []]
+          agents = AgentEnv.select(env, patterns)
+          recorded = agents.reject { |name, _| shell.key?(name) }
           systemd = @ctx.systemd
           running = !@ctx.status.nil?
           # A daemon running with no unit was started without systemd: starting
@@ -45,7 +48,8 @@ module Wf
           changed = systemd.install!(bin_dir: @ctx.bin_dir, path: @ctx.env["PATH"].to_s,
                                      user: Systemd.user(@ctx.env), start: !detached, agents: agents)
           @ctx.out.puts "wf: the unit changed; wf daemon restart picks it up" if changed && running
-          say_sources(shell, recorded, unset(patterns, agents))
+          kept.each { |line| @ctx.err.puts line }
+          say_sources(shell.select { |name, value| agents[name] == value }, recorded, unset(patterns, agents))
           @ctx.out.puts DETACHED if detached
           return 1 unless (answer = @ctx.await_status)
 
@@ -61,13 +65,6 @@ module Wf
         end
 
         private
-
-        # The last daemon's recorded variables the whitelist still matches;
-        # {} without a record.
-        def recorded(patterns)
-          last = EnvRecord.new(@ctx.paths).read
-          last ? AgentEnv.select(last["env"], patterns) : {}
-        end
 
         # The whitelist's plain names (not globs, nor ones never picked) the
         # unit leaves unset.

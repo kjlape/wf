@@ -24,9 +24,9 @@ module Wf
                                                     one's agent variables, or with --fresh-env this
                                                     shell's
         wf daemon install [--fresh-env]             start the daemon at boot (a systemd user unit); it
-                                                    gives agents this shell's agent variables, and the
-                                                    last daemon's for any this shell lacks unless
-                                                    --fresh-env
+                                                    gives agents the last daemon's agent variables
+                                                    over this shell's, or with --fresh-env this
+                                                    shell's
         wf daemon uninstall                         remove the unit
       TEXT
 

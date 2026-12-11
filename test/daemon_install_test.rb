@@ -370,27 +370,43 @@ class DaemonInstallTest < Minitest::Test
 
   # 04c: a name this shell lacks comes from the last daemon's record, as a
   # restart restores it, and install says which came from where. The
-  # record's names the whitelist no longer matches are left out.
-  def test_install_takes_what_this_shell_lacks_from_the_last_daemons_record_and_says_so
+  # record's names the whitelist no longer matches are left out. 05 (owner):
+  # the record wins over a different value in the shell, as start and
+  # restart restore, and each kept is named on err as they name it.
+  def test_install_takes_the_last_daemons_record_over_this_shell_and_says_so
     with_env do |env, dir|
       agents_config(env, "[agents]\nenv = [\"EXAMPLE_*\"]\n")
       write_record(env, { "CLAUDE_CONFIG_DIR" => "#{dir}/claude", "EXAMPLE_KEY" => "old", "EXAMPLE_TOKEN" => "t0k",
                           "DROPPED_TOKEN" => "gone" })
-      env["EXAMPLE_KEY"] = "new"
+      env.merge!("EXAMPLE_KEY" => "new", "EXAMPLE_USER" => "u")
       recorder(env) do |rec|
         code, out, err = wf(env, "install", run: rec.to_proc)
         assert_equal 0, code, err
-        assert_equal "", err
+        assert_equal "wf: kept the last daemon's EXAMPLE_KEY (this shell's differs; --fresh-env takes it)\n", err
         unit = File.read(unit_path(env))
         assert_includes unit, "Environment=CLAUDE_CONFIG_DIR=#{dir}/claude\n"
-        assert_includes unit, "Environment=EXAMPLE_KEY=new\n"
+        assert_includes unit, "Environment=EXAMPLE_KEY=old\n"
         assert_includes unit, "Environment=EXAMPLE_TOKEN=t0k\n"
+        assert_includes unit, "Environment=EXAMPLE_USER=u\n"
         refute_includes unit, "DROPPED_TOKEN"
-        assert_equal "wf: the unit gives agents EXAMPLE_KEY from this shell; wf daemon install again updates them\n" \
+        assert_equal "wf: the unit gives agents EXAMPLE_USER from this shell; wf daemon install again updates them\n" \
                      "wf: the unit gives agents CLAUDE_CONFIG_DIR, EXAMPLE_TOKEN from the last daemon's record, " \
                      "as this shell has none; wf daemon install --fresh-env leaves them out\n" \
                      "wf: the daemon starts at boot and is running (wf #{Wf::VERSION}, pid #{Process.pid})\n", out
         refute_includes out + err, "t0k"
+      end
+    end
+  end
+
+  def test_install_with_fresh_env_takes_this_shells_over_the_record
+    with_env do |env, dir|
+      write_record(env, { "CLAUDE_CONFIG_DIR" => "#{dir}/claude" })
+      env["CLAUDE_CONFIG_DIR"] = "#{dir}/mine"
+      recorder(env) do |rec|
+        code, _, err = wf(env, "install", "--fresh-env", run: rec.to_proc)
+        assert_equal 0, code, err
+        assert_equal "", err
+        assert_includes File.read(unit_path(env)), "Environment=CLAUDE_CONFIG_DIR=#{dir}/mine\n"
       end
     end
   end
