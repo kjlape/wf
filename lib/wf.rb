@@ -2,6 +2,10 @@
 
 require "time"
 
+# Loaded on first use: only reading a workflow's source needs it, and most
+# commands do not.
+autoload :Prism, "prism"
+
 module Wf
   VERSION = "0.7.1"
   ROOT = File.expand_path("..", __dir__)

@@ -1,7 +1,6 @@
 # frozen_string_literal: true
 
 require "rubygems"
-require "prism"
 
 module Wf
   # `wf migrate <from> <to>`: what a project's workflow must change to move

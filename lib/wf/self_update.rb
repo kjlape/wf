@@ -1,11 +1,9 @@
 # frozen_string_literal: true
 
 require "digest"
-require "net/http"
 require "openssl"
 require "rubygems/package"
 require "tmpdir"
-require "uri"
 
 module Wf
   # `wf self-update [--to <version>]`: fetches a release's wf.gem from a
@@ -90,6 +88,7 @@ module Wf
     end
 
     def fetch(url, redirects = REDIRECTS)
+      require "net/http" # here: its load is a third of wf's, for this one command
       uri = URI(url)
       return File.binread(uri.path) if uri.scheme == "file"
       raise Error, "wf: #{url}: only https and file releases" unless %w[https http].include?(uri.scheme)
