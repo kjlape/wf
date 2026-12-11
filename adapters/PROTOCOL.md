@@ -81,7 +81,7 @@ Request:
 - `question.text` is the question in full and may span lines. `options` is `[]` for a question without options; with options there are 2 to 4, and each `description` is a string or `null`. `seq` is an integer. `asked_at` is ISO 8601 in UTC.
 - The adapter creates one item (an issue, a card) showing the question, the run, project, step and role, how to answer (below), and the key's marker. Then, for a question with options, it posts **one comment per option**, in order, each with its `wf:option N` marker.
 - How to answer, for the item's text: with options, *👍 the option you pick. To add a note, comment first, then 👍 the option. To answer in your own words, comment and 👍 your own comment.* Without options, *comment to answer.* Each adapter words this for its service.
-- If an item with the key's marker exists already, it returns that item and posts nothing.
+- If an item with the key's marker exists already, it returns that item and creates no other. It completes an item that a failed `forward` left partly made: for each option whose `wf:option N` comment is missing, it posts that comment, and it never posts a second copy of one that is there.
 
 Result:
 
