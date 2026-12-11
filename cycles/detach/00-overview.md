@@ -61,7 +61,7 @@ The owner answered the open questions Q1 to Q8 of the first draft. The slices ca
 
 ### Q2. The handover: release, then resume
 
-The runner records the move (Q3), leaves `Store#hold`, and sends the daemon's existing `resume` op with its own `Daemon::ENV_KEYS` env and the run's root and `run.started.dir`. The daemon's `run.started{cause: resume}` (the op's `ok`) is the agreement; then the runner prints its line and exits 0. Two holders are impossible (flock and `Resume.prepare`'s live check); nobody holds the lock only while the child spawns, and the op writes its registry entry before it spawns. If the daemon refuses or doesn't answer, the runner takes the lock back, carries on, and says `wf: the daemon could not take r-x (<error>); r-x stays in this terminal` (slice 06; owner-approved wording). `Resume.prepare` and the `resume` op are unchanged.
+The runner records the move (Q3), leaves `Store#hold`, and sends the daemon's existing `resume` op with its own `Daemon::ENV_KEYS` env (and an empty `TMUX_TMPDIR` when it has none, so that the daemon's own does not send the child to another tmux server) and the run's root and `run.started.dir`. The daemon's `run.started{cause: resume}` (the op's `ok`) is the agreement; then the runner prints its line and exits 0. Two holders are impossible (flock and `Resume.prepare`'s live check); nobody holds the lock only while the child spawns, and the op writes its registry entry before it spawns. If the daemon refuses or doesn't answer, the runner takes the lock back, carries on, and says `wf: the daemon could not take r-x (<error>); r-x stays in this terminal` (slice 06; owner-approved wording). `Resume.prepare` and the `resume` op are unchanged.
 
 Taking the run back does not depend on `wf resume`'s checks (review round): where they would refuse (the source no longer trusted, the owner's key gone, git failing, the mux down), the runner goes on with what it already has loaded. It can't keep a run that ended meanwhile, that another runner took, or whose log it can't read or write.
 
@@ -70,13 +70,16 @@ Taking the run back does not depend on `wf resume`'s checks (review round): wher
 - A new runner event, `run.detached{by, via: "command" | "key", step, waiting: null | "agent" | "owner" | "question"}`, written by the terminal's runner under its lock just before it lets go. The projection lists it as changing no state.
 - `wf show`'s header gets `detached: <when> to the daemon (via wf detach)` or `detached: <when> to the daemon (via Ctrl-\)`, naming the route (owner-approved wording). A TUI detach goes through `wf detach`, so it reads `via wf detach`.
 - A detach is not counted in `resumed: n×`.
-- `run.started` records `holder: "terminal" | "daemon"`, the kind of process that took the run (review round). A `run.started` after a `run.detached` is a move to the daemon unless its holder is a terminal: another `wf resume` that took the run in the handover's window is a resume, and the terminal and `wf detach` say `wf: r-x is now held by another runner`. A log without `holder` reads as before.
+- `run.started` records `holder: "terminal" | "daemon"`, the kind of process that took the run (review round). A `run.started` after a `run.detached` is a move to the daemon unless its holder is a terminal: another `wf resume` that took the run in the handover's window is a resume, which `wf show` counts (`resumed: 1×`; owner-confirmed 2026-12-10), and the terminal and `wf detach` say `wf: r-x is now held by another runner`. A log without `holder` reads as before.
 
 ### Q4. The key in the run's own terminal: Ctrl-\
 
-Ctrl-\, by trapping SIGQUIT in a terminal runner. No raw mode and no reader thread; the terminal stays cooked. Ctrl-C keeps its meaning. The terminal sends SIGQUIT to the runner's whole process group, so the herdr and git calls the runner makes ignore it; they stay in the group, so Ctrl-C still reaches them and git can still prompt at the terminal (`lib/wf/subprocess.rb`).
+Ctrl-\, by trapping SIGQUIT in a terminal runner. No raw mode and no reader thread; the terminal stays cooked. Ctrl-C keeps its meaning. The terminal sends SIGQUIT to the runner's whole process group, so the herdr, tmux, ps and git calls the runner makes ignore it; they stay in the group, so Ctrl-C still reaches them and git can still prompt at the terminal (`lib/wf/subprocess.rb`).
 
 Ctrl-C during a handover finishes the handover first (owner-decided, review round). If the daemon takes the run, it goes on there and the terminal prints its usual detached line. If the daemon refuses or doesn't answer, the runner takes the run back and ends it `interrupted`. Pressing it again changes nothing, except that it cuts the run's cleanup short, as ever.
+
+- The first Ctrl-C prints one line at once, `wf: waiting for the daemon to answer about r-x; then r-x ends or stays in the daemon`; later ones print nothing (owner-decided 2026-12-10). One pressed first after the daemon has answered prints nothing.
+- When the daemon then refuses, the terminal prints `wf: the daemon could not take r-x (<error>)`, without `; r-x stays in this terminal`, and then the usual interrupted line (owner-decided 2026-12-10). Without a Ctrl-C the line is unchanged (Q2).
 
 Where Ctrl-\ isn't trapped (stdin isn't a tty), the start-up and resumed lines leave the key out: `wf detach r-x moves it to the daemon` (owner-approved wording, review round).
 

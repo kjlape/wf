@@ -1,6 +1,6 @@
 # wf
 
-Run a workflow (a Ruby file you write) by launching AI coding agents in herdr tabs. Everything is recorded as an append-only event log, and the run moves on when an agent posts a structured result.
+Run a workflow (a Ruby file you write) by launching AI coding agents in herdr tabs or tmux windows. Everything is recorded as an append-only event log, and the run moves on when an agent posts a structured result.
 
 ```ruby
 # workflow.rb
@@ -36,7 +36,7 @@ brew install kjlape/tap/wf   # macOS or Linux, with Homebrew; brew upgrade wf to
 curl -fsSL https://github.com/kjlape/wf/releases/latest/download/install.sh | sh
                      # without Homebrew: needs Ruby 3.3+ (or mise); wf self-update to update
 bin/install          # from this checkout: wf at ~/.local/bin/wf, with its own Ruby and gems
-wf --version         # wf 0.4.0 (<commit>, installed <time>)
+wf --version         # wf 0.6.1 (<commit>, installed <time>)
 wf self-update       # the latest release, beside this one (--to <version> to go back)
 wf migrate           # after an upgrade: the steps from the workflow's wf_version to this wf, as a skill
 ```
@@ -74,13 +74,13 @@ wf run feedback --input pr=123 "address the review on #123"
 
 Shared Ruby goes in helpers loaded with `require_relative "<a string literal>"` at the top level. wf reads the workflow and every file it loads before evaluating any of them, the trust digest covers them all, and what runs is the bytes that were hashed (`wf where` and the untrusted refusal list the files). A workflow with no helpers keeps its digest, the sha256 of `workflow.rb`. The TUI's `t` reviews each file.
 
-An agent the mux never sees as an agent (herdr's status stays unknown through start-up) ends the run `agent_unseen` before its first turn, naming it, since wf could not tell when its turns end. A workflow that sets `limits turn_timeout:` (or a step's `turn_timeout:`) runs it anyway. Any agent CLI herdr sees works: `claude`, `codex`, `pi`.
+An agent the mux never sees as an agent (herdr's status stays unknown through start-up) ends the run `agent_unseen` before its first turn, naming it, since wf could not tell when its turns end. A workflow that sets `limits turn_timeout:` (or a step's `turn_timeout:`) runs it anyway. Any agent CLI herdr sees works: `claude`, `codex`, `pi`. tmux sees no agent status at all, so a tmux run never ends `agent_unseen` (see [Multiplexers](#multiplexers)).
 
 `wf skill` prints an onboarding skill for coding agents, kept with wf so it matches the installed version. It has an agent read the project, ask the owner where the workflow should live, how it ships, who reviews and what the owner approves, then write the workflow and its scripts there and check them. `wf skill install` puts it at `~/.claude/skills/wf-onboard/` (`$CLAUDE_CONFIG_DIR`).
 
 Runs share the state directory (`.wf/`, or `WF_STATE_DIR`) and can run side by side: each `wf run` claims a fresh run id and holds `.wf/runs/<run>/lock` (an `flock`) until it ends. A log that says running but whose lock no one holds is `stale`, in every view, and `wf answer` and an agent's `wf post` refuse it.
 
-To give each run its own git worktree (branch `wf/<run>` under `.wf/worktrees/`, shown in herdr as a workspace under the repo's), add one line at the top of `workflow.rb`:
+To give each run its own git worktree (branch `wf/<run>` under `.wf/worktrees/`, shown in herdr as a workspace under the repo's; on tmux every run has its own session anyway), add one line at the top of `workflow.rb`:
 
 ```ruby
 worktree                 # or: worktree base: "main"
@@ -99,7 +99,7 @@ workflow :fix do
 end
 ```
 
-A second agent can follow the first. Each role runs in its own tab, as a fresh process, and both write to the same run log. A later agent's first prompt lists each earlier step's result under `## Earlier steps`, and with a worktree, `$WF_BASE` is the commit the run started from (`git diff $WF_BASE`):
+A second agent can follow the first. Each role runs in its own tab (a window, on tmux), as a fresh process, and both write to the same run log. A later agent's first prompt lists each earlier step's result under `## Earlier steps`, and with a worktree, `$WF_BASE` is the commit the run started from (`git diff $WF_BASE`):
 
 ```ruby
 agent :dev,      launch: "claude"
@@ -214,7 +214,7 @@ Without `--run`, `wf answer` answers the one live run waiting on you with an own
 
 `wf detach <run>` moves a run that a terminal holds (its `wf run` or `wf resume`) into the daemon, without ending it; `<run>@<project>` names another project's run. The runner hands the run over at its next safe point: waiting on an agent's turn or on the owner, at once; between steps, at the boundary. A running script is never cut off: `wf detach` says the run is waiting on the script, names the step and returns, and the run moves when the script ends. Otherwise `wf detach` waits up to about 30 s for the daemon to take the run, then prints where it went and how to follow it (`wf show <run>@<project>`, or `wf tui`). Out of time, it says whether the runner has yet to reach a safe point or has let the run go and the daemon is yet to start it. The terminal's runner prints `wf: <run> detached to the daemon; this terminal is free` and exits 0. The daemon carries the run on as `wf resume --background` would: the agent's open turn in the same tab, the open owner step or question waited on again. `wf show` says `detached: <when> to the daemon (via wf detach)`, from the log's `run.detached`, and a detach is not counted as a resume. `wf detach` refuses, and leaves the run alone, when the run has ended, is stale (`wf resume <run> --background`), is paused, or is already in the daemon; when its runner is on another host, another user's, or from a wf before detach; and when the daemon is not running or is stopping. The run's own state is reported first. If the daemon can't take the run during the handover, the terminal's runner keeps it and says `wf: the daemon could not take <run> (<error>); <run> stays in this terminal`.
 
-A run started in a terminal says how: `wf: r-c41a started (fix); wf detach r-c41a or Ctrl-\ moves it to the daemon`. A terminal `wf resume` ends its resumed line with the same hint (`wf: run r-c41a resumed: workflow fix, 3 steps from the log; wf detach r-c41a or Ctrl-\ moves it to the daemon`); a run the daemon started has none. `Ctrl-\` in the run's own terminal (SIGQUIT; no raw mode) detaches it as `wf detach` does, at the same safe points, and the terminal prints `wf: r-c41a detached to the daemon; this terminal is free`. Pressed while a script runs, the terminal says `wf: r-c41a is running a script (<step>: <command>); it moves to the daemon when the script ends`. When the daemon is not running or is stopping, the terminal prints `wf detach`'s refusal line and the run goes on there. `wf show` says `(via Ctrl-\)`. Ctrl-C still ends the run (`interrupted`). Pressed while the run is being handed over, the handover finishes first: if the daemon takes the run, it goes on there; if not, the terminal takes it back and ends it. Only a runner whose stdin is a terminal traps `Ctrl-\`, and for any other the hint leaves the key out (`wf detach r-c41a moves it to the daemon`); a run the daemon started keeps SIGQUIT's default, and the agents and scripts of a daemon run start their own `wf run`s as terminal runs.
+A run started in a terminal says how: `wf: r-c41a started (fix); wf detach r-c41a or Ctrl-\ moves it to the daemon`. A terminal `wf resume` ends its resumed line with the same hint (`wf: run r-c41a resumed: workflow fix, 3 steps from the log; wf detach r-c41a or Ctrl-\ moves it to the daemon`); a run the daemon started has none. `Ctrl-\` in the run's own terminal (SIGQUIT; no raw mode) detaches it as `wf detach` does, at the same safe points, and the terminal prints `wf: r-c41a detached to the daemon; this terminal is free`. Pressed while a script runs, the terminal says `wf: r-c41a is running a script (<step>: <command>); it moves to the daemon when the script ends`. When the daemon is not running or is stopping, the terminal prints `wf detach`'s refusal line and the run goes on there. `wf show` says `(via Ctrl-\)`. Ctrl-C still ends the run (`interrupted`). Pressed while the run is being handed over, the handover finishes first: the terminal says `wf: waiting for the daemon to answer about r-c41a; then r-c41a ends or stays in the daemon`, and if the daemon takes the run, it goes on there; if not, the terminal takes it back and ends it. Only a runner whose stdin is a terminal traps `Ctrl-\`, and for any other the hint leaves the key out (`wf detach r-c41a moves it to the daemon`); a run the daemon started keeps SIGQUIT's default, and the agents and scripts of a daemon run start their own `wf run`s as terminal runs.
 
 Once you have dealt with a blocked run (delivered it by hand, say), `wf dismiss <run> [text]` takes it out of `wf inbox` and the TUI with an owner-signed `run.dismissed`. The log still says why the run blocked; `wf show` adds a `dismissed:` line with the note. It refuses a run that is not `blocked`, one already dismissed, and one with no owner key bound.
 
@@ -229,7 +229,27 @@ wf reply --run <id> "Spaces."         # (owner) signed, like wf answer
 
 `wf ask` appends one `question.asked` and prints its event id. The agent may stop and wait, or keep working: while the question is open, its going idle is not a missing result, so the runner waits (no reminder, and no `turn_timeout` until the answer is delivered). Once you reply and the agent is idle, the runner types your answer into its tab (`## The owner's answer`, the question, your text, and the finish commands again), records `question.delivered`, and the turn goes on. `wf show` and `wf status` print the open question (`asked:    dev: Use tabs or spaces? (#9)`, then `answered, not yet delivered` or `delivered`).
 
-A question belongs to the step it was asked in: if the agent reports first, or the run ends, it closes and a late `wf reply` is refused. A run has at most one open question. `wf ask` is refused outside a turn, from a role other than the turn's, in a run that is not live, from a script step (a script exits 2 to escalate instead), and in a run with no owner. Without `--run`, `wf reply` answers the one live run whose open question is bound to your key; with none or several it refuses, listing one `wf reply --run <run> "<text>"` line per run. `wf reply` wraps `Wf::Actions::Reply`, which the TUI uses too.
+When the answer is a choice, the agent can offer 2 to 4 options with `--option` (the turn prompt tells it to, with its recommendation first, and that you can always answer outside them), each `"<label>[: <description>]"` (the text before the first `: ` is the label):
+
+```sh
+wf ask "Tabs or spaces for the config file?" \
+  --option "Spaces: matches the rest of the repo" \
+  --option "Tabs: matches .editorconfig"
+```
+
+`--option` can come anywhere in the arguments, before, after or among the question's words, which are the rest in order. `--` ends the flags: everything after it is the question, so a question can say `--option` itself (`wf ask --option A --option B -- "Should I add --option C?"`). `wf inbox`, `wf show` and the TUI's run view number the options under the question (`1. Spaces — matches the rest of the repo`). `wf ask` refuses, with exit 66 and nothing recorded, a single option, more than 4, an empty label, a label over 40 characters or only digits, two labels that differ only in case, a newline in a label or description, and the label `other`, which is reserved for answering outside the options. A question without options looks as it always has.
+
+You answer a question with options by picking one, by number (from 1) or by its full label, ignoring case, with an optional note:
+
+```sh
+wf reply --run <id> --pick 2                            # Tabs
+wf reply --run <id> --pick tabs "and fix .editorconfig"
+wf reply --run <id> "Neither: this file is generated"   # an answer outside the options
+```
+
+`--run` and `--pick` come before the note, in either order. The answer records the option's label (`question.answered`'s `pick`), and the agent's next message opens with `picked: Tabs`, then `The owner picked option 2: Tabs (matches .editorconfig).` and your note. A plain reply to a question with options is an answer outside them: the agent's next message opens with `picked: other`, then `The owner chose none of your options. Their answer:` and your text, and tells it to reconsider how it framed the question before it carries on, asking again with `wf ask` if it still needs a decision. `wf show` and the TUI's run view add `picked: Tabs` to the question row (`picked: other` after a plain reply), as does `wf status`'s `asked:` line. For such a question `wf inbox` shows both commands (`reply: wf reply --run <id> --pick <n> ["<note>"]`, then `or: wf reply --run <id> "<text>"`). Refused with nothing recorded: `--pick` on a question without options (exit 67), `--pick other` (a plain `wf reply` is how you answer otherwise), and a number or label that matches no option, which lists them (exit 66).
+
+A question belongs to the step it was asked in: if the agent reports first, or the run ends, it closes and a late `wf reply` is refused. A run has at most one open question. `wf ask` is refused outside a turn, from a role other than the turn's, in a run that is not live, from a script step (a script exits 2 to escalate instead), and in a run with no owner. Without `--run`, `wf reply` answers the one live run whose open question is bound to your key; with none or several it refuses, listing one `wf reply --run <run> "<text>"` line per run (for a question with options, its `--pick` line with the plain one under it). `wf reply` wraps `Wf::Actions::Reply`, which the TUI uses too.
 
 ## wf tui
 
@@ -242,7 +262,7 @@ wf tui
 
 The top line shows `owner <key_id>`, the state directory and `live <n>`. When wf's own code is newer than the running TUI it says `wf changed on disk; R restarts`; `R` reruns `wf tui` in the same tab on the new code. When `workflow.rb` is not trusted it says `workflow.rb not trusted; t reviews`; `t` opens the digest, the commit that last changed the file and any uncommitted diff in a pager, and `t` there trusts it (as `wf trust <digest>` does). The inbox below is `wf inbox`, re-read every second.
 
-Select a `waiting` entry you own and press Enter to answer: the form shows the question, the exits and a text box. Tab picks the exit, Ctrl-S submits through `Wf::Actions::Answer`, Esc cancels, and Ctrl-O reads a long question in full. An `asked` entry opens the reply form the same way. Enter on a `blocked` entry opens its blocked text in the pager; on a `stale` entry it offers `y` to run `wf resume <run>` in its own herdr tab. Without herdr, the TUI prints the shell command instead.
+Select a `waiting` entry you own and press Enter to answer: the form shows the question, the exits and a text box. Tab picks the exit, Ctrl-S submits through `Wf::Actions::Answer`, Esc cancels, and Ctrl-O reads a long question in full. An `asked` entry opens the reply form the same way. When the agent offered options, the entry counts them (`(2 options)`) and the form lists them under the question, with a picker labelled `pick:` whose last choice is **other**. The first option is picked when the form opens, so Ctrl-S answers with it at once; Tab, ← and → (or a tap) pick another, and the text is an optional note (`note (optional)`). With **other** picked the text is your answer outside the options (`your answer`), and the form refuses it empty. A pick goes through `Wf::Actions::Reply` as `wf reply --pick` does. Enter on a `blocked` entry opens its blocked text in the pager; on a `stale` entry it offers `y` to run `wf resume <run>` in its own herdr tab (a tmux window when the TUI runs inside tmux). Without either, the TUI prints the shell command instead.
 
 `v` opens a run view: `wf show`'s screen, polled live. Enter on a step row opens its result in a pager, and `a` answers or replies. `r` lists every run, newest first.
 
@@ -250,9 +270,14 @@ A live run whose runner is a terminal's, not the daemon's, is tagged `[in a term
 
 `d` on a `blocked` entry (or its run view) opens the dismiss form (`Wf::Actions::Dismiss`, same checks as `wf dismiss`). `c` on the runs list or run view cleans that run as `wf clean` would, never with `--force`.
 
-`n` starts a run: pick a workflow `workflow.rb` defines (an untrusted file refuses the form), type the request, and Ctrl-S runs `wf run <workflow> '<request>'` in its own herdr tab, which stays open after the command exits. The run keeps going after the TUI quits. Without herdr, the form gives the command to paste.
+`n` starts a run: pick a workflow `workflow.rb` defines (an untrusted file refuses the form), type the request, and Ctrl-S runs `wf run <workflow> '<request>'` in its own herdr tab (a tmux window when the TUI runs inside tmux), which stays open after the command exits. The run keeps going after the TUI quits. Without either, the form gives the command to paste. While the daemon runs, `n` and `y` go to it instead, and no tab or window opens.
 
 Under herdr, each new `waiting`, `asked` or `blocked` entry pops a notification (once per run, kind and step; entries present at startup do not notify). On the run view, `g` focuses the selected step's agent tab.
+
+Inside tmux (`$TMUX` set), the TUI's own multiplexer is the tmux it runs in, on `$TMUX`'s server; outside tmux it is herdr. Inside tmux:
+- A notification is a one-line tmux message, shown for 5 seconds on every client attached to the TUI's server. With no client attached, nothing shows.
+- `n` and `y` open `wf run` or `wf resume` in a new window of the TUI's own session, without switching to it: `started wf run fix in window @12`, `resuming r-c41a in window @12`. The run itself then opens its own session (on tmux) or tabs (on herdr), as its workflow says.
+- `g` follows the run's own multiplexer and server, not the TUI's. For a tmux run on the TUI's server it switches your client to the agent's window (a window id selects its session too). Outside tmux, or for a run on another tmux server (`socket:`), it shows the command that attaches to the window instead: `tmux attach -t @3`, or `tmux -L agents attach -t @3`. A window that is gone, or that now belongs to another run, reads `dev's window is closed`.
 
 | Where | Keys |
 |---|---|
@@ -266,6 +291,58 @@ Under herdr, each new `waiting`, `asked` or `blocked` entry pops a notification 
 The bottom line is a bar of buttons, one per key, so the TUI works on a phone over SSH: a tap sends the key, a tap on an entry selects it and a second opens it, a swipe or the wheel scrolls. Under 60 columns, entries get taller. With mouse reporting on, most terminals select text only with Shift held.
 
 The layers are `Wf::Tui::App` (pure state and `update`), `Frame` (the screen as exact-size lines, which tests read), `Input`, `Buttons` and `Painter` (the only escape-code writer). The view models under `lib/wf/views/` are gem-free and shared with `wf inbox` and `wf show`. The TUI reads the store and writes only through the owner write path; it never talks to the runner, except that `D` runs `wf detach`, which signals it.
+
+## Multiplexers
+
+wf runs each agent in a terminal multiplexer, where you can watch it and type to it. A workflow picks one with a line at the top of `workflow.rb`, next to `worktree`:
+
+```ruby
+mux :herdr                   # the default, same as no mux line
+mux :tmux                    # your default tmux server
+mux :tmux, socket: "agents"  # the server `tmux -L agents` reaches
+```
+
+There is no machine default and no detection: the same workflow uses the same multiplexer wherever it is started. `socket:` is a name of letters, digits, `_` and `-`. `mux :tmux, session:` is gone (each run gets its own session) and is a load error that says so.
+
+What each one gives you:
+
+| | herdr | tmux |
+|---|---|---|
+| A run's agents | tabs, in the herdr workspace around the run's worktree | windows of the run's own tmux session |
+| Agent status | yes: a turn ends when the agent has posted and herdr reports it idle | no: a turn ends when the agent posts its result, or at its `turn_timeout` |
+| After a reboot | herdr reopens its tabs and agents, and the daemon waits for it and adopts them | nothing comes back; the agent is reopened with the log so far |
+| Notifications | herdr's | a tmux message on every attached client |
+
+**Each run keeps its own multiplexer and server.** `workflow.bound` records it (`mux: {"kind": "tmux", "socket": null}`, `null` meaning the default server), and everything after the start uses that record, never the workflow as it reads now and never the caller's `$TMUX`: the runner, `wf resume`, `wf clean`, the TUI's `g`, the daemon and background runs. A log from before wf recorded it is a herdr run. `session.opened` records the window and pane ids in neutral words (`window_id`, `pane_id`, `mux`), and `group.opened` the session's id; readers still take the older `tab_id`.
+
+`wf status` and `wf show` say which multiplexer holds each agent:
+
+```
+session:  dev tmux window @3 pane %7 status -          # wf status
+sessions                                               # wf show, and the TUI's run view
+  dev  tmux  window @3  pane %7  -
+```
+
+`wf daemon status` lists every multiplexer wf knows, whether or not a run uses it (`--json` has them under `"muxes"`, and keeps `"herdr"` for older clients):
+
+```
+daemon    running since 09:12 (wf 0.6.0, pid 41822)
+herdr     up
+tmux      installed (3.7b)
+runs      1 live, 0 paused
+```
+
+herdr's line is `up`, `unreachable`, `not installed`, or `waiting` while recovery waits for it; tmux's is `installed (<version>)` or `not installed`. Recovery waits only on herdr: a tmux run is recovered at once.
+
+### Running on tmux
+
+- **A session per run**, with or without a worktree, named `wf-<project>-<run>` (`<project>` is `$WF_PROJECT` when set, otherwise the name of the directory the run started in; anything outside letters, digits, `_` and `-` becomes `_`): `wf-storefront-r-c41a`. The session's first window becomes the first agent's, and each later role gets a new window, opened without moving your client; each is named `<run>/<role>` (`r-c41a/dev`), and the runner prints `dev launched in tab r-c41a/dev (@3)`. wf finds sessions, windows and panes by the ids tmux gives them (`$1`, `@3`, `%7`), and tags each agent window with its run (the window option `@wf_run`); the name is only for you. If a session with that name already exists, the run is refused. Attach with `tmux attach -t wf-storefront-r-c41a` (`tmux -L <socket> attach …` for a `socket:` run), or use the TUI's `g`.
+- **The agent is typed into the window's shell**, as with herdr, so when the agent exits the window and its shell stay for you to read. A window that would open anywhere but the agent's directory (tmux falls back to `$HOME`) is closed and the agent is not started.
+- **The first prompt waits** for the agent to hold the pane's foreground (up to 60 seconds), then 1 more second for its screen to settle, and is pasted as one bracketed paste followed by Enter. Later prompts wait for the foreground too, without the settle.
+- **Turns end on the result or the timeout.** tmux can't say whether an agent is busy or idle, so a turn ends when the agent posts (`wf done`, `wf blocked`, ...), when the agent exits, or at `turn_timeout` (30 minutes by default), after which wf reminds it as usual (`no_result_retries`). The runner warns once when the workflow has not set one: set `limits turn_timeout:` to what a turn should take. An owner's answer to `wf ask` is typed in as soon as it is recorded, since wf can't wait for the agent to go idle.
+- **Claude Code's folder trust.** The first time Claude Code starts in a directory it has not been told to trust, it asks "Is this a project you created or one you trust?", and the default answer is "No, exit". wf can't tell that dialog from a ready prompt: it pastes the first prompt and presses Enter, which picks "No, exit", the agent quits and the run ends blocked (`harness_exited`). Every worktree run starts in a new directory (`<state root>/worktrees/<run>`; `wf where` shows the state root), so trust a parent once, before the first run: start `claude` in the state root (or the project, for a run without a worktree), accept the dialog and quit. Claude Code trusts a directory's subdirectories with it. Check other agent CLIs for a first-run dialog the same way.
+- **After a tmux server restart or a reboot**, nothing is restored: every agent is gone and tmux numbers its ids from `$0 @0 %0` again, so a window with a recorded id but another run's tag (or none) counts as gone. `wf resume <run>`, or the daemon's recovery, reopens the run's session under the same name, with a new window for the agent and the log so far in its prompt. tmux-resurrect and similar plugins are not used.
+- **Which server.** By default, runs use your default tmux server, so they show in `tmux ls` and the TUI can switch to them. A `socket:` server is kept apart (`tmux -L agents ls`). wf runs tmux with `TMUX` and `TMUX_PANE` removed, so a run started from inside tmux does not follow that pane's server. If you move the default server with `TMUX_TMPDIR`, it is carried to background runs; run `wf daemon install` again so the user service carries it too. A `-L` server still reads your `~/.tmux.conf`.
 
 ## Working on wf: cycles (repo helper)
 
@@ -305,7 +382,15 @@ Bump `VERSION` in `lib/wf.rb` (and add `skill/wf-migrate/<version>.md` if workfl
 git tag v0.4.0 && git push origin v0.4.0
 ```
 
-`.github/workflows/release.yml` runs the tests, then `bin/release-assets <tag> dist` (which refuses a tag that is not `v` + `VERSION`) builds `wf.gem` and `wf.gem.sha256` beside a copy of `install.sh`, and all three go on the tag's GitHub release, where `wf self-update` finds them. Then, when the repository has a `HOMEBREW_TAP_TOKEN` secret (a token that can push to the tap), `bin/homebrew-formula` writes the tap's `Formula/wf.rb` for the tag and the workflow pushes it. The tap is the `HOMEBREW_TAP` variable, default `kjlape/homebrew-tap`, which `brew` knows as `kjlape/tap`. The formula installs the tag's source with its own `bin/install-gem`, the dependencies from resources pinned to `Gemfile.lock`'s CHECKSUMS and brew's `opt/ruby`, labelled `homebrew`; `wf self-update` leaves such a wf to `brew upgrade`.
+`.github/workflows/release.yml` installs Ruby and herdr with mise and the gems with `bundle install`, runs the tests (`rake test`, as `bin/test` does), then `bin/release-assets <tag> dist` (which refuses a tag that is not `v` + `VERSION`) builds `wf.gem` and `wf.gem.sha256` beside a copy of `install.sh`, and all three go on the tag's GitHub release, where `wf self-update` finds them. Then, when the repository has a `HOMEBREW_TAP_TOKEN` secret (a token that can push to the tap), `bin/homebrew-formula` writes the tap's `Formula/wf.rb` for the tag and the workflow pushes it. The tap is the `HOMEBREW_TAP` variable, default `kjlape/homebrew-tap`, which `brew` knows as `kjlape/tap`. The formula installs the tag's source with its own `bin/install-gem`, the dependencies from resources pinned to `Gemfile.lock`'s CHECKSUMS and brew's `opt/ruby`, labelled `homebrew`; `wf self-update` leaves such a wf to `brew upgrade`.
+
+To try the workflow before tagging, run it by hand on a branch:
+
+```sh
+gh workflow run release.yml --ref <branch>
+```
+
+That dry run runs the tests and builds the assets for `v` + `VERSION`, and publishes nothing: no release, no tap update.
 
 ## Tests
 
@@ -315,6 +400,9 @@ The dev toolchain (Ruby and herdr) is pinned to exact versions in `mise.toml` an
 rake            # unit tests + acceptance tests (fake adapter, fake clock, no network)
 rake at         # acceptance tests only (acceptance/NNN-*/)
 rake smoke      # real herdr, stub agent, no model; skips when herdr is absent
+rake smoke:tmux # real tmux on its own -L server (killed after), stub agent, no model; skips when tmux is absent
 ```
+
+`rake smoke:tmux` never touches your own tmux server. It uses the `tmux` on `PATH`, which `mise.toml` does not pin: a mise tmux first on `PATH` here would be a different tmux from the one running your server, and tmux refuses a client whose protocol version differs from its server's. Its TUI checks attach a client through `script(1)` and are skipped without it. CI runs only `rake test`, which needs neither herdr nor tmux.
 
 See `wf-dev-brief.md` for the design, and `ITERATION-5.md` for the parts of it (the edge table, `on`/`requires:`/`judge`, the static graph checks) that plain Ruby replaced. `DECISIONS.md`, `LEAKS.md` and `SPIKES.md` record what each iteration decided and found.

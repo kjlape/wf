@@ -52,7 +52,7 @@ class HerdrSmokeTest < Minitest::Test
 
       opened = events.find { |e| e["type"] == "session.opened" }["payload"]
       adapter = Wf::Adapters::Herdr.new(env: ENV.to_h, invocation_dir: dir)
-      assert adapter.tab_exists?(opened["tab_id"]), "the tab was closed at run end"
+      assert adapter.window_exists?(Wf::Adapter::Handle.new(opened["tab_id"])), "the tab was closed at run end"
       assert adapter.alive?(Wf::Adapter::Handle.new(opened["tab_id"], opened["pane_id"]))
     ensure
       File.delete(record) if planted && record && File.exist?(record)

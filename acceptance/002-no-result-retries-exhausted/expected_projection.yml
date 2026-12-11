@@ -4,5 +4,6 @@ turns: 3
 result: null
 blocked_reason: no_result
 sessions:
-  dev: { tab_id: fake-tab-1, pane_id: fake-pane-1, status: idle }
+  dev: { window_id: fake-tab-1, pane_id: fake-pane-1, status: idle }
 anomalies: []
+mux: { kind: herdr, socket: null }

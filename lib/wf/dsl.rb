@@ -195,11 +195,20 @@ module Wf
         nil
       end
 
+      # `mux :herdr` (the default) or `mux :tmux`, optionally with
+      # `socket: "name"`, the tmux server `tmux -L name` reaches.
       def mux(kind, **opts)
         loc = location
         raise Error, "#{loc}: mux #{kind.inspect} is unknown (known: :herdr, :tmux)" unless MUX_KINDS.include?(kind)
 
-        check_options!("mux #{kind.inspect}", opts, kind == :tmux ? %i[session] : [], loc)
+        if kind == :tmux && opts.key?(:session)
+          raise Error, "#{loc}: mux :tmux: session: is gone; each run gets its own tmux session (see wf-migrate)"
+        end
+        check_options!("mux #{kind.inspect}", opts, kind == :tmux ? %i[socket] : [], loc)
+        if opts.key?(:socket) && !(opts[:socket].is_a?(String) && opts[:socket].match?(/\A[A-Za-z0-9_-]+\z/))
+          raise Error, "#{loc}: mux :tmux: socket: must be a non-empty name of letters, digits, _ and -, " \
+                       "got #{opts[:socket].inspect}"
+        end
         raise Error, "#{loc}: mux is declared twice" if @mux
 
         @mux = Mux.new(kind: kind, options: opts.freeze, location: loc)

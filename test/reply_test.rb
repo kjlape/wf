@@ -75,7 +75,7 @@ class ReplyTest < Minitest::Test
     asked
     code, _, err = cli("--run")
     assert_equal 64, code
-    assert_match(%r{usage: wf reply \[--run <id>\] <text>}, err)
+    assert_includes err, "usage: wf reply [--run <id>] [--pick <n|label>] <text>"
   end
 
   def test_cli_refuses_an_agent

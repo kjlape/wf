@@ -1,0 +1,15 @@
+## Request
+add a copy-to-clipboard button
+
+## Earlier steps
+
+### build (done)
+Added the button.
+
+## Your task (step: review)
+Review the change.
+
+## How to finish
+When you are done, run:  wf done "<one-paragraph summary>"
+If you cannot proceed, run:  wf blocked "<why>"
+Run exactly one of these, then stop.

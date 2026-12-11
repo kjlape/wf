@@ -34,6 +34,8 @@ module Wf
       @on_ask = nil
       @int = nil # [the handler #hold_interrupts replaced], while they are held
       @interrupted = false
+      @on_interrupt = nil # what #hold_interrupts was given
+      @telling = nil # the thread it runs on, once it does
     end
 
     # Traps each signal; returns self.
@@ -55,10 +57,20 @@ module Wf
 
     # From when the runner lets the run go until it is the daemon's or this
     # process's again, Ctrl-C (SIGINT) is noted instead of raised, so the
-    # handover is finished first. Held until #free_interrupts.
-    def hold_interrupts
+    # handover is finished first. Held until #free_interrupts. The block is
+    # called, on a thread of its own, for the first Ctrl-C until
+    # #interrupts_settled.
+    def hold_interrupts(&on_interrupt)
       @interrupted = false
-      @int ||= [Signal.trap("INT") { @interrupted = true }]
+      @on_interrupt = on_interrupt
+      @int ||= [Signal.trap("INT") { interrupt! }]
+    end
+
+    # The block #hold_interrupts was given is not called from here on, and
+    # has returned if it was.
+    def interrupts_settled
+      @on_interrupt = nil
+      @telling&.join
     end
 
     def holding_interrupts? = !@int.nil?
@@ -89,11 +101,22 @@ module Wf
 
     private
 
-    # Off the trap: the listener may read files and print.
+    # What the trap held interrupts have does.
+    def interrupt!
+      return if @interrupted
+
+      @interrupted = true
+      listener = @on_interrupt and @telling = off_the_trap { listener.call }
+    end
+
     def tell(via)
-      listener = @on_ask or return
+      listener = @on_ask and off_the_trap { listener.call(via) }
+    end
+
+    # A trap can lock nothing; a listener may read files and print.
+    def off_the_trap
       Thread.new do
-        listener.call(via)
+        yield
       rescue StandardError
         nil
       end

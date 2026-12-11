@@ -5,7 +5,8 @@ require "time"
 module Wf
   class Daemon
     module Commands
-      # `wf daemon status`: the daemon, herdr, and every live and paused run
+      # `wf daemon status`: the daemon, each multiplexer (only herdr from a
+      # daemon before cycle multiplexers), and every live and paused run
       # on the machine. Exit 3 when the daemon is not running.
       class Status
         NOT_RUNNING = "daemon    not running (wf daemon start; wf daemon install to start it at boot)"
@@ -38,7 +39,7 @@ module Wf
           note = Version.note(answer["version"], build: build)
           @ctx.out.puts "daemon    #{state(answer, now)} (wf #{Version.label(answer["version"], build)}, " \
                         "pid #{answer["pid"]}#{"; #{note}" if note})"
-          @ctx.out.puts "herdr     #{answer["herdr"]}"
+          (answer["muxes"] || { "herdr" => answer["herdr"] }).each { |kind, said| @ctx.out.puts "#{kind.ljust(10)}#{said}" }
           live, paused = runs(answer["held"] || [], now)
           @ctx.out.puts "runs      #{live.size} live, #{paused.size} paused"
           (live + paused).each { |line| @ctx.out.puts "  #{line}" }

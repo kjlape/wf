@@ -357,13 +357,17 @@ class DetachHandoverTest < Minitest::Test
     end
   end
 
+  def waiting_line(run) = "wf: waiting for the daemon to answer about #{run}; then #{run} ends or stays in the daemon\n"
+  def detached_line(run) = "wf: #{run} detached to the daemon; this terminal is free\n"
+
   # The terminal took the run back and ended it as Ctrl-C does.
   def assert_interrupted(pid, run, why, status = exit_status(pid))
     terminal = File.read(err_log)
     assert_equal 130, status.exitstatus, terminal
     refute_match(/Interrupt|\.rb:\d+:in /, terminal)
-    assert_includes terminal, "wf: the daemon could not take #{run} (#{why}); #{run} stays in this terminal\n"
-    assert_equal "wf: run #{run} ended error (interrupted)\n", terminal.lines.last
+    assert_equal [waiting_line(run), "wf: the daemon could not take #{run} (#{why})\n",
+                  "wf: run #{run} ended error (interrupted)\n"], terminal.lines.last(3)
+    assert_equal 1, terminal.scan(waiting_line(run)).size
     assert_equal %w[run.detached run.started run.ended], types(run).last(3)
     assert_equal({ "cause" => "error", "reason" => "interrupted", "rc" => 130 }, events(run).last["payload"])
     assert_equal [pid, pid], started_pids(run)
@@ -383,7 +387,8 @@ class DetachHandoverTest < Minitest::Test
     assert_equal 0, detach(run)[0]
 
     assert_equal 0, exit_status(pid).exitstatus, File.read(err_log)
-    assert_equal "wf: #{run} detached to the daemon; this terminal is free\n", File.read(err_log).lines.last
+    assert_equal [waiting_line(run), detached_line(run)], File.readlines(err_log).last(2)
+    assert_equal 1, File.read(err_log).scan(waiting_line(run)).size
     refute_match(/Interrupt|\.rb:\d+:in /, File.read(err_log))
     refute_includes types(run), "run.ended"
     assert store.live?(run)
@@ -441,6 +446,25 @@ class DetachHandoverTest < Minitest::Test
     server&.close
   end
 
+  # The first Ctrl-C is answered at once, while the daemon has yet to.
+  def test_the_first_ctrl_c_during_a_handover_says_what_it_waits_for
+    server, thread = socket_server { |conn| conn.puts('{"ok":false,"error":"wf: no"}') if sleep }
+    pid, run = terminal_run("fix", "turn.started")
+    Process.kill("USR1", pid)
+    wait_for { types(run).include?("run.detached") }
+    refute_includes File.read(err_log), "waiting for the daemon"
+    Process.kill("INT", pid)
+    wait_for { File.read(err_log).include?(waiting_line(run)) }
+    assert_nil Process.wait(pid, Process::WNOHANG), "the handover is still under way"
+    Process.kill("INT", pid)
+    sleep 0.1
+    thread.wakeup
+    assert_interrupted(pid, run, "no")
+  ensure
+    thread&.kill
+    server&.close
+  end
+
   # Ctrl-C held down from the handover until the terminal is free.
   def test_ctrl_c_held_down_through_a_refused_handover_ends_the_run_once
     start_daemon
@@ -460,7 +484,8 @@ class DetachHandoverTest < Minitest::Test
     status = mash_ctrl_c(pid)
     terminal = File.read(err_log)
     assert_equal 0, status.exitstatus, terminal
-    assert_equal "wf: #{run} detached to the daemon; this terminal is free\n", terminal.lines.last
+    assert_equal [waiting_line(run), detached_line(run)], terminal.lines.last(2)
+    assert_equal 1, terminal.scan(waiting_line(run)).size
     refute_includes types(run), "run.ended"
     @pids << registry.all.find { |e| e["run"] == run }&.fetch("pid")
   end
@@ -606,7 +631,7 @@ class DetachHandoverTest < Minitest::Test
     assert_equal ["run.started", "resume"], [resumed["type"], resumed.dig("payload", "cause")]
     refute_equal pid, resumed.dig("payload", "pid")
     assert_equal [false], @held_at_spawn, "the terminal's runner had let the lock go before the child spawned"
-    opened = events(run).select { |e| e["type"] == "session.opened" }.map { |e| e["payload"].values_at("tab_id", "adopted") }
+    opened = events(run).select { |e| e["type"] == "session.opened" }.map { |e| e["payload"].values_at("window_id", "adopted") }
     assert_equal [["fake-tab-1", false], ["fake-tab-1", true]], opened
     child = registry.all.find { |e| e["run"] == run }
     @pids << child["pid"] if child

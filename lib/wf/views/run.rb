@@ -22,7 +22,7 @@ module Wf
     #              Views.in_terminal? takes it), when and how it moved to the
     #              daemon (cycle detach 05)
     #   steps      one row per step.entered, oldest first
-    #   sessions   one row per agent tab
+    #   sessions   one row per agent window, with the run's mux kind
     #   anomalies  as the projection records them
     #   tail       the last TAIL events
     module Run
@@ -31,7 +31,7 @@ module Wf
       # question: the run's open question (Question), or nil.
       View = Struct.new(:header, :steps, :sessions, :anomalies, :tail, :question, keyword_init: true)
       # status: :open, :answered (not yet delivered) or :delivered.
-      Question = Struct.new(:step, :role, :text, :answer, :status, :seq, keyword_init: true)
+      Question = Struct.new(:step, :role, :text, :answer, :status, :seq, :options, :picked, keyword_init: true)
       # dismissed: { seq:, age:, note: } once the owner dismissed a blocked run.
       Header = Struct.new(:run, :workflow, :state, :step, :turns, :worktree, :blocked_reason, :halt_message,
                           :dismissed, :asked, :resumed, :inputs, :paused, :not_resumed, :terminal, :detached,
@@ -50,7 +50,8 @@ module Wf
         # after precheck escalated)". nil for any other step.
         def decided = (fallback && outcome && outcome != "open" ? "#{step} #{outcome} (#{by})" : nil)
       end
-      Session = Struct.new(:role, :tab, :pane, :status, keyword_init: true)
+      # mux: the run's mux kind ("herdr" for a log that recorded none).
+      Session = Struct.new(:role, :mux, :window, :pane, :status, keyword_init: true)
       Event = Struct.new(:seq, :age, :type, :author, :summary, keyword_init: true)
 
       TAIL = 20
@@ -80,7 +81,10 @@ module Wf
                              inputs: events.find { |e| e["type"] == "run.started" }&.dig("payload", "inputs"),
                              worktree: wt && { path: wt["path"], branch: wt["branch"], base: wt["base"], head: wt["head"] }),
           steps: steps(events, s, now),
-          sessions: s.sessions.map { |role, x| Session.new(role: role, tab: x[:tab_id], pane: x[:pane_id], status: x[:status]) },
+          sessions: s.sessions.map do |role, x|
+            Session.new(role: role, mux: s.mux&.dig(:kind) || "herdr", window: x[:window_id], pane: x[:pane_id],
+                        status: x[:status])
+          end,
           anomalies: s.anomalies,
           tail: events.last(TAIL).map { |e| tail_event(e, now) },
           question: question(store, s.question)
@@ -127,21 +131,33 @@ module Wf
                  else :open
                  end
         Question.new(step: q[:step], role: q[:role], text: Views.blob_text(store, q[:text_ref]).to_s,
-                     answer: q[:answer_ref] && Views.blob_text(store, q[:answer_ref]).to_s, status: status, seq: q[:seq])
+                     answer: q[:answer_ref] && Views.blob_text(store, q[:answer_ref]).to_s, status: status, seq: q[:seq],
+                     options: q[:options], picked: Views.picked(q))
       end
 
       # The question's row, under the step rows (an open question is always
-      # the current step's, the last row), as `wf show` and the TUI show it.
+      # the current step's, the last row), as `wf show` and the TUI show it;
+      # its options, numbered, under it (lines, not rows the TUI selects).
       def question_rows(q)
         return [] unless q
 
-        ["    asked: #{Inbox.first_line(q.text)}#{"  #{q.status}" unless q.status == :open}"]
+        ["    asked: #{Inbox.first_line(q.text)}#{"  #{q.status}" unless q.status == :open}" \
+         "#{"  picked: #{q.picked}" if q.picked}",
+         *Views.option_lines(q.options.to_a).map { |l| "      #{l}" }]
       end
 
-      # The question and its answer, as the TUI's pager shows them.
+      # The question, its options and its answer, as the TUI's pager shows them;
+      # with a pick, what was picked and the note, if any.
       def question_text(q)
-        text = "#{q.role} asked (##{q.seq}):\n#{q.text.chomp}\n"
-        q.answer ? "#{text}\nThe owner's answer:\n#{q.answer.chomp}\n" : text
+        options = Views.option_lines(q.options.to_a).map { |l| "  #{l}\n" }.join
+        text = "#{q.role} asked (##{q.seq}):\n#{q.text.chomp}\n#{options}"
+        return text unless q.answer
+        return "#{text}\nThe owner's answer:\n#{q.answer.chomp}\n" unless q.picked
+
+        text += "\nThe owner picked: #{q.picked}\n"
+        return "#{text}The owner's answer:\n#{q.answer.chomp}\n" if q.picked == "other"
+
+        q.answer.strip.empty? ? text : "#{text}Their note:\n#{q.answer.chomp}\n"
       end
 
       # A running run whose lock no runner holds is stale.
@@ -341,7 +357,7 @@ module Wf
         sections = []
         unless view.sessions.empty?
           sections << ["sessions", *table(view.sessions.map do |x|
-            [x.role, "tab #{x.tab || "-"}", "pane #{x.pane || "-"}", x.status || "-"]
+            [x.role, x.mux, "window #{x.window || "-"}", "pane #{x.pane || "-"}", x.status || "-"]
           end)]
         end
         unless view.anomalies.empty?

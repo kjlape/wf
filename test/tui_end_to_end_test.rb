@@ -91,6 +91,28 @@ class TuiEndToEndTest < Minitest::Test
     end
   end
 
+  AT12 = File.expand_path("../acceptance/012-dev-offers-options", __dir__)
+
+  # Cycle structured-questions 04: dev's question with options, picked from
+  # the TUI through the real Actions::Reply (AT-12 and pick: are slice 02's).
+  def test_the_tui_picks_an_option_for_at12s_question
+    skip "AT-12 comes with structured-questions 02" unless Dir.exist?(AT12)
+
+    picked = [
+      [->(f) { f.any? { |l| l.start_with?("> asked    r-0001  build  dev") && l.include?("(2 options)") } }, "\r"],
+      [->(f) { f.include?("pick:  [Spaces]  Tabs   other") && f.include?("note (optional)") }, "\t"],
+      [->(f) { f.include?("pick:   Spaces  [Tabs]  other") }, "and fix .editorconfig"],
+      [->(f) { f.include?("and fix .editorconfig_") }, "\x13"],
+      [->(f) { f.include?("  nothing needs you") && f.last == "replied r-0001" }, ""]
+    ]
+    drive(AT12, picked) do |at, reached|
+      assert_equal 5, reached.size
+      answered = at.events.select { |e| e["author"] == "owner" }
+      assert_equal %w[question.answered], answered.map { |e| e["type"] }
+      assert_equal "Tabs", answered.first["payload"]["pick"]
+    end
+  end
+
   # Runs an AT with no scripted owner, answered from the TUI's real loop by
   # the stages' keys; its events must be exactly the AT's.
   def drive(dir, todo)

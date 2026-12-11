@@ -128,6 +128,46 @@ class DetachSignalTest < Minitest::Test
     flag&.free_interrupts
   end
 
+  # The first Ctrl-C while interrupts are held is told, at once and off the
+  # trap (where a Mutex can't be locked); later ones are not, nor any once
+  # #interrupts_settled.
+  def test_the_first_held_ctrl_c_is_told_once
+    told = Queue.new
+    lock = Mutex.new
+    flag = Wf::DetachSignal.new
+    flag.hold_interrupts { lock.synchronize { told << :first } }
+    3.times do
+      Process.kill("INT", Process.pid)
+      sleep 0.01
+    end
+    assert_equal :first, told.pop(timeout: 5)
+    flag.interrupts_settled
+    flag.hold_interrupts { told << :second }
+    flag.interrupts_settled
+    Process.kill("INT", Process.pid)
+    wait_for { flag.interrupted? }
+    sleep 0.05
+    assert_empty told
+  ensure
+    flag&.free_interrupts
+  end
+
+  # Settled, what the listener was saying has been said.
+  def test_a_held_ctrl_c_being_told_is_waited_for
+    flag = Wf::DetachSignal.new
+    said = false
+    flag.hold_interrupts do
+      sleep 0.1
+      said = true
+    end
+    Process.kill("INT", Process.pid)
+    wait_for { flag.interrupted? }
+    flag.interrupts_settled
+    assert said
+  ensure
+    flag&.free_interrupts
+  end
+
   # Subprocess spares the commands wf runs from Ctrl-\ only while this
   # runner traps it: never a daemon child's, and still one's whose handover
   # was refused (#clear!).

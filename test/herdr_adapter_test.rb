@@ -54,7 +54,7 @@ class HerdrAdapterTest < Minitest::Test
     a = adapter(shell)
     a.bind!
     h = a.launch(command: "claude", env: { "WF_RUN" => "r-1", "PATH" => "/wf/exe:/usr/bin" }, cwd: "/w", label: "r-1/dev")
-    assert_equal ["w1:t9", "w1:p9"], [h.tab_id, h.pane_id]
+    assert_equal ["w1:t9", "w1:p9"], [h.window_id, h.pane_id]
     create = shell.calls.find { |c| c.first(2) == %w[tab create] }
     assert_includes create.each_cons(2).to_a, ["--env", "WF_RUN=r-1"]
     refute(create.any? { |x| x.start_with?("PATH=") })
@@ -349,7 +349,7 @@ class HerdrAdapterTest < Minitest::Test
   end
 
   def test_the_base_adapter_answers_from_alive
-    a = Class.new(Wf::Adapter) { define_method(:alive?) { |h| h.tab_id == "up" } }.new
+    a = Class.new(Wf::Adapter) { define_method(:alive?) { |h| h.window_id == "up" } }.new
     assert_equal :back, a.await_agent(Wf::Adapter::Handle.new("up", "p"), command: "x", grace: 1)
     assert_equal :lost, a.await_agent(Wf::Adapter::Handle.new("down", "p"), command: "x", grace: 1)
     assert_equal 15, Wf::Adapter::RESTORE_GRACE
@@ -365,13 +365,33 @@ class HerdrAdapterTest < Minitest::Test
     assert_raises(Wf::Adapter::Error) { missing.server_up? }
   end
 
+  # cycle multiplexers 01: the daemon's status line for herdr.
+  def test_health_answers_the_status_line
+    assert_equal "up", waiting_adapter(ScriptedShell.new { status_json }).health
+    assert_equal "unreachable", waiting_adapter(ScriptedShell.new { { "server" => { "running" => false } } }).health
+    assert_equal "unreachable", waiting_adapter(ScriptedShell.new { err("server_not_running") }).health
+    assert_equal "unreachable", waiting_adapter(ScriptedShell.new { ["not json", "", 0] }).health
+    missing = Wf::Adapters::Herdr.new(env: {}, invocation_dir: Dir.pwd, bin: "/nonexistent/herdr")
+    assert_equal "not installed", missing.health
+  end
+
+  def test_herdr_restores_its_agents_after_a_reboot
+    assert_includes adapter(ScriptedShell.new { {} }).capabilities, :restore
+  end
+
+  def test_herdr_ignores_a_socket_and_the_handles_run
+    a = Wf::Adapters::Herdr.new(env: {}, invocation_dir: Dir.pwd, socket: "work", shell: ScriptedShell.new { ["", "", 0] })
+    a.close(Wf::Adapter::Handle.new("w1:t1", "w1:p1", "r-1"))
+    assert_equal "up", Class.new(Wf::Adapter).new.health
+  end
+
   # tui-v2 06
   def test_notify_and_focus_run_the_herdr_commands
     shell = ScriptedShell.new { ["", "", 0] }
     a = adapter(shell)
     assert_includes a.capabilities, :notify
     a.notify(title: "wf: r-1 asked", body: "build: Tabs or spaces?")
-    a.focus("w1:t3")
+    assert_nil a.focus(Wf::Adapter::Handle.new("w1:t3", "w1:p3"))
     assert_equal [["notification", "show", "wf: r-1 asked", "--body", "build: Tabs or spaces?", "--sound", "request"],
                   ["tab", "focus", "w1:t3"]], shell.calls
   end
@@ -392,7 +412,7 @@ class HerdrAdapterTest < Minitest::Test
       assert_kind_of Wf::Adapter::Error, e
       assert_equal "herdr went away (herdr agent get: #{code})", e.message
       assert_raises(Wf::Adapter::Unavailable) { a.alive?(h) }
-      assert_raises(Wf::Adapter::Unavailable) { a.tab_exists?("w1:t1") }
+      assert_raises(Wf::Adapter::Unavailable) { a.window_exists?(h) }
       assert_raises(Wf::Adapter::Unavailable) { a.close(h) }
     end
   end

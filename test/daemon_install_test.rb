@@ -257,6 +257,15 @@ class DaemonInstallTest < Minitest::Test
     refute_includes text, "XDG_STATE_HOME"
   end
 
+  # Multiplexers 05 (D12): TMUX_TMPDIR moves tmux's default socket, so the
+  # daemon's runs must reach the server the installer's shell does.
+  def test_the_unit_carries_tmux_tmpdir_when_it_is_set
+    text = Wf::Daemon::Systemd.new(env: { "TMUX_TMPDIR" => "/srv/tmux" }).unit_text(bin_dir: "/b", path: "/usr/bin")
+    assert_includes text.lines(chomp: true), "Environment=TMUX_TMPDIR=/srv/tmux"
+    text = Wf::Daemon::Systemd.new(env: { "TMUX" => "/tmp/x,1,0" }).unit_text(bin_dir: "/b", path: "/usr/bin")
+    refute_includes text, "TMUX"
+  end
+
   def test_install_again_with_another_state_home_says_the_unit_changed
     with_env do |env, dir|
       recorder(env) do |rec|

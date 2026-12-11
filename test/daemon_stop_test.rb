@@ -53,7 +53,7 @@ class DaemonStopTest < Minitest::Test
 
   # `wf daemon <args>`. No subcommand here calls systemctl: one that does
   # fails the test rather than reach the machine's user manager.
-  def daemon_wf(env, *args, clock: fast_clock(listed: listed(env)))
+  def daemon_wf(env, *args, clock: fast_clock)
     out = StringIO.new
     err = StringIO.new
     code = Wf::Daemon::Command.new(env: env, cwd: Dir.tmpdir, out: out, err: err, clock: clock,
@@ -62,10 +62,6 @@ class DaemonStopTest < Minitest::Test
   end
 
   FIXTURE = File.expand_path("fixtures/wf-terminal-run", __dir__)
-
-  # Written at a stop's first poll, once it has read the live runs; a
-  # terminal run (the fixture) sees the stop request only after.
-  def listed(env) = File.join(env["HOME"], "listed")
 
   FLOW = <<~RUBY
     human :owner
@@ -116,8 +112,7 @@ class DaemonStopTest < Minitest::Test
   def terminal_run(env, repo, workflow, until_type)
     store = store_for(env, repo)
     before = store.runs
-    pid = Process.spawn(env.merge("STOP_FILE" => Wf::Daemon::Paths.new(env).stop, "WF_TEST_LISTED" => listed(env)),
-                        RbConfig.ruby, FIXTURE, repo,
+    pid = Process.spawn(env.merge("STOP_FILE" => Wf::Daemon::Paths.new(env).stop), RbConfig.ruby, FIXTURE, repo,
                         "run", workflow, "go", pgroup: true, out: File::NULL, err: File.join(repo, "#{workflow}.err"))
     @pids << pid
     run = nil
@@ -164,11 +159,9 @@ class DaemonStopTest < Minitest::Test
   # A clock that never sleeps for long: each second it sleeps is 20 ms
   # (a poll of the stop's, POLL), at least 5 ms (a poll for a killed runner's
   # lock, 0.05 s), so the runs it watches get a moment between polls.
-  # listed: a file it writes as it first sleeps.
-  def fast_clock(listed: nil)
+  def fast_clock
     Wf::FakeClock.new.tap do |c|
       c.define_singleton_method(:sleep) do |seconds|
-        FileUtils.touch(listed) if listed
         super(seconds)
         Kernel.sleep([seconds * 0.02, 0.005].max)
       end
@@ -287,6 +280,34 @@ class DaemonStopTest < Minitest::Test
     end
   end
 
+  # A run live when the request is written may see it and pause before the
+  # stop gets to wait: it is still one of the runs the stop paused.
+  def test_a_run_that_pauses_between_the_request_and_the_wait_is_counted
+    with_env do |env, dir|
+      repo = project(env, dir)
+      store = store_for(env, repo)
+      Wf::Projects.new(env).note(Wf::Project.resolve(cwd: repo, env: env))
+      stop = nil
+      store.hold_run("r-0001") do
+        store.append("r-0001", type: "workflow.bound", author: "runner", payload: { "workflow" => "long" })
+        store.append("r-0001", type: "run.started", author: "runner", payload: {})
+        store.append("r-0001", type: "step.entered", author: "runner", payload: { "from" => nil, "to" => "sleep" })
+        stop = Wf::Daemon::Stopping.begin(env, why: "kernel update", clock: fast_clock)
+        store.append("r-0001", type: "run.paused", author: "runner",
+                               payload: { "by" => "owner", "why" => "kernel update", "stop" => stop.request[:id] })
+      end
+      out = StringIO.new
+      assert_equal 0, stop.wait(timeout: nil, out: out)
+      lines = out.string.lines.map(&:chomp)
+      assert_equal "wf: pausing 1 run; no new steps will start", lines.first
+      assert_includes lines, "  r-0001@acme/storefront   long   paused (after sleep)"
+      assert_equal "wf: 1 run paused; the daemon was not running. wf daemon start, then wf daemon resume --all",
+                   lines.last
+    ensure
+      stop&.release
+    end
+  end
+
   # A stop is under way from the moment it writes its request: a start
   # before it gets to wait on runs must not clear the request either, or no
   # run pauses and a stop with no timeout waits forever.
@@ -323,7 +344,9 @@ class DaemonStopTest < Minitest::Test
       lines = out.lines.map(&:chomp)
       assert_equal "wf: pausing 2 runs; no new steps will start", lines[0]
       s, o = "#{script_run}@acme/storefront", "#{owner_run}@acme/storefront"
-      assert_includes lines[1..2], "  #{o}   owner   approve   waiting on the owner   in a terminal"
+      # The owner run sees the request within 10 ms, so by the time the stop
+      # prints it, it may still wait on the owner or have paused already.
+      assert(lines[1..2].any? { |l| l.start_with?("  #{o}   owner   ") })
       assert(lines[1..2].any? { |l| l.start_with?("  #{s}   script   work   script (until ") })
       assert_includes lines, "  #{s}   script   paused (after work)"
       assert_includes lines, "  #{o}   owner   paused (waiting on the owner)"

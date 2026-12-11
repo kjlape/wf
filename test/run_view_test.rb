@@ -43,8 +43,9 @@ class RunViewTest < Minitest::Test
     at7 do |at, view|
       h = view.header
       assert_equal ["r-0001", "fix", :done, "done", 6, nil], [h.run, h.workflow, h.state, h.step, h.turns, h.blocked_reason]
-      assert_equal({ "dev" => ["fake-tab-1", "fake-pane-1", "idle"], "reviewer" => ["fake-tab-2", "fake-pane-2", "idle"] },
-                   view.sessions.to_h { |s| [s.role, [s.tab, s.pane, s.status]] })
+      assert_equal({ "dev" => ["herdr", "fake-tab-1", "fake-pane-1", "idle"],
+                     "reviewer" => ["herdr", "fake-tab-2", "fake-pane-2", "idle"] },
+                   view.sessions.to_h { |s| [s.role, [s.mux, s.window, s.pane, s.status]] })
       assert_equal [], view.anomalies
       assert_equal (22..41).to_a, view.tail.map(&:seq)
       last = view.tail.last

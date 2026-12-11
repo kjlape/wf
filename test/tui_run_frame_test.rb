@@ -18,7 +18,7 @@ class TuiRunFrameTest < Minitest::Test
     V::View.new(header: V::Header.new(run: "r-1", workflow: "fix", state: :running, step: "verify", turns: 2,
                                       worktree: { path: "/w/r-1", branch: "wf/r-1", base: "main", head: "abcdef1234567890" }),
                 steps: rows,
-                sessions: [V::Session.new(role: "dev", tab: "t1", pane: "p1", status: "idle")],
+                sessions: [V::Session.new(role: "dev", mux: "herdr", window: "t1", pane: "p1", status: "idle")],
                 anomalies: [],
                 tail: [V::Event.new(seq: 7, age: 3, type: "step.entered", author: "runner", summary: "to=verify")])
   end
@@ -43,7 +43,7 @@ class TuiRunFrameTest < Minitest::Test
     assert_includes lines, "worktree: /w/r-1 (wf/r-1 from main at abcdef123456)"
     assert_includes lines, "> build   dev           start  done  4m  c0ffee000000"
     assert_includes lines, "  verify  script tests  done   open  3s  -"
-    assert_includes lines, "  dev  tab t1  pane p1  idle"
+    assert_includes lines, "  dev  herdr  window t1  pane p1  idle"
     assert_includes lines, "  #7  3s  step.entered  runner  to=verify"
     assert_equal Wf::Tui::Frame::RUN_HELP, lines.last
   end

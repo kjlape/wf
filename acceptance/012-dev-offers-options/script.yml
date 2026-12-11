@@ -1,0 +1,9 @@
+run: { workflow: fix, request: "indent the config file" }
+on_prompt:
+  - [ {status: busy}, {ask: {text: "Tabs or spaces?", options: ["Spaces: matches the repo", "Tabs: matches .editorconfig"]}}, {status: idle} ]
+  - [ {status: busy}, {post: {exit: done, text: "Used tabs."}}, {status: idle} ]
+owner:            # played through Actions::Reply(pick:) when dev's question.asked lands
+  on_question:
+    - [ {wait: 2}, {reply: {pick: 2, text: "and fix .editorconfig"}} ]
+expect_ask_results: [0]
+expect_reply_results: [0]

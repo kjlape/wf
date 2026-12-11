@@ -25,9 +25,10 @@ class ReplyAmongRunsTest < Minitest::Test
     append(run, "turn.started", { "role" => "dev", "turn" => 1 })
   end
 
-  def ask(run, text, step: "build")
-    append(run, "question.asked", { "step" => step, "turn" => 1, "text_ref" => @store.put_blob(text) },
-           author: "agent:#{run}/dev")
+  def ask(run, text, step: "build", options: nil)
+    payload = { "step" => step, "turn" => 1, "text_ref" => @store.put_blob(text) }
+    payload["options"] = options if options
+    append(run, "question.asked", payload, author: "agent:#{run}/dev")
     @clock.sleep(60)
   end
 
@@ -84,5 +85,26 @@ class ReplyAmongRunsTest < Minitest::Test
     turn("r-a")
     ask("r-a", "x")
     assert_equal 67, reply("Spaces.", live: []).first
+  end
+
+  # Cycle structured-questions 02, owner decision 10: a question with options
+  # lists the --pick command and, under it, the plain reply.
+  def test_a_question_with_options_lists_pick_then_a_plain_reply
+    turn("r-a")
+    ask("r-a", "Use tabs or spaces?")
+    turn("r-b", step: "build_2")
+    ask("r-b", "Which name?", step: "build_2",
+                              options: [{ "label" => "Keep", "description" => nil }, { "label" => "Rename", "description" => nil }])
+    code, err = reply("--pick", "1", live: %w[r-a r-b])
+    assert_equal 67, code
+    assert_equal <<~TEXT, err
+      wf: 2 runs have a question for the owner; name one:
+        wf reply --run r-b --pick <n> ["<note>"]  # build_2, dev: Which name?
+            or: wf reply --run r-b "<text>"
+        wf reply --run r-a "<text>"               # build, dev: Use tabs or spaces?
+      wf: nothing was recorded.
+    TEXT
+    assert_equal 0, reply("--run", "r-b", "--pick", "rename", live: %w[r-a r-b]).first
+    assert_equal "Rename", @store.events("r-b").last.dig("payload", "pick")
   end
 end

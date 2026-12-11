@@ -4,11 +4,15 @@
 # given a HOMEBREW_TAP_TOKEN secret (contents: write on the tap), the tap's
 # Formula/wf.rb (bin/homebrew-formula) for `brew install <tap>/wf`. The tap
 # is the HOMEBREW_TAP variable, default kjlape/homebrew-tap.
+#
+# A dry run: `gh workflow run release.yml --ref <branch>` runs the tests and
+# builds the assets for v<VERSION> on that branch, and publishes nothing.
 name: release
 
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -17,7 +21,6 @@ jobs:
   release:
     runs-on: ubuntu-latest
     env:
-      TAG: ${{ github.ref_name }}
       HOMEBREW_TAP: ${{ vars.HOMEBREW_TAP || 'kjlape/homebrew-tap' }}
       HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
     steps:
@@ -26,22 +29,38 @@ jobs:
       # Ruby and herdr at mise.toml's pins.
       - uses: jdx/mise-action@v5
 
+      # The gems in Gemfile.lock, into the Ruby's own gem directory (as on a
+      # dev machine), where the install tests find their .gem files.
+      - name: Install gems
+        run: bundle install
+
       - name: Test
         run: |
           git config --global user.name "wf release"
           git config --global user.email "release@example.invalid"
           rake test
 
+      # TAG for the steps after: the pushed tag, or in a dry run the tag
+      # lib/wf.rb's VERSION would get.
+      - name: Tag
+        env:
+          EVENT: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          if [ "$EVENT" = push ]; then tag=$REF_NAME; else tag=v$(ruby -r ./lib/wf -e 'print Wf::VERSION'); fi
+          echo "TAG=$tag" >> "$GITHUB_ENV"
+
       - name: Build wf.gem, wf.gem.sha256 and install.sh
         run: bin/release-assets "$TAG" dist
 
       - name: Publish the release
+        if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release create "$TAG" dist/wf.gem dist/wf.gem.sha256 dist/install.sh --verify-tag --generate-notes --title "wf ${TAG#v}"
 
       - name: Update the Homebrew tap
-        if: env.HOMEBREW_TAP_TOKEN != ''
+        if: github.event_name == 'push' && env.HOMEBREW_TAP_TOKEN != ''
         run: |
           sha=$(curl -fsSL "https://github.com/$GITHUB_REPOSITORY/archive/refs/tags/$TAG.tar.gz" | sha256sum | cut -d' ' -f1)
           git clone --depth 1 "https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/${HOMEBREW_TAP}.git" tap
