@@ -14,6 +14,9 @@ module Wf
   class Daemon
     class Error < StandardError; end
 
+    # How the answer to a start or a resume begins while stopping.
+    STOPPING = "the daemon is stopping"
+
     attr_reader :env, :clock, :paths, :pid, :started_at, :wf_argv, :children, :recovery, :hooks
 
     # The wf a child runs (D1): the installed shim's directory, else this
@@ -118,7 +121,7 @@ module Wf
     # What start and resume answer while stopping.
     def stopping_error
       why = @stop_request && @stop_request["why"]
-      why.to_s.empty? ? "the daemon is stopping" : "the daemon is stopping (#{why})"
+      why.to_s.empty? ? STOPPING : "#{STOPPING} (#{why})"
     end
 
     # Each registered multiplexer as status reports it, {"herdr" => "up",

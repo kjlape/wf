@@ -1,0 +1,153 @@
+# frozen_string_literal: true
+
+module Wf
+  class Waiting
+    # Starts the runs that were waiting for a workflow to be trusted (cycle
+    # trust-and-step-hooks 09): `wf trust`, the daemon, and whatever else
+    # trusts one. The caller trusts it first; #call starts nothing for code
+    # that isn't.
+    #
+    # Each starts at most once, whoever is at it: it's marked `starting`
+    # under the store's lock before the daemon is asked, and only one still
+    # `waiting` can be. One that went wrong, or whose starter died, is never
+    # tried again: two starts would be two sets of agents.
+    class Start
+      STOPPED = "wf stopped while it was starting"
+      CHANGED = "its workflow has changed since"
+      LONGEST = 200 # characters of a request or a reason, as shown
+
+      # What became of a run. state: :started (run: its id), :failed (why),
+      # :outdated, or :waiting, for the daemon to run. mine: false when some
+      # other process started it meanwhile.
+      Outcome = Data.define(:project, :workflow, :request, :state, :run, :why, :mine) do
+        # The line for the owner; empty for one still waiting.
+        def to_s
+          case state
+          when :started then "wf: #{run} started in the daemon (#{project}, #{shown(workflow)})"
+          when :waiting then ""
+          else
+            "wf: not started (#{project}, #{shown(workflow)} \"#{shown(request)}\"): #{state == :outdated ? CHANGED : shown(why)}"
+          end
+        end
+
+        # On one line, with what would move a terminal's cursor spelled out.
+        def shown(text)
+          text = text.gsub(/\s+/, " ").gsub(/[\p{Cc}\p{Cf}]/) { |c| format("\\u{%X}", c.ord) }
+          text.length > LONGEST ? "#{text[0, LONGEST]}…" : text
+        end
+      end
+
+      # run_env: what the run gets of the caller's environment (as the start
+      # op's env); none, and it gets the daemon's own. ask: the start op, a
+      # request to its answer, when that's not over the daemon's socket.
+      def initialize(env, clock:, run_env: {}, ask: nil)
+        @env = env
+        @run_env = run_env
+        @ask = ask || ->(request) { Daemon::Client.request(env, request) }
+        @waiting = Waiting.new(env, clock: clock)
+        @trust = Trust.from_env(env)
+        @stop = Daemon::StopFlag.new(env)
+        @lock = Daemon::Paths.new(env).lock
+      end
+
+      # Starts every run waiting for the code with that digest, in every
+      # project, one after the other; their Outcomes, and those of any that
+      # a process which died was starting.
+      # Raises Waiting::Error when the store can't be changed, and
+      # Config::Error; the runs not yet started go on waiting.
+      def call(digest)
+        dead = @waiting.abandon(STOPPED).select { |request, _| request["digest"] == digest }
+                       .map { |request, run| outcome(request, run) }
+        return dead unless @trust.trusted?(digest)
+
+        seen = @waiting.startable(digest)
+        return dead if seen.empty?
+
+        taken = []
+        mine = @waiting.starting do
+          seen.filter_map { |request, run| start(request, run) || (taken << [request, run]) && nil }
+        end
+        dead + mine + others(taken)
+      end
+
+      private
+
+      # The Outcome, or nil when the run is another starter's by now.
+      def start(request, run)
+        if (fields = obstacle(request, run))
+          moved = @waiting.move(request, run, from: "waiting", **fields)
+          return moved && outcome(request, moved)
+        end
+        return outcome(request, run) unless daemon_up?
+
+        # As it is under the lock: what's marked is what's started.
+        run = @waiting.claim(request, run) or return
+        fields = ask(request, run)
+        begin
+          @waiting.move(request, run, from: "starting", **fields)
+        rescue Waiting::Error, SystemCallError
+          nil # it stays starting, so it's never started again
+        end
+        outcome(request, run.merge(fields.transform_keys(&:to_s)))
+      end
+
+      # Why a run can't start where it is now, before asking (nil: it can).
+      # The child checks the digest again, on the bytes it runs.
+      def obstacle(request, run)
+        dir = run["dir"]
+        return failed("#{dir} is gone") unless File.directory?(dir)
+
+        project = Project.resolve(cwd: dir, env: @env)
+        path = project.workflow_path or return failed("no workflow for #{project.name}")
+        { state: "outdated" } unless Bundle.read(path).digest == request["digest"]
+      rescue Config::Error
+        raise
+      rescue StandardError => e
+        failed(e.message)
+      end
+
+      # Asks the daemon to start a claimed run: its new state. Whether it
+      # started when the daemon didn't answer can't be known, so it failed.
+      def ask(request, run)
+        answer = @ask.call("op" => "start", "root" => request["root"], "dir" => run["dir"], "workflow" => run["workflow"],
+                           "request" => run["request"], "inputs" => run["inputs"], "env" => @run_env,
+                           "digest" => request["digest"])
+        return { state: "started", run: answer["run"].to_s } if answer["ok"]
+
+        error = answer["error"].to_s
+        # The daemon's refusal, or the child's: neither started anything.
+        stopping = error.start_with?(Daemon::STOPPING) || (answer["refused"] && @stop.request)
+        stopping ? { state: "waiting" } : failed(error)
+      rescue Daemon::Client::NotRunning
+        { state: "waiting" }
+      rescue StandardError => e
+        failed(e.message)
+      end
+
+      def failed(why)
+        why = why.dup.force_encoding(Encoding::UTF_8).scrub
+        { state: "failed", why: why.lines.first.to_s.chomp.delete_prefix("wf: ") }
+      end
+
+      # Runs another starter took, once it's done with them.
+      def others(taken)
+        return [] if taken.empty?
+
+        now = @waiting.requests
+        taken.filter_map do |request, run|
+          request = now.find { |r| r["id"] == request["id"] } or next
+          run = request["runs"].find { |r| r["id"] == run["id"] } or next
+          outcome(request, run, mine: false) if %w[started failed outdated].include?(run["state"])
+        end
+      end
+
+      # Whether there's a daemon that would start something.
+      def daemon_up? = Daemon.lock_held?(@lock) && @stop.request.nil?
+
+      def outcome(request, run, mine: true)
+        Outcome.new(project: request["project"], workflow: run["workflow"], request: run["request"],
+                    state: run["state"].to_sym, run: run["run"], why: run["why"], mine: mine)
+      end
+    end
+  end
+end
