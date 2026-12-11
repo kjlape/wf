@@ -721,4 +721,54 @@ class DetachHandoverTest < Minitest::Test
     assert_equal 1, after(run, "run.detached").count { |e| e["type"] == "question.delivered" }
     assert_equal 1, types(run).count("turn.started")
   end
+
+  # With inbox hooks: a question that went out before the move, answered on
+  # the service while nobody holds the run. The pass holds the answer, its
+  # item stays open, and a pass after the move records it, with via, and closes it.
+  def test_a_hooks_answer_during_a_handover_reaches_the_agent_in_the_daemon
+    agent_scripts(status: "idle", on_prompt: [[{ "post" => { "exit" => "done", "text" => "built" } }]])
+    start_daemon
+    _, run = terminal_run("build", "agent.signaled")
+    daemon_tab(run)
+    assert_equal 0, Wf::WritePath.new(env: agent_env(run), clock: Wf::Clock.new)
+                                 .ask(["Which way?"], out: StringIO.new, err: StringIO.new)
+    assert_equal 1, hook_pass.fetch("forwarded")
+
+    gap = nil
+    @daemon.children.define_singleton_method(:launch) do |*args, **opts|
+      gap = @in_gap.call
+      super(*args, **opts)
+    end
+    @daemon.children.instance_variable_set(:@in_gap, -> { [store.live?(run), hook_pass("Left.")] })
+    assert_equal 0, detach(run)[0]
+    assert_equal [false, { "forwarded" => 0, "answered" => 0, "held" => 1, "closed" => 0 }], gap
+    child = registry.all.find { |e| e["run"] == run }
+    @pids << child["pid"] if child
+    assert_equal 0, types(run).count("question.answered")
+
+    assert_equal({ "forwarded" => 0, "answered" => 1, "held" => 0, "closed" => 1 }, hook_pass("Left."))
+    wait_for { state(run).state == :done }
+    answered = after(run, "run.detached").find { |e| e["type"] == "question.answered" } or flunk("not answered")
+    assert_equal %w[fake octocat], answered.dig("payload", "via").values_at("hook", "author")
+    assert_equal 1, types(run).count("question.delivered")
+    assert_equal 1, types(run).count("turn.started")
+    assert_empty Wf::Hooks::State.read("fake", @env).ignored
+  end
+
+  # One pass of a hook whose adapter is a stand-in: the whitelisted octocat
+  # has commented text on every item. Returns what the pass did.
+  def hook_pass(text = nil)
+    hook = Wf::Hooks::Hook.new(name: "fake", adapter: "fake", whitelist: ["octocat"], settings: {})
+    call = lambda do |_, verb, body, **|
+      next { "ref" => "1", "url" => "https://example.invalid/1" } if verb == "forward"
+      next {} if verb == "close"
+
+      signals = body[:items].map do |item|
+        { "key" => item[:key], "kind" => "comment", "id" => "c1", "author" => "octocat", "text" => text,
+          "at" => "2026-12-10T10:00:00Z", "option" => nil }
+      end
+      { "signals" => text ? signals : [] }
+    end
+    Wf::Hooks::Pass.new(hook, env: @env, clock: Wf::Clock.new, key: @key, call: call).run.counts
+  end
 end
