@@ -14,6 +14,7 @@ module Wf
     class Start
       STOPPED = "wf stopped while it was starting"
       CHANGED = "its workflow has changed since"
+      OLDER = "the daemon is an older wf" # and doesn't know the op
       LONGEST = 200 # characters of a request or a reason, as shown
 
       # What became of a run. state: :started (run: its id), :failed (why),
@@ -42,6 +43,7 @@ module Wf
       def self.lines(outcomes)
         started, rest = outcomes.partition { |o| o.state == :started }
         waiting, failed = rest.partition { |o| o.state == :waiting }
+        older, waiting = waiting.partition { |o| o.why == OLDER }
         lines = started.map(&:to_s)
         if started.size == 1
           lines << "wf: follow it with: wf show #{started[0].run}#{Stores::SEP}#{started[0].project}, or wf tui"
@@ -49,10 +51,10 @@ module Wf
           lines << "wf: follow them with: wf tui"
         end
         lines.concat(failed.map(&:to_s))
-        return lines if waiting.empty?
-
-        lines << "wf: #{waiting.size == 1 ? "1 waiting run starts" : "#{waiting.size} waiting runs start"} " \
-                 "once the daemon runs (wf daemon start)"
+        starts = ->(list) { list.size == 1 ? "wf: 1 waiting run starts" : "wf: #{list.size} waiting runs start" }
+        lines << "#{starts.(older)} once the daemon is restarted, as it is an older wf (wf daemon restart)" if older.any?
+        lines << "#{starts.(waiting)} once the daemon runs (wf daemon start)" if waiting.any?
+        lines
       end
 
       # run_env: what the run gets of the caller's environment (as the start
@@ -60,6 +62,7 @@ module Wf
       # request to its answer, when that's not over the daemon's socket.
       def initialize(env, clock:, run_env: {}, ask: nil)
         @env = env
+        @clock = clock
         @run_env = run_env
         @ask = ask || ->(request) { Daemon::Client.request(env, request) }
         @waiting = Waiting.new(env, clock: clock)
@@ -112,6 +115,11 @@ module Wf
       # looked at is where its directory's path leads, and that's where it
       # starts, whatever becomes of the path meanwhile.
       def start(request, run)
+        if (ran = ran(request, run))
+          moved = @waiting.move(request, run, from: "waiting", state: "started", run: ran)
+          return moved && outcome(request, moved, mine: false)
+        end
+
         dir, fields = look(request, run)
         if fields
           moved = @waiting.move(request, run, from: "waiting", **fields)
@@ -130,6 +138,21 @@ module Wf
         outcome(request, run.merge(fields.transform_keys(&:to_s)))
       end
 
+      # The id of the run its project's store has for it already, or nil: it
+      # was started, though it's waiting by what is kept, which may have come
+      # out of a backup. A log says it in its first two lines.
+      def ran(request, run)
+        id = Waiting.id(request, run)
+        store = Store.new(request["root"], clock: @clock)
+        store.runs.find do |r|
+          File.foreach(store.events_path(r), encoding: "UTF-8").first(2).any? do |line|
+            line.include?(id) && JSON.parse(line).dig("payload", "waiting") == id
+          end
+        rescue SystemCallError, JSON::ParserError
+          false
+        end
+      end
+
       # Where a run would start now, and why it can't, before asking (nil: it
       # can). The child checks the digest again, on the bytes it runs.
       def look(request, run)
@@ -146,12 +169,14 @@ module Wf
       # Asks the daemon to start a claimed run: its new state. Whether it
       # started when the daemon didn't answer can't be known, so it failed.
       def ask(request, run, dir)
-        answer = @ask.call("op" => "start", "root" => request["root"], "dir" => dir, "workflow" => run["workflow"],
+        answer = @ask.call("op" => "start_waiting", "waiting" => Waiting.id(request, run), "root" => request["root"], "dir" => dir, "workflow" => run["workflow"],
                            "request" => run["request"], "inputs" => run["inputs"], "env" => @run_env,
                            "digest" => request["digest"])
         return { state: "started", run: answer["run"].to_s } if answer["ok"]
 
         error = answer["error"].to_s
+        return { state: "waiting", why: OLDER } if error.start_with?("unknown op ")
+
         # The daemon's refusal, or the child's: neither started anything.
         stopping = error.start_with?(Daemon::STOPPING) || (answer["refused"] && @stop.request)
         stopping ? { state: "waiting" } : failed(error)

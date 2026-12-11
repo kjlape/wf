@@ -19,7 +19,7 @@ class HooksTrustApproveTest < Minitest::Test
     start, = starts = @daemon.starts
     assert_equal 1, starts.size
     # In the daemon's environment, whatever was asked with.
-    assert_equal({ "op" => "start", "root" => File.join(@tmp, "roots/acme/storefront"), "dir" => File.join(@tmp, "storefront"),
+    assert_equal({ "op" => "start_waiting", "waiting" => "#{request["id"]}/w-1", "root" => File.join(@tmp, "roots/acme/storefront"), "dir" => File.join(@tmp, "storefront"),
                    "workflow" => "fix", "request" => "add a button", "inputs" => {}, "env" => {}, "digest" => @code.digest }, start)
     assert_equal({ "answered" => 1, "closed" => 1, "held" => 0, "forwarded" => 0 }, @pass.counts)
 

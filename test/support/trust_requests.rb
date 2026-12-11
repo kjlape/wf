@@ -37,7 +37,7 @@ module TrustRequests
 
     def serve(sock)
       request = JSON.parse(sock.gets)
-      sock.puts JSON.generate(request["op"] == "start" ? start(request) : { "ok" => true })
+      sock.puts JSON.generate(request["op"] == "start_waiting" ? start(request) : { "ok" => true })
       sock.close
     end
 

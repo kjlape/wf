@@ -59,6 +59,7 @@ module Wf
     # What a run was asked with.
     ASKED = %w[dir workflow request inputs branch asked_by at].freeze
     RUN_ID = /\Aw-[1-9][0-9]*\z/
+    FULL_ID = %r{\Atrust-\h{4,16}/w-[1-9][0-9]*\z}
     # The states of a run that trusting the workflow starts, or is starting.
     HELD = %w[waiting starting].freeze
     LONGEST_NAME = 200 # characters of an asker's role or run
@@ -346,6 +347,10 @@ module Wf
         end
       end
     end
+
+    # What a run started for a waiting one has in its run.started (waiting).
+    # There never is another of the same.
+    def self.id(request, run) = "#{request["id"]}/#{run["id"]}"
 
     # Whether trusting a run's workflow starts it, or is starting it.
     def self.held?(run) = HELD.include?(run["state"])

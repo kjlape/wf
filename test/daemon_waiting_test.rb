@@ -100,12 +100,24 @@ class DaemonWaitingTest < Minitest::Test
     # The daemon's own environment, and nothing of the approval's.
     env = File.readlines(File.join(@repo, "prep.env"), chomp: true)
     assert_includes env, "ASKED_FROM=the daemon"
-    assert_empty env.grep(/\AWF_EXPECT/)
+    assert_empty env.grep(/\AWF_(EXPECT|WAITING)/)
+    assert_equal "#{waiting.requests[0]["id"]}/w-1", log(run).find { |e| e["type"] == "run.started" }["payload"]["waiting"]
 
     # A daemon that comes up again starts nothing more.
     start_daemon
     wait_for { @daemon.waiting.passes.positive? }
     assert_equal [run], store.runs
+    stop_daemon
+
+    # Nor one that finds what was kept as it was before it started.
+    waiting.change do |requests|
+      requests[0].merge!("ended" => nil, "ended_at" => nil)
+      requests[0]["runs"][0].merge!("state" => "waiting", "run" => nil)
+    end
+    start_daemon
+    wait_for { @daemon.waiting.passes.positive? }
+    assert_equal [[run], [run]], [store.runs, runs.map { |r| r["run"] }]
+    assert_equal 1, lines.size
   end
 
   # Trust and step hooks 14, with an adapter that's a program: refused, asked
@@ -159,6 +171,12 @@ class DaemonWaitingTest < Minitest::Test
     refute File.exist?(File.join(@repo, "evaluated")), "the other code was evaluated"
 
     assert_equal true, start_op(digest: digest)["ok"]
+    waiting = { waiting: "trust-0123456789abcdef/w-1", digest: digest }
+    assert_equal true, start_op(op: "start_waiting", **waiting)["ok"]
+    [{ digest: nil }, { waiting: nil }, { waiting: "w-1" }, { waiting: "trust-0123456789abcdef/w-1\n" }].each do |wrong|
+      assert_equal [false, "start_waiting: digest and waiting are required"],
+                   start_op(op: "start_waiting", **waiting, **wrong).values_at("ok", "error")
+    end
     assert_equal true, start_op["ok"], "and without one, whatever is trusted"
     assert_equal [false, "start: digest must be a sha256 digest"], start_op(digest: "x").values_at("ok", "error")
   end

@@ -249,7 +249,7 @@ module Wf
       take_off_list(typed)
       # Claimed before the run's first event; the run holds its lock until it
       # ends, or until it is detached (handed over once the lock is let go).
-      rc = st.claim_run(run_ids, detach: terminal?) { |id| runner.start(request, run: id, inputs: inputs) }
+      rc = st.claim_run(run_ids, detach: terminal?) { |id| runner.start(request, run: id, inputs: inputs, waiting: waiting_run) }
       handed_over(st, runner, rc, detach)
     rescue RunInputs::Error => e
       @err.puts "#{e.message}\nusage: wf run <workflow> [--input name=value]... <request>"
@@ -275,6 +275,13 @@ module Wf
       ENV.delete(Daemon::EXPECT_DIGEST)
       digest = @env[Daemon::EXPECT_DIGEST].to_s
       digest unless digest.empty?
+    end
+
+    # The waiting run (Waiting.id) the daemon was told this one is, or nil.
+    def waiting_run
+      ENV.delete(Daemon::WAITING_RUN)
+      id = @env[Daemon::WAITING_RUN].to_s
+      id if id.match?(Waiting::FULL_ID)
     end
 
     # A run that waits for its workflow to be trusted, and was typed by hand

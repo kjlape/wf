@@ -74,7 +74,7 @@ class WaitingStartTest < Minitest::Test
     outcomes = start(run_env: { "PATH" => "/bin" })
     assert_equal [["acme/storefront", "one", :started], ["acme/storefront", "two", :started],
                   ["example/app", "three", :started]], said(outcomes)
-    assert_equal({ "op" => "start", "root" => File.join(@tmp, "roots/acme/storefront"), "dir" => File.join(@tmp, "a"),
+    assert_equal({ "op" => "start_waiting", "waiting" => "#{requests[0]["id"]}/w-1", "root" => File.join(@tmp, "roots/acme/storefront"), "dir" => File.join(@tmp, "a"),
                    "workflow" => "fix", "request" => "one", "inputs" => { "pr" => "42" }, "env" => { "PATH" => "/bin" },
                    "digest" => @code.digest }, asked.first)
     assert_equal %w[started started started], states.values
@@ -165,6 +165,42 @@ class WaitingStartTest < Minitest::Test
     assert_empty start(trust: false).select { |o| o.state == :started }, "the other's trust isn't this one's"
     assert_empty asked
     assert_equal({ "x" => "waiting" }, states)
+  end
+
+  # What was kept restored from a backup, say.
+  def test_a_run_its_projects_store_has_already_is_not_started_again
+    keep("one")
+    keep("two")
+    before = File.read(File.join(Wf::Waiting.dir(@env), "requests.json"))
+    ran("r-3f2a", "#{requests[0]["id"]}/w-1")
+    ran("r-91be", "#{requests[0]["id"]}/w-21")
+    start
+    assert_equal ["two"], asked.map { |r| r["request"] }
+    assert_equal({ "one" => "started", "two" => "started" }, states)
+    assert_equal "r-3f2a", runs[0]["run"]
+    File.write(File.join(Wf::Waiting.dir(@env), "requests.json"), before)
+    FileUtils.rm_r(File.join(@tmp, "a"))
+    assert_equal [["one", :started, false], ["two", :failed, true]], start.map { |o| [o.request, o.state, o.mine] },
+                 "wherever its directory went"
+  end
+
+  # A run of the project's, started for a waiting one.
+  def ran(run, waiting, project: "acme/storefront")
+    store = Wf::Store.new(File.join(@tmp, "roots", project), clock: @clock)
+    store.append(run, type: "workflow.bound", author: "runner", payload: { workflow: "fix" })
+    store.append(run, type: "run.started", author: "runner", payload: { cause: "start", waiting: waiting })
+  end
+
+  # One that doesn't know to check the code, and would run what's there.
+  def test_a_daemon_older_than_this_starts_nothing
+    keep("x")
+    @answers["x"] = ->(r) { { "ok" => false, "error" => "unknown op #{r["op"]}" } }
+    outcomes = start
+    assert_equal [:waiting], outcomes.map(&:state)
+    assert_equal ["wf: 1 waiting run starts once the daemon is restarted, as it is an older wf (wf daemon restart)"],
+                 Wf::Waiting::Start.lines(outcomes)
+    @answers["x"] = { "ok" => true, "run" => "r-1" }
+    assert_equal [:started], start.map(&:state)
   end
 
   def test_two_starters_at_once_start_a_run_once

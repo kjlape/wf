@@ -274,6 +274,11 @@ class TuiTrustTest < Minitest::Test
     assert_equal "trusted; 1 run starts once the daemon runs", trusted_with(outcome(:waiting)).last
   end
 
+  def test_trusting_with_an_older_daemon_says_the_runs_start_once_it_is_restarted
+    older = outcome(:waiting, why: Wf::Waiting::Start::OLDER)
+    assert_equal "trusted; 2 runs start once the daemon is restarted", trusted_with(older, older).last
+  end
+
   def test_a_daemon_that_stops_halfway_says_the_rest_start_once_it_runs
     assert_equal "trusted; started 1 of 2 runs: 1 run starts once the daemon runs",
                  trusted_with(outcome(:started, run: "r-1"), outcome(:waiting)).last

@@ -66,15 +66,19 @@ module Wf
       def notice(outcomes)
         all = outcomes.size
         started = outcomes.select { |o| o.state == :started }
-        waiting = outcomes.count { |o| o.state == :waiting }
-        return "trusted; #{later(waiting)}" if waiting == all
+        waiting = outcomes.select { |o| o.state == :waiting }
+        return "trusted; #{later(waiting)}" if waiting.size == all
         return "trusted; started #{all == 1 ? started[0].run : "#{all} runs"}" if started.size == all
 
         failed = outcomes.find { |o| %i[failed outdated].include?(o.state) }
         "trusted; started #{started.size} of #{all} runs: #{failed ? why(failed) : later(waiting)}"
       end
 
-      def later(count) = "#{count == 1 ? "1 run starts" : "#{count} runs start"} once the daemon runs"
+      def later(runs)
+        older = runs.any? { |o| o.why == Waiting::Start::OLDER }
+        "#{runs.one? ? "1 run starts" : "#{runs.size} runs start"} once the daemon #{older ? "is restarted" : "runs"}"
+      end
+
       def why(outcome) = outcome.state == :outdated ? Waiting::Start::CHANGED : outcome.shown(outcome.why)
 
       # An error's first line, with what would move the cursor spelled out.
