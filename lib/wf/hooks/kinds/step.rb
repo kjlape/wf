@@ -228,10 +228,10 @@ module Wf
 
         # A whitelisted 👍 on its giver's own comment. (Answers notes others'.)
         def own_comment?(signal, signals)
-          return false unless signal["kind"] == "thumbs_up" && @hook.whitelist.any? { |w| w.casecmp?(signal["by"]) }
+          return false unless signal["kind"] == "thumbs_up" && @hook.whitelist.any? { |w| Hooks.same_name?(w, signal["by"]) }
 
           on = signals.find { |s| s["kind"] == "comment" && s["id"] == signal["comment_id"] }
-          !on.nil? && !on["option"] && on["author"].casecmp?(signal["by"])
+          !on.nil? && !on["option"] && Hooks.same_name?(on["author"], signal["by"])
         end
 
         # Whether the run can take an answer now. Not a paused run, though its

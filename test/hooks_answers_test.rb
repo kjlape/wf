@@ -22,7 +22,9 @@ class HooksAnswersTest < Minitest::Test
 
   def options = [comment("o1", "bot", "00:00", text: "1. Spaces", option: 1), comment("o2", "bot", "00:01", text: "2. Tabs", option: 2)]
 
-  def decide(signals, count: 2) = Wf::Hooks::Answers.decide(signals, whitelist: WHITELIST, options: count).except(:since)
+  def decide(signals, count: 2, whitelist: WHITELIST)
+    Wf::Hooks::Answers.decide(signals, whitelist: whitelist, options: count).except(:since)
+  end
 
   def answer(text, pick, author, at, id)
     { text: text, pick: pick, author: author, at: "2026-12-10T10:#{at}Z", id: id }
@@ -89,5 +91,20 @@ class HooksAnswersTest < Minitest::Test
   def test_an_out_of_range_option_and_a_thumbs_up_on_a_missing_comment_answer_nothing
     signals = [comment("o3", "bot", "00:00", option: 3), up("o3", "octocat", "02:00"), up("gone", "octocat", "03:00")]
     assert_equal({ answer: nil, ignored: [] }, decide(signals))
+  end
+  # The Kelvin sign folds to a k, and another's address with one isn't the
+  # owner's: only ASCII letters match in either case.
+  def test_a_name_that_only_looks_alike_is_another_person
+    real, alike = "kim@example.com", "\u212Aim@example.com"
+    signals = [*options, comment("c1", alike, "01:00"), up("c1", alike, "02:00"), up("o1", alike, "03:00")]
+    result = decide(signals, whitelist: [real])
+    assert_equal [nil, ["not on the whitelist"]], [result[:answer], result[:ignored].map { |i| i[:why] }.uniq]
+    assert_nil decide(signals.map { |s| JSON.parse(JSON.generate(s).gsub(alike, real)) }, whitelist: [alike])[:answer]
+    assert_nil decide([comment("c1", alike, "01:00")], count: 0, whitelist: [real])[:answer]
+
+    # Nor is what the one says the other's.
+    result = decide([*options, comment("c1", alike, "01:00"), up("c1", real, "02:00"), up("o1", real.upcase, "03:00")], whitelist: [real, alike])
+    assert_equal ["", 1, "KIM@EXAMPLE.COM"], result[:answer].values_at(:text, :pick, :author)
+    assert_equal ["a 👍 on another person's comment answers nothing"], result[:ignored].map { |i| i[:why] }
   end
 end

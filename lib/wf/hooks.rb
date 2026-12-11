@@ -35,6 +35,11 @@ module Wf
     # <run>@<project>, as `wf reply --run` takes it, from <run>:<seq>@<project>.
     def self.run_of(key) = key.to_s.sub(/:\d+@/, "@")
 
+    # A remote identity, for comparing: ignoring the case of ASCII letters alone.
+    # Other foldings make two people's names one (U+212A, the Kelvin sign, a k).
+    def self.fold(name) = name.downcase(:ascii)
+    def self.same_name?(one, other) = fold(one) == fold(other)
+
     def self.runnable?(path) = File.file?(path) && File.executable?(path)
   end
 end

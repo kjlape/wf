@@ -16,7 +16,7 @@ module Wf
 
       # signals: every comment and 👍 the item has now (PROTOCOL.md, poll).
       # whitelist: the remote identities whose signals count, compared
-      # ignoring case. options: how many options the question offers.
+      # ignoring case (Hooks.fold). options: how many options the question offers.
       #
       # The 👍 is the send button. Candidates, each completed at a time: a
       # whitelisted 👍 on option N picks it, with the same person's own
@@ -37,7 +37,7 @@ module Wf
       # thumbs_up:<comment_id>:<by>) so each is noted once. A holder's own
       # other candidates are not ignored, only not chosen.
       def decide(signals, whitelist:, options:, held: nil)
-        allowed = whitelist.to_set { |w| w.downcase }
+        allowed = whitelist.to_set { |w| Hooks.fold(w) }
         comments = signals.select { |s| s["kind"] == "comment" }
         by_id = comments.to_h { |c| [c["id"], c] }
         ignored = []
@@ -47,18 +47,18 @@ module Wf
           if s["kind"] == "comment"
             next if s["option"] # wf's own option comment: not a person's signal
 
-            next ignored << note(s, who, NOT_WHITELISTED) unless allowed.include?(who.downcase)
+            next ignored << note(s, who, NOT_WHITELISTED) unless allowed.include?(Hooks.fold(who))
 
             candidates << answer(s, s["text"], nil, s["id"]) if options.zero? && !blank?(s)
           elsif s["kind"] == "thumbs_up"
             on = by_id[s["comment_id"]] or next
-            next ignored << note(s, who, NOT_WHITELISTED) unless allowed.include?(who.downcase)
+            next ignored << note(s, who, NOT_WHITELISTED) unless allowed.include?(Hooks.fold(who))
 
             if on["option"]
               next unless on["option"].between?(1, options)
 
               candidates << answer(s, note_text(comments, who, s["at"]), on["option"], id(s))
-            elsif on["author"].casecmp?(who)
+            elsif Hooks.same_name?(on["author"], who)
               candidates << answer(s, on["text"], nil, on["id"]) unless blank?(on)
             else
               ignored << note(s, who, OTHERS_COMMENT)
@@ -68,7 +68,7 @@ module Wf
         # A later 👍 on the very comment that answered is not another answer.
         chosen, since, holds = choose(candidates.sort_by { |c| [Time.iso8601(c[:at]), c[:id]] }, held)
         candidates.each do |c|
-          next if c[:on] == chosen[:on] || (holds && c[:author].casecmp?(chosen[:author]))
+          next if c[:on] == chosen[:on] || (holds && Hooks.same_name?(c[:author], chosen[:author]))
 
           ignored << { id: c[:id], author: c[:author], why: TAKEN, at: c[:at] }
         end
@@ -78,7 +78,7 @@ module Wf
       # [the answer, its hold's since, whether its author held it already] of
       # the candidates, in time order.
       def choose(candidates, held)
-        by = ->(author) { candidates.select { |c| c[:author].casecmp?(author) } }
+        by = ->(author) { candidates.select { |c| Hooks.same_name?(c[:author], author) } }
         mine = held ? by.(held[:author]) : []
         unless mine.empty?
           newer = mine.reverse.find { |c| c[:id].start_with?("thumbs_up:") && Time.iso8601(c[:at]) > Time.iso8601(held[:since]) }
@@ -95,7 +95,7 @@ module Wf
       def blank?(comment) = comment["text"].strip.empty?
 
       def id(signal)
-        signal["kind"] == "comment" ? "comment:#{signal["id"]}" : "thumbs_up:#{signal["comment_id"]}:#{signal["by"].downcase}"
+        signal["kind"] == "comment" ? "comment:#{signal["id"]}" : "thumbs_up:#{signal["comment_id"]}:#{Hooks.fold(signal["by"])}"
       end
 
       def note(signal, who, why) = { id: id(signal), author: who, why: why, at: signal["at"] }
@@ -106,7 +106,7 @@ module Wf
 
       # The same person's own comments, not options, made before the 👍.
       def note_text(comments, who, at)
-        mine = comments.select { |c| !c["option"] && c["author"].casecmp?(who) && Time.iso8601(c["at"]) < Time.iso8601(at) }
+        mine = comments.select { |c| !c["option"] && Hooks.same_name?(c["author"], who) && Time.iso8601(c["at"]) < Time.iso8601(at) }
         timed(mine).map { |c| c["text"].strip }.join("\n\n")
       end
     end

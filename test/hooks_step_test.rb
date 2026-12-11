@@ -439,6 +439,16 @@ class HooksStepTest < Minitest::Test
     assert_equal [[KEY, "mallory", "not on the whitelist"]] * 3, notes
   end
 
+  def test_a_name_that_only_looks_alike_is_not_on_the_whitelist
+    config(whitelist: %w[kim@example.com])
+    waiting
+    wf_poll
+    alike = "\u212Aim@example.com"
+    signals(*exits, comment("c1", alike, "01:00"), up("c1", alike, "02:00"), up("o1", alike, "03:00"))
+    wf_poll
+    assert_equal [[], [[KEY, alike, "not on the whitelist"]] * 3], [answers, notes]
+  end
+
   # -- one visit, one item --
 
   def test_the_next_visit_to_the_step_is_a_new_item_and_the_old_ones_thumbs_up_is_late
