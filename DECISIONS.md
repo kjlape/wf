@@ -663,3 +663,10 @@ An agent that asks the owner something can offer the likely answers as options; 
 - README documents the runner's line as built, `dev launched in tab r-c41a/dev (@3)`, and the window name `<run>/<role>`, not the pitch's `launched in window dev of tmux session …`; the TUI's key table keeps "`g` the agent's tab", as the TUI's help does, while its wording is undecided.
 - README's session-name example is `wf-storefront-r-c41a`, as built: the project part is `$WF_PROJECT` when the runner's own environment has it, else the invocation directory's name (slice 06), not `owner/name` as D16's `wf-acme_storefront-r-c41a` example had it.
 - ROADMAP is unchanged: the slice does not ask for it, and the cycle is not closed until the owner's real-run checkpoint.
+
+## Cycle detach: with multiplexers (merged 2026-12-10)
+
+- Every command a runner runs in its own process group goes through `Wf::Subprocess`, which ignores SIGQUIT while the runner traps Ctrl-\: tmux, ps and the project's git too. A tmux server started that way gives its panes SIGQUIT's default back (probed with tmux 3.7b), so nothing in a window is affected. Script steps run in a group of their own, which the terminal's keys don't reach.
+- The handover sends `TMUX_TMPDIR` even when the terminal has none, as an empty string, which tmux reads as unset: the daemon's own could name another server, where the agent's window is not.
+- tmux: a run's session is recognized as its own by `wf-…-<run>`, whatever the project part, since `$WF_PROJECT` names it only when the runner that opened it had it. Its initial window is marked `@wf_first=<run>`, so that a run detached (or resumed) before its first agent still uses it.
+- tmux: wf's tmux calls drop `WF_DAEMON_CHILD` and `WF_DAEMON_RUN`, as a server keeps the environment of whoever started it.
