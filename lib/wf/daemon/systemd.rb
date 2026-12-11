@@ -125,14 +125,27 @@ module Wf
       private
 
       # text into a new 0600 file beside the unit, renamed over it; the
-      # file is removed when that fails.
+      # file is removed when that fails. A unit that is a symlink stays one
+      # (05): the file goes beside, and over, what the link names.
       def write_private(text)
-        tmp = "#{unit_path}.tmp-#{SecureRandom.hex(4)}"
+        target = resolve(unit_path)
+        tmp = "#{target}.tmp-#{SecureRandom.hex(4)}"
         File.open(tmp, File::WRONLY | File::CREAT | File::EXCL, 0o600) { |f| f.write(text) }
-        File.rename(tmp, unit_path)
+        File.rename(tmp, target)
       rescue StandardError
-        FileUtils.rm_f(tmp)
+        FileUtils.rm_f(tmp) if tmp
         raise
+      end
+
+      # path with each symlink followed, a dangling one's target included;
+      # Errno::ELOOP past 40 links, as the kernel's open would say.
+      def resolve(path)
+        40.times do
+          return path unless File.symlink?(path)
+
+          path = File.expand_path(File.readlink(path), File.dirname(path))
+        end
+        raise Errno::ELOOP, unit_path
       end
 
       def systemctl(*args) = @run.call("systemctl", "--user", *args)

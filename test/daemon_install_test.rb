@@ -326,6 +326,25 @@ class DaemonInstallTest < Minitest::Test
     end
   end
 
+  # 05: a unit that is a symlink (a dotfiles checkout, say) stays one: the
+  # private file is renamed over the link's target, which ends 0600.
+  def test_a_symlinked_unit_is_written_through_to_its_target
+    with_env do |env, dir|
+      systemd = Wf::Daemon::Systemd.new(env: env, run: ->(*_argv) { ["", "", OK] })
+      target = File.join(dir, "dotfiles", "wf-daemon.service")
+      FileUtils.mkdir_p(File.dirname(target))
+      File.write(target, "old")
+      File.chmod(0o644, target)
+      FileUtils.mkdir_p(File.dirname(unit_path(env)))
+      File.symlink("../../../dotfiles/wf-daemon.service", unit_path(env))
+      systemd.install!(bin_dir: "/b", path: "/usr/bin", user: "owner", agents: { "EXAMPLE_TOKEN" => "s3cret" })
+      assert File.symlink?(unit_path(env)), "the link stays"
+      assert_includes File.read(target), "Environment=EXAMPLE_TOKEN=s3cret\n"
+      assert_equal 0o600, File.stat(target).mode & 0o777
+      assert_equal ["wf-daemon.service"], Dir.children(File.dirname(target))
+    end
+  end
+
   def test_a_unit_that_cannot_be_written_leaves_no_temporary_file
     with_env do |env|
       systemd = Wf::Daemon::Systemd.new(env: env, run: ->(*argv) { flunk "ran #{argv}" unless argv.include?("show-environment") })
