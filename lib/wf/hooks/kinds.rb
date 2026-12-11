@@ -1,5 +1,10 @@
 # frozen_string_literal: true
 
+require_relative "../store"
+require_relative "../stores"
+require_relative "../projects"
+require_relative "../views/support"
+
 module Wf
   module Hooks
     # The kinds of thing a hook sends. A pass takes each one through the same
@@ -79,10 +84,77 @@ module Wf
         # An Outcome::Ended, or nil while the item is open.
         def ended(_key, _item) = raise(NotImplementedError)
 
-        # Whether the hook sends this kind. (Questions, when it doesn't say.)
-        def sent_by_hook?
-          words = @hook.sends if @hook.respond_to?(:sends)
-          (words || %w[questions]).include?(sends)
+        # Whether the hook sends this kind.
+        def sent_by_hook? = @hook.sends.include?(sends)
+
+        private
+
+        # For a kind whose items are each about one event of a run. The key is
+        # <run>:<seq>@<project>, the event's; these are <run>:<seq>, which is
+        # the event's id, and <run>.
+        def id_of(key) = key.split("@", 2).first
+        def run_of(key) = id_of(key).split(":", 2).first
+
+        def store_of(item) = Store.new(item["root"], clock: @clock)
+
+        # The block's lists for each project on the machine, as one: given its
+        # store, its label and its live runs (#live_runs). A project wf can't
+        # read has none.
+        def each_project
+          stores = Stores.machine(env: @env, clock: @clock)
+          stores.roots.flat_map do |r|
+            project = stores.label_of(r)
+            yield r.store, project, live_runs(r.store, project)
+          rescue SystemCallError
+            []
+          end
+        end
+
+        # The live runs as Views.load_runs loads them, without those whose log
+        # can't be read: nothing of such a run is forwarded.
+        def live_runs(store, project)
+          store.live_runs.filter_map do |run|
+            Views.load_run(store, run)
+          rescue StandardError => e
+            @refuse.("#{run}@#{project}", "cannot read run #{run}: #{Hooks.reason(e)}")
+            nil
+          end
+        end
+
+        # Whether it is out, under its key or (should a duplicate project name
+        # renumber its label, or the root be listed by another of its paths)
+        # its root and <run>:<seq>.
+        def out_already?(outgoing, items)
+          items.key?(outgoing.key) || items.any? do |key, item|
+            id_of(key) == id_of(outgoing.key) && Projects.same_root?(item["root"], outgoing.root)
+          end
+        end
+
+        # An item keeps the path its project's root was listed under when it
+        # went out. A root can have two (a state directory mounted twice,
+        # Projects.same_root?), and that one may be gone: an item whose run has
+        # no log there takes the path of the one listed root, its directory of
+        # the same name, whose run has the item's event, of this type. Without
+        # it the item could go out again under the other path, and its answer
+        # be lost.
+        def follow_roots(items, type)
+          roots = nil
+          items.each do |key, item|
+            next if item["closed_at"] || File.exist?(store_of(item).events_path(run_of(key)))
+
+            roots ||= Stores.machine(env: @env, clock: @clock).roots
+            found = roots.select do |r|
+              File.basename(r.store.root) == File.basename(item["root"]) && event_in?(r.store, key, type)
+            end
+            item["root"] = found.first.store.root if found.one?
+          end
+        end
+
+        # Whether the key's event, of this type, is in its run's log in store.
+        def event_in?(store, key, type)
+          store.events(run_of(key)).any? { |e| e["id"] == id_of(key) && e["type"] == type }
+        rescue StandardError
+          false # can't be read now; the next pass tries again
         end
       end
 

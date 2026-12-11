@@ -95,9 +95,7 @@ class HooksKindsTest < Minitest::Test
 
   # A hook whose config says what it sends.
   def hook(sends)
-    Wf::Hooks::Hook.new(name: "fake", adapter: "fake", whitelist: %w[octocat], settings: {}).tap do |h|
-      h.define_singleton_method(:sends) { sends }
-    end
+    Wf::Hooks::Hook.new(name: "fake", adapter: "fake", whitelist: %w[octocat], settings: {}, sends: sends)
   end
 
   # One pass, run r-1 live; the error it raised, or nil. @calls: each call's
