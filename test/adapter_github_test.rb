@@ -262,6 +262,11 @@ class AdapterGithubTest < Minitest::Test
     assert_includes err, "HTTP 401: Bad credentials"
   end
 
+  def test_what_gh_prints_on_stdout_is_not_its_reason
+    routes = [{ "argv" => %w[issue list], "stdout" => JSON.generate("error" => "on stdout"), "exit" => 1 }]
+    assert_equal({ "error" => "gh: exit 1" }, run_adapter(forward_request, routes)[1])
+  end
+
   def test_close_comments_with_the_outcome_and_its_marker_then_closes
     status, result, err, calls = run_adapter(close_request, fresh_routes)
     assert_equal [0, {}, ""], [status, result, err]

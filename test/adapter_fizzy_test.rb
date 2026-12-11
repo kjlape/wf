@@ -236,6 +236,18 @@ class AdapterFizzyTest < Minitest::Test
     assert_includes err, "not authenticated"
   end
 
+  # The real CLI gives its reason as JSON on stdout, and nothing on stderr.
+  def test_a_failing_fizzys_reason_is_read_from_its_stdout
+    { %({\n  "code": "auth",\n  "error": "not authenticated\\nmore",\n  "hint": "log in",\n  "ok": false\n}) => ": not authenticated",
+      { "error" => " größer " } => ": größer", { "error" => "" } => "", { "error" => nil } => "", [] => "", "{}" => "",
+      "null" => "", "oops" => "", "" => "" }.each do |out, reason|
+      status, result, err, = run_adapter(forward, [{ "args" => [], "exit" => 3, "stdout" => out }], locale: C_LOCALE)
+      assert_equal [1, { "error" => "fizzy: exit 3#{reason}" }, "fizzy: exit 3#{reason}\n"], [status, result, err], out.inspect
+    end
+    _, result, = run_adapter(forward, [{ "args" => [], "exit" => 3, "stdout" => { "error" => "said" }, "stderr" => "noise" }])
+    assert_equal "fizzy: exit 3: said", result["error"]
+  end
+
   def test_close_comments_with_the_closed_marker_then_closes_the_card
     status, result, _, calls = run_adapter(close_request)
     assert_equal [0, {}], [status, result]
@@ -389,7 +401,14 @@ class AdapterFizzyTest < Minitest::Test
   # Fizzy answers 404 (the CLI exits 2, its reason on stdout) for a deleted
   # card and for one the login can't see alike: gone only when the card itself
   # is the 404 and the login still reads the configured board.
-  NOT_FOUND = { "exit" => 2, "stdout" => { "ok" => false, "code" => "not_found", "error" => "Resource not found" } }.freeze
+  NOT_FOUND = { "exit" => 2, "stdout" => <<~JSON }.freeze
+    {
+      "code": "not_found",
+      "error": "Resource not found: https://app.fizzy.example/123/cards/42",
+      "ok": false
+    }
+  JSON
+  NOT_FOUND_SAID = "fizzy: exit 2: Resource not found: https://app.fizzy.example/123/cards/42"
 
   def gone_routes(board: { "stdout" => BOARDS }, card: NOT_FOUND)
     [{ "args" => %w[comment list --card 42], **NOT_FOUND }, { "args" => %w[card show 42], **card },
@@ -424,9 +443,9 @@ class AdapterFizzyTest < Minitest::Test
       gone_routes(card: { "exit" => 7, "stderr" => "Error: 502" }) => "the card can't be read",
       gone_routes(card: { "exit" => 4 }) => "the card is refused" }.each do |routes, why|
       status, result, = run_adapter(poll_request, routes)
-      assert_equal [0, { "signals" => [], "errors" => { KEY => "42: fizzy: exit 2" } }], [status, result], why
+      assert_equal [0, { "signals" => [], "errors" => { KEY => "42: #{NOT_FOUND_SAID}" } }], [status, result], why
       status, result, = run_adapter(close_request, routes)
-      assert_equal [1, { "error" => "fizzy: exit 2" }], [status, result], why
+      assert_equal [1, { "error" => NOT_FOUND_SAID }], [status, result], why
     end
     status, result, = run_adapter(request("poll", settings: {}, items: [{ "key" => KEY, "ref" => "42" }]), gone_routes)
     assert_equal [0, [KEY]], [status, result["errors"].keys], "no board is configured"

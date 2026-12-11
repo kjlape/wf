@@ -42,7 +42,15 @@ module WfHookFizzy
 
   module_function
 
-  def fizzy(*args) = WfHook.json(WfHook.sh("fizzy", *args, "--quiet"), "fizzy")
+  def fizzy(*args) = WfHook.json(WfHook.sh("fizzy", *args, "--quiet", reason: method(:reason)), "fizzy")
+
+  # Why fizzy failed: it prints {"error": "..."} on stdout, with nothing on stderr.
+  def reason(out)
+    failure = JSON.parse(out)
+    failure["error"].to_s.lines.map(&:strip).find { |l| !l.empty? } if failure.is_a?(Hash)
+  rescue JSON::ParserError
+    nil
+  end
 
   # The ids of the users fizzy's login is, one per Fizzy account, looked up once
   # per call.

@@ -75,12 +75,13 @@ module WfHook
 
   # Runs a command (no shell) and returns its stdout; input goes to its stdin.
   # Raises Error "<command>: exit <n>: <stderr's last line>" when it fails, so
-  # an adapter's {error} says what the service's CLI said.
-  def self.sh(*argv, input: nil)
+  # an adapter's {error} says what the service's CLI said. reason: for a CLI
+  # that says why on stdout, a callable given it; nil from it means stderr.
+  def self.sh(*argv, input: nil, reason: nil)
     out, err, status = Open3.capture3(*argv, stdin_data: input.to_s)
     return utf8(out) if status.success?
 
-    last = utf8(err).lines.map(&:strip).reject(&:empty?).last
+    last = reason&.call(utf8(out)) || utf8(err).lines.map(&:strip).reject(&:empty?).last
     raise Error, ["#{argv.first}: exit #{status.exitstatus}", last].compact.join(": ")
   rescue Errno::ENOENT
     raise Error, "#{argv.first}: not found"
