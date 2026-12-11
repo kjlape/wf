@@ -63,6 +63,15 @@ module Wf
       # forwarded_at}. root is the project's state root, the run's real home.
       def items = @data["items"] ||= {}
 
+      # Not forwarded (02b): key => the adapter's reason, for each open
+      # question the last forward phase to finish could not send. Not the
+      # hook failing. Absent when empty.
+      def not_forwarded = @data["not_forwarded"] || {}
+
+      def not_forwarded=(refused)
+        refused.empty? ? @data.delete("not_forwarded") : @data["not_forwarded"] = refused
+      end
+
       def forwarded!(key, root:, ref:, url:, at:)
         items[key] = { "root" => root, "ref" => ref, "url" => url, "forwarded_at" => at }
       end
