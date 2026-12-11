@@ -51,7 +51,7 @@ module Wf
 
       def build(app, width:, height:)
         header = header(app, width)
-        footer = footer(app, width)
+        footer = footer(app, width, height)
         room = room(footer, height)
         body = body(app, room, width).lines
         lines = [header, "", *body, *Array.new(room - body.size, ""), *footer.map(&:text)]
@@ -65,7 +65,7 @@ module Wf
       def tap(app, tap, width:, height:)
         return nil if tap.row < 2
 
-        footer = footer(app, width)
+        footer = footer(app, width, height)
         room = room(footer, height)
         at = tap.row - 2
         return pick(app, room, width, at, tap.col) if at < room
@@ -102,14 +102,23 @@ module Wf
       end
 
       # The footer's rows: an error (until a tap hides it) or a notice alone, the resume or detach question
-      # over its buttons, else the mode's bar (wrapped to the width).
-      def footer(app, width)
+      # over its buttons, else the mode's bar (wrapped to the width). A bar's
+      # first rows make way for a refusal in the form.
+      def footer(app, width, height)
         return [Buttons::Row.new(text: "error: #{app.shown_error}", hits: [[0, width, ACK]])] if app.shown_error
         return [plain(confirm_line(app.confirm)), *Buttons.rows(confirm_bar(app.confirm), width)] if app.confirm
-        return Buttons.rows(form_bar(app), width) if app.mode == :form
+        return spare(Buttons.rows(form_bar(app), width), app, width, height) if app.mode == :form
         return [Buttons::Row.new(text: app.notice, hits: [[0, width, ACK]])] if app.notice
 
         Buttons.rows(bar(app), width)
+      end
+
+      # The bar's rows that leave room above them for the form's message and
+      # the cursor's line; always the last one, with esc.
+      def spare(rows, app, width, height)
+        return rows unless app.form.message
+
+        rows.last([height - 2 - wrap(app.form.message, width).size - 1, 1].max)
       end
 
       def bar(app)
@@ -250,30 +259,62 @@ module Wf
       # text with a cursor, and a rejection verbatim. When it does not fit, the
       # question is cut so the rest stays on screen, and its last visible line
       # says how to read all of it (as many lines as the pager will show).
+      # When that is not enough the text is cut, down to the cursor's line,
+      # and then the rest, the rejection last (KEEP).
       def form(app, room, width) = form_layout(app, room, width).first
+
+      # What a form's line is, the first kept longest when they don't all fit.
+      KEEP = %i[refusal cursor message picker part gap text].freeze
+      Line = Data.define(:kind, :text)
 
       # The form's lines, the row of its exit picker (nil: none shows), and
       # the picker as a Buttons::Row whose hits send App::Choose.
       def form_layout(app, room, width)
         f = app.form
         exits = picker(f)
-        picker = exits ? ["", exits.text] : []
-        fields = f.kind == :start ? fields(f) : []
-        request = f.in_field? ? app.text : "#{app.text}_"
-        rest = [*picker, *(["", *fields] unless fields.empty?), "", *field_label(f), *wrap(request, width),
-                *(["", *wrap(f.message, width)] if f.message), *(["", "submitting…"] if app.submit)]
+        gap = Line.new(:gap, "")
+        rest = []
+        rest.push(gap, Line.new(:picker, exits.text)) if exits
+        rest.push(gap, *fields(f)) if f.kind == :start && !f.fields.empty?
+        rest.push(gap, *field_label(f).map { |l| Line.new(:part, l) }, *text_lines(app, width))
+        rest.push(gap, *message_lines(f.message, width)) if f.message
+        rest.push(gap, Line.new(:message, "submitting…")) if app.submit
         question = cut(wrap(f.shown, width), [room - 1 - rest.size, 0].max,
                        Text.wrap(Text.expand_tabs(f.shown), width).size)
-        title = case f.kind
-                when :reply then "reply  #{f.run}  #{f.step}  #{f.role}"
-                when :dismiss then "dismiss #{f.run}  #{f.step}  #{f.reason}"
-                when :start then "new run"
-                when :stop then "stop: pause every run; why?"
-                else "answer  #{f.run}  #{f.step}"
-                end
-        lines = [title, *question, *rest].first(room)
-        at = 2 + question.size if exits
-        [lines, (at if at && at < lines.size), exits]
+        lines = squeeze([Line.new(:part, title(f)), *question.map { |l| Line.new(:text, l) }, *rest], room)
+        [lines.map(&:text), lines.index { |l| l.kind == :picker }, exits]
+      end
+
+      # The lines that fit in room, in order, by KEEP. Of one kind the later
+      # ones are kept, nearest the cursor, but a message's first ones.
+      def squeeze(lines, room)
+        ranked = lines.each_index.sort_by do |i|
+          kind = lines[i].kind
+          [KEEP.index(kind), kind == :message ? i : -i]
+        end
+        ranked.first([room, 0].max).sort.map { |i| lines[i] }
+      end
+
+      def title(f)
+        case f.kind
+        when :reply then "reply  #{f.run}  #{f.step}  #{f.role}"
+        when :dismiss then "dismiss #{f.run}  #{f.step}  #{f.reason}"
+        when :start then "new run"
+        when :stop then "stop: pause every run; why?"
+        else "answer  #{f.run}  #{f.step}"
+        end
+      end
+
+      # The text being typed, the cursor at its end unless it's in a field.
+      def text_lines(app, width)
+        return wrap(app.text, width).map { |l| Line.new(:text, l) } if app.form.in_field?
+
+        *above, last = wrap("#{app.text}_", width)
+        [*above.map { |l| Line.new(:text, l) }, Line.new(:cursor, last)]
+      end
+
+      def message_lines(message, width)
+        wrap(message, width).each_with_index.map { |l, i| Line.new(i.zero? ? :refusal : :message, l) }
       end
 
       # A start form's input fields, one line each, labels aligned; the
@@ -281,7 +322,7 @@ module Wf
       def fields(f)
         pad = f.fields.map(&:length).max.to_i + 1
         f.fields.each_with_index.map do |n, i|
-          "#{"#{n}:".ljust(pad)}  #{f.values[n]}#{"_" if i == f.field}"
+          Line.new(i == f.field ? :cursor : :part, "#{"#{n}:".ljust(pad)}  #{f.values[n]}#{"_" if i == f.field}")
         end
       end
 

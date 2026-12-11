@@ -43,6 +43,89 @@ class TuiFormFrameTest < Minitest::Test
     assert_includes lines, "wf: nothing was recorded."
   end
 
+  MESSAGE = "wf: step approve is no longer waiting for that answer in run r-1.\nwf: nothing was recorded."
+
+  def refused(app, message = MESSAGE)
+    app.update(:submit).update(Wf::Tui::App::Answered.new(result: Wf::Actions::Answer::Rejected.new(code: 67, message: message)))
+  end
+
+  def typed(app, text) = text.chars.reduce(app) { |s, c| s.update(c == "\n" ? :enter : c) }
+  def draft(lines = 40) = (1..lines).map { |i| "d#{i}" }.join("\n")
+
+  # Every line of the message, wrapped, on the screen together, and the
+  # cursor's line above them.
+  def assert_in_view(app, message, cursor, width:, height:)
+    lines = frame(app, width: width, height: height).map(&:rstrip)
+    wrapped = Wf::Tui::Text.wrap(message, width).map(&:rstrip)
+    at = lines.each_cons(wrapped.size).find_index(wrapped)
+    assert at, "the message at #{width}x#{height}:\n#{lines.join("\n")}"
+    assert_includes lines.first(at), cursor, "the cursor's line at #{width}x#{height}:\n#{lines.join("\n")}"
+    lines
+  end
+
+  def test_a_refusal_stays_in_view_under_a_draft_of_any_length
+    lines = assert_in_view(refused(typed(form, draft)), MESSAGE, "d40_", width: 80, height: 16)
+    assert_equal ["answer  r-1  approve", "", "exit:  [approve]  changes ", ""].map(&:rstrip), lines[2, 4]
+    assert_equal %w[d35 d36 d37 d38 d39 d40_], lines.grep(/\Ad\d/)
+    assert_equal Wf::Tui::Frame::FORM_HELP, lines.last
+  end
+
+  def test_and_under_one_long_line
+    assert_in_view(refused(typed(form, "#{"x" * 4000}y")), MESSAGE, "y_", width: 40, height: 14)
+  end
+
+  def test_and_on_a_small_screen
+    long = refused(typed(form(question: "q\n" * 30), draft))
+    [[80, 8], [80, 6], [40, 12], [40, 8], [30, 12], [30, 8]].each do |width, height|
+      assert_in_view(long, MESSAGE, "d40_", width: width, height: height)
+    end
+  end
+
+  def test_and_in_the_other_forms
+    said = Wf::Tui::App::OTHER_EMPTY
+    other = typed(offered.update(:left), "\n" * 30).update(:submit)
+    reply = refused(typed(offered, draft))
+    start = Wf::Tui::App.new(owner_key_id: "k", state_dir: "/s").update("n")
+                        .update(Wf::Tui::App::Workflows.new(names: ["fix"], error: nil, inputs: { "fix" => %w[pr base] }))
+    start_text = typed(4.times.reduce(start) { |x, _| x.update(:down) }, draft)
+    in_field = start_text.update(:up).update(:up).update(:submit)
+    blocked = E.new(kind: :blocked, run: "r-2", step: "build", reason: "no_ready", text: "why\n" * 20)
+    dismiss = Wf::Tui::App.new(owner_key_id: "k", state_dir: "/s")
+                          .update(Wf::Tui::App::Poll.new(entries: [blocked], now: NOW)).update("d")
+    [[80, 10], [40, 10], [30, 9]].each do |width, height|
+      assert_in_view(other, said, "_", width: width, height: height)
+      assert_in_view(reply, MESSAGE, "d40_", width: width, height: height)
+      assert_in_view(start_text.update(:submit), "pr and base are required", "d40_", width: width, height: height)
+      assert_in_view(in_field, "pr and base are required", "pr:    _", width: width, height: height)
+      assert_in_view(refused(typed(dismiss, draft)), MESSAGE, "d40_", width: width, height: height)
+    end
+  end
+
+  # With nothing refused too.
+  def test_a_long_draft_keeps_the_cursor_in_view
+    assert_includes frame(typed(form, draft), width: 80).map(&:rstrip), "d40_"
+  end
+
+  # The buttons make way, the last row (esc) last; what is left of them is
+  # still where a tap says.
+  def test_the_buttons_make_way_for_a_refusal_and_esc_stays
+    a = refused(typed(form, draft))
+    lines = assert_in_view(a, MESSAGE, "d40_", width: 30, height: 8)
+    assert_includes lines.last, "[esc cancel]"
+    tap = Wf::Tui::Frame.tap(a, Struct.new(:row, :col).new(7, lines.last.index("esc")), width: 30, height: 8)
+    assert_equal :escape, tap
+  end
+
+  def test_a_tap_still_finds_the_picker_under_a_refusal
+    a = refused(typed(form, draft))
+    [16, 9].each do |height|
+      lines = frame(a, width: 80, height: height)
+      row = lines.index { |l| l.start_with?("exit:") }
+      tap = Wf::Tui::Frame.tap(a, Struct.new(:row, :col).new(row, lines[row].index("changes")), width: 80, height: height)
+      assert_equal Wf::Tui::App::Choose.new(index: 1), tap
+    end
+  end
+
   def test_a_short_screen_keeps_the_exits_and_text_and_cuts_the_question
     lines = frame(form(question: (1..20).map { |i| "q#{i}" }.join("\n")), height: 8, width: 80)
     assert_equal 8, lines.size
