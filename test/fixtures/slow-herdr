@@ -9,8 +9,10 @@ case "$1 $2" in
 "agent prompt") touch "$HOME/prompted" ;;
 "agent get")
   if mv "$HOME/hang" "$HOME/hung" 2>/dev/null; then
-    echo $$ > "$HOME/in-flight.tmp" && mv "$HOME/in-flight.tmp" "$HOME/in-flight"
-    exec sleep "$(cat "$HOME/hung")"
+    seconds=$(cat "$HOME/hung")
+    # A builtin last: bash, interrupted while a command ends well, goes on.
+    echo $$ > "$HOME/in-flight"
+    exec sleep "$seconds"
   fi
   status=idle
   [ -f "$HOME/prompted" ] && status=working

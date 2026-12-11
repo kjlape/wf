@@ -186,7 +186,7 @@ class DetachKeyTest < Minitest::Test
   # The pid of the call that hangs, once it does.
   def in_flight
     file = File.join(@tmp, "in-flight")
-    wait_for { File.exist?(file) }
+    wait_for { File.exist?(file) && File.read(file).end_with?("\n") }
     File.read(file).to_i
   end
 
