@@ -1,18 +1,17 @@
 #!/bin/sh
 # A tmux for tests of a run's own terminal, and the ps its adapter asks (by
 # the name it is run as): one session with one window, whose agent holds its
-# foreground at once. Once $HOME/hang-tmux (hang-ps) holds a number of
-# seconds, the next `tmux list-panes` (ps) hangs that long, its pid in
-# $HOME/in-flight meanwhile. Only their output is faked; the process is as
+# foreground at once. Once $HOME/hang-tmux (hang-ps) exists, the next `tmux
+# list-panes` (ps) hangs until a line is written to the fifo $HOME/release,
+# its pid in $HOME/in-flight meanwhile. Only their output is faked; the process is as
 # real as theirs to a signal. Each call is noted in $HOME/tmux-calls.
 name=$(basename "$0")
 echo "$name $*" >> "$HOME/tmux-calls"
 hang() {
   if mv "$HOME/hang-$name" "$HOME/hung" 2>/dev/null; then
-    seconds=$(cat "$HOME/hung")
     # A builtin last: bash, interrupted while a command ends well, goes on.
     echo $$ > "$HOME/in-flight"
-    sleep "$seconds" || exit
+    head -n 1 "$HOME/release" > /dev/null || exit
   fi
 }
 case "$name $1" in
