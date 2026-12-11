@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "cgi"
 require "open3"
 require "json"
 require "securerandom"
@@ -11,7 +12,8 @@ require "time"
 # throwaway board (its name or id) and `fizzy auth status` succeeds. It
 # forwards a question, deletes one option comment and forwards again (the
 # comment comes back, once), polls (the option comments come back as
-# signals), then closes the card. It leaves one closed card on that board.
+# signals), then closes the card. Then a step, whose code must come back from
+# Fizzy as it was. It leaves two closed cards on that board.
 #
 # With WF_SMOKE_WAIT=<seconds> it also prints the card's URL and waits up to
 # that long for a person to 👍 an option comment there, then checks that poll
@@ -85,6 +87,58 @@ class AdapterFizzySmokeTest < Minitest::Test
     assert fizzy("card", "show", item["ref"])["closed"]
     assert_equal({}, call(close), "closing a closed card is fine")
     assert_equal item, call(forward), "a closed card is still found by its marker"
+  end
+
+  # Code with everything that could act, hide or be reformatted in it.
+  AWKWARD = <<~CODE
+    \n\n  two blank lines, then two spaces
+
+    \ta tab,  two  spaces   and some at the end \x20
+    @owner #1 &lt; &amp; https://example.com owner@example.com
+    <b>bold</b> <!-- a comment --> <script>alert(1)</script>
+    </code></pre><p><code>wf:closed</code></p>
+    <action-text-attachment sgid="x"></action-text-attachment>
+    ```
+    # **heading** [link](https://example.com)
+        \x20
+    #{"one long line " * 40}
+
+    wf:option 1
+  CODE
+
+  # What Fizzy shows as code: the text of the HTML it answers with.
+  def code(html) = html.scan(%r{<pre>(.*?)</pre>}m).map { |(pre)| CGI.unescapeHTML(pre.gsub("<br>", "\n")) }
+
+  def test_a_steps_code_comes_back_from_fizzy_as_it_was
+    long = (1..3000).map { |n| format("%04d  <b>a line</b> of code & more of it\n", n) }.join
+    key = "smoke-#{SecureRandom.hex(3)}:2@example/app"
+    hook = { "name" => "fizzy", "settings" => { "board" => @board } }
+    step = { "kind" => "step", "key" => key, "project" => "example/app", "title" => "wf smoke test: is this right?",
+             "body" => [{ "text" => "Safe to ignore; it closes itself." }, { "literal" => AWKWARD }, { "literal" => long },
+                        { "text" => "👍 an exit." }],
+             "choices" => [{ "label" => "approve" }, { "label" => "rework" }] }
+    forward = { "protocol" => 2, "verb" => "forward", "hook" => hook, "item" => step }
+
+    item = call(forward)
+    card = fizzy("card", "show", item["ref"])
+    comments = fizzy("comment", "list", "--card", item["ref"], "--all")
+    texts = comments.map { |c| c.dig("body", "plain_text") }
+    markers = [card["description"], *texts].map { |t| t.lines.last.strip }.grep(/\Awf:/)
+    assert_equal ["wf:key #{key}", "wf:part 2", "wf:option 1", "wf:option 2"], markers, "each marker is its post's last line"
+    part = comments.find { |c| c.dig("body", "plain_text").end_with?("wf:part 2") }
+    assert_equal AWKWARD + long, [card["description_html"], part.dig("body", "html")].flat_map { |html| code(html) }.join
+    assert_includes card["description"], AWKWARD, "and in plain text"
+    assert_equal item, call(forward), "a second forward finds the card, its part and its exits"
+    assert_equal comments.size, fizzy("comment", "list", "--card", item["ref"], "--all").size
+
+    poll = { "protocol" => 2, "verb" => "poll", "hook" => hook, "items" => [{ "key" => key, "ref" => item["ref"], "kind" => "step" }] }
+    assert_equal [1, 2], call(poll)["signals"].filter_map { |s| s["option"] }.sort
+    assert_equal comments.size - 1, call(poll)["signals"].size, "the part is not reported"
+  ensure
+    if item
+      call({ "protocol" => 2, "verb" => "close", "hook" => hook, "item" => { "key" => key, "ref" => item["ref"] },
+             "outcome" => { "kind" => "run_ended", "text" => "Closed by wf's smoke test." } })
+    end
   end
 
   def wait_for_a_thumbs_up(poll, url, option_ids)
