@@ -13,6 +13,8 @@ module Wf
     EARLIER_TEXT_LIMIT = 2000
     EARLIER_HEAD_LINES = 20
     EARLIER_HEAD_CHARS = 1000
+    # The line after an opening.
+    EARLIER_CUT = /^\[wf: \d+ characters in all; read the whole result: /
 
     # earlier: [{step:, exit:, text:, path:}] for each completed step, oldest
     # first. base: the commit the run's worktree started from, if any.
