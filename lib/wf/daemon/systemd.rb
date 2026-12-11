@@ -3,6 +3,7 @@
 require "etc"
 require "fileutils"
 require "open3"
+require "securerandom"
 require_relative "../config"
 
 module Wf
@@ -92,13 +93,13 @@ module Wf
       # when start), and turns on linger for user unless it is on. A running
       # service is not restarted. Whether the unit file changed (false when it
       # is new). The file is the owner's alone (0600): agents' values may be
-      # secrets.
+      # secrets, so they go into a private file renamed over the unit, never
+      # into an older unit that may be wider.
       def install!(bin_dir:, path:, user:, start: true, agents: {})
         text = unit_text(bin_dir: bin_dir, path: path, agents: agents)
         before = File.file?(unit_path) ? File.read(unit_path) : nil
         FileUtils.mkdir_p(File.dirname(unit_path))
-        File.write(unit_path, text, perm: 0o600)
-        File.chmod(0o600, unit_path)
+        write_private(text)
         check!("systemctl", "--user", "daemon-reload")
         check!("systemctl", "--user", "enable", *("--now" if start), UNIT)
         check!("loginctl", "enable-linger", user) unless linger?(user)
@@ -122,6 +123,17 @@ module Wf
       end
 
       private
+
+      # text into a new 0600 file beside the unit, renamed over it; the
+      # file is removed when that fails.
+      def write_private(text)
+        tmp = "#{unit_path}.tmp-#{SecureRandom.hex(4)}"
+        File.open(tmp, File::WRONLY | File::CREAT | File::EXCL, 0o600) { |f| f.write(text) }
+        File.rename(tmp, unit_path)
+      rescue StandardError
+        FileUtils.rm_f(tmp)
+        raise
+      end
 
       def systemctl(*args) = @run.call("systemctl", "--user", *args)
 

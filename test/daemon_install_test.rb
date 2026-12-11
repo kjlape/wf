@@ -306,6 +306,35 @@ class DaemonInstallTest < Minitest::Test
     end
   end
 
+  # 04c: a reinstall over a unit wider than 0600 never puts the values in
+  # it, not even for a moment: the new unit is a private file renamed over
+  # the old, whose inode (seen through a hard link) keeps what it had.
+  def test_a_reinstall_never_writes_the_values_into_the_old_wider_unit
+    with_env do |env, dir|
+      systemd = Wf::Daemon::Systemd.new(env: env, run: ->(*_argv) { ["", "", OK] })
+      FileUtils.mkdir_p(File.dirname(unit_path(env)))
+      File.write(unit_path(env), "old")
+      File.chmod(0o644, unit_path(env))
+      File.link(unit_path(env), File.join(dir, "old-inode"))
+      systemd.install!(bin_dir: "/b", path: "/usr/bin", user: "owner", agents: { "EXAMPLE_TOKEN" => "s3cret" })
+      assert_equal "old", File.read(File.join(dir, "old-inode"))
+      assert_equal 0o600, File.stat(unit_path(env)).mode & 0o777
+      assert_includes File.read(unit_path(env)), "Environment=EXAMPLE_TOKEN=s3cret\n"
+      assert_equal ["wf-daemon.service"], Dir.children(File.dirname(unit_path(env)))
+    end
+  end
+
+  def test_a_unit_that_cannot_be_written_leaves_no_temporary_file
+    with_env do |env|
+      systemd = Wf::Daemon::Systemd.new(env: env, run: ->(*argv) { flunk "ran #{argv}" unless argv.include?("show-environment") })
+      FileUtils.mkdir_p(File.join(unit_path(env), "in-the-way"))
+      assert_raises(SystemCallError) do
+        systemd.install!(bin_dir: "/b", path: "/usr/bin", user: "owner", agents: { "EXAMPLE_TOKEN" => "s3cret" })
+      end
+      assert_equal ["wf-daemon.service"], Dir.children(File.dirname(unit_path(env)))
+    end
+  end
+
   # install picks the agent variables from its own environment by the
   # config's whitelist and names them, never their values.
   def test_install_writes_the_whitelisted_agent_variables_and_names_them
