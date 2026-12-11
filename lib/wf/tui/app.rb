@@ -230,8 +230,7 @@ module Wf
 
       private
 
-      # i["key"] is <run>:<seq>@<project>.
-      def ignored_notice(i) = "ignored: #{i["author"]} on #{i["key"].to_s[/\A[^:]*/]} (#{i["why"]})"
+      def ignored_notice(i) = "ignored: #{i["author"]} on #{i["run"]} (#{i["why"]})"
 
       # Enter on a stale run asks first (y/n); y asks the loop to resume it.
       def confirm_resume(run, step, last_event_at, age: nil)
@@ -475,8 +474,8 @@ module Wf
     # the machine still to pause; version: the daemon's wf when it is not
     # this one's, else nil. hooks_failing: the names of the inbox hooks that
     # are failing; ignored: the replies the hooks' states say wf ignored
-    # ([{key, author, why, at}], string keys), oldest first, nil when the
-    # config could not be read.
+    # ([{key, author, why, at, run}], string keys; run: as the inbox names
+    # it), oldest first, nil when the config could not be read.
     App::Machine = Data.define(:stopping, :why, :to_pause, :version, :hooks_failing, :ignored) do
       def initialize(stopping: false, why: nil, to_pause: 0, version: nil, hooks_failing: [], ignored: []) = super
     end

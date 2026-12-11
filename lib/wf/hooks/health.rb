@@ -55,17 +55,14 @@ module Wf
       # the first questions not forwarded.
       def notes
         ignored.last(NOTES).map do |i|
-          format(IGNORED, author: i["author"], run: run(i["key"]), why: i["why"], ago: ago(i["at"]))
-        end + @state.not_forwarded.first(NOTES).map { |key, why| format(NOT_FORWARDED, run: run(key), why: why) }
+          format(IGNORED, author: i["author"], run: Hooks.run_of(i["key"]), why: i["why"], ago: ago(i["at"]))
+        end + @state.not_forwarded.first(NOTES).map { |key, why| format(NOT_FORWARDED, run: Hooks.run_of(key), why: why) }
       end
 
       private
 
       # 03 adds the state's `ignored` ([{key, author, why, at}]).
       def ignored = @state.respond_to?(:ignored) ? @state.ignored || [] : []
-
-      # <run>@<project>, as `wf reply --run` takes it, from <run>:<seq>@<project>.
-      def run(key) = key.to_s.sub(/:\d+@/, "@")
 
       def ago(iso)
         Views.age([(@now - Time.iso8601(iso.to_s)).to_i, 0].max)

@@ -575,12 +575,18 @@ module Wf
       nil
     end
 
-    # The failing hooks' names and every hook's ignored replies, oldest first.
+    # The failing hooks' names and every hook's ignored replies, oldest first,
+    # each with its run as the inbox names it.
     # The TUI never fails on hooks, so whatever is wrong with a state file
     # it reads as empty; a config error leaves ignored nil (unknown).
     def tui_hooks
       states = Config.load(@env).hooks.to_h { |h| [h.name, tui_hook_state(h.name)] }
-      ignored = states.values.flat_map { |s| Array(s.ignored).grep(Hash) }
+      projects = nil # read once, and only for a reply to name
+      ignored = states.values.flat_map do |s|
+        Array(s.ignored).grep(Hash).map do |i|
+          i.merge("run" => tui_ignored_run(projects ||= stores, s, i["key"].to_s))
+        end
+      end
       { hooks_failing: states.select { |_, s| s.error }.keys, ignored: ignored.sort_by { |i| i["at"].to_s } }
     rescue StandardError
       { hooks_failing: [], ignored: nil }
@@ -590,6 +596,14 @@ module Wf
       Hooks::State.read(name, @env)
     rescue StandardError
       Hooks::State.new({})
+    end
+
+    # key is <run>:<seq>@<project>, the project labeled as the machine's roots
+    # are; which root it is, its item says. Unplaced, the run keeps that label.
+    def tui_ignored_run(projects, state, key)
+      item = state.items[key] if state.items.is_a?(Hash)
+      root = item["root"] if item.is_a?(Hash)
+      projects.run_at(root, key[/\A[^:]*/]) || Hooks.run_of(key)
     end
 
     # The daemon's wf when it is not this one, else nil: slice 11's

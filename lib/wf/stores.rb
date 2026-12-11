@@ -69,6 +69,10 @@ module Wf
     # A root's project as run ids spell it after @ (its name, or name#2).
     def label_of(root) = @labels[root]
 
+    # A run of the project root at root_path, as #runs lists it; nil when no
+    # root here is at that path.
+    def run_at(root_path, run) = (root = @roots.find { |r| r.store.root == root_path }) && qualify(root, run)
+
     def runs = @roots.flat_map { |r| r.store.runs.map { |run| qualify(r, run) } }
     def live_runs = @roots.flat_map { |r| r.store.live_runs.map { |run| qualify(r, run) } }
 

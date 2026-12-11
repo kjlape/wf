@@ -20,7 +20,7 @@ class TuiHooksTest < Minitest::Test
   def bottom(a, width: 80) = F.build(a, width: width, height: 10).last.rstrip
 
   def entry(author = "mallory", run: "r-3f2a", at: "2026-12-10T09:29:00Z")
-    { "key" => "#{run}:4@acme/storefront", "author" => author, "why" => "not on the whitelist", "at" => at }
+    { "key" => "#{run}:4@acme/storefront", "author" => author, "why" => "not on the whitelist", "at" => at, "run" => run }
   end
 
   # The top line
@@ -135,18 +135,44 @@ class TuiHooksTest < Minitest::Test
     File.write(Wf::Hooks::State.path(name, env), text.is_a?(String) ? text : JSON.generate(text))
   end
 
-  def read(env)
-    Wf::CLI.new(env: env, cwd: env["HOME"], out: StringIO.new, err: StringIO.new, clock: Wf::FakeClock.new)
+  def read(env, cwd: env["HOME"])
+    Wf::CLI.new(env: env, cwd: cwd, out: StringIO.new, err: StringIO.new, clock: Wf::FakeClock.new)
            .send(:tui_machine)
   end
 
   def test_the_machine_has_the_failing_hooks_and_every_hooks_ignored_replies_oldest_first
     with_hooks("github", "fizzy") do |env|
       late = entry("trudy", at: "2026-12-10T09:30:00Z")
-      state(env, "github", "ignored" => [late])
-      state(env, "fizzy", "error" => "exit 1", "failing_since" => "2026-12-10T09:00:00Z", "ignored" => [entry])
-      assert_equal machine(hooks_failing: ["fizzy"], ignored: [entry, late]), read(env)
+      state(env, "github", "ignored" => [late].map { |i| i.except("run") })
+      state(env, "fizzy", "error" => "exit 1", "failing_since" => "2026-12-10T09:00:00Z", "ignored" => [entry.except("run")])
+      assert_equal machine(hooks_failing: ["fizzy"], ignored: [entry, late].map { |i| i.merge("run" => "r-3f2a@acme/storefront") }), read(env)
     end
+  end
+
+  # The run is named as the inbox names it: plain for this project's, with
+  # the project (and #2, when two share a name) for another's.
+  def test_an_ignored_replys_run_is_named_as_in_the_inbox
+    with_hooks("github") do |env|
+      here = File.join(env["HOME"], "here")
+      FileUtils.mkdir_p(here)
+      home = Wf::Project.resolve(cwd: here, env: env)
+      roots = { home.name => home.state_root, "beta" => File.join(env["HOME"], "b1"), "beta#2" => File.join(env["HOME"], "b2") }
+      roots.each { |name, root| note(env, name.delete_suffix("#2"), root) }
+      ignored = roots.keys.map { |name| entry.merge("key" => "r-3f2a:4@#{name}") }
+      items = roots.to_h { |name, root| ["r-3f2a:4@#{name}", { "root" => root }] }
+      state(env, "github", "items" => items, "ignored" => ignored)
+      assert_equal %w[r-3f2a r-3f2a@beta r-3f2a@beta#2], read(env, cwd: here).ignored.map { |i| i["run"] }
+    end
+  end
+
+  def test_the_notice_names_the_run_as_the_inbox_does
+    other = entry.merge("run" => "r-3f2a@beta")
+    assert_equal "ignored: mallory on r-3f2a@beta (not on the whitelist)", poll(app(machine), machine(ignored: [other])).notice
+  end
+
+  def note(env, name, root)
+    FileUtils.mkdir_p(File.join(root, "runs"))
+    Wf::Projects.new(env).note(Struct.new(:name, :state_root, :checkout).new(name, root, root))
   end
 
   def test_a_question_not_forwarded_is_not_the_hook_failing
@@ -173,6 +199,18 @@ class TuiHooksTest < Minitest::Test
       FileUtils.rm(Wf::Hooks::State.path("github", env))
       FileUtils.mkdir(Wf::Hooks::State.path("github", env))
       assert_equal machine, read(env)
+    end
+  end
+
+  # What can't be placed shows as its key has it.
+  def test_an_entry_whose_item_is_malformed_still_shows
+    with_hooks("github", "fizzy") do |env|
+      state(env, "fizzy", "error" => "exit 1")
+      ["x", { "r-3f2a:4@acme/storefront" => "x" }, {}].each do |items|
+        state(env, "github", "items" => items, "ignored" => [entry.except("run"), { "at" => "2026-12-10T09:31:00Z" }])
+        got = read(env)
+        assert_equal [["fizzy"], ["r-3f2a@acme/storefront", ""]], [got.hooks_failing, got.ignored.map { |i| i["run"] }]
+      end
     end
   end
 

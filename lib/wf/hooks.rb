@@ -29,6 +29,9 @@ module Wf
     # UTF-8 as the state file takes it.
     def self.reason(error) = error.message.dup.force_encoding("UTF-8").scrub.lines.first.to_s.strip
 
+    # <run>@<project>, as `wf reply --run` takes it, from <run>:<seq>@<project>.
+    def self.run_of(key) = key.to_s.sub(/:\d+@/, "@")
+
     def self.runnable?(path) = File.file?(path) && File.executable?(path)
   end
 end
