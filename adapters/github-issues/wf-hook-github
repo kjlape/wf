@@ -77,8 +77,13 @@ module WfHookGithub
     comments.each do |text|
       comment(repo, issue["number"], text) unless have.include?(WfHook.last_line(text))
     end
-    { "ref" => "#{repo}##{issue["number"]}", "url" => issue["url"] }
+    ref(repo, issue)
+  rescue WfHook::Error => e
+    e.item = ref(repo, issue) if issue
+    raise
   end
+
+  def ref(repo, issue) = { "ref" => "#{repo}##{issue["number"]}", "url" => issue["url"] }
 
   # Raw signals only: wf's comments are told apart by a trusted marker, and the
   # whitelist and the 👍 rules are wf's, not the adapter's.

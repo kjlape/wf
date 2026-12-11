@@ -98,7 +98,7 @@ module Wf
           next unless kind.sent_by_hook?
 
           kind.outgoing.each do |outgoing|
-            send_out(kind, outgoing) unless kind.sent?(outgoing, @state.items)
+            send_out(kind, outgoing) unless kind.sent?(outgoing, @state.out)
           rescue Refused => e
             @refused[outgoing.key] = e.message
           rescue Failed => e
@@ -110,10 +110,10 @@ module Wf
       end
 
       def send_out(kind, outgoing)
-        result = @call.call("forward", outgoing.body, protocol: kind.protocol)
+        result = call_forward(kind, outgoing)
         if (other = kind.instead(outgoing, result))
           outgoing = other
-          result = @call.call("forward", outgoing.body, protocol: kind.protocol)
+          result = call_forward(kind, outgoing)
         end
         raise Refused, TOO_LONG if result["too_long"] # no item, so nothing to poll or close
 
@@ -122,6 +122,18 @@ module Wf
         kind.forwarded(outgoing, item, result)
       ensure
         @state.save if item
+      end
+
+      # One that fails may leave an unfinished item, kept so it is closed if it
+      # never goes out whole.
+      def call_forward(kind, outgoing)
+        @call.call("forward", outgoing.body, protocol: kind.protocol)
+      rescue Failed => e
+        if e.ref
+          @state.unfinished!(outgoing.key, kind: kind.name, root: outgoing.root, ref: e.ref, url: e.url, at: now)
+          @state.save
+        end
+        raise
       end
 
       # The kinds' further calls for what is open. A failed one is the hook

@@ -72,6 +72,17 @@ class HooksCallTest < Minitest::Test
     assert_equal({ "ok" => 1 }, call(%(echo '{"ok":1}'), { items: ["x" * 300_000] }, timeout: 20))
   end
 
+  # What a failed forward left on the service, if the adapter says.
+  def test_a_failure_may_come_with_the_item_it_left
+    { %(echo '{"error":"HTTP 502","ref":"x#12","url":"u"}'; exit 1) => ["x#12", "u"],
+      %(echo '{"error":"HTTP 502","ref":"x#12"}') => ["x#12", nil],
+      %(echo '{"error":"HTTP 502"}') => [nil, nil], "exit 1" => [nil, nil], "echo oops; exit 1" => [nil, nil],
+      %(echo '{"error":"HTTP 502","ref":12,"url":3}') => [nil, nil], %(echo '{"error":"x","ref":""}') => [nil, nil] }.each do |script, made|
+      error = assert_raises(Wf::Hooks::Failed) { call("cat >/dev/null; #{script}", timeout: 20) }
+      assert_equal made, [error.ref, error.url], script
+    end
+  end
+
   # The daemon's stop kills the thread that calls.
   def test_killing_the_calling_thread_ends_the_adapter_and_its_children
     thread = Thread.new { call("sleep 20 & echo $! >pid.tmp; mv pid.tmp pid; wait", timeout: 20) }

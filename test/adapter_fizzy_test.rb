@@ -604,8 +604,15 @@ class AdapterFizzyTest < Minitest::Test
 
     # A part that can't be posted: no exit is.
     routes = [{ "args" => %w[comment create], "exit" => 1, "stderr" => "Error: 502" }] + default_routes
-    status, _, _, calls = run_adapter(req, routes)
+    status, result, _, calls = run_adapter(req, routes)
     assert_equal [1, ["wf:part 2"]], [status, markers_posted(calls)]
+    assert_equal({ "error" => "fizzy: exit 1: Error: 502", "ref" => "42", "url" => "https://app.fizzy.example/123/cards/42" }, result)
+  end
+
+  def test_a_card_that_could_not_be_moved_to_its_column_is_named
+    routes = [{ "args" => %w[card column], "exit" => 1, "stderr" => "Error: 502" }] + default_routes
+    status, result, = run_adapter(forward(settings: { "board" => "Inbox", "column" => "Asked" }), routes)
+    assert_equal [1, "42"], [status, result["ref"]]
   end
 
   # Fizzy keeps a <pre> as it is, read from real Fizzy; what ends one early is

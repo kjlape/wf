@@ -180,6 +180,46 @@ class HooksKindsTest < Minitest::Test
     assert_equal({ KEY => "too long to show" }, state.not_forwarded)
   end
 
+  # A forward that failed part way, whose adapter says what it left: that is
+  # tried again and no answer taken there, and it's closed if it ends first.
+  def test_an_item_made_only_in_part_is_tried_again_and_closed_if_it_ends_first
+    half = { "forward" => Wf::Hooks::Failed.new("HTTP 502", ref: "ref", url: "u"), "poll" => { "signals" => PICKED } }
+    @answers = half.dup
+    @world.updates = %w[w-2]
+    2.times do
+      assert_equal "HTTP 502", pass
+      assert_equal %w[forward], verbs
+      assert_equal ["toy", "/toys", "ref", "u", true], item.values_at("kind", "root", "ref", "url", "unfinished")
+      assert_equal 0, @pass.counts["forwarded"]
+    end
+
+    @answers["forward"] = Wf::Hooks::Refused.new("no repo") # no ref this time: the item stays
+    assert_nil pass
+    assert_equal [true, { KEY => "no repo" }], [item["unfinished"], state.not_forwarded]
+
+    @answers.delete("forward")
+    @world.updates = []
+    assert_nil pass
+    assert_equal [%w[forward poll], nil, 1], [verbs, item["unfinished"], @pass.counts["answered"]]
+
+    Wf::Hooks::State.with("fake", @env) { |s| s.items.clear }
+    @answers = half.dup
+    pass
+    @world.toys = []
+    @world.ended = true
+    assert_nil pass
+    assert_equal [%w[close], { key: KEY, ref: "ref" }], [verbs, @calls.last.last[:item]]
+    assert item["closed_at"]
+    assert_nil pass
+    assert_empty verbs
+  end
+
+  def test_an_item_the_adapter_made_in_part_and_refused_is_kept
+    @answers["forward"] = Wf::Hooks::Refused.new("already there", ref: "ref", url: "u")
+    assert_nil pass
+    assert_equal [true, { KEY => "already there" }], [item["unfinished"], state.not_forwarded]
+  end
+
   def test_an_item_whose_update_finds_it_gone_is_tracked_no_more
     pass
     @world.updates = %w[w-2 w-3]

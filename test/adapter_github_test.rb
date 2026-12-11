@@ -644,8 +644,14 @@ class AdapterGithubTest < Minitest::Test
   def test_no_exit_is_posted_after_a_part_that_could_not_be
     failing = { "argv" => %w[issue comment], "stderr" => "HTTP 502\n", "exit" => 1 }
     status, result, _, calls = run_adapter(item_request(body: [{ "literal" => long_report(3) }]), [failing, *fresh_routes])
-    assert_equal [1, { "error" => "gh: exit 1: HTTP 502" }], [status, result]
+    assert_equal [1, { "error" => "gh: exit 1: HTTP 502", "ref" => "example/inbox#12", "url" => URL }], [status, result]
     assert_equal ["<!-- wf:key #{KEY} -->", "<!-- wf:part 2 -->"], markers(posted(calls))
+  end
+
+  def test_a_question_whose_option_could_not_be_posted_says_which_issue_it_left
+    failing = { "argv" => %w[issue comment], "stderr" => "HTTP 502\n", "exit" => 1 }
+    status, result, = run_adapter(forward_request, [failing, *fresh_routes])
+    assert_equal [1, { "error" => "gh: exit 1: HTTP 502", "ref" => "example/inbox#12", "url" => URL }], [status, result]
   end
 
   # What GitHub shows as code in a post, and the post without it: a fence at

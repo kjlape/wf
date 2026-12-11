@@ -147,6 +147,9 @@ module WfHookFizzy
       fizzy("comment", "create", "--card", card["number"].to_s, "--body", html)
     end
     ref(card)
+  rescue WfHook::Error => e
+    e.item = ref(card) if card
+    raise
   end
 
   # The comment for option n (from 1): its marker and its HTML.

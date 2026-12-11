@@ -149,7 +149,7 @@ module Wf
         rescue SystemCallError => e
           opened = events.reverse_each.find { |ev| ev["author"] == Projection::RUNNER && ev["type"] == "turn.started" }
           out = Outgoing.new(root: store.root, key: "#{opened["id"]}@#{project}", body: nil)
-          @refuse.(out.key, "cannot read run #{id}: #{Hooks.reason(e)}") unless sent?(out, @state.items)
+          @refuse.(out.key, "cannot read run #{id}: #{Hooks.reason(e)}") unless sent?(out, @state.out)
           nil
         end
 
