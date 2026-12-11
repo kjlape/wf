@@ -1,12 +1,17 @@
 # frozen_string_literal: true
 
 require "rake/testtask"
+require "shellwords"
 
-Rake::TestTask.new(:test) do |t|
-  t.libs << "lib" << "test"
-  t.test_files = FileList["test/**/*_test.rb"].exclude("test/herdr_smoke_test.rb", "test/tmux_smoke_test.rb",
-                                                       "test/adapter_*_smoke_test.rb")
-  t.warning = false
+# Files side by side, a process each (test/support/parallel.rb, with JOBS and
+# SHARD). TEST=<file or glob> and TESTOPTS=<minitest args> as Rake::TestTask's.
+desc "Run the tests"
+task :test do
+  files = FileList[ENV.fetch("TEST", "test/**/*_test.rb")]
+  files = files.exclude("test/**/*_smoke_test.rb") unless ENV["TEST"]
+  ruby "-Ilib", "-Itest", "test/support/parallel.rb", *files, "--", *ENV.fetch("TESTOPTS", "").shellsplit, verbose: false do |ok, _|
+    exit 1 unless ok
+  end
 end
 
 desc "Run the acceptance tests only"

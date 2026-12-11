@@ -663,3 +663,9 @@ An agent that asks the owner something can offer the likely answers as options; 
 - README documents the runner's line as built, `dev launched in tab r-c41a/dev (@3)`, and the window name `<run>/<role>`, not the pitch's `launched in window dev of tmux session …`; the TUI's key table keeps "`g` the agent's tab", as the TUI's help does, while its wording is undecided.
 - README's session-name example is `wf-storefront-r-c41a`, as built: the project part is `$WF_PROJECT` when the runner's own environment has it, else the invocation directory's name (slice 06), not `owner/name` as D16's `wf-acme_storefront-r-c41a` example had it.
 - ROADMAP is unchanged: the slice does not ask for it, and the cycle is not closed until the owner's real-run checkpoint.
+
+## Fast tests and releases
+
+- The release workflow took over two minutes, nearly all of it `rake test` running 122 files one after another in one process. `rake test` now runs each file in a process of its own, side by side (`test/support/parallel.rb`, forked from one that has loaded wf), and the workflow shares the files out over four jobs (`SHARD`).
+- A file that prints no minitest counts (it died, or exited early) fails the run: an exit status of 0 alone would let it pass unseen.
+- The stub CLIs run `ruby --disable-gems`, since the adapter tests start hundreds of them. `wf` loads `net/http` and `prism` on first use, which nearly halves the start of every command.
