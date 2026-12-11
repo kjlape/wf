@@ -547,6 +547,123 @@ class AdapterGithubTest < Minitest::Test
     assert_empty calls
   end
 
+  # Version 2: an owner step (trust-and-step-hooks 05).
+  STEP = "Ship it?"
+
+  def item_request(body: [{ "text" => STEP }], choices: %w[approve reject], title: STEP, **more)
+    { "protocol" => 2, "verb" => "forward", "hook" => { "name" => "github", "settings" => SETTINGS },
+      "item" => { "kind" => "step", "key" => KEY, "project" => "acme/storefront", "title" => title, "body" => body,
+                  "choices" => choices.map { |c| { "label" => c } } }.merge(more.transform_keys(&:to_s)) }
+  end
+
+  # The bodies a forward posted: the issue's, then each comment's, in order.
+  def posted(calls) = calls.select { |c| %w[create comment].include?(c[1]) && c[0] == "issue" }.map { |c| flag(c, "--body") }
+  def markers(bodies) = bodies.map { |b| b.lines.last }
+
+  def found_issue(body: "Ship it?\n\n<!-- wf:key #{KEY} -->")
+    { "argv" => %w[issue list], "stdout" => JSON.generate([{ "number" => 12, "url" => URL, "author" => { "login" => "octocat" }, "body" => body }]) }
+  end
+
+  def thread(*bodies, user: OCTOCAT)
+    { "argv" => ["api", COMMENTS_PATH], "stdout" => JSON.generate([bodies.map.with_index(2001) { |b, id| gh_comment(id, b, "2026-12-11T10:41:09Z", user: user) }]) }
+  end
+
+  # A report of so many posts, more or less.
+  def long_report(posts) = (1..posts * 600).map { |n| "line #{n} #{"x" * 90}\n" }.join
+
+  def test_a_step_opens_an_issue_with_a_comment_per_exit
+    body = [{ "text" => "**Ship it?**\n\nSee the report." }, { "literal" => "all green\n" }, { "text" => "run r-3f2a" }]
+    status, result, err, calls = run_adapter(item_request(body: body), fresh_routes)
+    assert_equal [0, "", { "ref" => "example/inbox#12", "url" => URL }], [status, err, result]
+    create = created(calls)
+    assert_equal ["example/inbox", STEP, ["wf", "wf:acme/storefront"]], [flag(create, "--repo"), flag(create, "--title"), flags(create, "--label")]
+    assert_equal ["**Ship it?**\n\nSee the report.\n\n```\nall green\n```\n\nrun r-3f2a\n\n<!-- wf:key #{KEY} -->",
+                  "1. approve\n\n<!-- wf:option 1 -->", "2. reject\n\n<!-- wf:option 2 -->"], posted(calls)
+    assert_equal [%w[issue list], %w[label list], %w[label create], %w[issue create], %w[issue comment],
+                  %w[issue comment]], calls.map { |c| c.first(2) }
+    assert_equal "A question from a wf agent", flag(calls_of(run_adapter(item_request, fresh_routes(labels: []))[3], "label", "create").first, "--description")
+  end
+
+  def test_a_steps_title_is_cut_and_an_unmapped_project_has_no_repo
+    _, _, _, calls = run_adapter(item_request(title: "x" * 100), fresh_routes)
+    assert_equal "#{"x" * 79}…", flag(created(calls), "--title")
+    assert_equal [0, { "error" => "no repo for example/app" }, "", []], run_adapter(item_request(project: "example/app"), fresh_routes)
+  end
+
+  def test_a_long_step_continues_in_comments_before_its_exits
+    [long_report(3), long_report(3).gsub("x", "👍")].each do |report|
+      _, result, _, calls = run_adapter(item_request(body: [{ "text" => STEP }, { "literal" => report }, { "text" => "The end." }]), fresh_routes)
+      assert_equal "example/inbox#12", result["ref"]
+      bodies = posted(calls)
+      parts = bodies.size - 3
+      assert_operator parts, :>=, 2
+      assert_equal ["<!-- wf:key #{KEY} -->", *(2..parts + 1).map { |n| "<!-- wf:part #{n} -->" },
+                    "<!-- wf:option 1 -->", "<!-- wf:option 2 -->"], markers(bodies)
+      bodies.each { |b| assert_operator b.length, :<=, 65_536 }
+      bodies.each { |b| assert_operator b.bytesize, :<, 128 * 1024 }
+      assert_equal report, bodies.flat_map { |b| b.scan(/^```\n(.*?)^```$/m) }.join, "all of it, once"
+      assert_includes bodies[0], "Continues in the next #{parts} comments."
+      assert bodies[1].start_with?("Part 2 of #{parts + 1}\n\n```\n")
+      assert bodies[parts].end_with?("The end.\n\n<!-- wf:part #{parts + 1} -->")
+      refute_includes bodies.join, "…"
+    end
+  end
+
+  def test_a_step_of_more_than_ten_posts_is_too_long_and_posts_nothing
+    status, result, _, calls = run_adapter(item_request(body: [{ "literal" => long_report(11) }]), fresh_routes)
+    assert_equal [0, { "too_long" => true }, []], [status, result, calls]
+  end
+
+  def test_an_exit_too_long_to_show_whole_posts_nothing
+    status, result, _, calls = run_adapter(item_request(choices: ["approve", "x" * 65_536]), fresh_routes)
+    assert_equal [0, { "too_long" => true }, []], [status, result, calls]
+  end
+
+  def test_a_step_that_just_fits_takes_one_post
+    room = 65_536 - "\n\n<!-- wf:key #{KEY} -->".length
+    sizes = [room, room + 1].map { |n| posted(run_adapter(item_request(body: [{ "text" => "x" * n }], choices: []), fresh_routes)[3]).map(&:length) }
+    assert_equal [[65_536], 2], [sizes[0], sizes[1].size]
+  end
+
+  def test_a_forward_cut_short_posts_only_the_missing_parts_and_exits
+    request = item_request(body: [{ "literal" => long_report(3) }])
+    whole = posted(run_adapter(request, fresh_routes)[3])
+    first, *comments = whole
+    kept = comments.reject { |b| b.end_with?("<!-- wf:part 3 -->") || b.end_with?("<!-- wf:option 2 -->") }
+    _, result, _, calls = run_adapter(request, [found_issue(body: first), thread(*kept), *fresh_routes])
+    assert_equal({ "ref" => "example/inbox#12", "url" => URL }, result)
+    assert_empty calls_of(calls, "issue", "create")
+    assert_equal comments - kept, posted(calls)
+    assert_equal ["<!-- wf:part 3 -->", "<!-- wf:option 2 -->"], markers(posted(calls))
+
+    assert_empty posted(run_adapter(request, [found_issue(body: first), thread(*comments), *fresh_routes])[3])
+    strangers = posted(run_adapter(request, [found_issue(body: first), thread(*comments, user: HUBOT), *fresh_routes])[3])
+    assert_equal comments, strangers, "somebody else's markers stand in for nothing"
+  end
+
+  def test_no_exit_is_posted_after_a_part_that_could_not_be
+    failing = { "argv" => %w[issue comment], "stderr" => "HTTP 502\n", "exit" => 1 }
+    status, result, _, calls = run_adapter(item_request(body: [{ "literal" => long_report(3) }]), [failing, *fresh_routes])
+    assert_equal [1, { "error" => "gh: exit 1: HTTP 502" }], [status, result]
+    assert_equal ["<!-- wf:key #{KEY} -->", "<!-- wf:part 2 -->"], markers(posted(calls))
+  end
+
+  def test_a_trust_request_is_refused_until_this_adapter_can_show_one
+    status, result, err, calls = run_adapter(item_request(kind: "trust", choices: [], react: "React here"), fresh_routes)
+    assert_equal [0, { "error" => "this adapter doesn't send trust requests yet" }, "", []], [status, result, err, calls]
+  end
+
+  def test_a_question_is_forwarded_as_before
+    _, result, _, calls = run_adapter(forward_request(text: "See:\n```\n<b>x", options: OPTIONS), fresh_routes)
+    assert_equal({ "ref" => "example/inbox#12", "url" => URL }, result)
+    assert_equal ["See:\n```\n<b>x\n\nrun r-3f2a · acme/storefront · build · dev\n\n#{HOW}\n\n<!-- wf:key #{KEY} -->",
+                  "1. Spaces — matches the rest of the repo\n\n<!-- wf:option 1 -->", "2. Tabs\n\n<!-- wf:option 2 -->"], posted(calls)
+    _, result, = run_adapter(forward_request.merge("protocol" => 3), [])
+    assert_equal "unknown protocol 3 (this adapter speaks 1, 2)", result["error"]
+  end
+  HOW = "👍 the option you pick. To add a note, comment first, then 👍 the option. " \
+        "To answer in your own words, comment and 👍 your own comment."
+
   # As under systemd without LANG: text in and out is UTF-8 all the same.
   C_LOCALE = { "LC_ALL" => "C", "LANG" => nil }.freeze
 
