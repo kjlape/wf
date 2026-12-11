@@ -12,10 +12,11 @@
 #   [hooks.github.repos]
 #   "acme/storefront" = "example/inbox"
 #
-# forward opens one issue per question in its project's repository, labelled
-# wf and wf:<project>, with the key's marker in its body, then one comment per
-# option (an issue found by its marker gets only the option comments it lacks);
-# poll reports every comment on each issue but wf's closing one, and
+# forward opens one issue per question or owner step in its project's
+# repository, labelled wf and wf:<project>, with the key's marker in its body,
+# then a comment for each part that didn't fit and one per option (an issue
+# found by its marker gets only the comments it lacks);
+# poll reports every comment on each issue but wf's parts and closing one, and
 # every 👍 on those comments, as they are now; close comments with the outcome
 # and closes the issue; both say when the issue was deleted (gone). A ref is "<owner>/<repo>#<number>".
 #
@@ -36,21 +37,45 @@ module WfHookGithub
                      "To answer in your own words, comment and 👍 your own comment."
   HOW_WITHOUT_OPTIONS = "Comment to answer."
   OPTION_MARKER = /\A<!-- wf:option (\d+) -->\z/
+  PART_MARKER = /<!-- wf:part \d+ -->/
+  # The line that opens a code block in Markdown: its indent, fence and language.
+  FENCE = /\A( {0,3})(`{3,}(?=[^`]*$)|~{3,})[ \t]*([\w+#.-]*)/
+  # The < of an HTML tag or comment, and not of a link (<https://...>).
+  HTML = %r{<(?=[a-z/!?])(?!(?:https?|mailto):)}i
   CLOSED_MARKER = "<!-- wf:closed -->"
 
   module_function
 
   def forward(req)
-    q = req.fetch("question")
-    settings = req.dig("hook", "settings") || {}
-    repo = (settings["repos"] || {})[q["project"]] || settings["default_repo"]
-    return { "error" => "no repo for #{q["project"]}" } if repo.to_s.empty?
+    return forward_item(req) if req["protocol"] == 2
 
-    issue = existing(repo, q["key"])
-    if issue
-      post_options(repo, issue["number"], q["options"], posted: posted_options(repo, issue["number"], q["options"]))
-    else
-      issue = open_issue(repo, q)
+    q = req.fetch("question")
+    put(req, q, q["text"], [body(q), *q["options"].to_a.map.with_index(1) { |o, n| option_comment(o, n) }])
+  end
+
+  # Version 2: an item in wf's own words, whole or not at all.
+  def forward_item(req)
+    item = req.fetch("item")
+    return { "error" => "this adapter doesn't send trust requests yet" } if item["react"]
+
+    posts = item_posts(item) or return { "too_long" => true }
+    put(req, item, item["title"], posts)
+  end
+
+  # Opens the issue of an item (or question) in its project's repository, or
+  # completes the one it has. The posts are the issue's body, then its comments,
+  # in order.
+  def put(req, item, heading, posts)
+    settings = req.dig("hook", "settings") || {}
+    repo = (settings["repos"] || {})[item["project"]] || settings["default_repo"]
+    return { "error" => "no repo for #{item["project"]}" } if repo.to_s.empty?
+
+    body, *comments = posts
+    issue = existing(repo, item["key"])
+    have = issue && comments.any? ? posted(repo, issue["number"]) : []
+    issue ||= open_issue(repo, item["project"], title(heading), body)
+    comments.each do |text|
+      comment(repo, issue["number"], text) unless have.include?(WfHook.last_line(text))
     end
     { "ref" => "#{repo}##{issue["number"]}", "url" => issue["url"] }
   end
@@ -59,13 +84,15 @@ module WfHookGithub
   # whitelist and the 👍 rules are wf's, not the adapter's.
   def poll(req)
     me unless req["items"].to_a.empty? # not logged in, or no gh: the whole poll fails
+    silent = req["protocol"] == 2 ? [CLOSED_MARKER, PART_MARKER] : [CLOSED_MARKER]
     WfHook.collect(req["items"], gone: method(:deleted_item?)) do |item|
-      issue_signals(item["key"], *parse_ref(item["ref"]))
+      issue_signals(item["key"], *parse_ref(item["ref"]), silent: Regexp.union(silent))
     end
   end
 
-  def issue_signals(key, repo, number)
-    comments = api("repos/#{repo}/issues/#{number}/comments").reject { |c| marker(c) == CLOSED_MARKER }
+  # silent: the markers of the comments that say nothing to wf.
+  def issue_signals(key, repo, number, silent:)
+    comments = api("repos/#{repo}/issues/#{number}/comments").reject { |c| marker(c).match?(/\A(?:#{silent})\z/) }
     comments.flat_map do |c|
       id = c["id"].to_s
       comment = { "key" => key, "kind" => "comment", "id" => id, "author" => c.dig("user", "login"),
@@ -93,7 +120,7 @@ module WfHookGithub
 
   def close(req)
     repo, number = parse_ref(req.dig("item", "ref"))
-    gh("issue", "comment", number, "--repo", repo, "--body", text_with(req.dig("outcome", "text").to_s, CLOSED_MARKER))
+    comment(repo, number, text_with(req.dig("outcome", "text").to_s, CLOSED_MARKER))
     gh("issue", "close", number, "--repo", repo)
     {}
   rescue WfHook::Error
@@ -147,31 +174,20 @@ module WfHookGithub
     found.find { |i| marker(i) == key_marker(key) }
   end
 
-  def open_issue(repo, q)
-    labels = ["wf", project_label(q["project"])]
-    ensure_labels(repo, labels, q["project"])
-    url = gh("issue", "create", "--repo", repo, "--title", title(q["text"]), "--body", body(q),
+  def open_issue(repo, project, title, body)
+    labels = ["wf", project_label(project)]
+    ensure_labels(repo, labels, project)
+    url = gh("issue", "create", "--repo", repo, "--title", title, "--body", body,
              *labels.flat_map { |l| ["--label", l] }).strip
     number = url[%r{/issues/(\d+)\z}, 1] or raise WfHook::Error, "gh issue create: no issue URL in #{url.inspect}"
-    post_options(repo, number, q["options"])
     { "number" => number, "url" => url }
   end
 
-  # One comment per option, in order, but for the numbers already posted.
-  def post_options(repo, number, options, posted: [])
-    options.to_a.each.with_index(1) do |option, n|
-      gh("issue", "comment", number, "--repo", repo, "--body", option_comment(option, n)) unless posted.include?(n)
-    end
-  end
+  def comment(repo, number, text) = gh("issue", "comment", number, "--repo", repo, "--body", text)
 
-  # The option numbers whose marked comments are on the issue already, so a
-  # forward cut short is completed and never duplicated. Read only when the
-  # question has options.
-  def posted_options(repo, number, options)
-    return [] if options.to_a.empty?
-
-    api("repos/#{repo}/issues/#{number}/comments").filter_map { |c| option_of(c) }
-  end
+  # The markers of wf's comments on the issue already, so a forward cut short
+  # is completed and never duplicated.
+  def posted(repo, number) = api("repos/#{repo}/issues/#{number}/comments").map { |c| marker(c) }
 
   def ensure_labels(repo, labels, project)
     listed = gh("label", "list", "--repo", repo, "--search", "wf", "--json", "name", "--limit", "1000")
@@ -216,6 +232,66 @@ module WfHookGithub
     text_with("#{n}. #{text}", "<!-- wf:option #{n} -->")
   end
 
+  # The text of each post an item takes: the issue's, its parts', its choices';
+  # nil when not all of it can be shown.
+  def item_posts(item)
+    markers = [key_marker(item["key"]), *(2..10).map { |n| "<!-- wf:part #{n} -->" }].map { |m| "\n\n#{m}" }
+    texts = WfHook.posts(blocks(item["body"]), chars: BODY_MAX - markers.map(&:length).max,
+                                       bytes: WfHook::ARG_BYTES - markers.map(&:bytesize).max) { |block| render(block) }
+    choices = item["choices"].to_a.map.with_index(1) { |choice, n| option_comment(choice, n) }
+    return if texts.nil? || choices.zip(item["choices"]).any? { |post, choice| !post.include?(choice["label"]) }
+
+    texts.zip(markers).map(&:join) + choices
+  end
+
+  # An item's blocks, the code blocks in a text each made one of its own
+  # ({"```ruby" => code}, or {"```" => code}): so it is never cut half in, half
+  # out of one, and one it leaves open ends with it.
+  def blocks(body)
+    body.flat_map do |block|
+      next [block] unless block["text"]
+
+      found, open = [["text", +""]], nil
+      block["text"].gsub(/\r\n?/, "\n").each_line do |line|
+        if open && line.match?(/\A {0,3}#{open[2]}#{open[2][0]}*[ \t]*$/)
+          open = nil
+          found << ["text", +""]
+        elsif open
+          found.last[1] << line.sub(/\A {0,#{open[1].size}}/, "")
+        elsif (open = FENCE.match(line))
+          found << ["```#{open[3]}", +""]
+        else
+          found.last[1] << line
+        end
+      end
+      found.reject { |kind, text| kind == "text" && text.strip.empty? }.map { |kind, text| { kind => text } }
+    end
+  end
+
+  # One block, as Markdown.
+  def render(block)
+    kind, text = block.first
+    case kind
+    when "text" then markdown(text)
+    when "literal" then code(text)
+    else code(text, language: kind.delete("`"))
+    end
+  end
+
+  # A text, with what would take in the posts' other blocks shown as it's
+  # written: an HTML tag or comment (GitHub hides what some hold, to the end
+  # of the post), and a fence (none is left, but where a line was cut).
+  def markdown(text)
+    text.gsub(/\A\n+|\n+\z/, "").gsub(HTML, "&lt;").gsub(/^ {0,3}(?=```|~~~)/, "\\0\\\\")
+  end
+
+  # A code block nothing in the text can end: its fence is longer than any
+  # run of backticks there.
+  def code(text, language: "")
+    fence = "`" * [3, *text.scan(/`+/).map { |run| run.length + 1 }].max
+    "#{fence}#{language}\n#{text}#{"\n" unless text.end_with?("\n")}#{fence}"
+  end
+
   def key_marker(key) = "<!-- wf:key #{key} -->"
 
   def parse_ref(ref)
@@ -234,6 +310,7 @@ if $PROGRAM_NAME == __FILE__
   WfHook.run(
     "forward" => WfHookGithub.method(:forward),
     "poll" => WfHookGithub.method(:poll),
-    "close" => WfHookGithub.method(:close)
+    "close" => WfHookGithub.method(:close),
+    protocols: [1, 2]
   )
 end
