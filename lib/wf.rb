@@ -7,7 +7,7 @@ require "time"
 autoload :Prism, "prism"
 
 module Wf
-  VERSION = "0.8.1"
+  VERSION = "0.9.0"
   ROOT = File.expand_path("..", __dir__)
 
   # `wf --version`: the version and, installed, the build bin/install wrote

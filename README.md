@@ -36,7 +36,7 @@ brew install kjlape/tap/wf   # macOS or Linux, with Homebrew; brew upgrade wf to
 curl -fsSL https://github.com/kjlape/wf/releases/latest/download/install.sh | sh
                      # without Homebrew: needs Ruby 3.3+ (or mise); wf self-update to update
 bin/install          # from this checkout: wf at ~/.local/bin/wf, with its own Ruby and gems
-wf --version         # wf 0.8.1 (<commit>, installed <time>)
+wf --version         # wf 0.9.0 (<commit>, installed <time>)
 wf self-update       # the latest release, beside this one (--to <version> to go back)
 wf migrate           # after an upgrade: the steps from the workflow's wf_version to this wf, as a skill
 ```
