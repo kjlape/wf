@@ -230,7 +230,10 @@ module Wf
 
       private
 
-      def ignored_notice(i) = "ignored: #{i["author"]} on #{i["run"]} (#{i["why"]})"
+      # No author: a remote item that was deleted.
+      def ignored_notice(i)
+        i["author"] ? "ignored: #{i["author"]} on #{i["run"]} (#{i["why"]})" : "#{i["run"]}: #{i["why"]}"
+      end
 
       # Enter on a stale run asks first (y/n); y asks the loop to resume it.
       def confirm_resume(run, step, last_event_at, age: nil)

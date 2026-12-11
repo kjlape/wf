@@ -319,6 +319,14 @@ class AdapterFizzyTest < Minitest::Test
     assert_equal 3, (result["signals"] - mine).size
   end
 
+  # Fizzy answers 404 for a deleted card and for one the login can't see, so
+  # a missing card is a failure, never gone.
+  def test_closing_a_missing_card_is_an_error
+    routes = [{ "args" => %w[comment list --card 42], "exit" => 1, "stderr" => "Error: Not Found" }]
+    status, result, = run_adapter(close_request, routes)
+    assert_equal [1, { "error" => "fizzy: exit 1: Error: Not Found" }], [status, result]
+  end
+
   def test_a_missing_card_is_an_error_naming_it
     routes = [{ "args" => %w[comment list --card 42], "exit" => 1, "stderr" => "Error: Not Found" }]
     status, result, = run_adapter(poll_request, routes)

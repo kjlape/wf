@@ -9,7 +9,7 @@ require_relative "answers"
 module Wf
   module Hooks
     # The poll phase of a pass (slice 03): one poll call with every open item
-    # of the hook; each item's signals go through Answers, and its answer is
+    # of the hook, those the adapter says are gone tracked no more; each item's signals go through Answers, and its answer is
     # recorded with Actions::Reply as the owner's, signed with the owner key,
     # with via {hook, author, url} (url: the remote item's). An answer to a
     # run that isn't live is held on the item as pending and recorded on a
@@ -35,16 +35,22 @@ module Wf
 
       # A refused poll ({error}) is the hook failing: Refused propagates.
       def run
-        open = @state.items.reject { |_, item| item["closed_at"] }
-        return self if open.empty?
-
-        result = @call.call("poll", { items: open.map { |key, item| { key: key, ref: item["ref"] } } })
-        signals = Array(result["signals"]).filter_map { |s| checked(s) }.group_by { |s| s["key"] }
-        open.each { |key, item| item_pass(key, item, first_seen(item, signals.fetch(key, []))) }
+        tracked = @state.tracked
+        held = @state.items.select { |_, item| item["gone_at"] && item["pending"] }
+        signals = tracked.empty? ? {} : poll(tracked)
+        { **tracked, **held }.each { |key, item| item_pass(key, item, first_seen(item, signals.fetch(key, []))) }
         self
       end
 
       private
+
+      # The items' signals by key; an item the adapter says is gone is noted.
+      def poll(items)
+        result = @call.call("poll", { items: items.map { |key, item| { key: key, ref: item["ref"] } } })
+        signals = Array(result["signals"]).filter_map { |s| checked(s) }.group_by { |s| s["key"] }
+        (Array(result["gone"]) & items.keys).each { |key| @state.gone!(key, at: @now) }
+        signals
+      end
 
       # The signal, for the rules; nil for one from nobody (a deleted or
       # system account has no identity) or of a kind this wf does not know. One

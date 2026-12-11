@@ -17,7 +17,7 @@
 # option (an issue found by its marker gets only the option comments it lacks);
 # poll reports every comment on each issue but wf's closing one, and
 # every 👍 on those comments, as they are now; close comments with the outcome
-# and closes the issue. A ref is "<owner>/<repo>#<number>".
+# and closes the issue; both say when the issue was deleted (gone). A ref is "<owner>/<repo>#<number>".
 require_relative "../lib/wf_hook"
 
 module WfHookGithub
@@ -50,13 +50,17 @@ module WfHookGithub
   # Raw signals only: wf's comments are told apart by marker, never by author,
   # and the whitelist and the 👍 rules are wf's, not the adapter's.
   def poll(req)
+    gone = []
     signals = req["items"].to_a.flat_map do |item|
       repo, number = parse_ref(item["ref"])
       issue_signals(item["key"], repo, number)
     rescue WfHook::Error => e
-      return { "error" => "#{item["ref"]}: #{e.message}" }
+      return { "error" => "#{item["ref"]}: #{e.message}" } unless repo && deleted?(repo, number)
+
+      gone << item["key"]
+      []
     end
-    { "signals" => signals }
+    gone.empty? ? { "signals" => signals } : { "signals" => signals, "gone" => gone }
   end
 
   def issue_signals(key, repo, number)
@@ -92,6 +96,26 @@ module WfHookGithub
     gh("issue", "comment", number, "--repo", repo, "--body", "#{req.dig("outcome", "text")}\n\n<!-- wf:closed -->")
     gh("issue", "close", number, "--repo", repo)
     {}
+  rescue WfHook::Error
+    raise unless repo && deleted?(repo, number)
+
+    { "gone" => true }
+  end
+
+  # GitHub answers 410 Gone for a deleted issue, to a login that can read the
+  # repository; 404 is also a repository it can't see. A repository whose
+  # issues are turned off answers 410 too, so that is ruled out.
+  def deleted?(repo, number)
+    gh("api", "repos/#{repo}/issues/#{number}")
+    false
+  rescue WfHook::Error => e
+    e.message.end_with?("(HTTP 410)") && issues_on?(repo)
+  end
+
+  def issues_on?(repo)
+    JSON.parse(gh("api", "repos/#{repo}"))["has_issues"] == true
+  rescue WfHook::Error
+    false
   end
 
   # The issue already carrying the key's marker, open or closed. The search is

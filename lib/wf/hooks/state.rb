@@ -76,6 +76,19 @@ module Wf
       # item, kept so it is not forwarded again, is polled no more.
       def closed!(key, at:) = items[key]["closed_at"] = at
 
+      # Gone: the adapter says the remote item was deleted. It is kept so its
+      # question is not forwarded again, but neither polled nor closed, and
+      # noted in ignored, with no author. An answer held on it stays held.
+      GONE = "remote item deleted; no longer tracked"
+
+      def gone!(key, at:)
+        items[key]["gone_at"] = at
+        ignore!(key, "gone", author: nil, why: GONE, at: at)
+      end
+
+      # The items still on their service and not closed, as key => item.
+      def tracked = items.reject { |_, item| item["closed_at"] || item["gone_at"] }
+
       def forwarded!(key, root:, ref:, url:, at:)
         items[key] = { "root" => root, "ref" => ref, "url" => url, "forwarded_at" => at }
       end

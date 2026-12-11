@@ -270,6 +270,27 @@ class HooksCloseTest < Minitest::Test
     assert_equal 1, dropped.size
   end
 
+  def test_an_item_gone_by_its_close_is_noted_and_tried_no_more
+    held
+    append("step.entered", LEFT)
+    script("close" => { "gone" => true })
+    assert_equal [0, "fake  forwarded 0\n"], wf_poll
+    assert_equal [[KEY, "octocat", "held answer dropped: the step ended"], [KEY, nil, "remote item deleted; no longer tracked"]], dropped
+    assert_equal [0, "fake  forwarded 0\n"], wf_poll
+    assert_equal [1, 2, nil], [requests("close").size, dropped.size, state.error]
+  end
+
+  def test_an_item_gone_before_its_question_ended_is_not_closed_and_its_held_answer_is_dropped
+    held
+    script("poll" => { "signals" => [], "gone" => [KEY] })
+    wf_poll(live: false)
+    append("step.entered", LEFT)
+    wf_poll
+    assert_empty requests("close")
+    refute item.key?("pending")
+    assert_equal [nil, "octocat"], dropped.map { |d| d[1] }
+  end
+
   # One item the service will not close does not keep the others open.
   def test_a_refused_close_does_not_hold_up_the_other_items
     asked

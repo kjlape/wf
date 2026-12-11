@@ -245,6 +245,15 @@ class HooksCommandTest < Minitest::Test
     assert_empty Wf::Hooks::Health.new(Wf::Hooks::State.new({}), now: NOW).notes
   end
 
+  def test_a_deleted_remote_item_is_listed_and_no_longer_open
+    state = Wf::Hooks::State.new({ "last_poll" => ago(5) })
+    state.forwarded!("r-3f2a:2@acme/storefront", root: "/r", ref: "x", url: "u", at: ago(600))
+    state.gone!("r-3f2a:2@acme/storefront", at: ago(240))
+    health = Wf::Hooks::Health.new(state, now: NOW)
+    assert_equal ["r-3f2a@acme/storefront: remote item deleted; no longer tracked, 4m ago"], health.notes
+    assert_equal "ok  0 open, last poll 5s ago", health.detail
+  end
+
   def test_the_daemon_status_summary
     assert_equal "ok", Wf::Hooks::Health.new(Wf::Hooks::State.new({ "last_poll" => ago(1) }), now: NOW).summary
     assert_equal "never polled", Wf::Hooks::Health.new(Wf::Hooks::State.new({}), now: NOW).summary

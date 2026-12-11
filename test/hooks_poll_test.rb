@@ -194,6 +194,49 @@ class HooksPollTest < Minitest::Test
     assert_equal (6..25).map { |n| "mallory#{n}" }, state.ignored.map { |i| i["author"] }
   end
 
+  # -- a deleted remote item (PROTOCOL.md: gone) --
+
+  def answer_with(poll) = File.write(@env["WF_HOOK_FAKE_SCRIPT"], JSON.generate("poll" => poll))
+  def forwards = File.readlines(@env["WF_HOOK_FAKE_LOG"]).map { |l| JSON.parse(l) }.count { |r| r["verb"] == "forward" }
+  NOTE = "remote item deleted; no longer tracked"
+
+  def test_a_gone_item_is_noted_once_and_tracked_no_more_and_its_question_stays_open
+    asked
+    wf_poll
+    answer_with("signals" => [], "gone" => [KEY, "r-9:9@elsewhere"])
+    assert_equal [0, "fake  forwarded 0\n", ""], wf_poll
+    assert_equal [[KEY, nil, NOTE]], state.ignored.map { |i| i.values_at("key", "author", "why") }
+    polled = polls.size
+    2.times { assert_equal [0, "fake  forwarded 0\n", ""], wf_poll }
+    assert_equal [polled, 1, 1, nil], [polls.size, forwards, state.ignored.size, state.error]
+    assert_equal [KEY], state.items.keys
+    question = Wf::Signatures.project(store.events("r-1")).question
+    assert_equal ["r-1:6", nil], question.values_at(:id, :answer_seq)
+  end
+
+  def test_the_other_items_of_the_poll_carry_on
+    asked
+    wf_poll
+    other = "r-2:6@alpha"
+    Wf::Hooks::State.with("fake", @env) { |s| s.forwarded!(other, root: store.root, ref: "x", url: "u", at: "t") }
+    answer_with("signals" => [*option_comments, up("o1", "octocat", "03:00")], "gone" => [other])
+    assert_equal "fake  forwarded 0, answered 1, closed 1\n", wf_poll[1]
+    assert_equal [other], state.ignored.map { |i| i["key"] }
+  end
+
+  # An answer already held was given before the item went: it is still recorded.
+  def test_an_answer_held_on_a_gone_item_is_recorded_once_the_run_is_live
+    asked
+    wf_poll
+    signals(*option_comments, up("o1", "octocat", "03:00"))
+    wf_poll(live: false)
+    answer_with("signals" => [], "gone" => [KEY])
+    wf_poll(live: false)
+    assert_equal 1, state.items[KEY].dig("pending", "pick")
+    assert_equal "fake  forwarded 0, answered 1\n", wf_poll[1]
+    assert_equal [1, false], [answers.size, state.items[KEY].key?("pending")]
+  end
+
   # -- what a pass says it did --
 
   def test_an_answer_recorded_in_this_pass_is_counted

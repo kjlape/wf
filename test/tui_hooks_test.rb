@@ -165,6 +165,11 @@ class TuiHooksTest < Minitest::Test
     end
   end
 
+  def test_a_deleted_remote_item_is_a_notice_without_an_author
+    gone = entry.merge("author" => nil, "why" => "remote item deleted; no longer tracked")
+    assert_equal "r-3f2a: remote item deleted; no longer tracked", poll(app(machine), machine(ignored: [gone])).notice
+  end
+
   def test_the_notice_names_the_run_as_the_inbox_does
     other = entry.merge("run" => "r-3f2a@beta")
     assert_equal "ignored: mallory on r-3f2a@beta (not on the whitelist)", poll(app(machine), machine(ignored: [other])).notice

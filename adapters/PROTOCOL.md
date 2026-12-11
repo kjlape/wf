@@ -152,7 +152,9 @@ The adapter **reports everything and decides nothing**:
 
 So the shape of `signals` does not depend on polling: a relay told of each comment and 👍 as it happens can hand wf the same objects.
 
-`{"error": "..."}` when the items cannot be read (an item that no longer exists, a service that refuses): wf counts the call as failed and polls again on a later pass.
+- `gone`: optional, the keys of the items that were **deleted** on the service, as in `{"signals": [...], "gone": ["r-77c0:4@example/app"]}`. wf stops tracking each one, polling and closing it no more, and notes it once; its question stays open in wf and is not forwarded again. Name an item only when the service says unambiguously that it was deleted. "Not found" from a service that says the same of an item the login may not see is not that: it is an `{error}`. An adapter that cannot tell leaves `gone` out.
+
+`{"error": "..."}` when the items cannot be read (an item that may be deleted or out of reach, a service that refuses): wf counts the call as failed and polls again on a later pass.
 
 ### `close`: say how the question ended and close the item
 
@@ -173,7 +175,7 @@ Request:
 - The adapter posts one comment with `outcome.text` and the `wf:closed` marker, then closes the item. An item already closed is not an error. If a comment marked `wf:closed` is already there (a retried `close`), the adapter may skip posting another.
 - wf does not poll an item again once it is closed; later replies there are ignored.
 
-Result: `{}`, or `{"error": "..."}` when the item could not be closed; wf tries again on a later pass.
+Result: `{}`; `{"gone": true}` when the item was deleted on the service, told as for `poll`'s `gone` and treated the same; or `{"error": "..."}` when the item could not be closed; wf tries again on a later pass.
 
 ## Results and failures
 

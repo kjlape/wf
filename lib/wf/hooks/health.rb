@@ -21,6 +21,7 @@ module Wf
       HELD = "%<n>d held"
       LAST_POLL = "last poll %<ago>s ago"
       IGNORED = "ignored: %<author>s on %<run>s (%<why>s), %<ago>s ago"
+      GONE = "%<run>s: %<why>s, %<ago>s ago" # a deleted remote item: no author
       NOT_FORWARDED = "not forwarded: %<run>s (%<why>s)"
 
       def initialize(state, now:)
@@ -43,8 +44,8 @@ module Wf
         return format(FAILING_WHY, since: since, error: @state.error) if failing?
         return NEVER_POLLED unless polled?
 
-        open = @state.items.values.reject { |i| i["closed_at"] }
-        held = open.count { |i| i["pending"] }
+        open = @state.items.values.reject { |i| i["closed_at"] || i["gone_at"] }
+        held = @state.items.values.count { |i| i["pending"] }
         parts = [format(OPEN, n: open.size)]
         parts << format(HELD, n: held) if held.positive?
         parts << format(LAST_POLL, ago: ago(@state.last_poll))
@@ -55,7 +56,7 @@ module Wf
       # the first questions not forwarded.
       def notes
         ignored.last(NOTES).map do |i|
-          format(IGNORED, author: i["author"], run: Hooks.run_of(i["key"]), why: i["why"], ago: ago(i["at"]))
+          format(i["author"] ? IGNORED : GONE, author: i["author"], run: Hooks.run_of(i["key"]), why: i["why"], ago: ago(i["at"]))
         end + @state.not_forwarded.first(NOTES).map { |key, why| format(NOT_FORWARDED, run: Hooks.run_of(key), why: why) }
       end
 

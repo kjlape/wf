@@ -339,6 +339,57 @@ class AdapterGithubTest < Minitest::Test
     assert_equal [0, { "error" => "example/inbox#12: gh: exit 1: gh: Not Found (HTTP 404)" }], [status, result]
   end
 
+  # A deleted issue answers 410 Gone, and only when the login can read its
+  # repository; so do a repository's issues once they are turned off.
+  ISSUE_PATH = "repos/example/inbox/issues/12"
+  GONE = { "stderr" => "gh: This issue was deleted (HTTP 410)\n", "exit" => 1 }.freeze
+
+  def gone_routes(has_issues: true)
+    [{ "argv" => ["api", COMMENTS_PATH], **GONE }, { "argv" => ["api", ISSUE_PATH], **GONE },
+     { "argv" => ["api", "repos/example/inbox"], "stdout" => JSON.generate("has_issues" => has_issues) },
+     { "argv" => %w[issue comment], "exit" => 1,
+       "stderr" => "GraphQL: Could not resolve to an issue or pull request with the number of 12. (repository.issue)\n" }]
+  end
+
+  def test_poll_reports_a_deleted_issue_as_gone_and_reads_the_others
+    other = "https://github.com/example/inbox/issues/13"
+    routes = gone_routes + [
+      { "argv" => ["api", "repos/example/inbox/issues/13/comments"],
+        "stdout" => JSON.generate([[gh_comment(3001, "ship it", "2026-12-10T12:00:00Z", issue: other)]]) }
+    ]
+    items = [{ "key" => KEY, "ref" => "example/inbox#12" }, { "key" => "r-77c0:4@example/app", "ref" => "example/inbox#13" }]
+    status, result, = run_adapter(poll_request(items), routes)
+    assert_equal [0, [KEY], ["3001"]], [status, result["gone"], result["signals"].map { |s| s["id"] }]
+  end
+
+  def test_close_of_a_deleted_issue_says_it_is_gone
+    status, result, _, calls = run_adapter(close_request, gone_routes)
+    assert_equal [0, { "gone" => true }], [status, result]
+    assert_empty calls_of(calls, "issue", "close")
+  end
+
+  def test_a_repository_whose_issues_are_turned_off_is_an_error_not_gone
+    routes = gone_routes(has_issues: false)
+    status, result, = run_adapter(poll_request, routes)
+    assert_equal [0, { "error" => "example/inbox#12: gh: exit 1: gh: This issue was deleted (HTTP 410)" }], [status, result]
+    status, result, = run_adapter(close_request, routes)
+    assert_equal 1, status
+    assert_match(/Could not resolve/, result["error"])
+  end
+
+  # 404 is also a repository the login can't see; what can't be told is no deletion.
+  def test_only_410_is_gone
+    ["gh: Not Found (HTTP 404)", "gh: Server Error (HTTP 502)", "dial tcp: lookup api.github.com: no such host"].each do |said|
+      routes = gone_routes.map { |r| r["argv"].first == "api" && r["exit"] ? r.merge("stderr" => "#{said}\n") : r }
+      _, result, = run_adapter(poll_request, routes)
+      assert_equal({ "error" => "example/inbox#12: gh: exit 1: #{said}" }, result)
+      status, result, = run_adapter(close_request, routes)
+      assert_equal [1, true], [status, result.key?("error")]
+    end
+    routes = gone_routes.reject { |r| r["argv"] == ["api", "repos/example/inbox"] }
+    assert_match(/HTTP 410/, run_adapter(poll_request, routes)[1]["error"])
+  end
+
   def test_a_ref_that_is_not_repo_hash_number_is_an_error
     status, result, _, calls = run_adapter(close_request(ref: "example/inbox"), fresh_routes)
     assert_equal [1, { "error" => %(not a GitHub issue ref: "example/inbox" (want owner/repo#number)) }],

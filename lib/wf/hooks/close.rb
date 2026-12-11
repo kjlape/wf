@@ -7,7 +7,8 @@ module Wf
   module Hooks
     # The close phase of a pass (slice 05): one close call for each open item
     # whose question has ended, with how it ended (Outcome). A closed item is
-    # polled no more. An answer still held on it is dropped and noted.
+    # polled no more; nor is one the adapter says is gone. An answer still
+    # held on it is dropped and noted.
     class Close
       attr_reader :closed
 
@@ -26,8 +27,12 @@ module Wf
         refused = nil
         @state.items.reject { |_, item| item["closed_at"] }.each do |key, item|
           outcome = outcome(key, item) or next
-          @call.call("close", { item: { key: key, ref: item["ref"] }, outcome: { kind: outcome.kind, text: outcome.text } })
+          next drop_held(key, item, outcome) if item["gone_at"]
+
+          result = @call.call("close", { item: { key: key, ref: item["ref"] }, outcome: { kind: outcome.kind, text: outcome.text } })
           drop_held(key, item, outcome)
+          next @state.gone!(key, at: @now) if result["gone"] == true
+
           @state.closed!(key, at: @now)
           @closed += 1
         rescue Refused => e

@@ -15,7 +15,9 @@
 # those comments, as they are now; close comments with the outcome and closes
 # the card. The wording is GitHub Issues'. Fizzy's rich text drops HTML
 # comments, so the markers (wf:key, wf:option N, wf:closed) are visible, each
-# in its own short code line. A card's ref is its number.
+# in its own short code line. A card's ref is its number. Fizzy answers 404 for
+# a deleted card and for one the login can't see alike, so a missing card is an
+# error, never gone.
 require "cgi"
 require "time"
 require_relative "../lib/wf_hook"
