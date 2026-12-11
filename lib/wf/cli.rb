@@ -643,7 +643,7 @@ module Wf
     # The TUI's top line, asked on every poll: the stop under way (the
     # daemon's, else the request's) with the machine's live runs still to
     # pause, the daemon's wf when it is not this one, and the runs it holds
-    # (none when it is not running), so the rest are marked in a terminal.
+    # (#daemon_held), so the rest are marked in a terminal.
     def tui_machine
       status = Daemon::Stopping.daemon_status(@env)
       stop = status&.dig("stopping") || Daemon::StopFlag.new(@env).request&.transform_keys(&:to_s)
@@ -654,9 +654,14 @@ module Wf
       nil
     end
 
-    # The [root, run] pairs the daemon holds, from its status answer (nil
-    # when it is not running: it holds none), as Views.in_terminal? takes them.
-    def daemon_held(status) = (status&.dig("held") || []).to_set { |h| [h["root"], h["run"]] }
+    # The [root, run] pairs the daemon holds, from its status answer, as
+    # Views.in_terminal? takes them: none when it is not running (status
+    # nil), and nil when it is but did not answer, so nothing is marked.
+    def daemon_held(status)
+      return status.fetch("held", []).to_set { |h| [h["root"], h["run"]] } if status
+
+      Set.new unless Daemon.lock_held?(Daemon::Paths.new(@env).lock)
+    end
 
     # The daemon's wf when it is not this one, else nil: slice 11's
     # Daemon::Version.other (daemon.json) where it is loaded, else the
