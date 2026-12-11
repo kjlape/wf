@@ -86,6 +86,19 @@ class WaitingChangesTest < Minitest::Test
     assert_nil changes(bundle("new\n"))
   end
 
+  # A state root may have runs of several projects (WF_STATE_DIR): one's code
+  # isn't shown as what changed in another's.
+  def test_only_a_run_of_the_projects_own_is_compared_with
+    ran(bundle("ours\n"), "r-a")
+    ran(bundle("theirs\n"), "r-b")
+    asked = []
+    find = ->(ours) { Wf::Waiting::Changes.find(bundle("new\n"), store: @store, trust: @trust, ours: ->(run) { asked << run; ours.(run) }) }
+    assert_includes find.(->(run) { run == "r-a" }).diffs.fetch(0), "\n-ours\n"
+    assert_equal %w[r-b r-a], asked
+    assert_nil find.(->(_) { false })
+    assert_nil find.(->(_) { raise "it can't be told" })
+  end
+
   def test_nothing_to_compare_with
     assert_nil changes(bundle), "no run"
     ran(bundle("one\n"), "r-a")

@@ -16,9 +16,11 @@ module Wf
 
     class Changes
       # nil when there's nothing to compare the bundle with, or any doubt
-      # about it: then it's to be shown in full. store: its project's.
-      def self.find(bundle, store:, trust:)
-        digest = last_trusted(store, trust) or return
+      # about it: then it's to be shown in full. store: its project's, which
+      # may have other projects' runs too; ours: whether a run of the store's
+      # is the project's, asked of few.
+      def self.find(bundle, store:, trust:, ours: ->(_run) { true })
+        digest = last_trusted(store, trust, ours) or return
         since = File.mtime(File.join(trust.dir, digest)).strftime("%Y-%m-%d")
         bytes = File.binread(store.blob_path(digest))
         return unless Trust.digest(bytes) == digest
@@ -37,10 +39,11 @@ module Wf
       class << self
         private
 
-        # The digest of the latest run whose code is trusted, or nil.
-        def last_trusted(store, trust)
+        # The digest of the latest run of ours whose code is trusted, or nil.
+        def last_trusted(store, trust, ours)
           bound = store.runs.filter_map { |run| bound(store, run) }.select { |e| trust.trusted?(e["payload"]["digest"]) }
-          bound.max_by { |e| e.values_at("ts", "run") }&.dig("payload", "digest")
+          latest_first = bound.sort_by { |e| e.values_at("ts", "run") }.reverse
+          latest_first.find { |e| ours.(e["run"]) }&.dig("payload", "digest")
         end
 
         # The run's workflow.bound, always its log's first line; nil when it
