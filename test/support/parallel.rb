@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
-# Runs test files side by side, each in a process of its own:
+# Runs test files side by side, each in a process of its own (a file of many
+# tests, in several):
 #
 #   ruby -Ilib -Itest test/support/parallel.rb <file>... [-- <minitest args>]
 #
@@ -16,15 +17,19 @@ require "wf"
 require "minitest"
 
 class ParallelTests
+  TESTS = 10 # the most tests of a file one process runs
+  Unit = Struct.new(:file, :part, :parts, :size) do
+    def to_s = parts == 1 ? file : "#{file} (#{part + 1} of #{parts})"
+  end
   COUNTS = /^(\d+) runs, (\d+) assertions, (\d+) failures, (\d+) errors, (\d+) skips$/
 
   def initialize(files, args, jobs:, shard: "1/1")
     nth, of = shard.match(%r{\A(\d+)/(\d+)\z})&.captures&.map(&:to_i)
     abort "SHARD is 1/4 to 4/4, not #{shard}" unless nth&.between?(1, of)
 
-    # The longest files first: a long one started last would run on alone.
-    files = files.sort_by { |f| [-File.size(f), f] }
-    @files = files.select.with_index { |_, i| i % of == nth - 1 }
+    # The longest first: a long one started last would run on alone.
+    units = files.flat_map { |f| split(f) }.sort_by { |u| [-u.size, u.file, u.part] }
+    @units = units.select.with_index { |_, i| i % of == nth - 1 }
     @args = args
     @jobs = jobs
     @running = {}
@@ -34,12 +39,12 @@ class ParallelTests
   end
 
   def call
-    abort "no test files" if @files.empty?
+    abort "no test files" if @units.empty?
 
     started = now
-    total = @files.size
-    until @files.empty? && @running.empty?
-      start(@files.shift) while @files.any? && @running.size < @jobs
+    total = @units.map(&:file).uniq.size
+    until @units.empty? && @running.empty?
+      start(@units.shift) while @units.any? && @running.size < @jobs
       finish(*Process.wait2)
     end
     report(total, now - started)
@@ -48,36 +53,54 @@ class ParallelTests
 
   private
 
-  def start(file)
+  # A part's share of the file's bytes stands for how long it takes.
+  def split(file)
+    parts = [(File.binread(file).scan(/^\s*def test_/).size / TESTS.to_f).ceil, 1].max
+    Array.new(parts) { |part| Unit.new(file, part, parts, File.size(file) / parts) }
+  end
+
+  def start(unit)
     log = Tempfile.new("wf-test")
     pid = fork do
       $stdout.reopen(log.path, "w")
       $stderr.reopen($stdout)
       $stdout.sync = true
       $stdin.reopen(File::NULL)
-      $PROGRAM_NAME = file
+      $PROGRAM_NAME = unit.file
       ARGV.replace(@args)
-      load File.expand_path(file)
+      take(unit) if unit.parts > 1
+      load File.expand_path(unit.file)
     end
-    @running[pid] = [file, log, now]
+    @running[pid] = [unit, log, now]
+  end
+
+  # In a child: only the unit's share of each class's tests. Sorted before it
+  # is taken, as minitest shuffles them by a seed no two children share.
+  def take(unit)
+    Minitest::Test.singleton_class.prepend(Module.new do
+      define_method(:runnable_methods) do
+        mine = super().sort.select.with_index { |_, i| i % unit.parts == unit.part }
+        mine.shuffle(random: Random.new(Minitest.seed || 0))
+      end
+    end)
   end
 
   def finish(pid, status)
-    file, log, started = @running.delete(pid)
-    @times[file] = now - started
-    out = File.read(log.path, encoding: "UTF-8")
+    unit, log, started = @running.delete(pid)
+    @times[unit] = now - started
+    out = File.read(log.path, encoding: "UTF-8").scrub
     log.close!
     # No counts: the file died, or exited, before its tests were done.
     counts = out.scan(COUNTS).last
     counts&.each_with_index { |n, i| @totals[i] += n.to_i }
     return if counts && (status.success? || out.include?("\nNothing ran for filter: "))
 
-    @failed << file
-    puts "== #{file} (#{status})", out
+    @failed << unit.to_s
+    puts "== #{unit} (#{status})", out
   end
 
   def report(total, seconds)
-    puts "Slowest: #{@times.max_by(5) { |_, t| t }.map { |f, t| format("%s %.1fs", File.basename(f), t) }.join(", ")}"
+    puts "Slowest: #{@times.max_by(5) { |_, t| t }.map { |f, t| format("%s %.1fs", File.basename(f.to_s), t) }.join(", ")}"
     puts format("%d runs, %d assertions, %d failures, %d errors, %d skips (%d files in %.1fs, %d at once)",
                 *@totals, total, seconds, @jobs)
     @failed.sort.each { |f| puts "FAILED: #{f}" }

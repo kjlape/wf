@@ -46,8 +46,13 @@ class HooksCallTest < Minitest::Test
   end
 
   def test_a_child_that_ignores_term_is_killed
+    grace = Wf::Hooks::Call.send(:remove_const, :KILL_GRACE)
+    Wf::Hooks::Call.const_set(:KILL_GRACE, 0.2)
     timed_out("cat >/dev/null; (trap '' TERM; echo >ready; sleep 20) & echo $! >pid; while [ ! -e ready ]; do sleep 0.01; done; echo '{}'")
     assert_ended("pid")
+  ensure
+    Wf::Hooks::Call.send(:remove_const, :KILL_GRACE)
+    Wf::Hooks::Call.const_set(:KILL_GRACE, grace)
   end
 
   # Over 64 KB, a pipe's buffer: the write blocks until the adapter reads.

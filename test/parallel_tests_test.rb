@@ -64,6 +64,18 @@ class ParallelTestsTest < Minitest::Test
     refute st.success?
   end
 
+  # A file of many tests is split over several processes: each test runs
+  # once, whatever order each process's seed puts them in.
+  def test_a_long_files_tests_are_shared_out_and_each_runs_once
+    tests = (1..25).map { |n| "def test_#{n} = puts('ran #{n}.') || flunk" }
+    body = "require 'minitest/autorun'\nclass L < Minitest::Test\n#{tests.join("\n")}\nend\n"
+    out, st = run_files(l: body)
+    refute st.success?
+    assert_equal (1..25).to_a, out.scan(/ran (\d+)\./).flatten.map(&:to_i).sort
+    assert_match(/^25 runs, .* 25 failures.*\(1 files/, out)
+    assert_equal 3, out.scan(/^FAILED: .*l_test\.rb \(\d of 3\)$/).size, out
+  end
+
   # A CI job's share: every file is in exactly one shard.
   def test_shards_share_the_files_out
     files = %i[a b c d e].to_h { |n| [n, source(n.to_s.upcase, "puts('ran #{n}') || flunk")] }
