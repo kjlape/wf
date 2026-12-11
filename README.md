@@ -320,9 +320,11 @@ If you delete an item on the service and the adapter can tell, wf stops tracking
 
 ### GitHub Issues
 
-`adapter = "wf-hook-github"` (bundled, in `adapters/github-issues/`) talks to GitHub through the `gh` CLI and its login, so `gh auth status` must succeed for the user wf runs as. Its settings are `repos`, a sub-table mapping each project to the `owner/repo` its questions go to, and an optional `default_repo` for every other project. Without `default_repo`, a question from an unmapped project is not forwarded and the hook reports `no repo for <project>`.
+`adapter = "wf-hook-github"` (bundled, in `adapters/github-issues/`) talks to GitHub through the `gh` CLI and its login, so `gh auth status` must succeed for the user wf runs as. Its settings are `repos`, a sub-table mapping each project to the `owner/repo` its questions and steps go to, and an optional `default_repo` for every other project. Without `default_repo`, a question from an unmapped project is not forwarded and the hook reports `no repo for <project>`.
 
 Each question opens one issue in its project's repository, labelled `wf` and `wf:<project>` (the labels are created when missing). The title is the question's first line, cut at 80 characters; the body has the question in full, `run <run> · <project> · <step> · <role>`, how to answer, and a hidden `<!-- wf:key <key> -->` that lets a later forward find the issue instead of opening another. A question with options gets one comment per option (`1. Spaces — matches the rest of the repo`), each with a hidden `<!-- wf:option N -->`. Each poll reads every comment on the issue and every 👍 on those comments, by anyone, with its time; wf, not the adapter, applies the whitelist and decides which of them answer. When the question ends, wf comments how (marked `<!-- wf:closed -->`) and closes the issue. A marker counts only as the last line of something the adapter's own GitHub account posted, so nobody else's comment or issue passes for wf's; that account may be your own. Text too long for GitHub is cut, ending in `…`, and so is a label over 50 characters.
+
+An owner step opens an issue the same way, with one comment per exit (`1. approve`) and all of its text: what doesn't fit the issue goes on in comments after it (marked `<!-- wf:part N -->`), ahead of the exits. The run's request and the report are shown as code. The rest is Markdown, but HTML tags in it are shown as written, so that nothing is hidden.
 
 ### Fizzy
 

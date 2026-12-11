@@ -11,8 +11,9 @@ require "time"
 # forwards a question with two options through the real adapter and gh,
 # checks the issue, its labels, its marker and its option comments, forwards
 # it again (the same issue comes back), polls it (inbox hooks 07: its option
-# comments come back as signals), then closes it. It leaves a closed issue and
-# the wf labels in that repository.
+# comments come back as signals), then closes it. A step with awkward code goes
+# the same way, and is checked as GitHub shows it. It leaves two closed issues
+# and the wf labels in that repository.
 #
 # With WF_SMOKE_WAIT=<seconds> it also prints the issue's URL and waits up to
 # that long for a person to 👍 an option comment there, then checks that poll
@@ -30,8 +31,8 @@ class AdapterGithubSmokeTest < Minitest::Test
     skip "gh is not installed"
   end
 
-  def call(verb, **fields)
-    request = { "protocol" => 1, "verb" => verb,
+  def call(verb, protocol: 1, **fields)
+    request = { "protocol" => protocol, "verb" => verb,
                 "hook" => { "name" => "github", "settings" => { "repos" => { PROJECT => @repo } } } }.merge(fields)
     out, err, st = Open3.capture3(ADAPTER, stdin_data: JSON.generate(request))
     result = JSON.parse(out)
@@ -94,6 +95,40 @@ class AdapterGithubSmokeTest < Minitest::Test
     closed = gh_json("issue", "view", number, "--repo", @repo, "--json", "state,comments")
     assert_equal "CLOSED", closed["state"]
     assert_includes closed["comments"].last["body"], "<!-- wf:closed -->"
+  end
+
+  # What a literal may not do, each on a line of its own; then enough lines for a second post.
+  AWKWARD = "```\n@octocat <!-- hidden --> #1 https://example.com\n````ruby\n~~~\n<details><!--\n\n\n\ttab & &lt;\n" \
+            "    ```\n</code></pre>\n- *not bold*\n\n<!-- wf:option 1 -->\n"
+
+  def test_a_step_is_shown_whole_with_its_code_as_code
+    require "cgi"
+    key = "smoke-#{Time.now.utc.strftime("%Y%m%d%H%M%S")}:2@#{PROJECT}"
+    literal = AWKWARD + (1..1000).map { |n| "line #{n} #{"x" * 70}\n" }.join
+    item = { "kind" => "step", "key" => key, "project" => PROJECT, "title" => "wf smoke test: ship it?",
+             "body" => [{ "text" => "Ship it? <!-- shown -->\n\n```ruby\nputs :unclosed" }, { "literal" => literal }, { "text" => "The end." }],
+             "choices" => [{ "label" => "approve" }, { "label" => "reject" }] }
+    forwarded = call("forward", protocol: 2, "item" => item)
+    number = forwarded["ref"][/#(\d+)\z/, 1]
+    polled = { "key" => key, "ref" => forwarded["ref"], "kind" => "step" }
+    puts "\n  opened #{forwarded["url"]}"
+
+    html = ["-H", "Accept: application/vnd.github.html+json"]
+    issue = gh_json("api", "repos/#{@repo}/issues/#{number}", *html)
+    comments = gh_json("api", "repos/#{@repo}/issues/#{number}/comments", *html)
+    assert_equal 3, comments.size, "a second part, and the two exits"
+    shown = [issue, comments.first].map { |post| post["body_html"] }
+    code = shown.flat_map { |h| h.scan(%r{<pre[^>]*>(.*?)</pre>}m).flatten }.map { |h| CGI.unescapeHTML(h.gsub(/<[^>]*>/, "")).sub(/\n?\z/, "\n") }
+    assert_equal "puts :unclosed\n", code.shift
+    assert_equal literal, code.join, "every line of the code, as it is"
+    assert_includes shown.first, "&lt;!-- shown --&gt;"
+    assert_includes shown.last, "Part 2 of 2"
+    refute_match(/<details|user-mention|issue-link|href=/, shown.join)
+
+    signals = call("poll", protocol: 2, "items" => [polled])["signals"]
+    assert_equal [1, 2], signals.map { |s| s["option"] }, "its exits alone"
+  ensure
+    call("close", "item" => polled, "outcome" => { "kind" => "run_ended", "text" => "wf smoke test done." }) if polled
   end
 
   def wait_for_a_thumbs_up(item, url, option_ids)
