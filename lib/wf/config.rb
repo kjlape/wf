@@ -72,6 +72,8 @@ module Wf
       path = path(env)
       values = File.exist?(path) ? parse(File.read(path, encoding: "UTF-8"), path) : {}
       new(path, values, home(env))
+    rescue SystemCallError => e
+      raise Error, "wf: #{path}: #{e.message}"
     end
 
     # { "key" => value, "section" => { "key" => value }, "hooks" => { name =>
@@ -81,6 +83,8 @@ module Wf
       out = {}
       table = [:top, out]
       headers = {}
+      raise Error, "wf: #{path}: not UTF-8" unless text.valid_encoding?
+
       text.each_line.with_index(1) do |raw, n|
         line = strip_comment(raw).strip
         next if line.empty?
@@ -92,6 +96,8 @@ module Wf
 
         m = line.match(LINE) or raise Error, "wf: #{path}:#{n}: #{NOT_READ}"
         key(table, m[1], value(m[2], path, n), path, n)
+      rescue JSON::ParserError # an escape that isn't one
+        raise Error, "wf: #{path}:#{n}: #{NOT_READ}"
       end
       check_hooks(out.fetch("hooks", {}), headers, path)
       out
