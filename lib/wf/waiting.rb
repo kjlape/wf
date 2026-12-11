@@ -331,6 +331,39 @@ module Wf
     # well.
     def withdraw(turn_away: false, **run) = typed(run, turn_away: turn_away, to: "withdrawn")
 
+    # Marks it `starting`, for as long as it's on its way: a Taken, whose
+    # #settle says what became of it; nil when it isn't on the list. Nothing
+    # else starts it meanwhile.
+    def take(turn_away: false, **run)
+      return unless typed?(run)
+
+      prepare!
+      lock = open_lock("starting", File::LOCK_SH)
+      Taken.new(self, lock, typed(run, turn_away: turn_away, to: "starting"))
+    rescue StandardError
+      lock&.close
+      raise
+    end
+
+    # What #take took.
+    class Taken
+      def initialize(waiting, lock, taken)
+        @waiting = waiting
+        @lock = lock
+        @taken = taken
+      end
+
+      # It's "withdrawn" once it has started, or back to "waiting"; only the
+      # first call counts.
+      def settle(state)
+        return if @lock.closed?
+
+        @taken.each { |r, found| @waiting.send(:settle, r, found, state) }
+      ensure
+        @lock.close unless @lock.closed?
+      end
+    end
+
     # Around asking the daemon to start it; returns what the block does. It's
     # off the list unless the block returns false or nil: it wasn't started.
     # Nothing else starts it meanwhile.
@@ -538,15 +571,25 @@ module Wf
     def locked(&) = flock("lock", File::LOCK_EX, &)
 
     def flock(name, how, patience: @patience)
-      File.open(File.join(@dir, name), File::RDWR | File::CREAT, 0o600) do |lock|
-        deadline = monotonic + patience
-        until lock.flock(how | File::LOCK_NB)
-          raise Busy, "wf: #{lock.path} is held by another process" if monotonic > deadline
+      lock = open_lock(name, how, patience: patience)
+      yield
+    ensure
+      lock&.close
+    end
 
-          Kernel.sleep 0.02
-        end
-        yield
+    # The lock file, once it's locked that way.
+    def open_lock(name, how, patience: @patience)
+      lock = File.open(File.join(@dir, name), File::RDWR | File::CREAT, 0o600)
+      deadline = monotonic + patience
+      until lock.flock(how | File::LOCK_NB)
+        raise Busy, "wf: #{lock.path} is held by another process" if monotonic > deadline
+
+        Kernel.sleep 0.02
       end
+      lock
+    rescue StandardError
+      lock&.close
+      raise
     end
 
     def monotonic = Process.clock_gettime(Process::CLOCK_MONOTONIC)

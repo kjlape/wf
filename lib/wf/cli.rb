@@ -246,10 +246,13 @@ module Wf
                           owner_key: definition.human? ? OwnerKey.load(OwnerKey.dir(@env)) : nil,
                           stop_check: Daemon::StopFlag.new(@env), detach_check: detach,
                           terminal: terminal?, key: key?)
-      take_off_list(typed)
+      taken = take_off_list(typed)
+      started = -> { taken&.settle("withdrawn") }
       # Claimed before the run's first event; the run holds its lock until it
       # ends, or until it is detached (handed over once the lock is let go).
-      rc = st.claim_run(run_ids, detach: terminal?) { |id| runner.start(request, run: id, inputs: inputs, waiting: waiting_run) }
+      rc = st.claim_run(run_ids, detach: terminal?) do |id|
+        runner.start(request, run: id, inputs: inputs, waiting: waiting_run, on_started: started)
+      end
       handed_over(st, runner, rc, detach)
     rescue RunInputs::Error => e
       @err.puts "#{e.message}\nusage: wf run <workflow> [--input name=value]... <request>"
@@ -266,6 +269,7 @@ module Wf
       @err.puts e.message
       1
     ensure
+      taken&.settle("waiting") # it didn't get as far as starting
       detach&.restore
     end
 
@@ -286,12 +290,13 @@ module Wf
 
     # A run that waits for its workflow to be trusted, and was typed by hand
     # before it started by itself: it isn't to start as well, so when it can't
-    # be taken off the list, it isn't run. The daemon's child started for the
+    # be taken off the list, it isn't run. It's off the list once it has
+    # started (Waiting::Taken). The daemon's child started for the
     # waiting run (Waiting::Start) is that run. A daemon's child is never
     # turned away: it may be the run that trusting the workflow started, and
     # whoever typed one was asked before it.
     def take_off_list(typed)
-      on_list { |list| list.withdraw(turn_away: terminal?, **typed) } unless expected_digest
+      on_list { |list| list.take(turn_away: terminal?, **typed) } unless expected_digest
     end
 
     def on_list

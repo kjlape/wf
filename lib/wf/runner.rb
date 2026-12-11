@@ -155,7 +155,8 @@ module Wf
     # caller has claimed and holds the lock for (Store#claim_run).
     # inputs: the run's named inputs (name => string), recorded on run.started
     # only when there are any.
-    def start(request, run:, inputs: {}, waiting: nil)
+    # on_started: called once its run.started is written.
+    def start(request, run:, inputs: {}, waiting: nil, on_started: nil)
       conclude do
         refuse_while_stopping!
         @request = request
@@ -180,6 +181,7 @@ module Wf
         started[:inputs] = @inputs.transform_keys(&:to_s) unless @inputs.empty?
         started[:waiting] = waiting if waiting
         append("run.started", **started)
+        on_started&.call
         # Recorded resolution: replays verify the owner against this key, not
         # against whatever key is on disk later.
         if definition.human?
