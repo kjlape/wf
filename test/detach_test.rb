@@ -240,6 +240,57 @@ class DetachTest < Minitest::Test
     assert_refused "wf: r-1 is stale (no runner holds it); wf resume r-1 --background", "r-1"
   end
 
+  def refusal(pid: 4242, wait: 0.2, kill: ->(*) {})
+    assert_raises(Wf::Detach::Refused) do
+      Wf::Detach.move(store: @store, run: "r-1", shown: "r-1", env: @env, pid: pid, wait: wait, kill: kill)
+    end.message
+  end
+
+  # The runner let go of the run; the daemon's child has not started it.
+  def test_move_that_times_out_after_the_runner_let_go_says_so
+    a_run("r-1")
+    lock = hold("r-1", pid: Process.pid, advertises: true)
+    kill = lambda do |*|
+      @store.append("r-1", type: "run.detached", author: "runner", payload: { "step" => "build" })
+      lock.close
+    end
+    assert_equal "wf: r-1 left its terminal, but the daemon has not started it yet; check wf show r-1",
+                 refusal(pid: Process.pid, kill: kill)
+  end
+
+  def test_move_whose_signal_is_not_permitted_is_another_users_runner
+    a_run("r-1")
+    hold("r-1", pid: 4242, advertises: true)
+    assert_equal "wf: r-1 is held by another user's runner", refusal(kill: ->(*) { raise Errno::EPERM })
+  end
+
+  def test_move_whose_runner_is_gone_though_its_lock_is_held
+    a_run("r-1")
+    hold("r-1", pid: 999_999_999, advertises: true)
+    start_daemon
+    assert_equal "wf: r-1's runner could not hand it to the daemon; wf resume r-1 --background",
+                 refusal(pid: 999_999_999, kill: ->(*) { raise Errno::ESRCH })
+  ensure
+    stop_daemon
+  end
+
+  def test_a_lock_file_gone_since_the_check_is_a_refusal
+    a_run("r-1")
+    hold("r-1", pid: 4242, advertises: true)
+    FileUtils.rm_f(@store.run_lock_path("r-1"))
+    assert_equal "wf: r-1 is stale (no runner holds it); wf resume r-1 --background", refusal
+  end
+
+  def test_a_lock_file_this_user_cannot_read_is_another_users_runner
+    skip "root reads any file" if Process.uid.zero?
+
+    a_run("r-1")
+    hold("r-1", pid: 4242, advertises: true)
+    File.chmod(0, @store.run_lock_path("r-1"))
+    assert_equal "wf: r-1 is held by another user's runner", refusal
+    assert_refused "wf: r-1 is held by another user's runner", "r-1"
+  end
+
   # A request during the last step lets the run end done (enter(DONE) is no
   # safe point); a stop wins over a detach.
   def test_move_says_when_the_run_ended_or_paused_instead

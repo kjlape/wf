@@ -50,6 +50,8 @@ module Wf
       pid = check_run!(store, run, shown, state, started, env, proc_dir, events)
       check_daemon!(env, shown)
       pid
+    rescue Errno::EACCES # the run's files
+      raise Refused, theirs_line(shown)
     end
 
     def check_run!(store, run, shown, state, started, env, proc_dir, events)
@@ -66,7 +68,7 @@ module Wf
       host = started["host"]
       raise Refused, "wf: #{shown} is held by a runner on #{host}; detach it there" if host && host != Socket.gethostname
 
-      raise Refused, "wf: #{shown} is held by another user's runner" if pid && other_user?(pid, proc_dir)
+      raise Refused, theirs_line(shown) if pid && other_user?(pid, proc_dir)
       return pid if pid && advertised
 
       version = started["runner_version"]
@@ -87,7 +89,8 @@ module Wf
     # after the runner's run.detached. Returns the lines to print; raises
     # Refused when the run ended or paused first, the runner went away
     # without handing it over, or nothing came within wait seconds (the
-    # runner still moves at its next safe point). In a script step it does
+    # runner still moves at its next safe point, or has let go of it and the
+    # daemon is yet to start it). In a script step it does
     # not wait (Q6, slice 04): the runner moves once the script ends, and
     # asking again only sets the flag that is already set.
     def move(store:, run:, shown:, env:, pid:, wait: WAIT, kill: Process.method(:kill))
@@ -102,6 +105,7 @@ module Wf
         kill.call("USR1", pid)
       rescue Errno::ESRCH
         check!(store: store, run: run, shown: shown, env: env) # it ended or crashed just now: say which
+        raise Refused, gone_line(shown)
       end
       return [script_line(shown, script)] if script
 
@@ -114,12 +118,16 @@ module Wf
         kept!(events, seen, shown, pid)
         left!(events, seen, shown, pid, store, run, env)
         if Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
+          raise Refused, not_started_line(shown) if handed_off(events)
+
           raise Refused, "wf: #{shown}'s runner did not hand it to the daemon within #{wait} s; " \
                          "it moves at its next safe point"
         end
 
         sleep POLL
       end
+    rescue Errno::EPERM, Errno::EACCES # the signal, or the run's files
+      raise Refused, theirs_line(shown)
     end
 
     def held_by?(store, run, pid) = store.live?(run) && lock_holder(store, run).first == pid
@@ -145,6 +153,9 @@ module Wf
     def not_started_line(shown)
       "wf: #{shown} left its terminal, but the daemon has not started it yet; check wf show #{shown}"
     end
+
+    def theirs_line(shown) = "wf: #{shown} is held by another user's runner"
+    def gone_line(shown) = "wf: #{shown}'s runner could not hand it to the daemon; wf resume #{shown} --background"
 
     # What is said of a run asked to detach while a script runs (slice 04;
     # the key's too, slice 08).
@@ -213,7 +224,7 @@ module Wf
       # The daemon's child may have started it since the log was read.
       return if moved(store.events(run), seen, pid, store, run, env)
 
-      raise Refused, "wf: #{shown}'s runner could not hand it to the daemon; wf resume #{shown} --background"
+      raise Refused, gone_line(shown)
     end
 
     def alive?(pid)

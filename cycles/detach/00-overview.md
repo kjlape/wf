@@ -83,7 +83,7 @@ Where Ctrl-\ isn't trapped (stdin isn't a tty), the start-up and resumed lines l
 
 ### Q6. What `wf detach` does while it waits
 
-- Immediate cases (waiting on an agent, on the owner, between steps): `wf detach` waits up to about 30 s for the daemon to take the run, then prints the pitch's two lines.
+- Immediate cases (waiting on an agent, on the owner, between steps): `wf detach` waits up to about 30 s for the daemon to take the run, then prints the pitch's two lines. Out of time before the runner has let go: `wf: r-x's runner did not hand it to the daemon within 30 s; it moves at its next safe point`. Out of time after: `wf: r-x left its terminal, but the daemon has not started it yet; check wf show r-x` (owner-approved wording, review round).
 - A script running: it returns at once, exit 0, with the "moves to the daemon when the script ends" line.
 - When several refusals apply, the run's own state is reported before "the daemon is not running".
 
