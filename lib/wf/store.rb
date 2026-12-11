@@ -16,6 +16,7 @@ module Wf
   class Store
     class Error < StandardError; end
     class Locked < Error; end
+    class Moved < Error; end
 
     BLOB_CAP = 256 * 1024
     INLINE_CAP = 4 * 1024
@@ -92,8 +93,9 @@ module Wf
     # Appends one event and returns it (string keys). seq is assigned under an
     # exclusive flock on the log; the line is written in a single write. A
     # signer (key_id, sign(bytes)) signs the event as stored, seq and ts
-    # included, so signing has to happen here, under the lock.
-    def append(run, type:, author:, payload:, signer: nil)
+    # included, so signing has to happen here, under the lock. after: the seq
+    # the log must still end at, else nothing is appended and Moved is raised.
+    def append(run, type:, author:, payload:, signer: nil, after: nil)
       check_inline!(payload)
       path = events_path(run)
       FileUtils.mkdir_p(File.dirname(path))
@@ -103,6 +105,8 @@ module Wf
         # A torn tail was never a committed event; drop it before appending.
         f.truncate(good_size) if good_size < f.size
         seq = last ? JSON.parse(last).fetch("seq") + 1 : 1
+        raise Moved, "run #{run}'s log is past ##{after}" if after && seq != after + 1
+
         event = {
           "seq" => seq, "id" => "#{run}:#{seq}", "run" => run, "ts" => @clock.now.utc.iso8601,
           "type" => type, "author" => author, "payload" => payload

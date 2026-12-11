@@ -138,7 +138,7 @@ module Wf
         return hold(item, held) unless store.live?(run)
 
         result = Actions::Reply.call(store: store, run: run, text: held["text"], key: @key, pick: held["pick"],
-                                     via: held["via"])
+                                     via: held["via"], question: key.split("@", 2).first)
         refused = result.is_a?(Actions::Reply::Rejected)
         return hold(item, held) if refused && !store.live?(run)
 

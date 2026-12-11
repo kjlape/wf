@@ -62,6 +62,7 @@ A scripted comment then 👍 on option 1 from `octocat` records `question.answer
 - **Signals from nobody** (a null `author` or `by`: a deleted or system account) and of an unknown kind are left alone; any other malformed signal is the hook failing, `poll: not a signal: <its JSON, 80 chars>`.
 - **UTF-8:** wf reads the state file and an adapter's output as UTF-8 whatever the locale.
 - **For 05:** an item whose question ended keeps its `pending` for the close phase to drop and note; setting `closed_at` takes the item out of `poll`. Until then, late answers are noted.
+- **An answer can't land on a newer question** (a review finding): the poll phase gives `Actions::Reply.call` the question's id (`question:`), and one that is no longer the run's open question is refused (67, `wf: question r-3f2a:9 is no longer open in run r-3f2a.`). The event is appended only if the log still ends where it was checked (`Store#append(after:)`, under the log's lock); if it grew, it is checked again. `wf reply` and the TUI pass no `question:` and are unchanged.
 
 ## Deployment
 
