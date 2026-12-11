@@ -15,6 +15,9 @@ module Wf
   #   [daemon]
   #   stop_timeout = "15m"
   #
+  #   [agents]
+  #   env = ["CLAUDE_CONFIG_DIR", "EXAMPLE_*"]  # a whitelist; * is any run of characters (AgentEnv)
+  #
   #   [hooks.github]          # an inbox hook (Hooks::Hook)
   #   adapter = "wf-hook-github"
   #   whitelist = ["octocat"]
@@ -26,7 +29,7 @@ module Wf
     class Error < StandardError; end
 
     # Known keys per section; nil is the top level, before any [section].
-    KEYS = { nil => %w[workflow_repos], "daemon" => %w[stop_timeout] }.freeze
+    KEYS = { nil => %w[workflow_repos], "daemon" => %w[stop_timeout], "agents" => %w[env] }.freeze
     STRING = /"(?:[^"\\]|\\.)*"/
     BARE = /[A-Za-z_][A-Za-z0-9_-]*/
     LINE = /\A(#{BARE}|#{STRING})\s*=\s*(.+?)\s*\z/o
@@ -41,8 +44,9 @@ module Wf
     DURATION = /\A([1-9][0-9]*)([smh])\z/
     UNITS = { "s" => 1, "m" => 60, "h" => 3600 }.freeze
     BAD_DURATION = %(must be "none" or a duration like "15m")
+    BAD_AGENT_ENV = "must be a list of variable names, each may have * (any run of characters)"
 
-    attr_reader :path, :workflow_repos, :daemon_stop_timeout, :hooks
+    attr_reader :path, :workflow_repos, :daemon_stop_timeout, :agent_env, :hooks
 
     # Seconds for "<n>s", "<n>m" or "<n>h" (n >= 1); nil for "none", which
     # means no limit. The one duration parser: the config's stop_timeout and
@@ -199,6 +203,13 @@ module Wf
         rescue Error
           raise Error, "wf: #{path}:#{n}: #{key} #{BAD_DURATION}"
         end
+      when %w[agents env]
+        raise Error, "wf: #{path}:#{n}: env #{BAD_AGENT_ENV}" unless value.is_a?(Array)
+
+        bad = value.find { |p| !AgentEnv.pattern?(p) }
+        raise Error, "wf: #{path}:#{n}: env: #{JSON.generate(bad)} #{BAD_AGENT_ENV}" if bad
+
+        value
       end
     end
 
@@ -240,6 +251,7 @@ module Wf
 
       @workflow_repos = repos.map { |r| File.expand_path(r.sub(/\A~(?=\/|\z)/, home)) }.freeze
       @daemon_stop_timeout = values.fetch("daemon", {})["stop_timeout"]
+      @agent_env = values.fetch("agents", {}).fetch("env", []).freeze
       @hooks = values.fetch("hooks", {}).map do |name, table|
         Hooks::Hook.new(name: name, adapter: table["adapter"], whitelist: table["whitelist"],
                         sends: table["sends"], settings: table.except(*WF_HOOK_KEYS, "sends")).freeze
