@@ -700,6 +700,7 @@ An agent got `CLAUDE_CONFIG_DIR` and the like only by inheritance: from the shel
 - **`CLAUDE_CONFIG_DIR` always** (01, owner). It is carried whether or not the config names it; `env` adds to it. `AgentEnv::ALWAYS` holds it, and `Config#agent_env` is the whole whitelist, `ALWAYS` first, then `env` in file order without repeats: the one place later code reads it from.
 - **Globs** (01). `*` is any run of characters, none included; nothing else is special (no `?`, no classes). Names match case and all, as the environment's do.
 - **`Wf::AgentEnv`** (01, pure). `select(env, patterns)` is the matching variables, in name order; a value set empty is kept, since set empty is not unset. `diff(before, now)` names what `changed`, went `unset` and was `added`, by name only, as some values are secrets.
+- **systemd unit** (02c, owner). `wf daemon install` writes `AgentEnv.select(env, Config#agent_env)` of its own shell into the unit as `Environment=` lines, after `PATH` and `CARRIED` (a name in both is written once), and names them on stdout, never their values; installing again updates them, and a changed value counts as a changed unit. Values may be secrets, so the unit file is `0600`. A word with whitespace, a quote, a backslash or a control character is double-quoted with C escapes (`\\`, `\"`, `\n`, `\t`, `\xNN`), as systemd unquotes outside quotes too; `%` is `%%`; `$` is literal in `Environment=`. A config wf can't read refuses the install and writes nothing.
 
 ## Cycle detach: with multiplexers (merged 2026-12-11)
 
