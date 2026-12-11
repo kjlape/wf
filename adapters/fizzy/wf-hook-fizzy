@@ -15,7 +15,9 @@
 # those comments, as they are now; close comments with the outcome and closes
 # the card. The wording is GitHub Issues'. Fizzy's rich text drops HTML
 # comments, so the markers (wf:key, wf:option N, wf:closed) are visible, each
-# in its own short code line. A card's ref is its number. Fizzy answers 404 for
+# in its own short code line. Anyone on the board can write one, so one counts
+# only as the last line of something fizzy's own user posted (who may be the
+# owner). A card's ref is its number. Fizzy answers 404 for
 # a deleted card and for one the login can't see alike, so a missing card is an
 # error, never gone.
 require "cgi"
@@ -28,7 +30,6 @@ module WfHookFizzy
   HOW_WITH_OPTIONS = "👍 the option you pick. To add a note, comment first, then 👍 the option. " \
                      "To answer in your own words, comment and 👍 your own comment."
   HOW_WITHOUT_OPTIONS = "Comment to answer."
-  CLOSED = /wf:closed(?!\S)/
   # Fizzy's reactions are free text: a 👍 is 👍 with or without a skin tone,
   # then an optional U+FE0F (the same glyph), +1 or :+1:, trimmed; nothing else.
   THUMBS_UP = /\A(?:👍[\u{1F3FB}-\u{1F3FF}]?\u{FE0F}?|\+1|:\+1:)\z/
@@ -41,6 +42,24 @@ module WfHookFizzy
   module_function
 
   def fizzy(*args) = JSON.parse(WfHook.sh("fizzy", *args, "--quiet"))
+
+  # The ids of the users fizzy's login is, one per Fizzy account, looked up once
+  # per call.
+  def me
+    @me ||= fizzy("identity", "show")["accounts"].to_a.filter_map { |a| a.dig("user", "id") }
+    raise WfHook::Error, "fizzy identity show: no user" if @me.empty?
+
+    @me
+  end
+
+  # The marker line of a card's or comment's plain text, or "" when it has none
+  # or somebody else posted it.
+  def marker_of(item, text)
+    line = WfHook.last_line(text)
+    line.start_with?("wf:") && me.include?(item.dig("creator", "id")) ? line : ""
+  end
+
+  def comment_marker(comment) = marker_of(comment, comment.dig("body", "plain_text"))
 
   def marker(text) = "<p><code>#{CGI.escapeHTML(text)}</code></p>"
 
@@ -90,20 +109,21 @@ module WfHookFizzy
 
   def comments(number) = fizzy("comment", "list", "--card", number, "--all")
 
-  # N when the comment carries wf:option N, else nil.
-  def option_of(comment) = comment.dig("body", "plain_text").to_s[/wf:option (\d+)(?!\S)/, 1]&.to_i
+  # N when the comment is wf's for option N, else nil.
+  def option_of(comment) = comment_marker(comment)[/\Awf:option (\d+)\z/, 1]&.to_i
+
+  def closing?(comment) = comment_marker(comment) == "wf:closed"
 
   def find_column(board, board_name, name)
     fizzy("column", "list", "--board", board["id"]).find { |c| [c["id"], c["name"]].include?(name) } or
       raise Refusal, %(no column "#{name}" on board "#{board_name}")
   end
 
-  # The card on the board, open or closed, whose description carries the
-  # key's marker; the key must end there, so r-1:1 never matches r-1:10.
+  # The card on the board, open or closed, whose description ends with the
+  # key's marker.
   def card_with_key(board_id, key)
-    pattern = /wf:key #{Regexp.escape(key)}(?!\S)/
     fizzy("card", "list", "--board", board_id, "--indexed-by", "all", "--all")
-      .find { |c| c["description"].to_s.match?(pattern) }
+      .find { |c| marker_of(c, c["description"]) == "wf:key #{key}" }
   end
 
   def ref(card) = { "ref" => card["number"].to_s, "url" => card["url"] }
@@ -124,10 +144,11 @@ module WfHookFizzy
   end
 
   # Raw signals only, as GitHub Issues reports them: every comment but wf's
-  # closing one, told apart by marker, never by author, and every 👍 on them.
+  # closing one, told apart by a trusted marker, and every 👍 on them.
   # Fizzy's reactions carry no time, so a 👍's at is this poll's time, marked
   # at_is_poll_time: wf keeps the first time it saw that 👍 (slice 09).
   def poll(req)
+    me unless req["items"].to_a.empty?
     now = Time.now.utc.iso8601
     signals = req["items"].to_a.flat_map do |item|
       card_signals(item["key"], item["ref"].to_s, now)
@@ -138,7 +159,7 @@ module WfHookFizzy
   end
 
   def card_signals(key, number, now)
-    comments(number).reject { |c| c.dig("body", "plain_text").to_s.match?(CLOSED) }.flat_map do |c|
+    comments(number).reject { |c| closing?(c) }.flat_map do |c|
       id = c["id"].to_s
       comment = { "key" => key, "kind" => "comment", "id" => id, "author" => c.dig("creator", "email_address"),
                   "text" => c.dig("body", "plain_text"), "at" => c["created_at"], "url" => c["url"],
@@ -155,7 +176,7 @@ module WfHookFizzy
 
   def close(req)
     number = req.dig("item", "ref").to_s
-    posted = comments(number).any? { |c| c.dig("body", "plain_text").to_s.match?(CLOSED) }
+    posted = comments(number).any? { |c| closing?(c) }
     unless posted
       fizzy("comment", "create", "--card", number, "--body",
             paragraph(req.dig("outcome", "text")) + marker("wf:closed"))

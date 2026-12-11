@@ -30,6 +30,7 @@ Given canned comments where `octocat` commented and then 👍'd the second optio
 ## Decisions (made while building)
 
 - **Size:** `poll` is ~45 lines with comments, against ~105 estimated; no stub change was needed (its argv-prefix routes match `gh api <path>`).
+- **An untrusted marker** (06's Decisions) makes an ordinary comment: reported, `option: null`, its 👍s too, a forged `<!-- wf:closed -->` included. `poll` looks the login up first, so not being logged in fails the call before any item is read.
 - **Paging:** `gh api <path> --paginate --slurp`, which prints one array per page, flattened; one call per issue for comments and one per comment for reactions. `--slurp` needs gh 2.48 or later (the owner's is 2.106.1).
 - **Reactions are fetched only for comments whose `reactions["+1"]` count is not 0**, tighter than the slice's `total_count`, so a comment with only a heart costs no call. A comment without a `reactions` rollup is asked anyway. The `+1` filter still applies to what comes back.
 - **The closing comment** (`<!-- wf:closed -->`) is dropped before its reactions are asked for, so a 👍 on it is not reported either (the protocol's 👍s are on reported comments only).

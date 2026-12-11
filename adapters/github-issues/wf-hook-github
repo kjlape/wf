@@ -18,6 +18,9 @@
 # poll reports every comment on each issue but wf's closing one, and
 # every 👍 on those comments, as they are now; close comments with the outcome
 # and closes the issue; both say when the issue was deleted (gone). A ref is "<owner>/<repo>#<number>".
+#
+# Anyone can write a marker in a public repository, so one counts only as the
+# last line of something gh's own account posted (which may be the owner's).
 require_relative "../lib/wf_hook"
 
 module WfHookGithub
@@ -27,7 +30,7 @@ module WfHookGithub
   HOW_WITH_OPTIONS = "👍 the option you pick. To add a note, comment first, then 👍 the option. " \
                      "To answer in your own words, comment and 👍 your own comment."
   HOW_WITHOUT_OPTIONS = "Comment to answer."
-  OPTION_MARKER = /<!-- wf:option (\d+) -->/
+  OPTION_MARKER = /\A<!-- wf:option (\d+) -->\z/
   CLOSED_MARKER = "<!-- wf:closed -->"
 
   module_function
@@ -47,9 +50,10 @@ module WfHookGithub
     { "ref" => "#{repo}##{issue["number"]}", "url" => issue["url"] }
   end
 
-  # Raw signals only: wf's comments are told apart by marker, never by author,
-  # and the whitelist and the 👍 rules are wf's, not the adapter's.
+  # Raw signals only: wf's comments are told apart by a trusted marker, and the
+  # whitelist and the 👍 rules are wf's, not the adapter's.
   def poll(req)
+    me unless req["items"].to_a.empty?
     gone = []
     signals = req["items"].to_a.flat_map do |item|
       repo, number = parse_ref(item["ref"])
@@ -64,13 +68,12 @@ module WfHookGithub
   end
 
   def issue_signals(key, repo, number)
-    comments = api("repos/#{repo}/issues/#{number}/comments").reject { |c| c["body"].to_s.include?(CLOSED_MARKER) }
+    comments = api("repos/#{repo}/issues/#{number}/comments").reject { |c| marker(c) == CLOSED_MARKER }
     comments.flat_map do |c|
       id = c["id"].to_s
-      option = c["body"].to_s[OPTION_MARKER, 1]
       comment = { "key" => key, "kind" => "comment", "id" => id, "author" => c.dig("user", "login"),
                   "text" => c["body"], "at" => c["created_at"], "url" => c["html_url"],
-                  "option" => option&.to_i }
+                  "option" => option_of(c) }
       [comment, *thumbs_up(key, repo, c)]
     end
   end
@@ -93,7 +96,7 @@ module WfHookGithub
 
   def close(req)
     repo, number = parse_ref(req.dig("item", "ref"))
-    gh("issue", "comment", number, "--repo", repo, "--body", "#{req.dig("outcome", "text")}\n\n<!-- wf:closed -->")
+    gh("issue", "comment", number, "--repo", repo, "--body", "#{req.dig("outcome", "text")}\n\n#{CLOSED_MARKER}")
     gh("issue", "close", number, "--repo", repo)
     {}
   rescue WfHook::Error
@@ -118,13 +121,27 @@ module WfHookGithub
     false
   end
 
+  # The login gh runs as, looked up once per call.
+  def me
+    @me ||= JSON.parse(gh("api", "user"))["login"] or raise WfHook::Error, "gh api user: no login"
+  end
+
+  # The marker line of an issue or comment, or "" when it has none or
+  # somebody else posted it.
+  def marker(item)
+    line = WfHook.last_line(item["body"])
+    line.start_with?("<!-- wf:") && (item["author"] || item["user"]).to_h["login"] == me ? line : ""
+  end
+
+  # N when the comment is wf's for option N, else nil.
+  def option_of(comment) = marker(comment)[OPTION_MARKER, 1]&.to_i
+
   # The issue already carrying the key's marker, open or closed. The search is
-  # GitHub's and loose; the body decides.
+  # GitHub's and loose; the marker decides.
   def existing(repo, key)
-    marker = key_marker(key)
     found = JSON.parse(gh("issue", "list", "--repo", repo, "--label", "wf", "--state", "all",
-                          "--search", %("wf:key #{key}" in:body), "--json", "number,url,body"))
-    found.find { |i| i["body"].to_s.include?(marker) }
+                          "--search", %("wf:key #{key}" in:body), "--json", "number,url,body,author"))
+    found.find { |i| marker(i) == key_marker(key) }
   end
 
   def open_issue(repo, q)
@@ -150,7 +167,7 @@ module WfHookGithub
   def posted_options(repo, number, options)
     return [] if options.to_a.empty?
 
-    api("repos/#{repo}/issues/#{number}/comments").filter_map { |c| c["body"].to_s[OPTION_MARKER, 1]&.to_i }
+    api("repos/#{repo}/issues/#{number}/comments").filter_map { |c| option_of(c) }
   end
 
   def ensure_labels(repo, labels, project)

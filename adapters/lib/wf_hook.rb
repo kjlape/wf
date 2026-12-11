@@ -82,6 +82,10 @@ module WfHook
     raise Error, "#{argv.first}: not found"
   end
 
+  # text's last non-blank line, stripped. A marker counts only there, where the
+  # adapter puts its own: text wf quotes (a question, a label) may hold one.
+  def self.last_line(text) = text.to_s.lines.map(&:strip).reject(&:empty?).last.to_s
+
   # text's bytes read as UTF-8, any that are not replaced.
   def self.utf8(text) = text.dup.force_encoding(Encoding::UTF_8).scrub
 end
