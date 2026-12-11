@@ -1,6 +1,6 @@
 # Cycle: inbox hooks
 
-Status: slices 01 to 13 done. Written 2026-12-10. `pitches/inbox-hooks.md` (one medium cycle, decided by the owner). Build on branch `inbox-hooks`, one worktree per slice, test-first, a commit per step.
+Status: done (13 slices, all done 2026-12-11; slice 13 passed on real GitHub and Fizzy, its run ids in its Status line; shipped in 0.7.0; archived). Written 2026-12-10. `pitches/inbox-hooks.md` (one medium cycle, decided by the owner). Built on branch `inbox-hooks`, one worktree per slice, test-first, a commit per step.
 
 ## Goal
 
@@ -227,7 +227,7 @@ Departure from `draft-slices`, as in the daemon and structured-questions cycles:
 
 ## Departures from the draft-slices procedure
 
-- **Layout:** `cycles/inbox-hooks/`, not `slices/inbox-hooks/`: this repository's cycles live under `cycles/` and `bin/cycle` reads that layout. Slice files follow the repository's format (Status line, Goal, Behavior, Tests, Done when) with the skill's Job, size, axis, dependencies and Deployment added.
+- **Layout:** `cycles/inbox-hooks/` (now `cycles/archive/inbox-hooks/`), not `slices/inbox-hooks/`: this repository's cycles live under `cycles/` and `bin/cycle` reads that layout. Slice files follow the repository's format (Status line, Goal, Behavior, Tests, Done when) with the skill's Job, size, axis, dependencies and Deployment added.
 - **Parallel lanes over strict sequence:** the developer asked for the widest honest `Depends` graph; the skill orders strictly by default. Lanes are disjoint by product file except where "Where lanes collide" says.
 - **Slice 01 is a walking skeleton of the CLI surface** (`wf hooks` lists hooks and resolves adapters) plus the protocol spec, rather than an end-to-end forward: the spec has to exist before lanes C and D start, and a forward in 01 would push it past 200 LOC.
 - **No product review:** there is no `pitches/.reviews/inbox-hooks.md`. The owner shaped the pitch and decided its eleven open questions on 2026-12-10 when asking for this plan. Recorded as an exception, not as a passing review or an approved bet.
