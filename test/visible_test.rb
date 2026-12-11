@@ -38,6 +38,17 @@ class VisibleTest < Minitest::Test
     assert_equal text, shown(text.b)
   end
 
+  # One after a letter shows nothing, so a row of them could spell out
+  # something nobody sees, or tell two names apart that read the same.
+  def test_a_variation_selector_with_no_emoji_to_style_is_named
+    assert_equal "x<U+FE0F><U+FE0E> \u{2764}\u{FE0F}<U+FE0F> 1\u{FE0F}\u{20E3}", shown("x\u{FE0F}\u{FE0E} \u{2764}\u{FE0F}\u{FE0F} 1\u{FE0F}\u{20E3}")
+  end
+
+  def test_a_line_is_one_whatever_is_in_it
+    assert_equal "a<U+000A>b<U+0009>c<U+000D><U+000A><U+202E>", Wf::Visible.line("a\nb\tc\r\n\u{202E}")
+    assert_equal "caf\u{E9}<0xFF>", Wf::Visible.line("caf\u{E9}\xFF".b)
+  end
+
   def test_tabs_and_newlines_stay
     assert_equal "\tone  \n\ttwo\n", shown("\tone  \n\ttwo\n")
   end

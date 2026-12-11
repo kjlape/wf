@@ -1,6 +1,6 @@
 # 12: a trust request shows what will run
 
-Status: not started.
+Status: done.
 
 - **Depends on:** 08 (its request's shape only). **Parallel with:** 09, 10, 11. **Lane:** G (request).
 - **Size:** M, est ~165 LOC (bottom-up ~110 × 1.5: the page ~60, what changed ~25, making text visible ~25). **Axis:** business rule.
@@ -54,7 +54,18 @@ For each case the blocks read as approved; applying a page's diff to the version
 
 ## Decisions (made while building)
 
-None yet.
+- **The date** is when the trust record was last written, in local time: its text doesn't always have one.
+- **In full, too,** when the two versions have another file first, or the trusted bytes aren't exactly what wf writes for those files.
+- **A run whose log can't be read** is passed over for the one before it, whose code is still trusted.
+- **Each file's diff is a block of its own,** so its header can only be at a block's top. A file renamed is one removed and one added. Past 1,000 changed lines in a file, everything between its first and last change is shown as removed and then added.
+- **In code every carriage return is named,** one at a line's end included: otherwise a change of line ends would show two lines that look the same. A file shown in full whose last line has no end says so, as a diff does (`\ No newline at end of file`).
+- **`Visible`** now names a variation selector that styles no emoji, since a row of them after a letter is text nobody sees. Its new `line` is for names: one line, whatever is in it.
+- **In a run's block** the further lines of a request or input start under its first, where no label can be. An added run's is as in the pitch: the workflow, request, inputs, then the branch.
+- **The too-long page** keeps "Trusting it lets this code run ...", which is still true, and drops "To answer, react ...", which isn't.
+- **The title** names the first run's workflow.
+- The tests of `Waiting::Changes` are in `test/waiting_changes_test.rb`.
+
+For 18, what a reader may still miss, none of it invisible: a long line runs off to the right of a code block; blanks that aren't spaces (no-break, braille) and letters that look like others read as what they look like; the literal text `<U+202E>` in a file reads as the character does. And with one `WF_STATE_DIR` set by hand for two projects, a request may be compared with the other's code.
 
 ## Deployment
 
