@@ -9,8 +9,13 @@ module Wf
     # The runs that wait for a workflow to be trusted (cycle
     # trust-and-step-hooks 11): how many trusting it starts, and starting
     # them. Starting takes up to half a minute a run, so it's done in a
-    # thread, and the loop asks for a notice once it's over.
+    # thread, and the loop asks for a notice once it's over. What it never
+    # asked for, as the TUI ended first, #tell prints.
     class WaitingRuns
+      # What became of the runs a #start was for: the bottom line's notice,
+      # and the lines `wf trust` would print.
+      Ended = Data.define(:notice, :out, :err)
+
       # start: digest -> Waiting::Start's Outcomes.
       def initialize(env, clock:, start: nil)
         @env = env
@@ -18,7 +23,7 @@ module Wf
         @start = start || lambda do |digest|
           Waiting::Start.new(env, clock: clock, run_env: env.slice(*Daemon::ENV_KEYS)).call(digest)
         end
-        @notices = Queue.new
+        @ended = Queue.new
         @threads = []
       end
 
@@ -28,16 +33,29 @@ module Wf
       # Starts them, in the background.
       def start(digest)
         @threads << Thread.new do
-          said = notice(@start.call(digest))
-          @notices << said if said
+          outcomes = @start.call(digest)
+          next if outcomes.empty?
+
+          @ended << Ended.new(notice: notice(outcomes), out: Waiting::Start.lines(outcomes), err: [])
         rescue StandardError => e
-          @notices << "trusted; #{line(e.message)}"
+          @ended << Ended.new(notice: "trusted; #{line(e.message)}", out: [], err: [e.message])
         end
       end
 
-      # What became of the runs a #start was for, once each; nil when none has
-      # ended since, or there were no runs.
-      def take = @notices.empty? ? nil : @notices.pop
+      # The notice of what became of the runs a #start was for, once each; nil
+      # when none has ended since, or there were no runs.
+      def take = @ended.empty? ? nil : @ended.pop.notice
+
+      # Prints what became of the runs no notice was taken for, as `wf trust`
+      # does.
+      def tell(out, err)
+        until @ended.empty?
+          ended = @ended.pop
+          ended.out.each { |text| out.puts text }
+          ended.err.each { |text| err.puts text }
+        end
+        out.flush # an exec may follow
+      end
 
       # Until every run is started or has failed: one whose starter dies
       # halfway is never started again.
@@ -46,8 +64,6 @@ module Wf
       private
 
       def notice(outcomes)
-        return if outcomes.empty?
-
         all = outcomes.size
         started = outcomes.select { |o| o.state == :started }
         waiting = outcomes.count { |o| o.state == :waiting }
