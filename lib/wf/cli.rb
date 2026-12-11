@@ -257,7 +257,11 @@ module Wf
     end
 
     # wf run or wf resume in the owner's terminal, not as the daemon's child.
-    def terminal? = @env[Daemon::CHILD_MARK].to_s.empty?
+    # Asked once: the daemon may exit before the run does.
+    def terminal?
+      @terminal = !Daemon.child?(@env) if @terminal.nil?
+      @terminal
+    end
 
     # Ctrl-\ (SIGQUIT) detaches the run (cycle detach 08): a terminal runner
     # on a tty only, so a daemon child keeps SIGQUIT's default.

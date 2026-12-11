@@ -21,6 +21,20 @@ module Wf
     # daemon's child, not in the owner's terminal (cycle detach 07).
     CHILD_MARK = "WF_DAEMON_CHILD"
 
+    # Whether this process, with this env, is the daemon's child: it has the
+    # mark, or a daemon from before the mark (wf upgraded under it) spawned
+    # it: such a daemon runs, is its parent, and gave it WF_STATE_DIR. What a
+    # run starts is neither: its parent is the runner, or the agent's tab.
+    def self.child?(env)
+      return true unless env[CHILD_MARK].to_s.empty?
+      return false if env["WF_STATE_DIR"].to_s.empty?
+
+      lock = Paths.new(env).lock
+      lock_held?(lock) && File.read(lock).to_i == Process.ppid
+    rescue SystemCallError
+      false
+    end
+
     # A request's env cut to ENV_KEYS, or nil when it is not an object of
     # strings (Process.spawn would raise on anything else).
     def self.request_env(request)

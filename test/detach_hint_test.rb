@@ -19,8 +19,9 @@ class DetachHintTest < Minitest::Test
     end
   RUBY
 
+  # before: given the env, what is done before wf run.
   # stdin: what wf run reads its terminal from; no tty unless a test says so.
-  def wf_run(extra_env = {}, stdin: StringIO.new)
+  def wf_run(extra_env = {}, stdin: StringIO.new, before: ->(_env) {})
     with_tmp do |tmp|
       env = { "XDG_STATE_HOME" => File.join(tmp, "s"), "XDG_CONFIG_HOME" => File.join(tmp, "c"), "HOME" => tmp,
               "PATH" => ENV.fetch("PATH"), **GIT_ENV }
@@ -32,6 +33,7 @@ class DetachHintTest < Minitest::Test
         raise e unless st.success?
       end
       Wf::Trust.from_env(env).trust!(Wf::Loader.digest(WORKFLOW))
+      before.call(env)
       err = StringIO.new
       clock = Wf::FakeClock.new
       code = Wf::CLI.start(%w[run fix x], env: env.merge(extra_env), cwd: repo, stdin: stdin, out: StringIO.new,
@@ -66,5 +68,40 @@ class DetachHintTest < Minitest::Test
       assert_equal "wf: run #{run} started: workflow fix\n", err.lines.first
       refute_includes err, "wf detach"
     end
+  end
+
+  # A daemon from before WF_DAEMON_CHILD gives its children no mark, but is
+  # their parent.
+  def test_wf_run_as_a_child_of_an_older_wfs_daemon_keeps_the_plain_line
+    with_lock(Process.ppid, held: true) do |before|
+      wf_run({ "WF_STATE_DIR" => ".wf" }, before: before) do |_, err, run|
+        assert_equal "wf: run #{run} started: workflow fix\n", err.lines.first
+      end
+    end
+  end
+
+  def test_a_pid_a_dead_daemon_left_does_not_make_wf_run_its_child
+    with_lock(Process.ppid, held: false) do |before|
+      wf_run({ "WF_STATE_DIR" => ".wf" }, before: before) { |_, err| assert_includes err.lines.first, "wf detach" }
+    end
+  end
+
+  def test_a_daemon_that_is_not_its_parent_does_not_make_wf_run_its_child
+    with_lock(Process.pid, held: true) do |before|
+      wf_run({ "WF_STATE_DIR" => ".wf" }, before: before) { |_, err| assert_includes err.lines.first, "wf detach" }
+    end
+  end
+
+  # Yields what writes the daemon's lock file, naming pid, locked or not.
+  def with_lock(pid, held:)
+    lock = nil
+    yield(lambda do |env|
+      path = Wf::Daemon::Paths.new(env).lock
+      FileUtils.mkdir_p(File.dirname(path))
+      File.write(path, "#{pid}\n")
+      (lock = File.open(path)).flock(File::LOCK_EX) if held
+    end)
+  ensure
+    lock&.close
   end
 end
