@@ -211,7 +211,7 @@ Version 2 is used for steps and trust requests. Questions stay at version 1, unc
 - wf writes every word. The adapter posts them **whole or not at all**: what doesn't fit one post goes on in follow-up comments, marked `wf:part N`, and what would take more than 10 posts is answered `{"too_long": true}`, nothing posted. `…` is never allowed. Titles alone may be cut.
 - `text` is a paragraph; `literal` is shown exactly, as code: no markup, mention, link or hidden character in it may act or disappear. (wf has already made invisible characters visible.)
 - `choices` is a list of `{"label"}`, each a comment `N. label` marked `wf:option N`, as a question's options. `react`, when there, is the last comment, marked `wf:react`. The order is: item, parts, choices, react. A `forward` for a key that has an item completes it, as in version 1, and never posts `react` while a part is missing. It completes only one whose posts so far say what it would post: the item there may be the short form wf sends for one that was `too_long`, and choices under it would be answered unseen. If they don't, it posts nothing and answers `{"error", "ref", "url"}` (the item's).
-- Result: `{"ref", "url"}`, plus `"posts"` (below) for an item with `react`.
+- Result: `{"ref", "url"}`, plus `"posts"` (below) for an item with `choices` or `react`: its `item`, each of its `choices` and its `react` at least. Read them back from the service, and answer `{"error", "ref", "url"}` unless each post is there once and reads as it was sent: wf compares every later reading with this one. wf takes no 👍 on a step whose `forward` didn't report them, and sends it again on each pass.
 
 ### `add` at version 2
 
@@ -219,10 +219,9 @@ Version 2 is used for steps and trust requests. Questions stay at version 1, unc
 
 ### `poll` at version 2
 
-Each of `items` also has `"kind"`, and `"react": true` for an item that has that comment. For those, beside version 1's signals:
-- the `wf:react` comment is reported as a `comment` with `"react": true`;
-- `thumbs_down`, shaped as `thumbs_up`, for every 👎 on it;
-- `"posts": {"<key>": {"item": "<fingerprint>", "part 2": "...", "react": "...", "added w-2": "..."}}`: what each of wf's own posts on that item says **now**. A post that was deleted is left out. Where the service records when a post was last edited, that time is part of the fingerprint, so an edit put back still shows. An adapter that can't read them puts the item in `errors`.
+Each of `items` also has `"kind"`, `"react": true` for an item that has that comment, and `"posts": true` for one with choices. Beside version 1's signals:
+- with `react`, the `wf:react` comment is reported as a `comment` with `"react": true`, and `thumbs_down`, shaped as `thumbs_up`, for every 👎 on it;
+- with `react` or `posts`, `"posts": {"<key>": {"item": "<fingerprint>", "part 2": "...", "option 1": "...", "react": "...", "added w-2": "..."}}`: what each of wf's own posts on that item says **now**, read after its 👍s. A 👍 counts only if every post still says what `forward` (or `add`) said it did; if one doesn't, wf closes the item and sends a new one, under another key. A post that was deleted is left out, and so is one the service hides. Where the service records when a post was last edited, that time is part of the fingerprint, so an edit put back still shows. An adapter that can't read them puts the item in `errors`.
 
 In `posts`, the further parts of an added run are `added w-2 part 2`, and on.
 

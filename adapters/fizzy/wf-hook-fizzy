@@ -15,8 +15,8 @@
 # comment is the one to react to; add comments on one. poll reports every
 # comment on each card but wf's closing one, parts and added runs, every 👍 on
 # those comments, 👎s too on the one to react to, and what wf's own posts on a
-# trust request say, as they are now; close comments with the outcome and closes
-# the card. The wording is GitHub Issues'. Fizzy's rich text drops HTML comments,
+# step or a trust request say, as they are now; close comments with the outcome
+# and closes the card. The wording is GitHub Issues'. Fizzy's rich text drops HTML comments,
 # so the markers (wf:key, wf:part N, wf:option N, wf:react, wf:added, wf:closed)
 # are visible, each in its own short code line. Anyone on the board can write
 # one, so one counts only as the last line of something fizzy's own user posted
@@ -42,9 +42,9 @@ module WfHookFizzy
     "thumbs_down" => /\A(?:👎[\u{1F3FB}-\u{1F3FF}]?\u{FE0F}?|-1|:-1:)\z/
   }.freeze
   REACT_MARKER = "wf:react"
-  # The marker of a comment of wf's whose words are checked before anything is
-  # trusted: in it, what posts calls it.
-  POST_MARKER = /\Awf:(part \d+|react|added .+)\z/
+  # The marker of a comment of wf's whose words are checked before a 👍 counts:
+  # in it, what posts calls it.
+  POST_MARKER = /\Awf:(part \d+|option \d+|react|added .+)\z/
   # What Fizzy's System user says of a card whose title was changed.
   RETITLED = "changed the title"
 
@@ -141,7 +141,7 @@ module WfHookFizzy
     end
     comments = [*posts.drop(1), *choices, *react && [[REACT_MARKER, react]]].to_h
     { key: item["key"], title: title(item["title"]), description: posts.first.last, comments: comments, whole: true,
-      react: !react.nil? }
+      check: !react.nil? || choices.any? }
   end
 
   # A version 2 body as the [marker, HTML] of each post it takes; nil when
@@ -156,9 +156,9 @@ module WfHookFizzy
   # the comments (marker => HTML) it lacks. whole: what the card has already
   # must be just what's being sent, or it gets nothing: it may be the short form
   # of an item sent in full now, and the whole one's exits under it would be
-  # answered unseen. react: it's a trust request, done only once all of it reads
-  # as it was sent.
-  def put(req, key:, title:, description:, comments:, whole: false, react: false)
+  # answered unseen. check: its comments are to be reacted to, so it's done only
+  # once all of it reads as it was sent.
+  def put(req, key:, title:, description:, comments:, whole: false, check: false)
     settings = req.dig("hook", "settings") || {}
     name = board_name(req)
     raise Refusal, %(no board in [hooks.#{req.dig("hook", "name")}]: set board = "<name or id>") if name.empty?
@@ -178,7 +178,7 @@ module WfHookFizzy
       fizzy("card", "column", card["number"].to_s, "--column", column["id"]) if column
     end
     post(card["number"].to_s, comments.except(*have.keys))
-    return ref(card) unless react
+    return ref(card) unless check
 
     sent_posts(card["number"].to_s, key, { "wf:key #{key}" => description, **comments }, title: title).merge(ref(card))
   rescue WfHook::Error => e
@@ -351,7 +351,7 @@ module WfHookFizzy
       key, number = item["key"], item["ref"].to_s
       signals = card_signals(key, number, now, req["protocol"], react: item["react"])
       # Read after the 👍s: a change made before one is never missed.
-      posts[key] = fingerprints(wf_posts(key, comments(number), fizzy("card", "show", number))) if item["react"]
+      posts[key] = fingerprints(wf_posts(key, comments(number), fizzy("card", "show", number))) if item["react"] || item["posts"]
       signals
     end
     posts.empty? ? result : { **result, "posts" => posts }

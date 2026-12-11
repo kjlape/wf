@@ -524,12 +524,22 @@ class AdapterFizzyTest < Minitest::Test
     html.map { |h| CGI.unescapeHTML(h.gsub("</p>", "\n\n").gsub("<br>", "\n").gsub(/<[^>]*>/, "")).strip }
   end
 
+  # A step's forward, its card and comments read back as they were posted.
+  def run_step(req, **opts)
+    _, _, _, calls = run_adapter(req)
+    title = flag(sole(calls_of(calls, "card", "create")), "--title")
+    card, *rest = whole(req)
+    run_adapter(req, reading(card_of(card, title: title), comments_of(*rest)), **opts)
+  end
+
   # The marker each posted comment ends with, in order.
   def markers_posted(calls) = calls_of(calls, "comment", "create").map { |c| flag(c, "--body")[%r{<p><code>(wf:[^<]*)</code></p>\z}, 1] }
 
   def test_a_step_opens_a_card_with_a_comment_per_exit
-    status, result, err, calls = run_adapter(forward_step.tap { |r| r["hook"]["settings"] = { "board" => "Inbox", "column" => "Asked" } })
-    assert_equal [0, "", { "ref" => "42", "url" => "https://app.fizzy.example/123/cards/42" }], [status, err, result]
+    status, result, err, calls = run_step(forward_step.tap { |r| r["hook"]["settings"] = { "board" => "Inbox", "column" => "Asked" } })
+    assert_equal [0, "", "42", "https://app.fizzy.example/123/cards/42"], [status, err, result["ref"], result["url"]]
+    assert_equal ["item", "option 1", "option 2"], result["posts"]&.keys
+    assert_equal 3, result["posts"].values.grep(/\A\h{64}\z/).uniq.size
     create = sole(calls_of(calls, "card", "create"))
     assert_equal ["b-inbox", "Is the plan right? (acme/storefront)"], [flag(create, "--board"), flag(create, "--title")]
     assert_equal "<p>Is the plan right?<br>run r-3f2a &lt;plan&gt;</p><pre>Fix the login<br></pre><p>👍 an exit.</p>#{STEP_MARKER}",
@@ -562,7 +572,7 @@ class AdapterFizzyTest < Minitest::Test
   def literals(html) = html.scan(%r{<pre>(.*?)</pre>}m).map { |(pre)| CGI.unescapeHTML(pre.gsub("<br>", "\n")) }
 
   def test_a_long_step_continues_in_comments_before_its_exits
-    status, result, err, calls = run_adapter(forward_step(body: [{ "text" => "Is it right?" }, { "literal" => LONG }, { "text" => "👍 an exit." }]))
+    status, result, err, calls = run_step(forward_step(body: [{ "text" => "Is it right?" }, { "literal" => LONG }, { "text" => "👍 an exit." }]))
     assert_equal [0, "", "42"], [status, err, result["ref"]]
     assert_equal ["wf:part 2", "wf:part 3", "wf:option 1", "wf:option 2"], markers_posted(calls)
     item = flag(sole(calls_of(calls, "card", "create")), "--description")
@@ -579,7 +589,7 @@ class AdapterFizzyTest < Minitest::Test
   # A text's blanks must not hide that it is too long for one post.
   def test_a_long_text_is_never_cut_short
     text = "start#{"\n" * 100_000}end"
-    _, result, _, calls = run_adapter(forward_step(body: [{ "text" => text }]))
+    _, result, _, calls = run_step(forward_step(body: [{ "text" => text }]))
     posts = [flag(sole(calls_of(calls, "card", "create")), "--description"), *calls_of(calls, "comment", "create").map { |c| flag(c, "--body") }]
     assert_equal "42", result["ref"]
     assert(posts.any? { |p| p.include?("end</p>") })
@@ -593,13 +603,14 @@ class AdapterFizzyTest < Minitest::Test
 
   def test_a_forward_cut_short_posts_only_the_missing_parts_and_exits
     req = forward_step(body: [{ "literal" => LONG }])
-    card, _, third, exit_one = posts_of(req)
-    have = [comment("p3", third), comment("f2", "wf:part 2", by: "mallory@example.com"), comment("o1", exit_one)]
-    routes = [{ "args" => %w[comment list], "stdout" => have }] + default_routes(cards: [step_card(card)])
-    status, result, _, calls = run_adapter(req, routes)
-    assert_equal [0, "41", %w[]], [status, result["ref"], calls_of(calls, "card", "create")]
+    card, *rest = whole(req)
+    all = comments_of(*rest)
+    have = [all[1], comment("f2", "wf:part 2", by: "mallory@example.com"), all[2]]
+    status, result, _, calls = run_adapter(req, reading(card_of(card, title: STEP["title"]), all, before: have))
+    assert_equal [0, "42", %w[]], [status, result["ref"], calls_of(calls, "card", "create")]
+    assert_equal ["item", "option 1", "option 2", "part 2", "part 3"], result["posts"]&.keys&.sort
     assert_equal ["wf:part 2", "wf:option 2"], markers_posted(calls)
-    assert_equal %w[41 41], calls_of(calls, "comment", "create").map { |c| flag(c, "--card") }
+    assert_equal %w[42 42], calls_of(calls, "comment", "create").map { |c| flag(c, "--card") }
 
     # A part that can't be posted: no exit is.
     routes = [{ "args" => %w[comment create], "exit" => 1, "stderr" => "Error: 502" }] + default_routes
@@ -645,7 +656,7 @@ class AdapterFizzyTest < Minitest::Test
     refute_match(/[\r\n]/, body, "a line end in it would let the CLI read Markdown")
 
     { "a\n" => "a<br>", "" => "<br>", "a\r\n\rb" => "a<br><br>b<br>", "a\0b" => "a␀b<br>", "Größe 👍" => "Größe 👍<br>" }.each do |said, html|
-      _, _, err, calls = run_adapter(forward_step(body: [{ "literal" => said }, { "text" => said }]), locale: C_LOCALE)
+      _, _, err, calls = run_step(forward_step(body: [{ "literal" => said }, { "text" => said }]), locale: C_LOCALE)
       assert_equal "", err
       body = flag(sole(calls_of(calls, "card", "create")), "--description")
       assert_equal "<pre>#{html}</pre><p>#{html.delete_suffix("<br>")}</p>#{STEP_MARKER}", body
@@ -665,6 +676,45 @@ class AdapterFizzyTest < Minitest::Test
 
     _, result, = run_adapter(poll_request, poll_routes(comments: [comment("n1", "wf:part 2")]))
     assert_equal ["n1"], result["signals"].map { |s| s["id"] }, "version 1 has no parts"
+  end
+
+  # What a 👍 on an exit would answer must be what was sent (PROTOCOL.md, posts).
+  def test_a_step_that_does_not_read_as_it_was_sent_is_not_out
+    card, *rest = whole(forward_step)
+    good = comments_of(*rest)
+    good_card = card_of(card, title: STEP["title"])
+    { "an exit edited" => [good_card, comments_of(rest.first.sub("approve", "rework"), rest.last)],
+      "an exit deleted" => [good_card, good.drop(1)],
+      "an exit twice" => [good_card, good + [comment_of("c9", rest.last)]],
+      "its title changed" => [good_card.merge("title" => "Other"), good] }.each do |what, (shown, comments)|
+      status, result, = run_adapter(forward_step, reading(shown, comments))
+      assert_equal [0, { **NOT_AS_SENT, **TRUST_REF }], [status, result], what
+    end
+  end
+
+  # Its posts, where the poll asks for them: its exits' comments among them.
+  def test_a_poll_says_what_a_steps_posts_say_now
+    card, *rest = whole(forward_step)
+    poll = lambda do |comments, asked: { "posts" => true }|
+      items = [{ "key" => STEP_KEY, "ref" => "42", "kind" => "step", **asked }]
+      routes = [{ "args" => %w[reaction list], "stdout" => [] }, *reading(card_of(card, title: STEP["title"]), comments)]
+      run_adapter(v2("poll", items: items), routes).values_at(1, 3)
+    end
+    said, calls = poll.(comments_of(*rest))
+    sent = said["posts"][STEP_KEY]
+    assert_equal ["item", "option 1", "option 2"], sent.keys
+    assert_equal [1, 2], said["signals"].map { |s| s["option"] }
+    assert_operator calls.index(calls_of(calls, "card", "show").first), :>, calls.rindex { |c| c.first(2) == %w[reaction list] }
+
+    _, forwarded, = run_step(forward_step)
+    assert_equal sent, forwarded["posts"]
+    reworded, = poll.(comments_of(rest.first.sub("approve", "rework"), rest.last, "<p>somebody's</p>"))
+    assert_equal ["option 1"], sent.keys.reject { |name| sent[name] == reworded["posts"][STEP_KEY][name] }
+    swapped, = poll.(comments_of(rest.first.sub("option 1", "option 2"), rest.last))
+    assert_equal %w[item], swapped["posts"][STEP_KEY].select { |name, says| sent[name] == says }.keys
+
+    unasked, calls = poll.(comments_of(*rest), asked: {})
+    assert_equal [nil, []], [unasked["posts"], calls_of(calls, "card", "show")]
   end
 
   # A trust request (trust-and-step-hooks 17).

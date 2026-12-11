@@ -21,8 +21,8 @@
 # public_trust says so; add comments on one.
 # poll reports every comment on each issue but wf's parts, added runs and
 # closing one, every 👍 on those comments, 👎s too on the one to react to, and
-# what wf's own posts on a trust request say, as they are now; close comments
-# with the outcome and closes the issue; all but forward say when the issue was
+# what wf's own posts on a step or a trust request say, as they are now; close
+# comments with the outcome and closes the issue; all but forward say when the issue was
 # deleted (gone). A ref is "<owner>/<repo>#<number>".
 #
 # Anyone can write a marker in a public repository, so one counts only as the
@@ -51,9 +51,9 @@ module WfHookGithub
   CLOSED_MARKER = "<!-- wf:closed -->"
   REACT_MARKER = "<!-- wf:react -->"
   THUMBS = { "+1" => "thumbs_up", "-1" => "thumbs_down" }.freeze
-  # The marker of a comment of wf's whose words are checked before anything is
-  # trusted: in it, what posts calls it.
-  POST_MARKER = /\A<!-- wf:(part \d+|react|added .+) -->\z/
+  # The marker of a comment of wf's whose words are checked before a 👍 counts:
+  # in it, what posts calls it.
+  POST_MARKER = /\A<!-- wf:(part \d+|option \d+|react|added .+) -->\z/
   IS_PUBLIC = %(%s is public; trust requests go there only with public_trust = "yes")
 
   # An issue and its comments, a page of them at a time. lastEditedAt is null
@@ -94,8 +94,8 @@ module WfHookGithub
   # completes the one it has. The posts are the issue's body, then its comments,
   # in order. whole: what the issue has already must be just what's being sent,
   # or it gets nothing: it may be the short form of an item sent in full now,
-  # and the whole one's exits under it would be answered unseen. One with a
-  # react comment is done only once all of it reads as it was sent.
+  # and the whole one's exits under it would be answered unseen. One whose
+  # comments are to be reacted to is done only once all of it reads as it was sent.
   def put(req, item, heading, posts, whole: false)
     settings = req.dig("hook", "settings") || {}
     repo = (settings["repos"] || {})[item["project"]] || settings["default_repo"]
@@ -115,7 +115,7 @@ module WfHookGithub
     comments.each do |text|
       comment(repo, issue["number"], text) unless have.key?(WfHook.last_line(text))
     end
-    return ref(repo, issue) unless item["react"]
+    return ref(repo, issue) unless item["react"] || item["choices"].to_a.any?
 
     sent_posts(repo, issue["number"], item["key"], posts).merge(ref(repo, issue))
   rescue WfHook::Error => e
@@ -235,7 +235,7 @@ module WfHookGithub
       key, issue = item["key"], parse_ref(item["ref"])
       signals = issue_signals(key, *issue, silent: Regexp.union(silent), react: item["react"])
       # Read after the 👍s: a change made before one is never missed.
-      posts[key] = fingerprints(thread_posts(*issue, key)) if item["react"]
+      posts[key] = fingerprints(thread_posts(*issue, key)) if item["react"] || item["posts"]
       signals
     end
     posts.empty? ? result : { **result, "posts" => posts }
