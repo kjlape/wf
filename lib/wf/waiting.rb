@@ -21,7 +21,10 @@ module Wf
   #   refused_at (when a run was last refused that it was open for already),
   #   sent_at (nil until a hook sent it), ended (how, nil while it's open:
   #   "trusted" once trusting it has left no run waiting or starting;
-  #   "expired"; or "gone", its runs' directories) and ended_at, approved (how
+  #   "expired"; "gone", its runs' directories; "declined"; "outdated", their
+  #   code changed, or "edited", a post of its item, when runs are asked about
+  #   anew; "overtaken", their code is now some that's trusted) and ended_at,
+  #   declined (through which hook, {hook, author, url, at}), approved (how
   #   a 👍 approved it, {hook, author, url, at}; or {request, at} when that was
   #   on another project's; it's trusted only after that), and runs, each:
   #     id "w-<n>", dir, workflow, request, inputs, branch (or nil), asked_by
@@ -47,9 +50,13 @@ module Wf
     end
 
     MAX = 10 # runs waiting per project
+    # How a request ended that others took the place of.
+    RESENT = %w[outdated edited].freeze
     LONGEST = 20_000 # characters of a run's workflow name, request and inputs
     WEEK = 7 * 24 * 60 * 60
     ID = /\Atrust-\h{4,16}\z/
+    # What a run was asked with.
+    ASKED = %w[dir workflow request inputs branch asked_by at].freeze
     RUN_ID = /\Aw-[1-9][0-9]*\z/
     # The states of a run that trusting the workflow starts, or is starting.
     HELD = %w[waiting starting].freeze
@@ -90,8 +97,11 @@ module Wf
     #   :added     kept under a request that other runs wait on
     #   :waiting   it waits already
     #   :declined  it was declined less than 7 days ago; not kept
-    #   :full      the project has MAX runs waiting; not kept
+    #   :full      the project has MAX runs waiting, or had MAX requests sent
+    #              anew within a week and this would be one more; not kept
     #   :too_long  not kept
+    # Runs that wait in the same directory, for code that was there before, wait
+    # under this one's request from now on.
     # Raises, keeping nothing, on text that isn't UTF-8 and on any file trouble.
     def keep(root:, project:, dir:, workflow:, request:, inputs:, bundle:, branch: nil, asked_by: nil)
       run = { "id" => nil, **words(dir: dir, workflow: workflow, request: request, inputs: inputs),
@@ -101,18 +111,22 @@ module Wf
       of = { "root" => utf8!(root), "project" => utf8!(project), "digest" => bundle.digest }
       change do |requests|
         mine = requests.select { |r| r >= of }
-        open = mine.find { |r| r["ended"].nil? && held(r).any? }
+        open = open_for(requests, of, bundle)
         open["refused_at"] = now if open
         already = mine.flat_map { |r| r["runs"] }.select { |r| same?(r, run) }.map { |r| r["state"] }
         next :declined if already.include?("declined")
         next :waiting if already.intersect?(HELD)
-        next :full if requests.select { |r| r["root"] == of["root"] }.sum { |r| held(r).size } >= MAX
 
-        keep_code(bundle)
+        moving = requests.select { |r| r >= of.except("digest") && r["digest"] != bundle.digest && r["ended"].nil? }
+                         .flat_map { |r| waiting(r).select { |x| x["dir"] == run["dir"] }.map { |x| [r, x] } }
+        others = requests.select { |r| r["root"] == of["root"] }.flat_map { |r| held(r) }.reject { |x| same?(x, run) }
+        next :full if others.size >= MAX
+        next :full if open.nil? && moving.any? { |r, _| r["sent_at"] } && often?(requests, of)
+
         outcome = open ? :added : :asked
-        requests << open = new_request(of) unless open
-        run["id"] = "w-#{open["runs"].map { |r| r["id"].delete_prefix("w-").to_i }.max.to_i + 1}"
-        open["runs"] << run
+        ask(requests, of, bundle, run)
+        moving.each { |_, x| move_to(requests, of, bundle, x) }
+        moving.map(&:first).uniq.each { |r| r.merge!("ended" => "outdated", "ended_at" => now) if held(r).empty? }
         outcome
       end
     end
@@ -171,6 +185,57 @@ module Wf
         others = startable(ours["digest"], requests).map(&:first).uniq - [ours]
         others.each { |r| r["approved"] ||= { "request" => ours["id"], "at" => now } }
         ours.merge!("approved" => { **via, "at" => now })
+      end
+    end
+
+    # Asks anew about runs that wait on a request, under another each for the
+    # code they're to have: code, run id => Bundle. ends: how the request ends
+    # by that, if it does; then the others' runs are "outdated" too, and it's
+    # only done if the request is as it was seen, as #end! has it. And only if
+    # the block, given the request under the lock, says it may.
+    # True; false when nothing was done; or :often, as MAX were sent anew within
+    # a week: whatever makes it happen again and again mustn't flood a tracker.
+    def resend(request, code, ends: nil)
+      change do |requests|
+        ours = current(requests, request)
+        next false unless ours && ours["ended"].nil? && yield(ours)
+        next false if ends && (held(ours) != held(request) || held(ours) != waiting(ours))
+
+        of = ours.slice("root", "project")
+        anew = waiting(ours).select { |run| code[run["id"]] && !declined?(requests, of, code[run["id"]], run) }
+        next false if anew.empty?
+        next :often if ends && ours["sent_at"] && often?(requests, of)
+
+        if ends
+          waiting(ours).each { |run| run["state"] = "outdated" unless anew.include?(run) }
+          ours.merge!("ended" => ends, "ended_at" => now)
+        end
+        anew.each { |run| move_to(requests, of, code[run["id"]], run) }
+        ours.merge!("ended" => "outdated", "ended_at" => now) if ours["ended"].nil? && held(ours).empty?
+        true
+      end
+    end
+
+    # Declines a request through a hook (via: as #approve!'s), and every run
+    # that waits on it, if it's open, none of them is being started, and the
+    # block, given the request under the lock, says it may. The request, or nil.
+    def decline!(request, via)
+      change do |requests|
+        ours = current(requests, request)
+        next unless ours && ours["ended"].nil? && held(ours).none? { |r| r["state"] == "starting" } && yield(ours)
+
+        held(ours).each { |run| run["state"] = "declined" }
+        ours.merge!("declined" => { **via, "at" => now }, "ended" => "declined", "ended_at" => now)
+      end
+    end
+
+    # Calls the block, which is to trust the code, if a request that #approve!
+    # marked is open still: what it does, or nil. Under the lock, so that a
+    # decline comes before it or not at all.
+    def approved(request)
+      change do |requests|
+        ours = current(requests, request)
+        yield if ours && ours["ended"].nil? && ours["approved"]
       end
     end
 
@@ -263,6 +328,47 @@ module Wf
     def now = @clock.now.utc.iso8601
     def current(requests, request) = requests.find { |r| r.values_at("id", "digest") == request.values_at("id", "digest") }
     def held(request) = request["runs"].select { |r| self.class.held?(r) }
+    def waiting(request) = request["runs"].select { |r| r["state"] == "waiting" }
+
+    # The open request of that root and project for the code, with runs held.
+    def open_for(requests, of, bundle)
+      requests.find { |r| r >= { **of, "digest" => bundle.digest } && r["ended"].nil? && held(r).any? }
+    end
+
+    # Puts a run on the open request, or a new one. One that was moved off it
+    # is back, with the id that hooks have posted it under.
+    def ask(requests, of, bundle, run)
+      keep_code(bundle)
+      request = open_for(requests, of, bundle) || new_request({ **of, "digest" => bundle.digest }).tap { |r| requests << r }
+      back = request["runs"].find { |r| r["state"] == "outdated" && same?(r, run) }
+      return back["state"] = "waiting" if back
+
+      request["runs"] << run.merge("id" => "w-#{request["runs"].map { |r| r["id"].delete_prefix("w-").to_i }.max.to_i + 1}")
+    end
+
+    # Moves a waiting run to the request for other code, unless it waits there
+    # already, or was declined.
+    def move_to(requests, of, bundle, run)
+      there = open_for(requests, of, bundle)
+      there["refused_at"] = now if there
+      unless there && held(there).any? { |r| same?(r, run) } || declined?(requests, of, bundle, run)
+        ask(requests, of, bundle, run.slice(*ASKED, "state"))
+      end
+      run["state"] = "outdated"
+    end
+
+    def declined?(requests, of, bundle, run)
+      requests.any? do |r|
+        r >= { **of, "digest" => bundle.digest } && r["runs"].any? { |x| x["state"] == "declined" && same?(x, run) }
+      end
+    end
+
+    # Whether as many requests as may be were sent anew within a week: those
+    # that are older aren't kept.
+    def often?(requests, of)
+      requests.count { |r| r["root"] == of["root"] && r["sent_at"] && RESENT.include?(r["ended"]) } >= MAX
+    end
+
     # What makes a run the same run.
     def words(dir:, workflow:, request:, inputs:)
       { "dir" => utf8!(dir), "workflow" => utf8!(workflow), "request" => utf8!(request),
@@ -395,7 +501,7 @@ module Wf
     def request?(r)
       r.is_a?(Hash) && text?(r, "id", "root", "project", "digest", "opened_at") &&
         text_or_nil?(r, "refused_at", "sent_at", "ended", "ended_at") &&
-        (r["approved"].nil? || (r["approved"].is_a?(Hash) && text_or_nil?(r["approved"], "hook", "author", "url", "request"))) &&
+        r.values_at("approved", "declined").compact.all? { |how| how.is_a?(Hash) && text_or_nil?(how, "hook", "author", "url", "request") } &&
         r["id"].match?(ID) && r["digest"].match?(Trust::DIGEST) && r["runs"].is_a?(Array) && r["runs"].all? { |x| run?(x) }
     end
 

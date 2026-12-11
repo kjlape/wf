@@ -27,6 +27,13 @@ module Wf
 
     def trusted?(digest) = digest.match?(DIGEST) && File.exist?(File.join(@dir, digest))
 
+    # The digests trusted, or trusted again, since that time.
+    def since(time)
+      Dir.children(@dir).grep(DIGEST).select { |digest| File.mtime(File.join(@dir, digest)) >= time }
+    rescue SystemCallError
+      []
+    end
+
     # Trusts a digest with a note: what `wf trust` and the TUI's t both call.
     def trust!(digest, note: nil)
       raise ArgumentError, "wf: #{digest.inspect} is not a sha256 digest" unless digest.match?(DIGEST)

@@ -1,6 +1,6 @@
 # 15: a 👎 declines, and what changed is asked again
 
-Status: not started.
+Status: done (2026-12-11). Choices made while building are under Decisions, below.
 
 - **Depends on:** 14. **Parallel with:** 16, 17. **Lane:** G.
 - **Size:** M, est ~135 LOC (bottom-up ~90 × 1.5). **Axis:** business rule.
@@ -27,9 +27,24 @@ Status: not started.
 
 Each closing comment above is posted in its case by the fake adapter, and a declined run never starts; `rake test` passes.
 
+## Strings to show the owner before this merges
+
+Why a held 👍 was dropped (after `held answer dropped: `): `the request was declined via github`, `the workflow changed`, `a post was changed or deleted`. Why a 👍 that would ask again doesn't: `asked again 10 times within a week already`.
+
 ## Decisions (made while building)
 
-None yet.
+- **At most 10 requests a week, per state root, are sent in place of others,** so neither an adapter whose posts never read as sent, nor an agent that goes on editing the workflow and running it, floods the tracker. Only those that had gone out count. After that a refused run that would be one more gets 08's `10 runs are already waiting ...`, and a 👍 that would ask again changes nothing; a 👎 still declines. 08's ten waiting runs no longer stop that agent, as its run moves instead of adding up.
+- **A run that moves back** to a request still open is the one it was there, with its id, so going back and forth adds no comments.
+- **"The code now in place was trusted in wf"** means trusted since the request was opened. Code trusted before that may be another branch, checked out for a moment; that's an edit alone.
+- **A request that can't be asked anew stays open:** its code can't be read, or its runs were declined at the code there is now. A 👍 on it does nothing.
+- **An edited post over code that's trusted already** closes as out of date, to a version you already trust: nothing new follows.
+- **A run in a request that closes, whose own code can't be read,** isn't asked about again unless it's typed again.
+- **The code is trusted under the waiting store's lock,** if the request is still open, and a decline looks under that lock whether it's trusted. So of a 👍 and a 👎 read by two hooks at once one counts, whole. An approval that died before it trusted the code can be declined.
+- **A 👎 while a run is being started** waits for the next pass. So no run goes back to waiting in a request that's declined.
+- **Runs at newer code move before the approved code is trusted,** in every project. One whose file changes after that only says it didn't start.
+- **A run refused at newer code that's one of ten waiting** isn't an eleventh.
+
+For 18: on a second hook's item `Edited: a post here ...` is said of a post on the first's.
 
 ## Deployment
 

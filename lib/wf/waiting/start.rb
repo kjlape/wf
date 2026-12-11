@@ -88,9 +88,14 @@ module Wf
         dead + mine + others(taken)
       end
 
-      # Whether the run could start where it is: its directory is there, and
-      # its workflow is still the code the request is about.
-      def ready?(request, run) = obstacle(request, run).nil?
+      # The workflow a run's directory has now (a Bundle); nil when that can't
+      # be read.
+      def code(run)
+        path = Project.resolve(cwd: run["dir"], env: @env).workflow_path if File.directory?(run["dir"])
+        path && Bundle.read(path)
+      rescue StandardError
+        nil
+      end
 
       private
 

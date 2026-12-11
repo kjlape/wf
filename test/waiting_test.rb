@@ -146,7 +146,7 @@ class WaitingTest < Minitest::Test
   def test_the_eleventh_run_is_not_kept
     9.times { |i| keep("run #{i}") }
     # Another version of the code is another request of the same project.
-    assert_equal :asked, keep(bundle: Wf::Bundle.new("workflow.rb" => "#{HELLO}# v2"))
+    assert_equal :asked, keep(dir: "/src/beta", bundle: Wf::Bundle.new("workflow.rb" => "#{HELLO}# v2"))
     assert_equal :full, keep("run 10")
     assert_equal :waiting, keep("run 3")
     assert_equal 10, each_run.size
@@ -182,7 +182,7 @@ class WaitingTest < Minitest::Test
     assert_equal :declined, keep
     assert_equal :asked, keep("something else")
     assert_equal :declined, keep
-    assert_equal :asked, keep(bundle: Wf::Bundle.new("workflow.rb" => "#{HELLO}# v2"))
+    assert_equal :asked, keep(dir: "/src/beta", bundle: Wf::Bundle.new("workflow.rb" => "#{HELLO}# v2"))
 
     days 8
     assert_equal :asked, keep
@@ -362,5 +362,157 @@ class WaitingTest < Minitest::Test
       assert_raises(Wf::Waiting::Error) { Wf::Waiting.new(@env, clock: @clock, patience: 0.05).change { flunk } }
     end
     assert_equal :waiting, keep
+  end
+
+  # -- asked anew (15) --
+
+  def code(text) = Wf::Bundle.new("workflow.rb" => "#{HELLO}# #{text}\n")
+  # Each request: how it ended, then its runs, [request, state] each.
+  def shape = waiting.requests.map { |r| [r["ended"], *r["runs"].map { |run| run.values_at("request", "state") }] }
+  def sent = waiting.requests.each { |r| waiting.sent(r, @clock.now.utc.iso8601) }
+
+  def test_a_run_refused_at_newer_code_moves_those_waiting_in_its_directory
+    keep("one")
+    keep("two", inputs: { "pr" => "42" }, asked_by: { "role" => "dev", "run" => "r-77c0" })
+    keep("elsewhere", dir: "/src/beta")
+    keep("another project's", root: "/roots/beta", project: "example/app")
+    assert_equal :asked, keep("three", bundle: code("newer"))
+    assert_equal [[nil, %w[one outdated], %w[two outdated], %w[elsewhere waiting]], [nil, ["another project's", "waiting"]],
+                  [nil, %w[three waiting], %w[one waiting], %w[two waiting]]], shape
+    old, _, new = waiting.requests
+    assert_equal old["runs"][1].except("id", "state"), new["runs"][2].except("id", "state")
+    assert_equal %w[w-1 w-2 w-3], new["runs"].map { |r| r["id"] }
+    assert_equal code("newer").bytes, waiting.bundle(new["digest"]).bytes
+  end
+
+  def test_a_request_left_with_no_run_ends_as_out_of_date
+    keep("one")
+    @clock.sleep(60)
+    assert_equal :asked, keep("one", bundle: code("newer"))
+    assert_equal [["outdated", %w[one outdated]], [nil, %w[one waiting]]], shape
+    assert_equal "2026-12-11T09:01:00Z", waiting.requests[0]["ended_at"]
+    assert_nil waiting.requests[1]["sent_at"]
+  end
+
+  # It's one started already, by whoever trusted its code.
+  def test_one_being_started_does_not_move
+    keep("one")
+    set("starting")
+    keep("two", bundle: code("newer"))
+    assert_equal [[nil, %w[one starting]], [nil, %w[two waiting]]], shape
+  end
+
+  def test_moving_asks_about_no_run_declined_at_that_code
+    keep("one", bundle: code("newer"))
+    waiting.decline!(waiting.requests[0], { "hook" => "github" }) { true }
+    keep("one")
+    keep("two", bundle: code("newer"))
+    assert_equal [["declined", %w[one declined]], ["outdated", %w[one outdated]], [nil, %w[two waiting]]], shape
+  end
+
+  # Ten is ten: the one typed again isn't one more.
+  def test_a_run_that_moves_is_not_one_more_of_ten
+    10.times { |n| keep("run #{n}") }
+    assert_equal :full, keep("another", bundle: code("newer"))
+    assert_equal 1, waiting.requests.size
+    assert_equal :asked, keep("run 3", bundle: code("newer"))
+    assert_equal %w[outdated] * 10 + %w[waiting] * 10, each_run.map { |r| r["state"] }
+    assert_equal "run 3", waiting.requests[1]["runs"][0]["request"]
+  end
+
+  # Going back and forth between two versions adds nothing to either's item.
+  def test_a_run_that_moves_back_is_the_one_it_was
+    keep("elsewhere", dir: "/src/beta")
+    keep("elsewhere too", dir: "/src/gamma", bundle: code("newer"))
+    3.times do
+      keep("one")
+      keep("one", bundle: code("newer"))
+    end
+    assert_equal [[nil, %w[elsewhere waiting], %w[one outdated]], [nil, ["elsewhere too", "waiting"], %w[one waiting]]], shape
+  end
+
+  # Somebody (an agent) that goes on editing the workflow and running it.
+  def test_code_that_goes_on_changing_is_asked_about_ten_times_a_week
+    10.times do |n|
+      assert_equal :asked, keep("one", bundle: code(n))
+      sent
+    end
+    assert_equal :asked, keep("one", bundle: code(10))
+    assert_equal :asked, keep("one", bundle: code(11)), "one never sent isn't counted"
+    sent
+    assert_equal :full, keep("one", bundle: code(12))
+    assert_equal :full, keep("two", bundle: code(12))
+    assert_equal %w[one waiting], shape.last.last
+    assert_equal code(11).digest, waiting.requests.last["digest"]
+    assert_equal :asked, keep("one", dir: "/src/beta", bundle: code(12)), "where nothing waits, it's a first request"
+    assert_equal :asked, keep("one", root: "/roots/beta", bundle: code(12))
+    days(8)
+    assert_equal :asked, keep("one", bundle: code(13))
+  end
+
+  def resend(request, code, ends: nil, may: true) = waiting.resend(request, code, ends: ends) { may }
+
+  def test_resending_opens_another_request_at_the_same_code_or_newer
+    keep("one")
+    keep("two")
+    old = waiting.requests[0]
+    assert resend(old, { "w-1" => @code, "w-2" => code("newer") }, ends: "edited")
+    assert_equal [["edited", %w[one outdated], %w[two outdated]], [nil, %w[one waiting]], [nil, %w[two waiting]]], shape
+    assert_equal [@code.digest, @code.digest, code("newer").digest], waiting.requests.map { |r| r["digest"] }
+    assert_equal 3, waiting.requests.map { |r| r["id"] }.uniq.size
+  end
+
+  def test_resending_some_leaves_the_others
+    keep("one")
+    keep("two")
+    assert resend(waiting.requests[0], { "w-2" => code("newer") })
+    assert_equal [[nil, %w[one waiting], %w[two outdated]], [nil, %w[two waiting]]], shape
+  end
+
+  # One kept since could be lost.
+  def test_a_request_that_is_not_as_it_was_seen_is_not_resent
+    keep("one")
+    seen = waiting.requests[0]
+    keep("two")
+    refute resend(seen, { "w-1" => @code }, ends: "edited")
+    refute resend(waiting.requests[0], { "w-1" => @code, "w-2" => @code }, ends: "edited", may: false)
+    set("starting")
+    refute resend(waiting.requests[0], { "w-1" => @code, "w-2" => @code }, ends: "edited")
+    assert_equal [[nil, %w[one starting], %w[two waiting]]], shape
+  end
+
+  def test_nor_one_with_nothing_to_ask_anew
+    keep("one")
+    refute resend(waiting.requests[0], {}, ends: "outdated")
+    keep("one", dir: "/src/beta", bundle: code("newer"))
+    waiting.decline!(waiting.requests[1], { "hook" => "github" }) { true }
+    keep("two", dir: "/src/beta")
+    waiting.change { |requests| requests[0]["runs"][1].merge!("request" => "one") }
+    set("outdated")
+    refute resend(waiting.requests[0], { "w-2" => code("newer") }, ends: "outdated")
+    assert_equal [nil, %w[one outdated], %w[one waiting]], shape[0]
+  end
+
+  def test_resending_is_kept_to_ten_a_week
+    keep("one")
+    10.times do
+      sent
+      assert_equal true, resend(waiting.requests.last, { "w-1" => @code }, ends: "edited")
+    end
+    sent
+    assert_equal :often, resend(waiting.requests.last, { "w-1" => @code }, ends: "edited")
+    assert_equal [nil, %w[one waiting]], shape.last
+    days(8)
+    keep("one")
+    assert_equal true, resend(waiting.requests.last, { "w-1" => @code }, ends: "edited")
+  end
+
+  # Its item deleted on the service, say: it's sent again (Kinds::Trust).
+  def test_a_run_moved_to_a_request_that_is_open_refuses_it_again
+    keep("elsewhere", dir: "/src/beta", bundle: code("newer"))
+    keep("one")
+    @clock.sleep(60)
+    assert_equal true, resend(waiting.requests[1], { "w-1" => code("newer") }, ends: "outdated")
+    assert_equal "2026-12-11T09:01:00Z", waiting.requests[0]["refused_at"]
   end
 end
