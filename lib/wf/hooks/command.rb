@@ -2,12 +2,14 @@
 
 module Wf
   module Hooks
-    # `wf hooks`: each configured hook, its adapter and where the adapter
-    # resolved. Reads only the user config; runs no adapter.
+    # `wf hooks`: each configured hook, its adapter, where the adapter
+    # resolved and its health (slice 11). Reads the user config and the hooks'
+    # state files; runs no adapter.
     class Command
       USAGE = <<~TEXT
-        wf hooks                                    the inbox hooks in the user config, and where
-                                                    each one's adapter is
+        wf hooks                                    the inbox hooks in the user config, where each
+                                                    one's adapter is and its health; exit 1 if any
+                                                    hook is failing
         wf hooks poll                               one pass of every hook: forward the owner's open
                                                     questions; exit 1 if any hook failed (a question
                                                     not forwarded is not a failure)
@@ -36,13 +38,18 @@ module Wf
         config = Config.load(@env)
         return none(config) if config.hooks.empty?
 
+        now = @clock.now
         rows = config.hooks.map do |h|
           path = Hooks.resolve(h.adapter, @env, bundled: @bundled)
-          [h.name, h.adapter, path ? Config.tilde(path, @env) : "adapter not found on PATH"]
+          [h.name, h.adapter, path ? Config.tilde(path, @env) : "adapter not found on PATH",
+           Health.new(State.read(h.name, @env), now: now)]
         end
-        widths = rows.transpose.take(2).map { |col| col.map(&:length).max }
-        rows.each { |name, adapter, where| @out.puts "#{name.ljust(widths[0])}  #{adapter.ljust(widths[1])}  #{where}" }
-        0
+        widths = rows.transpose.take(3).map { |col| col.map(&:length).max }
+        rows.each do |*cols, health|
+          @out.puts "#{cols.zip(widths).map { |c, w| c.ljust(w) }.join("  ")}  #{health.detail}"
+          health.notes.each { |line| @out.puts "  #{line}" }
+        end
+        rows.any? { |*, health| health.failing? } ? 1 : 0
       end
 
       def none(config)
