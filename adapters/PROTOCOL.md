@@ -181,7 +181,7 @@ Result: `{}`; `{"gone": true}` when the item was deleted on the service, told as
 
 - **A result** is one JSON object on stdout, on one line, with exit status 0. Results may gain fields; wf ignores those it does not know.
 - **`{"error": "<one line>"}`, exit 0**: the adapter ran but could not do this call. The text is shown to the owner as is, so make it say what is wrong (`no repo for acme/storefront`, `fizzy: not authenticated`). For `forward` it is about that one question; for `poll` and `close`, about the call.
-- **Anything else is the hook failing**: a non-zero exit, stdout that is not one JSON object, or no result within **60 seconds** (wf kills the adapter's process group). The error wf shows is stderr's last non-empty line. A failing hook is retried on later passes, backing off up to five minutes.
+- **Anything else is the hook failing**: a non-zero exit, stdout that is not one JSON object, or no result within **60 seconds** (wf kills the adapter's process group). The 60 seconds cover the whole call: reading the request, exiting, and closing stdout and stderr, so an adapter must not leave a child running that holds them open. The error wf shows is stderr's last non-empty line. A failing hook is retried on later passes, backing off up to five minutes.
 - An adapter that hits an unexpected error says so on stderr and exits non-zero, rather than guess. The shared helper does this for any exception: `{"error": "<message>"}` on stdout, the message on stderr, exit 1.
 
 ## The helper for Ruby adapters
