@@ -278,7 +278,7 @@ github  wf-hook-github  ~/.local/bin/wf-hook-github  ok  2 open, last poll 12s a
 fizzy   wf-hook-fizzy   adapter not found on PATH    never polled
 ```
 
-An adapter is any executable that speaks the protocol in [`adapters/PROTOCOL.md`](adapters/PROTOCOL.md): one process per call, one JSON object in and one out, with the verbs `forward`, `poll` and `close`.
+An adapter is any executable that speaks the protocol in [`adapters/PROTOCOL.md`](adapters/PROTOCOL.md): one process per call, one JSON object in and one out, with the verbs `forward`, `poll` and `close` (and `add` at version 2).
 
 ### Forwarding questions
 
