@@ -357,7 +357,7 @@ github  wf-hook-github  ~/.local/bin/wf-hook-github  ok  2 open, 1 held, last po
 fizzy   wf-hook-fizzy   ~/.local/bin/wf-hook-fizzy   failing since 10:42: exit 1: fizzy: not authenticated
 ```
 
-A hook that is not failing is `ok`, with its open remote items, those holding an answer for a run that isn't live (`held`), and its last poll, or `never polled`. Under it are the last three replies wf ignored and the first three questions the adapter refused; a refused question leaves the hook `ok` and the exit status 0. `wf daemon status` sums it up in one line after `herdr`, `hooks     github ok, fizzy failing since 10:42` (`none` without hooks). Both read the hooks' state files, so they work whether or not the daemon is running.
+A hook that is not failing is `ok`, with its open remote items, those holding an answer for a run that isn't live (`held`), and its last poll, or `never polled`. Under it are the last three replies wf ignored and the first three questions the adapter refused; a refused question leaves the hook `ok` and the exit status 0. `wf daemon status` sums it up in one line after the multiplexers', `hooks     github ok, fizzy failing since 10:42` (`none` without hooks). Both read the hooks' state files, so they work whether or not the daemon is running.
 
 ## wf tui
 
@@ -435,6 +435,7 @@ sessions                                               # wf show, and the TUI's 
 daemon    running since 09:12 (wf 0.6.0, pid 41822)
 herdr     up
 tmux      installed (3.7b)
+hooks     none
 runs      1 live, 0 paused
 ```
 
