@@ -1,6 +1,6 @@
 # 08: a question opens a Fizzy card
 
-Status: done.
+Status: done; its wording, and forward repairing missing option comments, amended by 09 (see 09's Decisions).
 
 - **Depends on:** 01. **Parallel with:** 02, 06 (wave 1), then everything in wave 2 but 09. **Lane:** D (Fizzy).
 - **Size:** S, est ~100 LOC (bottom-up ~65 × 1.5: `forward` ~45 with board and column lookup, marker and option comments, `close` ~10, `main` ~5; analogue: 06). **Axis:** operation (forward and close; poll is 09).
