@@ -835,7 +835,7 @@ class AdapterGithubTest < Minitest::Test
     assert_operator parts.size, :>=, 2
     assert_equal ["<!-- wf:key #{KEY} -->", *parts.map { |p| "<!-- wf:#{p} -->" }, "<!-- wf:react -->"], markers(bodies)
     assert_equal REACT_POST, bodies.last
-    assert_equal ["item", *parts, "react"], result["posts"].keys
+    assert_equal [["item", *parts, "react"], parts.size + 1], [result["posts"].keys, result["parts"]]
     assert_equal bodies.size, result["posts"].values.grep(/\A\h{64}\z/).uniq.size
     assert_operator calls.index(calls_of(calls, "api", "graphql").first), :>, calls.rindex { |c| c.first(2) == %w[issue comment] }
   end
@@ -938,7 +938,7 @@ class AdapterGithubTest < Minitest::Test
 
   def test_an_added_run_is_one_comment
     status, result, err, calls = run_adapter(add_request, [thread("somebody's"), *trust_routes])
-    assert_equal [0, "", %w[posts], ["added w-2"], [ADDED]], [status, err, result.keys, result["posts"].keys, posted(calls)]
+    assert_equal [0, "", %w[posts parts], ["added w-2"], 1, [ADDED]], [status, err, result.keys, result["posts"].keys, result["parts"], posted(calls)]
     assert_equal ["12", "example/inbox"], calls_of(calls, "issue", "comment").map { |c| [c[2], flag(c, "--repo")] }.first
 
     _, again, _, calls = run_adapter(add_request, [PRIVATE, thread(ADDED), reading([gql_comment(1, ADDED)])])
@@ -958,7 +958,7 @@ class AdapterGithubTest < Minitest::Test
     _, result, _, calls = run_adapter(add_request(body: [{ "literal" => long_report(2) }]), [thread, *trust_routes])
     assert_operator posted(calls).size, :>=, 2
     names = ["added w-2", *(2..posted(calls).size).map { |n| "added w-2 part #{n}" }]
-    assert_equal names, result["posts"].keys
+    assert_equal [names, names.size], [result["posts"].keys, result["parts"]]
     assert_equal names.map { |n| "<!-- wf:#{n} -->" }, markers(posted(calls))
 
     first, *rest = posted(calls)

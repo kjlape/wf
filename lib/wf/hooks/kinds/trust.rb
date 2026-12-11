@@ -140,7 +140,7 @@ module Wf
           draft = @state.drafts.delete(outgoing.key)
           item.merge!(draft.slice("digest", "runs"))
           item["too_long"] = true if outgoing.body[:item] == draft["short"]
-          keep_posts(item, result)
+          keep_posts(item, result, "item", "react")
         end
 
         # Carries on with what a 👍 approved, should the pass that read it have
@@ -292,13 +292,18 @@ module Wf
 
           @unshown[key].delete(run["id"])
           item["runs"] << run["id"]
-          keep_posts(item, result)
-          item["unchecked"] = true unless item["posts"].to_h.key?("added #{run["id"]}")
+          keep_posts(item, result, "added #{run["id"]}")
         end
 
-        def keep_posts(item, result)
+        # What the result says of the posts just sent: first and its parts, as
+        # many as it says it took, and the others named. One without them all
+        # can never be approved.
+        def keep_posts(item, result, first, *others)
           posts = result["posts"]
           item["posts"] = { **item["posts"].to_h, **posts } if posts.is_a?(Hash) && posts.any?
+          parts = result["parts"]
+          named = (2..parts).map { |n| first == "item" ? "part #{n}" : "#{first} part #{n}" } if parts.is_a?(Integer) && parts.between?(1, 10)
+          item["unchecked"] = true unless named && [first, *named, *others].all? { |post| item["posts"].to_h.key?(post) }
         end
 
         # A reaction that changes nothing now. What's held isn't held on.

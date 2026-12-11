@@ -722,7 +722,7 @@ class AdapterFizzyTest < Minitest::Test
     assert_equal TRUST_TITLE, flag(sole(calls_of(calls, "card", "create")), "--title")
     assert_equal ["wf:part 2", "wf:part 3", "wf:react"], markers_posted(calls)
     assert_equal REACT_HTML, flag(calls_of(calls, "comment", "create").last, "--body_file")
-    assert_equal ["item", "part 2", "part 3", "react"], result["posts"].keys
+    assert_equal [["item", "part 2", "part 3", "react"], 3], [result["posts"].keys, result["parts"]]
     assert_equal 4, result["posts"].values.grep(/\A\h{64}\z/).uniq.size
     assert_equal LONG, [card, *rest].flat_map { |html| literals(html) }.join
     assert_operator calls.index(sole(calls_of(calls, "card", "show"))), :>, calls.rindex { |c| c.first(2) == %w[comment create] }
@@ -790,7 +790,7 @@ class AdapterFizzyTest < Minitest::Test
 
   def test_an_added_run_is_one_comment
     status, result, err, calls = run_adapter(add_request, reading(card_of("x"), comments_of(ADDED_HTML), before: comments_of("<p>somebody's</p>")))
-    assert_equal [0, "", %w[posts], ["added w-2"]], [status, err, result.keys, result["posts"]&.keys]
+    assert_equal [0, "", %w[posts parts], ["added w-2"], 1], [status, err, result.keys, result["posts"]&.keys, result["parts"]]
     posted = sole(calls_of(calls, "comment", "create"))
     assert_equal ["42", ADDED_HTML], [flag(posted, "--card"), flag(posted, "--body_file")]
 
@@ -807,7 +807,7 @@ class AdapterFizzyTest < Minitest::Test
     names = ["added w-2", "added w-2 part 2", "added w-2 part 3"]
     assert_equal names.map { |n| "wf:#{n}" }, posts.map { |html| html[%r{<p><code>(wf:[^<]*)</code></p>\z}, 1] }
     _, result, _, calls = run_adapter(request, reading(card_of("x"), comments_of(*posts), before: comments_of(posts.first)))
-    assert_equal [names, names.drop(1).map { |n| "wf:#{n}" }], [result["posts"]&.keys, markers_posted(calls)]
+    assert_equal [names, 3, names.drop(1).map { |n| "wf:#{n}" }], [result["posts"]&.keys, result["parts"], markers_posted(calls)]
     assert_equal [0, { "too_long" => true }, []], run_adapter(add_request(body: [{ "literal" => LONG * 5 }])).values_at(0, 1, 3)
   end
 

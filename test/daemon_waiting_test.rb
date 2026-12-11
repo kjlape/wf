@@ -126,7 +126,7 @@ class DaemonWaitingTest < Minitest::Test
     File.write(Wf::Config.path(@env), %([hooks.fake]\nadapter = "#{FAKE}"\nwhitelist = ["octocat"]\nsends = ["trust"]\n))
     @env.merge!("WF_HOOK_FAKE_LOG" => calls = File.join(@tmp, "calls"), "WF_HOOK_FAKE_SCRIPT" => script = File.join(@tmp, "script"))
     posts = { "item" => "f1", "react" => "f2" }
-    File.write(script, JSON.generate("forward" => { "ref" => "1", "url" => "u", "posts" => posts }))
+    File.write(script, JSON.generate("forward" => { "ref" => "1", "url" => "u", "posts" => posts, "parts" => 1 }))
     wf("run", "fix", "add a button")
     assert_equal [0, "fake  forwarded 1\n", ""], wf("hooks", "poll")
 

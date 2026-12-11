@@ -245,7 +245,7 @@ class HooksTrustApproveTest < Minitest::Test
   def test_every_part_of_an_added_run_is_checked_beside_the_rest
     asked
     added = { "added w-2" => "f-added", "added w-2 part 2" => "f-more" }
-    @answers["add"] = { posts: added }
+    @answers["add"] = { posts: added, parts: 2 }
     refused("rename the menu")
     one_pass
     assert_equal POSTS.merge(added), item["posts"]
@@ -398,9 +398,41 @@ class HooksTrustApproveTest < Minitest::Test
     end
   end
 
+  # An adapter names each post it took, so a part it leaves out can't be edited unseen.
+  def test_an_item_whose_parts_the_adapter_did_not_all_give_can_never_be_approved
+    refused("add a button")
+    parted = { **POSTS, "part 2" => "f-part" }
+    [{ posts: POSTS }, { posts: POSTS, parts: 2 }, { posts: parted, parts: 3 }, { posts: POSTS, parts: "1" }, { posts: POSTS, parts: 0 }].each do |given|
+      @answers["forward"] = { ref: "ref", url: "u", **given }
+      one_pass
+      said(up)
+      @posts[key] = given[:posts].dup
+      assert_empty one_pass, given
+      assert_nothing
+      FileUtils.rm_rf(Wf::Hooks::State.dir(@env))
+      @signals.clear
+    end
+    @answers["forward"] = { ref: "ref", url: "u", posts: parted, parts: 2 }
+    one_pass
+    said(up)
+    @posts[key] = parted.dup
+    assert_equal 1, one_pass.size
+    assert trusted?
+  end
+
+  def test_nor_one_whose_added_runs_parts_it_did_not_all_give
+    asked
+    [{ posts: { "added w-2" => "x" } }, { posts: { "added w-2" => "x" }, parts: 2 }].each_with_index do |given, n|
+      @answers["add"] = given
+      refused("rename the menu #{n}")
+      one_pass
+      assert item["unchecked"], given
+    end
+  end
+
   def test_nor_one_with_an_added_run_whose_post_it_did_not_give
     asked
-    @answers["add"] = { posts: { "added w-9" => "x" } }
+    @answers["add"] = { posts: { "added w-9" => "x" }, parts: 1 }
     refused("rename the menu")
     one_pass
     said(up)
@@ -415,7 +447,7 @@ class HooksTrustApproveTest < Minitest::Test
 
   def test_an_item_too_long_can_never_be_approved
     refused("add a button")
-    forward = ->(body) { body["item"]["react"] ? { too_long: true } : { ref: "ref", url: "u", posts: POSTS } }
+    forward = ->(body) { body["item"]["react"] ? { too_long: true } : { ref: "ref", url: "u", posts: POSTS, parts: 1 } }
     define_singleton_method(:answer) { |verb, body| verb == "forward" ? forward.call(body) : super(verb, body) }
     one_pass
     said(up)

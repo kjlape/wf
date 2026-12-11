@@ -406,11 +406,11 @@ class HooksTrustTest < Minitest::Test
 
   def test_what_its_posts_say_is_kept
     refused("add a button")
-    @answers["forward"] = { "ref" => "ref", "url" => "u", "posts" => { "item" => "a", "react" => "b" } }
+    @answers["forward"] = { "ref" => "ref", "url" => "u", "posts" => { "item" => "a", "react" => "b" }, "parts" => 1 }
     pass
     assert_equal({ "item" => "a", "react" => "b" }, item["posts"])
     refused("rename the menu")
-    @answers["add"] = { "posts" => { "added w-2" => "c" } }
+    @answers["add"] = { "posts" => { "added w-2" => "c" }, "parts" => 1 }
     pass
     assert_equal({ "item" => "a", "react" => "b", "added w-2" => "c" }, item["posts"])
   end

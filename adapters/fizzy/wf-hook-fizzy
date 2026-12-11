@@ -233,7 +233,7 @@ module WfHookFizzy
     end
     return { "error" => "card #{number} doesn't read as it was sent" } unless good
 
-    { "posts" => fingerprints(found.slice(*sent.keys)) }
+    { "posts" => fingerprints(found.slice(*sent.keys)), "parts" => WfHook.parts(sent.keys) }
   end
 
   # wf's own posts among these comments, and the card if it's given, each by its

@@ -185,7 +185,7 @@ module WfHookGithub
     end
     return { "error" => "#{repo}##{number} doesn't read as it was sent" } unless good
 
-    { "posts" => fingerprints(found.slice(*sent.keys)) }
+    { "posts" => fingerprints(found.slice(*sent.keys)), "parts" => WfHook.parts(sent.keys) }
   end
 
   # An issue, and its comments.
