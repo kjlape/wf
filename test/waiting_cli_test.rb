@@ -272,4 +272,137 @@ class WaitingCliTest < Minitest::Test
     refute Dir.exist?(Wf::Project.resolve(cwd: @repo, env: @env).state_root)
     assert_equal 0, wf("run", "fix", "y").first
   end
+
+  ALREADY = "wf: this run already started when the workflow was trusted%s. Run the same command once more to start another\n"
+
+  # The one waiting run, as whatever trusts its workflow leaves it.
+  def becomes(state, run: nil)
+    Wf::Trust.from_env(@env).trust!(digest)
+    waiting.change { |requests| requests[0]["runs"][0].merge!({ "state" => state, "run" => run }.compact) }
+  end
+
+  # While the block runs, r-3f2a is live, as trusting the workflow started it.
+  def while_started(root: state_root, &)
+    becomes("started", run: "r-3f2a")
+    Wf::Store.new(root, clock: Wf::FakeClock.new).hold_run("r-3f2a", &)
+  end
+
+  def state_root = Wf::Project.resolve(cwd: @repo, env: @env).state_root
+  # The runs that were started, r-3f2a apart.
+  def started = Dir.glob(File.join(state_root, "runs", "*")).map { |d| File.basename(d) } - ["r-3f2a"]
+  def run_started?(...) = wf("run", "fix", ...).then { |code, _, err| code.zero? || flunk(err) }
+
+  def test_the_same_run_typed_after_trusting_started_it_is_turned_away_once
+    [[], ["--background"]].each do |flag|
+      refused("fix", *flag, "--input", "a=1", "add", "a button")
+      while_started do
+        assert_equal [1, "", format(ALREADY, ": r-3f2a")], wf("run", "fix", *flag, "--input", "a=1", "add a button")
+        assert_empty started
+      end
+      FileUtils.rm_r([Wf::Waiting.dir(@env), Wf::Trust.from_env(@env).dir])
+    end
+  end
+
+  def test_the_second_time_it_starts
+    refused("fix", "x")
+    while_started do
+      wf("run", "fix", "x")
+      2.times { run_started?("x") }
+      assert_equal 2, started.size
+    end
+  end
+
+  # Turned away in the background, then typed in the foreground, or the other
+  # way round, is the same run.
+  def test_the_second_time_it_goes_to_the_daemon_too
+    refused("fix", "x")
+    while_started do
+      wf("run", "fix", "x")
+      assert_equal [1, "", "#{Wf::CLI::DAEMON_DOWN}\n"], wf("run", "fix", "--background", "x")
+    end
+  end
+
+  def test_another_projects_run_is_named_with_its_project
+    refused("fix", "x")
+    other = File.join(@tmp, "elsewhere")
+    waiting.change { |requests| requests[0].merge!("root" => other, "project" => "acme/storefront") }
+    while_started(root: other) do
+      assert_equal format(ALREADY, ": r-3f2a@acme/storefront"), wf("run", "fix", "x").last
+    end
+  end
+
+  def test_one_being_started_counts_as_started
+    refused("fix", "x")
+    becomes("starting")
+    [["--background"], []].each do |flag|
+      waiting.change { |requests| requests[0]["runs"][0].delete("turned_away") }
+      assert_equal [1, "", format(ALREADY, "")], wf("run", "fix", *flag, "x")
+    end
+    run_started?("x")
+    assert_equal ["starting"], runs.map { |r| r["state"] }, "whoever is starting it goes on"
+  end
+
+  def test_a_different_request_is_not_turned_away
+    refused("fix", "--input", "a=1", "x")
+    while_started do
+      [["y"], ["x"], ["--input", "a=2", "x"], ["--input", "a=1", "X"]].each { |args| run_started?(*args) }
+      other = File.join(@tmp, "copy")
+      FileUtils.cp_r(@repo, other)
+      assert_equal 0, wf("run", "fix", "--input", "a=1", "x", cwd: other).first
+    end
+  end
+
+  def test_one_whose_run_ended_is_not_turned_away
+    refused("fix", "x")
+    while_started { nil }
+    run_started?("x")
+    becomes("failed")
+    run_started?("x")
+  end
+
+  # What's checked first still comes first.
+  def test_one_that_could_not_run_is_told_why_and_not_turned_away
+    refused("nope", "x")
+    while_started { assert_match(/no workflow :nope/, wf("run", "nope", "x").last) }
+    refute runs.fetch(0).key?("turned_away")
+  end
+
+  # Trusting the workflow started that child to be the run.
+  def test_the_daemons_child_is_not_turned_away
+    refused("fix", "x")
+    becomes("starting")
+    run_started?("x", env: { "WF_DAEMON_CHILD" => "1" })
+    refute runs.fetch(0).key?("turned_away")
+  end
+
+  # The daemon starts it between wf run's first look and its run.
+  def test_one_the_daemon_takes_at_the_last_moment_is_turned_away
+    refused("fix", "x")
+    Wf::Trust.from_env(@env).trust!(digest)
+    cli = Wf::CLI.new(env: @env, cwd: @repo, out: StringIO.new, err: err = StringIO.new, clock: Wf::FakeClock.new,
+                      adapter: Wf::Adapters::Fake.new({}, clock: Wf::FakeClock.new, post: ->(*) {}))
+    outer = self
+    cli.define_singleton_method(:detach_signal) do
+      outer.becomes("starting")
+      super()
+    end
+    assert_equal 1, cli.call(%w[run fix x])
+    assert_equal format(ALREADY, ""), err.string
+    assert_empty started
+  end
+
+  def test_typing_a_waiting_run_by_hand_takes_it_off_the_list
+    refused("fix", "x")
+    Wf::Trust.from_env(@env).trust!(digest)
+    @daemon = Wf::Daemon.new(env: @env, out: StringIO.new, signals: [], wf_argv: [RbConfig.ruby, CHILD])
+    looking = @daemon.waiting.singleton_class
+    looking.define_method(:pass) { 30 } # the daemon itself doesn't look
+    @thread = Thread.new { @daemon.run }
+    sleep 0.02 until Wf::Daemon::Client.running?(@env)
+    code, out, err = wf("run", "fix", "--background", "x")
+    assert_equal 0, code, err
+    assert_match(/started in the daemon \(notes, fix\)/, out)
+    assert_equal [["withdrawn"], 1], [runs.map { |r| r["state"] }, started.size]
+    assert_equal 0, wf("run", "fix", "--background", "x").first, "nothing else started it"
+  end
 end
