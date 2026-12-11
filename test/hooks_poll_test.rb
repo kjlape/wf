@@ -376,6 +376,46 @@ class HooksPollTest < Minitest::Test
     assert_equal ["Spaces"], picks
   end
 
+  # octocat's bare comment, held: an answer to a question without options.
+  def held_comment
+    asked(options: nil)
+    wf_poll
+    signals(first_comment)
+    wf_poll(live: false)
+    assert_equal "Port 8080.", pending["text"]
+  end
+
+  def first_comment = comment("c1", "octocat", "02:00", text: "Port 8080.")
+  def thanks = comment("c2", "octocat", "03:00", text: "thanks!")
+
+  def test_the_holders_later_bare_comment_does_not_change_a_held_answer
+    held_comment
+    signals(first_comment, thanks)
+    wf_poll(live: false)
+    assert_equal ["Port 8080.", []], [pending["text"], state.ignored]
+    wf_poll
+    assert_equal ["Port 8080."], answers.map { |e| store.blob(e["payload"]["text_ref"]) }
+    assert_equal [], state.ignored
+  end
+
+  def test_the_holders_thumbs_up_on_their_later_comment_changes_a_held_answer
+    held_comment
+    signals(first_comment, thanks, up("c2", "octocat", "04:00"), comment("c3", "octocat", "05:00"))
+    2.times { wf_poll(live: false) }
+    assert_equal "thanks!", pending["text"]
+    # Taking it back leaves the first.
+    signals(first_comment, thanks, comment("c3", "octocat", "05:00"))
+    wf_poll(live: false)
+    assert_equal "Port 8080.", pending["text"]
+  end
+
+  def test_deleting_the_held_comment_leaves_the_earliest_of_the_holders_others
+    held_comment
+    signals(thanks, comment("c3", "octocat", "05:00"))
+    2.times { wf_poll(live: false) }
+    assert_equal ["thanks!", "2026-12-10T10:03:00Z"], pending.values_at("text", "at")
+  end
+
   # Whoever takes over holds as the first did.
   def test_the_earliest_remaining_answer_takes_over_from_a_holder_who_withdraws
     config(%w[octocat hubot monalisa])

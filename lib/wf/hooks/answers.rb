@@ -27,8 +27,8 @@ module Wf
       # image, say) answers nothing.
       #
       # held: {author, since} when an answer is held (Poll): its author's
-      # candidates come before anyone else's, the newest of those after since,
-      # else their earliest. since is the time of the author's last candidate
+      # candidates come before anyone else's, the newest 👍 of those after
+      # since, else their earliest: a later comment alone changes nothing. since is the time of the author's last candidate
       # when the hold started, so what was in place then changes nothing.
       #
       # Returns {answer: {text, pick, author, at, id} or nil, ignored: [{id,
@@ -80,9 +80,9 @@ module Wf
       def choose(candidates, held)
         by = ->(author) { candidates.select { |c| c[:author].casecmp?(author) } }
         mine = held ? by.(held[:author]) : []
-        if (last = mine.last)
-          newer = Time.iso8601(last[:at]) > Time.iso8601(held[:since])
-          return [newer ? last : mine.first, held[:since], true]
+        unless mine.empty?
+          newer = mine.reverse.find { |c| c[:id].start_with?("thumbs_up:") && Time.iso8601(c[:at]) > Time.iso8601(held[:since]) }
+          return [newer || mine.first, held[:since], true]
         end
 
         first = candidates.first
