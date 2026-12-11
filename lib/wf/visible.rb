@@ -4,18 +4,28 @@ module Wf
   # Text that came from elsewhere, for a person to read and act on: nothing in
   # it can hide or reorder. What shows nothing (control characters but newline
   # and tab, format characters, such as bidirectional controls and zero-width
-  # ones, line separators, and a carriage return that ends no line) reads as
-  # its code point, <U+202E>, and a byte that is not UTF-8 as <0xC3>. The rest
-  # is as it was.
+  # ones, line separators, a carriage return that ends no line, and a variation
+  # selector with no emoji to style) reads as its code point, <U+202E>, and a
+  # byte that is not UTF-8 as <0xC3>. The rest is as it was.
   module Visible
-    # An emoji's variation selector (FE0E, FE0F) only says how it looks.
-    HIDDEN = /\r(?!\n)|[[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]&&[^\r\n\t︎️]]/
+    # The selectors FE0E and FE0F only say how the emoji or keycap they're in
+    # looks.
+    HIDDEN = /
+      \r(?!\n) |
+      [[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]&&[^\r\n\t\u{FE0E}\u{FE0F}]] |
+      (?<!\p{Extended_Pictographic})[\u{FE0E}\u{FE0F}](?!\u{20E3})
+    /x
 
     module_function
 
     def call(text)
       utf8 = text.dup.force_encoding("UTF-8").scrub { |bytes| bytes.bytes.map { |b| format("<0x%02X>", b) }.join }
-      utf8.gsub(HIDDEN) { |c| format("<U+%04X>", c.ord) }
+      utf8.gsub(HIDDEN) { |c| name(c) }
     end
+
+    # text as one line, for a name: its line ends and tabs are named too.
+    def line(text) = call(text).gsub(/[\r\n\t]/) { |c| name(c) }
+
+    def name(char) = format("<U+%04X>", char.ord)
   end
 end
