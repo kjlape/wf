@@ -1,6 +1,6 @@
 # 13: a real question through GitHub and Fizzy
 
-Status: not started; the owner's.
+Status: passed, 2026-12-11, on the owner's machine, with an isolated config, state and daemon rather than the installed one. Runs: r-0217 (steps 1 to 4, a pick on GitHub), r-ea8a (step 4, a pick with its note), r-6b8b (step 5), r-c228 (step 6), r-76ab (steps 7 and 8; the 👍 off the whitelist came from a second Fizzy account), r-4143 (step 9, the logged-out `fizzy` simulated for the test daemon alone). The first smoke run found three adapter bugs, fixed in 05e127f and c14a249.
 
 - **Depends on:** 01 to 12. **Lane:** owner.
 - **Size:** owner (no code). **Axis:** real use.
