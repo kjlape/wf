@@ -206,4 +206,31 @@ class WaitingChangesTest < Minitest::Test
     assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - from, :<, 2
     assert_equal new, patched({ "workflow.rb" => old }, diffs)["workflow.rb"]
   end
+
+  # The same of what a page shows of a run wf refused, through the files.
+  def test_what_a_page_shows_makes_the_files_that_would_run
+    old = { "workflow.rb" => %(require_relative "lib/a"\nrequire_relative "lib/b"\n#{HELLO}), "lib/a.rb" => "A = 1\n", "lib/b.rb" => "B = 1" }
+    new = { "workflow.rb" => %(require_relative "lib/a"\nrequire_relative "lib/c"\n#{HELLO}# more\n), "lib/a.rb" => "A = 1 \n",
+            "lib/c.rb" => "B = 1\n" }
+    waiting = Wf::Waiting.new({ "XDG_STATE_HOME" => File.join(@tmp, "state") }, clock: @clock)
+    wanted = written(new)
+    waiting.keep(root: @store.root, project: "acme/storefront", dir: @tmp, workflow: "fix", request: "x", inputs: {}, bundle: wanted)
+    ran(written(old), "r-1")
+
+    request = waiting.requests.fetch(0)
+    code = waiting.bundle(request["digest"])
+    page = Wf::Waiting::Page.new(request, request["runs"], code, changes(code))
+    diffs = page.item[:body].filter_map { |block| block[:literal] }.drop(1)
+    assert_equal 4, diffs.size
+    assert_equal wanted.bytes, written(patched(old, diffs.map(&:b))).bytes
+  end
+
+  def written(files)
+    dir = Dir.mktmpdir(nil, @tmp)
+    files.each do |name, text|
+      FileUtils.mkdir_p(File.dirname(File.join(dir, name)))
+      File.binwrite(File.join(dir, name), text)
+    end
+    Wf::Bundle.read(File.join(dir, "workflow.rb"))
+  end
 end
