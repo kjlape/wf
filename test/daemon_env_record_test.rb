@@ -204,6 +204,38 @@ class DaemonEnvRecordTest < Minitest::Test
     end
   end
 
+  # --- status ---
+
+  def status(env)
+    out = StringIO.new
+    Wf::CLI.start(%w[daemon status], env: env, cwd: env["HOME"], out: out, err: StringIO.new, clock: Wf::Clock.new)
+    out.string[/^agents .*$/]
+  end
+
+  def test_status_lists_the_agent_variables_with_only_claude_config_dirs_value
+    with_env do |env|
+      config(env, %([agents]\nenv = ["EXAMPLE_TOKEN", "MISSING", "EXAMPLE_*", "NONE_*"]\n))
+      start_daemon(env.merge("CLAUDE_CONFIG_DIR" => "/cfg", "EXAMPLE_TOKEN" => "secret", "EXAMPLE_USER" => "u"))
+      assert_equal "agents    CLAUDE_CONFIG_DIR=/cfg, EXAMPLE_TOKEN set, MISSING unset, EXAMPLE_USER set, NONE_* none",
+                   status(env)
+    end
+  end
+
+  def test_status_says_claude_config_dir_is_unset
+    with_env do |env|
+      start_daemon(env)
+      assert_equal "agents    CLAUDE_CONFIG_DIR unset", status(env)
+    end
+  end
+
+  def test_status_of_a_daemon_that_recorded_nothing_says_so
+    with_env do |env|
+      start_daemon(env)
+      record(env).write!(pid: 1, patterns: [], env: {})
+      assert_equal "agents    not recorded (wf daemon restart records them)", status(env)
+    end
+  end
+
   def test_a_config_it_cannot_read_still_records_claude_config_dir
     with_env do |env|
       config(env, "[agents]\nenv = [\"*\"]\n")

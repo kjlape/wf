@@ -33,6 +33,22 @@ module Wf
         lines.sort.map { |n, said| "wf: the new daemon's #{n} #{said}" }
       end
 
+      # wf daemon status's line: each pattern in order, a name as set or
+      # unset, a glob as the names it matched or none. Only
+      # CLAUDE_CONFIG_DIR's value is shown; others may be tokens.
+      def self.summary(record)
+        env = record["env"]
+        seen = []
+        record["patterns"].flat_map do |pattern|
+          matched = AgentEnv.select(env, [pattern]).keys
+          next ["#{pattern} #{pattern.include?("*") ? "none" : "unset"}"] if matched.empty?
+
+          names = matched - seen
+          seen.concat(names)
+          names.map { |n| n == CLAUDE ? "#{n}=#{env[n]}" : "#{n} set" }
+        end.join(", ")
+      end
+
       def initialize(paths)
         @paths = paths
       end
@@ -40,7 +56,7 @@ module Wf
       # The record, or nil when there is none or it can't be read.
       def read
         h = JSON.parse(File.read(@paths.agent_env))
-        h if h.is_a?(Hash) && h["env"].is_a?(Hash)
+        h if h.is_a?(Hash) && h["env"].is_a?(Hash) && h["patterns"].is_a?(Array)
       rescue SystemCallError, JSON::ParserError
         nil
       end
