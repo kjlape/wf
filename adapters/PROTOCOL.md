@@ -140,7 +140,7 @@ Two kinds of signal, for all the items together, in any order:
 - `comment`: one for **every comment** on the item, except wf's own comments that are not options (those marked `wf:closed`). The item's own body is not a comment.
   - `key`: the item's key, from the request.
   - `id`: a string, the comment's id on the service, unique within the item.
-  - `author`: a string, the commenter's identity on the service, in the form the owner writes in `whitelist` (a GitHub login, a Fizzy user's email).
+  - `author`: a string, the commenter's identity on the service, in the form the owner writes in `whitelist` (a GitHub login, a Fizzy user's email); `null` for an account without one (deleted, or the service's own), whose comments and 👍s wf leaves out.
   - `text`: a string, the comment as written.
   - `at`: a string, when the comment was made, ISO 8601 with a zone, from the service.
   - `url`: a string, the comment's web address, or the item's when the service has none for a comment.

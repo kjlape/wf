@@ -151,11 +151,15 @@ module WfHookFizzy
       raise Refusal, %(no column "#{name}" on board "#{board_name}")
   end
 
-  # The card on the board, open or closed, whose description ends with the
-  # key's marker.
+  # The card on the board, open, closed or in Not Now, whose description ends
+  # with the key's marker. Fizzy's "all" is only the open ones.
   def card_with_key(board_id, key)
-    fizzy("card", "list", "--board", board_id, "--indexed-by", "all", "--all")
-      .find { |c| marker_of(c, c["description"]) == "wf:key #{key}" }
+    %w[all closed not_now].each do |index|
+      card = fizzy("card", "list", "--board", board_id, "--indexed-by", index, "--all")
+             .find { |c| marker_of(c, c["description"]) == "wf:key #{key}" }
+      return card if card
+    end
+    nil
   end
 
   def ref(card) = { "ref" => card["number"].to_s, "url" => card["url"] }
@@ -188,15 +192,22 @@ module WfHookFizzy
   def card_signals(key, number, now)
     comments(number).reject { |c| closing?(c) }.flat_map do |c|
       id = c["id"].to_s
-      comment = { "key" => key, "kind" => "comment", "id" => id, "author" => c.dig("creator", "email_address"),
+      comment = { "key" => key, "kind" => "comment", "id" => id, "author" => email(c["creator"]),
                   "text" => c.dig("body", "plain_text"), "at" => c["created_at"], "url" => c["url"],
                   "option" => option_of(c) }
       thumbs = fizzy("reaction", "list", "--card", number, "--comment", id).select { |r| thumbs_up?(r["content"]) }.map do |r|
-        { "key" => key, "kind" => "thumbs_up", "comment_id" => id, "by" => r.dig("reacter", "email_address"),
+        { "key" => key, "kind" => "thumbs_up", "comment_id" => id, "by" => email(r["reacter"]),
           "at" => now, "at_is_poll_time" => true }
       end
       [comment, *thumbs]
     end
+  end
+
+  # Who a Fizzy user is, or nil for one without an address: the System user,
+  # which comments on every move of a card.
+  def email(user)
+    address = user.to_h["email_address"].to_s
+    address unless address.empty?
   end
 
   def thumbs_up?(content) = content.to_s.strip.match?(THUMBS_UP)

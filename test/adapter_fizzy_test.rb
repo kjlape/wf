@@ -207,6 +207,18 @@ class AdapterFizzyTest < Minitest::Test
     assert_empty calls_of(calls, "card", "create")
   end
 
+  # Fizzy's "all" is the open cards only: closed ones, and those it put in
+  # Not Now, are lists of their own.
+  def test_a_closed_or_postponed_card_with_the_key_marker_is_found_too
+    card = { "number" => 41, "creator" => user("owner@example.com"), "description" => "wf:key #{KEY}", "url" => "https://app.fizzy.example/123/cards/41" }
+    %w[closed not_now].each do |index|
+      found = { "args" => ["card", "list", "--board", "b-inbox", "--indexed-by", index], "stdout" => [card] }
+      status, result, _, calls = run_adapter(forward, [found] + default_routes)
+      assert_equal [0, "41"], [status, result["ref"]], index
+      assert_empty calls_of(calls, "card", "create"), index
+    end
+  end
+
   def test_a_new_card_needs_no_comment_list
     _, _, _, calls = run_adapter(forward)
     assert_empty calls_of(calls, "comment", "list")
@@ -357,6 +369,13 @@ class AdapterFizzyTest < Minitest::Test
     assert_equal [%w[comment p9 dev@example.com], ["thumbs_up", "p9", "dev@example.com"]],
                  mine.map { |s| [s["kind"], s["id"] || s["comment_id"], s["author"] || s["by"]] }
     assert_equal 3, (result["signals"] - mine).size
+  end
+
+  # Fizzy's System user comments on every move of a card and has no email
+  # address: its comments are from nobody.
+  def test_a_system_comment_is_from_nobody
+    _, result, = run_adapter(poll_request, poll_routes(comments: [comment("s1", "Moved to Asked", by: "")]))
+    assert_equal [nil], result["signals"].map { |s| s.fetch("author") }
   end
 
   # Anyone may write a marker; only the adapter's own account's counts, and
