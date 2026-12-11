@@ -427,7 +427,7 @@ module Wf
     def hand_over
       answer = begin
         Daemon::Client.request(@env, { "op" => "resume", "root" => store.root, "dir" => started_dir, "run" => run,
-                                       "env" => @env.slice(*Daemon::ENV_KEYS), "recover" => false },
+                                       "env" => handover_env, "recover" => false },
                                timeout: HANDOVER_WAIT)
       rescue StandardError => e # no daemon, or a request that can't be made
         { "ok" => false, "error" => e.message }
@@ -440,6 +440,10 @@ module Wf
 
       answer["error"].to_s.delete_prefix("wf: ")
     end
+
+    # TMUX_TMPDIR even when it is not set here (tmux reads empty as unset):
+    # the daemon's own names another tmux server than the one the run is on.
+    def handover_env = { "TMUX_TMPDIR" => "" }.merge(@env.slice(*Daemon::ENV_KEYS))
 
     def ordinal(n)
       suffix = (11..13).cover?(n % 100) ? "th" : { 1 => "st", 2 => "nd", 3 => "rd" }.fetch(n % 10, "th")

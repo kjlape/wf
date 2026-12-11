@@ -27,10 +27,10 @@ class DetachTakeBackTest < Minitest::Test
     def holding_interrupts? = false
   end
 
-  def runner(tmp, store, check, adapter)
+  def runner(tmp, store, check, adapter, env: {})
     definition = Wf::DSL.load(SOURCE, path: "workflow.rb", digest: Wf::Loader.digest(SOURCE))
     Wf::Runner.new(store: store, definition: definition, workflow: definition.workflow("fix"), adapter: adapter,
-                   clock: Wf::FakeClock.new, invocation_dir: tmp, wf_bin_dir: tmp, env: { "XDG_STATE_HOME" => tmp },
+                   clock: Wf::FakeClock.new, invocation_dir: tmp, wf_bin_dir: tmp, env: { "XDG_STATE_HOME" => tmp, **env },
                    log: @log = StringIO.new, detach_check: check)
   end
 
@@ -62,6 +62,25 @@ class DetachTakeBackTest < Minitest::Test
     taken_back do |store, _, again|
       assert_raises(Wf::Adapter::Error) { store.hold_run("r-1") { again.resume(run: "r-1") } }
       assert_equal "run.detached", store.events("r-1").last["type"]
+    end
+  end
+
+  # The daemon's own TMUX_TMPDIR is not the terminal's: without this its
+  # child would look for the agent's window on another tmux server.
+  def test_the_handover_says_where_the_terminals_tmux_server_is_even_at_its_default
+    { {} => "", { "TMUX_TMPDIR" => "/run/t" } => "/run/t" }.each do |env, sent|
+      asked = nil
+      request = Wf::Daemon::Client.method(:request)
+      Wf::Daemon::Client.define_singleton_method(:request) { |_env, req, **| (asked = req) && { "ok" => true } }
+      with_tmp do |tmp|
+        store = Wf::Store.new(File.join(tmp, ".wf"), clock: Wf::FakeClock.new)
+        r = runner(tmp, store, Asked.new, Wf::Adapters::Fake.new({}, clock: Wf::FakeClock.new, post: ->(*) { 0 }), env: env)
+        store.hold_run("r-1") { r.start("go", run: "r-1") }
+        assert_nil r.hand_over
+      end
+      assert_equal sent, asked["env"]["TMUX_TMPDIR"]
+    ensure
+      Wf::Daemon::Client.define_singleton_method(:request, request)
     end
   end
 end
