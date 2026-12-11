@@ -223,6 +223,34 @@ class WaitingTest < Minitest::Test
     assert_equal :asked, keep
   end
 
+  # A run typed for the daemon: nobody else starts it meanwhile, and one that
+  # wasn't started goes on waiting.
+  def test_a_run_handed_to_the_daemon_is_taken_for_as_long_as_that_takes
+    over = lambda do |&block|
+      waiting.hand_over(dir: "/src/alpha", workflow: "fix", request: "add a button", inputs: {}, digest: @code.digest, &block)
+    end
+    state = -> { each_run.last["state"] }
+    assert_equal :ran, over.call { :ran }
+    refute Dir.exist?(dir), "with nothing waiting, nothing is written"
+
+    keep
+    over.call do
+      assert_equal "starting", state.call
+      assert_empty waiting.startable(@code.digest)
+      assert_empty waiting.abandon("dead")
+      false
+    end
+    assert_equal ["waiting", nil], [state.call, waiting.requests[0]["ended"]]
+    assert_raises(Wf::Daemon::Client::NotRunning) { over.call { raise Wf::Daemon::Client::NotRunning, "x" } }
+    assert_equal "waiting", state.call
+    # It may have started.
+    assert_raises(Wf::Daemon::Client::Down) { over.call { raise Wf::Daemon::Client::Down, "x" } }
+    assert_equal "withdrawn", state.call
+    keep
+    assert_equal :started, over.call { :started }
+    assert_equal ["withdrawn", "trusted"], [state.call, waiting.requests.last["ended"]]
+  end
+
   def test_an_unreadable_file_reads_empty
     assert_empty waiting.requests
     refute Dir.exist?(dir), "reading writes nothing"

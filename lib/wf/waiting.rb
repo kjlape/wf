@@ -6,6 +6,7 @@ require "securerandom"
 require "time"
 require_relative "bundle"
 require_relative "project"
+require_relative "store"
 require_relative "trust"
 
 module Wf
@@ -23,12 +24,24 @@ module Wf
   #     id "w-<n>", dir, workflow, request, inputs, branch (or nil), asked_by
   #     ({role, run} as its environment claims, or nil), at, and state:
   #     waiting, starting, started (then run), failed (then why), declined,
-  #     expired, withdrawn or outdated.
+  #     expired, withdrawn or outdated; and turned_away, when the same run
+  #     typed by hand was (Already).
   # All of them are hashes of strings as read from the file, times ISO 8601.
   class Waiting
     class Error < StandardError; end
     # A lock that somebody else holds.
     class Busy < Error; end
+
+    # Trusting the workflow started this run already, or is starting it.
+    class Already < Error
+      attr_reader :request, :run
+
+      def initialize(request, run)
+        @request = request
+        @run = run
+        super("wf: this run already started when the workflow was trusted")
+      end
+    end
 
     MAX = 10 # runs waiting per project
     LONGEST = 20_000 # characters of a run's workflow name, request and inputs
@@ -165,20 +178,36 @@ module Wf
       []
     end
 
-    # Takes a run that somebody typed by hand off the list, when it waits for
-    # this code: it runs now, so it isn't to start by itself as well.
-    def withdraw(dir:, workflow:, request:, inputs:, digest:)
-      return if startable(digest).empty?
+    # The next three are for a run that somebody typed by hand: dir, workflow,
+    # request and inputs, and the digest of the code it's at. They raise
+    # Already, once for each run trusting the workflow started, when that is
+    # the same run and is being started or is live.
+    def turn_away(**run) = typed(run, turn_away: true)
 
-      run = begin
-        words(dir: dir, workflow: workflow, request: request, inputs: inputs)
-      rescue Error
-        return # one that isn't UTF-8 was never kept
+    # Takes it off the list: it runs now, so it isn't to start by itself as
+    # well.
+    def withdraw(turn_away: false, **run) = typed(run, turn_away: turn_away, to: "withdrawn")
+
+    # Around asking the daemon to start it; returns what the block does. It's
+    # off the list unless the block returns false or nil: it wasn't started.
+    # Nothing else starts it meanwhile.
+    def hand_over(**run)
+      return yield unless typed?(run)
+
+      starting do
+        taken = typed(run, turn_away: true, to: "starting")
+        state = "withdrawn" # whatever goes wrong, it may have started
+        begin
+          started = yield
+          state = "waiting" unless started
+          started
+        rescue Daemon::Client::NotRunning
+          state = "waiting"
+          raise
+        ensure
+          taken.each { |r, found| settle(r, found, state) }
+        end
       end
-      same = ->(requests) { startable(digest, requests).select { |_, r| same?(r, run) } }
-      return if same.(requests).empty?
-
-      change { |requests| same.(requests).each { |r, found| set(r, found, "state" => "withdrawn") } }
     end
 
     # Whether trusting a run's workflow starts it, or is starting it.
@@ -198,6 +227,55 @@ module Wf
     end
 
     def same?(a, b) = %w[dir workflow request inputs].all? { |k| a[k] == b[k] }
+
+    # [request, run] for each kept run that's the typed one.
+    def same_as(typed, requests)
+      run = words(**typed.except(:digest))
+      requests.select { |r| r["digest"] == typed[:digest] }
+              .flat_map { |r| r["runs"].filter_map { |x| [r, x] if same?(x, run) } }
+    rescue Error
+      [] # one that isn't UTF-8 was never kept
+    end
+
+    def typed?(run) = same_as(run, requests).any?
+
+    # Raises Already; else gives the typed run, if it's waiting, the state to:
+    # [request, run] each. Both under one lock, so a run can't start by itself
+    # in between. Nothing is written for a run that was never kept.
+    def typed(run, turn_away:, to: nil)
+      find = lambda do |requests|
+        same = same_as(run, requests)
+        already = same.find { |r, x| already?(r, x) } if turn_away
+        [already, to ? startable(run[:digest], requests) & same : []]
+      end
+      return [] unless find.(requests).any? { |found| found&.any? }
+
+      already, mine = change do |requests|
+        find.(requests).tap do |already, mine|
+          already ? already.last["turned_away"] = now : mine.each { |r, x| set(r, x, "state" => to) }
+        end
+      end
+      raise Already.new(*already) if already
+
+      mine
+    end
+
+    def already?(request, run)
+      return false if run["turned_away"]
+
+      case run["state"]
+      when "starting" then true
+      when "started" then Store.new(request["root"], clock: @clock).live?(run["run"])
+      end
+    end
+
+    # What became of a run marked `starting`. If it can't be written down, it
+    # stays that, and is never started again.
+    def settle(request, run, state)
+      move(request, run, from: "starting", state: state)
+    rescue Error, SystemCallError
+      nil
+    end
 
     # A run's new fields; its request ends with its last held run.
     def set(request, run, fields)
