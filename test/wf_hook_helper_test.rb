@@ -104,7 +104,10 @@ class WfHookHelperTest < Minitest::Test
       assert_equal 0, call(env, REQUEST, fake: FAKE_V1).first
 
       ref = "r-1:8@acme/storefront"
-      assert_equal [0, %({"ref":"fake:#{ref}","url":"https://example.invalid/fake/#{ref}"}\n), ""], call(env, ITEM)
+      status, out, err = call(env, ITEM)
+      assert_equal [0, ""], [status, err]
+      assert_equal({ "ref" => "fake:#{ref}", "url" => "https://example.invalid/fake/#{ref}",
+                     "posts" => { "item" => "as sent", "option 1" => "as sent" } }, JSON.parse(out))
       assert_equal [REQUEST, ITEM], logged(env)
     end
   end
