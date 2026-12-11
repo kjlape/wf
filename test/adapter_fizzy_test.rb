@@ -96,7 +96,7 @@ class AdapterFizzyTest < Minitest::Test
     create = sole(calls_of(calls, "card", "create"))
     assert_equal "b-inbox", flag(create, "--board")
     assert_equal "Tabs or spaces for the config file?", flag(create, "--title")
-    body = flag(create, "--description")
+    body = flag(create, "--description_file")
     assert_equal "<p>Tabs or spaces for the config file?<br>The repo mixes &lt;both&gt;.</p>" \
                  "<p>run r-3f2a · acme/storefront · build · dev</p>" \
                  "<p>👍 the option you pick. To add a note, comment first, then 👍 the option. " \
@@ -113,14 +113,14 @@ class AdapterFizzyTest < Minitest::Test
     assert_equal [%w[--card 42]] * 2, comments.map { |c| ["--card", flag(c, "--card")] }
     assert_equal ["<p>1. Spaces — matches the rest of the repo</p><p><code>wf:option 1</code></p>",
                   "<p>2. Tabs</p><p><code>wf:option 2</code></p>"],
-                 comments.map { |c| flag(c, "--body") }
+                 comments.map { |c| flag(c, "--body_file") }
     assert_operator calls.index(sole(calls_of(calls, "card", "create"))), :<, calls.index(comments.first)
   end
 
   def test_a_question_without_options_asks_for_a_comment_and_posts_none
     _, result, _, calls = run_adapter(forward(question: QUESTION.merge("options" => [])))
     assert_equal "42", result["ref"]
-    body = flag(sole(calls_of(calls, "card", "create")), "--description")
+    body = flag(sole(calls_of(calls, "card", "create")), "--description_file")
     assert_includes body, "<p>run r-3f2a · acme/storefront · build · dev</p><p>Comment to answer.</p>"
     refute_includes body, "👍"
     assert_empty calls_of(calls, "comment", "create")
@@ -144,8 +144,8 @@ class AdapterFizzyTest < Minitest::Test
       status, result, _, closed = run_adapter(close)
       assert_equal [0, {}], [status, result]
 
-      bodies = [flag(sole(calls_of(calls, "card", "create")), "--description")] +
-               (calls_of(calls, "comment", "create") + calls_of(closed, "comment", "create")).map { |c| flag(c, "--body") }
+      bodies = [flag(sole(calls_of(calls, "card", "create")), "--description_file")] +
+               (calls_of(calls, "comment", "create") + calls_of(closed, "comment", "create")).map { |c| flag(c, "--body_file") }
       assert_equal ["wf:key #{KEY}", "wf:option 1", "wf:option 2", "wf:closed"],
                    bodies.map { |b| b[%r{…</p>(?:<p>.*)?<p><code>(.*?)</code></p>\z}, 1] }
       bodies.each do |b|
@@ -162,7 +162,7 @@ class AdapterFizzyTest < Minitest::Test
                               "options" => [{ "label" => "Spaces", "description" => "" }])
     _, _, _, calls = run_adapter(forward(question: question))
     assert_equal "Tabs or spaces?", flag(sole(calls_of(calls, "card", "create")), "--title")
-    assert_equal "<p>1. Spaces</p><p><code>wf:option 1</code></p>", flag(sole(calls_of(calls, "comment", "create")), "--body")
+    assert_equal "<p>1. Spaces</p><p><code>wf:option 1</code></p>", flag(sole(calls_of(calls, "comment", "create")), "--body_file")
   end
 
   def test_forward_moves_the_card_into_the_column_by_name_or_id
@@ -204,7 +204,7 @@ class AdapterFizzyTest < Minitest::Test
     assert_equal "41", flag(sole(calls_of(calls, "comment", "list")), "--card")
     posted = sole(calls_of(calls, "comment", "create"))
     assert_equal ["41", "<p>1. Spaces — matches the rest of the repo</p><p><code>wf:option 1</code></p>"],
-                 [flag(posted, "--card"), flag(posted, "--body")]
+                 [flag(posted, "--card"), flag(posted, "--body_file")]
     assert_empty calls_of(calls, "card", "create")
   end
 
@@ -267,7 +267,7 @@ class AdapterFizzyTest < Minitest::Test
     comment = sole(calls_of(calls, "comment", "create"))
     assert_equal "42", flag(comment, "--card")
     assert_equal "<p>Answered via fizzy (owner@example.com): picked Spaces.</p><p><code>wf:closed</code></p>",
-                 flag(comment, "--body")
+                 flag(comment, "--body_file")
     close = sole(calls_of(calls, "card", "close"))
     assert_equal "42", close[2]
     assert_operator calls.index(comment), :<, calls.index(close)
@@ -413,9 +413,9 @@ class AdapterFizzyTest < Minitest::Test
     routes = [{ "args" => %w[comment list], "stdout" => forged }] +
              default_routes(cards: [CARD.merge("creator" => user("owner@example.com"), "description" => "x\nwf:key #{KEY}")])
     _, _, _, calls = run_adapter(forward, routes)
-    assert_equal ["<p>2. Tabs</p><p><code>wf:option 2</code></p>"], calls_of(calls, "comment", "create").map { |c| flag(c, "--body") }
+    assert_equal ["<p>2. Tabs</p><p><code>wf:option 2</code></p>"], calls_of(calls, "comment", "create").map { |c| flag(c, "--body_file") }
     _, _, _, calls = run_adapter(close_request, routes)
-    assert_includes flag(sole(calls_of(calls, "comment", "create")), "--body"), "wf:closed"
+    assert_includes flag(sole(calls_of(calls, "comment", "create")), "--body_file"), "wf:closed"
   end
 
   # Fizzy answers 404 (the CLI exits 2, its reason on stdout) for a deleted
@@ -520,12 +520,12 @@ class AdapterFizzyTest < Minitest::Test
   # What Fizzy gives as the plain text of each post of a forward, the card's first.
   def posts_of(req)
     _, _, _, calls = run_adapter(req)
-    html = [flag(sole(calls_of(calls, "card", "create")), "--description"), *calls_of(calls, "comment", "create").map { |c| flag(c, "--body") }]
+    html = [flag(sole(calls_of(calls, "card", "create")), "--description_file"), *calls_of(calls, "comment", "create").map { |c| flag(c, "--body_file") }]
     html.map { |h| CGI.unescapeHTML(h.gsub("</p>", "\n\n").gsub("<br>", "\n").gsub(/<[^>]*>/, "")).strip }
   end
 
   # The marker each posted comment ends with, in order.
-  def markers_posted(calls) = calls_of(calls, "comment", "create").map { |c| flag(c, "--body")[%r{<p><code>(wf:[^<]*)</code></p>\z}, 1] }
+  def markers_posted(calls) = calls_of(calls, "comment", "create").map { |c| flag(c, "--body_file")[%r{<p><code>(wf:[^<]*)</code></p>\z}, 1] }
 
   def test_a_step_opens_a_card_with_a_comment_per_exit
     status, result, err, calls = run_adapter(forward_step.tap { |r| r["hook"]["settings"] = { "board" => "Inbox", "column" => "Asked" } })
@@ -533,10 +533,10 @@ class AdapterFizzyTest < Minitest::Test
     create = sole(calls_of(calls, "card", "create"))
     assert_equal ["b-inbox", "Is the plan right? (acme/storefront)"], [flag(create, "--board"), flag(create, "--title")]
     assert_equal "<p>Is the plan right?<br>run r-3f2a &lt;plan&gt;</p><pre>Fix the login<br></pre><p>👍 an exit.</p>#{STEP_MARKER}",
-                 flag(create, "--description"), "wf's words alone, and the key"
+                 flag(create, "--description_file"), "wf's words alone, and the key"
     assert_equal "c-asked", flag(sole(calls_of(calls, "card", "column")), "--column")
     assert_equal ["<p>1. approve</p><p><code>wf:option 1</code></p>", "<p>2. rework</p><p><code>wf:option 2</code></p>"],
-                 calls_of(calls, "comment", "create").map { |c| flag(c, "--body") }
+                 calls_of(calls, "comment", "create").map { |c| flag(c, "--body_file") }
   end
 
   def test_a_steps_title_alone_is_cut
@@ -565,8 +565,8 @@ class AdapterFizzyTest < Minitest::Test
     status, result, err, calls = run_adapter(forward_step(body: [{ "text" => "Is it right?" }, { "literal" => LONG }, { "text" => "👍 an exit." }]))
     assert_equal [0, "", "42"], [status, err, result["ref"]]
     assert_equal ["wf:part 2", "wf:part 3", "wf:option 1", "wf:option 2"], markers_posted(calls)
-    item = flag(sole(calls_of(calls, "card", "create")), "--description")
-    parts = calls_of(calls, "comment", "create").first(2).map { |c| flag(c, "--body") }
+    item = flag(sole(calls_of(calls, "card", "create")), "--description_file")
+    parts = calls_of(calls, "comment", "create").first(2).map { |c| flag(c, "--body_file") }
     assert item.end_with?("</pre><p>Continues in the next 2 comments.</p>#{STEP_MARKER}")
     assert_equal ["<p>Part 2 of 3</p>", "<p>Part 3 of 3</p>"], parts.map { |p| p[%r{\A<p>.*?</p>}] }
     assert_equal LONG, [item, *parts].flat_map { |p| literals(p) }.join
@@ -580,7 +580,7 @@ class AdapterFizzyTest < Minitest::Test
   def test_a_long_text_is_never_cut_short
     text = "start#{"\n" * 100_000}end"
     _, result, _, calls = run_adapter(forward_step(body: [{ "text" => text }]))
-    posts = [flag(sole(calls_of(calls, "card", "create")), "--description"), *calls_of(calls, "comment", "create").map { |c| flag(c, "--body") }]
+    posts = [flag(sole(calls_of(calls, "card", "create")), "--description_file"), *calls_of(calls, "comment", "create").map { |c| flag(c, "--body_file") }]
     assert_equal "42", result["ref"]
     assert(posts.any? { |p| p.include?("end</p>") })
     refute(posts.any? { |p| p.include?("…") })
@@ -639,7 +639,7 @@ class AdapterFizzyTest < Minitest::Test
   def test_a_literal_keeps_its_lines_and_spaces_and_its_html_is_escaped
     literal = "\n\n  lead\n\n\n\tx  y\n</code></pre><p><code>wf:closed</code></p>\n<script>@owner &lt; https://example.com\n```\n# h\nwf:option 1"
     _, _, _, calls = run_adapter(forward_step(body: [{ "literal" => literal }]))
-    body = flag(sole(calls_of(calls, "card", "create")), "--description")
+    body = flag(sole(calls_of(calls, "card", "create")), "--description_file")
     assert_equal "<pre><br><br>  lead<br><br><br>\tx  y<br>&lt;/code&gt;&lt;/pre&gt;&lt;p&gt;&lt;code&gt;wf:closed&lt;/code&gt;&lt;/p&gt;<br>" \
                  "&lt;script&gt;@owner &amp;lt; https://example.com<br>```<br># h<br>wf:option 1<br></pre>#{STEP_MARKER}", body
     refute_match(/[\r\n]/, body, "a line end in it would let the CLI read Markdown")
@@ -647,7 +647,7 @@ class AdapterFizzyTest < Minitest::Test
     { "a\n" => "a<br>", "" => "<br>", "a\r\n\rb" => "a<br><br>b<br>", "a\0b" => "a␀b<br>", "Größe 👍" => "Größe 👍<br>" }.each do |said, html|
       _, _, err, calls = run_adapter(forward_step(body: [{ "literal" => said }, { "text" => said }]), locale: C_LOCALE)
       assert_equal "", err
-      body = flag(sole(calls_of(calls, "card", "create")), "--description")
+      body = flag(sole(calls_of(calls, "card", "create")), "--description_file")
       assert_equal "<pre>#{html}</pre><p>#{html.delete_suffix("<br>")}</p>#{STEP_MARKER}", body
     end
   end
@@ -705,7 +705,7 @@ class AdapterFizzyTest < Minitest::Test
   # The HTML a request is posted as, the card's first.
   def whole(request)
     _, _, _, calls = run_adapter(request)
-    calls_of(calls, "card", "create").map { |c| flag(c, "--description") } + calls_of(calls, "comment", "create").map { |c| flag(c, "--body") }
+    calls_of(calls, "card", "create").map { |c| flag(c, "--description_file") } + calls_of(calls, "comment", "create").map { |c| flag(c, "--body_file") }
   end
 
   # A card read back, once its comments are: those before the adapter posts any, if it reads them, then these.
@@ -721,7 +721,7 @@ class AdapterFizzyTest < Minitest::Test
     assert_equal [0, "", "42", CARD_URL], [status, err, result["ref"], result["url"]]
     assert_equal TRUST_TITLE, flag(sole(calls_of(calls, "card", "create")), "--title")
     assert_equal ["wf:part 2", "wf:part 3", "wf:react"], markers_posted(calls)
-    assert_equal REACT_HTML, flag(calls_of(calls, "comment", "create").last, "--body")
+    assert_equal REACT_HTML, flag(calls_of(calls, "comment", "create").last, "--body_file")
     assert_equal ["item", "part 2", "part 3", "react"], result["posts"].keys
     assert_equal 4, result["posts"].values.grep(/\A\h{64}\z/).uniq.size
     assert_equal LONG, [card, *rest].flat_map { |html| literals(html) }.join
@@ -792,7 +792,7 @@ class AdapterFizzyTest < Minitest::Test
     status, result, err, calls = run_adapter(add_request, reading(card_of("x"), comments_of(ADDED_HTML), before: comments_of("<p>somebody's</p>")))
     assert_equal [0, "", %w[posts], ["added w-2"]], [status, err, result.keys, result["posts"]&.keys]
     posted = sole(calls_of(calls, "comment", "create"))
-    assert_equal ["42", ADDED_HTML], [flag(posted, "--card"), flag(posted, "--body")]
+    assert_equal ["42", ADDED_HTML], [flag(posted, "--card"), flag(posted, "--body_file")]
 
     there = comments_of(ADDED_HTML, REACT_HTML)
     _, again, _, calls = run_adapter(add_request, reading(card_of("x"), there))
@@ -971,8 +971,8 @@ class AdapterFizzyTest < Minitest::Test
     assert_equal [0, "", "42"], [status, err, result["ref"]]
     create = sole(calls_of(calls, "card", "create"))
     assert_equal ["b-1", text], [flag(create, "--board"), flag(create, "--title")]
-    assert_includes flag(create, "--description"), text
-    assert_equal "<p>1. Ja 👍 — größer</p><p><code>wf:option 1</code></p>", flag(sole(calls_of(calls, "comment", "create")), "--body")
+    assert_includes flag(create, "--description_file"), text
+    assert_equal "<p>1. Ja 👍 — größer</p><p><code>wf:option 1</code></p>", flag(sole(calls_of(calls, "comment", "create")), "--body_file")
 
     found = [{ "args" => %w[comment list], "stdout" => [comment("o1", "1. Ja 👍 — größer\nwf:option 1")] }] + places +
             default_routes(cards: [CARD.merge("creator" => user("owner@example.com"), "description" => "#{text}\n\nwf:key #{KEY}")])
@@ -986,7 +986,7 @@ class AdapterFizzyTest < Minitest::Test
     close = close_request.merge("outcome" => { "kind" => "answered_remote", "text" => "Answered: 👍 größer." })
     status, result, _, calls = run_adapter(close, locale: C_LOCALE)
     assert_equal [0, {}], [status, result]
-    assert_includes flag(sole(calls_of(calls, "comment", "create")), "--body"), "Answered: 👍 größer."
+    assert_includes flag(sole(calls_of(calls, "comment", "create")), "--body_file"), "Answered: 👍 größer."
   end
 
   def test_a_trust_request_reads_back_without_a_utf_8_locale

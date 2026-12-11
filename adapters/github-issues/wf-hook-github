@@ -340,13 +340,14 @@ module WfHookGithub
   def open_issue(repo, project, title, body)
     labels = ["wf", project_label(project)]
     ensure_labels(repo, labels, project)
-    url = gh("issue", "create", "--repo", repo, "--title", title, "--body", body,
-             *labels.flat_map { |l| ["--label", l] }).strip
+    url = gh("issue", "create", "--repo", repo, "--title", title, "--body-file", "-",
+             *labels.flat_map { |l| ["--label", l] }, input: body).strip
     number = url[%r{/issues/(\d+)\z}, 1] or raise WfHook::Error, "gh issue create: no issue URL in #{url.inspect}"
     { "number" => number, "url" => url }
   end
 
-  def comment(repo, number, text) = gh("issue", "comment", number, "--repo", repo, "--body", text)
+  # What's posted goes on stdin, where the machine's process list doesn't show it.
+  def comment(repo, number, text) = gh("issue", "comment", number, "--repo", repo, "--body-file", "-", input: text)
 
   # wf's comments on the issue already, each by its marker, so a forward cut
   # short is completed and never duplicated.
@@ -473,7 +474,7 @@ module WfHookGithub
     [m[1], m[2]]
   end
 
-  def gh(*argv) = WfHook.sh("gh", *argv.map(&:to_s))
+  def gh(*argv, input: nil) = WfHook.sh("gh", *argv.map(&:to_s), input: input)
 
   def gh_json(*argv) = WfHook.json(gh(*argv), "gh")
 end

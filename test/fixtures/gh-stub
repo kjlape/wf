@@ -3,7 +3,7 @@
 
 # A stand-in for the gh CLI (inbox hooks 06), installed as `gh` first on PATH
 # so adapter tests never reach GitHub. It appends its argv to $GH_STUB_LOG
-# (one JSON array a line) and answers from $GH_STUB_ROUTES, a JSON list of
+# (one JSON array a line; a `--body-file -` there has what stdin said for -) and answers from $GH_STUB_ROUTES, a JSON list of
 # routes read on every call:
 #
 #   [ { "argv": ["issue", "list"], "stdout": "[]" },
@@ -20,6 +20,9 @@ require "json"
 # The real CLI speaks UTF-8 whatever the locale.
 Encoding.default_external = Encoding::UTF_8
 argv = ARGV.map { |a| a.dup.force_encoding("UTF-8") }
+if (at = argv.index("--body-file")) && argv[at + 1] == "-"
+  argv[at + 1] = $stdin.read.force_encoding("UTF-8")
+end
 
 log = ENV.fetch("GH_STUB_LOG", "")
 File.open(log, "a") { |f| f.puts JSON.generate(argv) } unless log.empty?
@@ -38,9 +41,9 @@ if (seed = route["thread"])
   calls = File.readlines(log, encoding: "UTF-8").map { |line| JSON.parse(line) }
   made = calls.find { |c| c.first(2) == %w[issue create] }
   by = { "id" => "I_12", "state" => "OPEN", "lastEditedAt" => nil, "renames" => { "totalCount" => 0 }, "author" => { "login" => "octocat" } }
-  by.update("title" => flag.(made, "--title"), "body" => flag.(made, "--body")) if made
+  by.update("title" => flag.(made, "--title"), "body" => flag.(made, "--body-file")) if made
   posted = calls.select { |c| c.first(2) == %w[issue comment] }.map.with_index do |c, i|
-    { "id" => "IC_new#{i}", "body" => flag.(c, "--body"), "lastEditedAt" => nil, "isMinimized" => false, "author" => by["author"] }
+    { "id" => "IC_new#{i}", "body" => flag.(c, "--body-file"), "lastEditedAt" => nil, "isMinimized" => false, "author" => by["author"] }
   end
   nodes = [*seed["comments"], *posted]
   issue = { **by, **seed, "comments" => { "nodes" => nodes, "pageInfo" => { "hasNextPage" => false, "endCursor" => nil } } }

@@ -61,7 +61,9 @@ module WfHookFizzy
 
   module_function
 
-  def fizzy(*args) = WfHook.json(WfHook.sh("fizzy", *args, "--quiet", reason: method(:reason)), "fizzy")
+  # input: what a "/dev/stdin" among args reads. What's posted goes there,
+  # where the machine's process list doesn't show it.
+  def fizzy(*args, input: nil) = WfHook.json(WfHook.sh("fizzy", *args, "--quiet", input: input, reason: method(:reason)), "fizzy")
 
   # Why fizzy failed: it prints {"error": "..."} on stdout, with nothing on stderr.
   def reason(out)
@@ -174,7 +176,7 @@ module WfHookFizzy
       end
     else
       have = {}
-      card = fizzy("card", "create", "--board", board["id"], "--title", title, "--description", description)
+      card = fizzy("card", "create", "--board", board["id"], "--title", title, "--description_file", "/dev/stdin", input: description)
       fizzy("card", "column", card["number"].to_s, "--column", column["id"]) if column
     end
     post(card["number"].to_s, comments.except(*have.keys))
@@ -208,7 +210,7 @@ module WfHookFizzy
   def posted(number) = comments(number).to_h { |c| [comment_marker(c), c.dig("body", "plain_text")] }
 
   def post(number, comments)
-    comments.each_value { |html| fizzy("comment", "create", "--card", number, "--body", html) }
+    comments.each_value { |html| fizzy("comment", "create", "--card", number, "--body_file", "/dev/stdin", input: html) }
   end
 
   # Whether a card may have the comments it lacks: what it has is what's being
@@ -412,8 +414,8 @@ module WfHookFizzy
     number = req.dig("item", "ref").to_s
     posted = comments(number).any? { |c| closing?(c) }
     unless posted
-      fizzy("comment", "create", "--card", number, "--body",
-            text_with(req.dig("outcome", "text"), marker("wf:closed")))
+      fizzy("comment", "create", "--card", number, "--body_file", "/dev/stdin",
+            input: text_with(req.dig("outcome", "text"), marker("wf:closed")))
     end
     fizzy("card", "close", number)
     {}
