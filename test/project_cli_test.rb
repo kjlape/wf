@@ -167,4 +167,25 @@ class ProjectCLITest < Minitest::Test
       assert_match(%r{wf: not run: .*bin/check \(pinned}, said["check"][1])
     end
   end
+
+  # Agent env 02a: wf run passes the config's whitelist to its agents.
+  def test_agents_get_the_configs_whitelisted_variables
+    flow = %(agent :dev, launch: "claude"\n\nworkflow :fix do\n  step :build, by: :dev, prompt: "x"\nend\n)
+    client(flow) do |dir, env, tmp|
+      File.write(File.join(tmp, "config", "wf", "config.toml"),
+                 %(workflow_repos = ["#{File.join(tmp, "flows")}"]\n[agents]\nenv = ["EXAMPLE_*"]\n))
+      env = env.merge("EXAMPLE_TOKEN" => "t", "CLAUDE_CONFIG_DIR" => "/cfg", "OTHER" => "o")
+      clock = Wf::FakeClock.new
+      post = lambda do |e, exit_name, text|
+        Wf::WritePath.new(env: e, clock: clock).call(["step.reported", "exit=#{exit_name}", text], out: StringIO.new, err: StringIO.new)
+      end
+      fake = Wf::Adapters::Fake.new({ "on_prompt" => [[{ "post" => { "exit" => "done", "text" => "ok" } }]] }, clock: clock, post: post)
+      err = StringIO.new
+      code = Wf::CLI.start(%w[run fix go], env: env, cwd: dir, out: StringIO.new, err: err, clock: clock, adapter: fake)
+      assert_equal 0, code, err.string
+      launched = fake.launches.first[:env]
+      assert_equal %w[t /cfg], launched.values_at("EXAMPLE_TOKEN", "CLAUDE_CONFIG_DIR")
+      refute launched.key?("OTHER")
+    end
+  end
 end
