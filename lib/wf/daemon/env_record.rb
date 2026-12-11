@@ -54,12 +54,15 @@ module Wf
       end
 
       # wf daemon status's line: each pattern in order, a name as set or
-      # unset, a glob as the names it matched or none. Only
+      # unset, a glob as the names it matched or none, and one that can
+      # only name reserved variables as reserved (05). Only
       # CLAUDE_CONFIG_DIR's value is shown; others may be tokens.
       def self.summary(record)
         env = record["env"]
         seen = []
         record["patterns"].flat_map do |pattern|
+          next ["#{pattern} reserved"] if AgentEnv.reserved_pattern?(pattern)
+
           matched = AgentEnv.select(env, [pattern]).keys
           next ["#{pattern} #{pattern.include?("*") ? "none" : "unset"}"] if matched.empty?
 

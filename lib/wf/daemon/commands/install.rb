@@ -69,7 +69,7 @@ module Wf
         # The whitelist's plain names (not globs, nor ones never picked) the
         # unit leaves unset.
         def unset(patterns, agents)
-          patterns.reject { |p| p.include?("*") || agents.key?(p) || AgentEnv.select({ p => "" }, [p]).empty? }.sort
+          patterns.reject { |p| p.include?("*") || agents.key?(p) || AgentEnv.reserved?(p) }.sort
         end
 
         def say_sources(shell, recorded, unset)

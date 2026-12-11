@@ -116,6 +116,15 @@ class DaemonEnvRecordTest < Minitest::Test
     end
   end
 
+  # 05: an entry naming only variables wf reserves shows as reserved, not
+  # as unset or none; a glob that could match others still shows its matches.
+  def test_status_shows_an_entry_naming_only_reserved_variables_as_reserved
+    record = { "patterns" => %w[CLAUDE_CONFIG_DIR TMUX WF_* PATH XDG_* HERDR_* TMUX* EXAMPLE],
+               "env" => { "CLAUDE_CONFIG_DIR" => "/cfg" } }
+    assert_equal "CLAUDE_CONFIG_DIR=/cfg, TMUX reserved, WF_* reserved, PATH reserved, XDG_* reserved, " \
+                 "HERDR_* reserved, TMUX* none, EXAMPLE unset", Wf::Daemon::EnvRecord.summary(record)
+  end
+
   def test_what_changed_is_said_by_name_never_by_value
     lines = Wf::Daemon::EnvRecord.changes({ "CLAUDE_CONFIG_DIR" => "/secret-a", "B" => "1", "C" => "x" },
                                           { "B" => "2", "D" => "y" })

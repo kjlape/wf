@@ -35,6 +35,14 @@ module Wf
 
     def self.reserved?(name) = RESERVED.include?(name) || name.start_with?(*RESERVED_PREFIXES)
 
+    # Whether every name pattern could match is reserved: a reserved name,
+    # or a glob whose text before its first `*` starts with a reserved
+    # prefix (`WF_*`). `TMUX*` is not: it matches TMUX_EXAMPLE too.
+    def self.reserved_pattern?(pattern)
+      head, star, = pattern.partition("*")
+      star.empty? ? reserved?(pattern) : head.start_with?(*RESERVED_PREFIXES)
+    end
+
     # env less the RESERVED variables.
     def self.unreserved(env) = env.reject { |name, _| reserved?(name) }
 
