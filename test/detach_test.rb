@@ -108,6 +108,36 @@ class DetachTest < Minitest::Test
     assert_refused "wf: r-7a2e is already in the daemon", "r-7a2e"
   end
 
+  # A crashed daemon leaves its entries behind; a terminal that resumed the
+  # run since holds it now.
+  def test_an_entry_a_crashed_daemon_left_does_not_put_a_terminals_run_in_the_daemon
+    a_run("r-1")
+    hold("r-1", advertises: true)
+    registry = Wf::Daemon::Registry.new(Wf::Daemon::Paths.new(@env).held_dir)
+    [999_999, nil].each do |pid|
+      registry.put("run" => "r-1", "root" => @store.root, "dir" => @tmp, "pid" => pid)
+      assert_refused "wf: the daemon is not running; wf daemon start (or wf daemon install), then wf detach r-1", "r-1"
+    end
+  end
+
+  # A launch writes its entry before it knows its child's pid.
+  def test_a_run_the_daemon_is_launching_is_already_in_the_daemon
+    a_run("r-1")
+    hold("r-1")
+    Wf::Daemon::Registry.new(Wf::Daemon::Paths.new(@env).held_dir)
+                        .put("run" => "r-1", "root" => @store.root, "dir" => @tmp, "pid" => nil)
+    assert_refused "wf: r-1 is already in the daemon", "r-1"
+  end
+
+  # The log names the daemon's child though the registry has lost its entry.
+  def test_a_run_whose_runner_said_it_is_the_daemons_is_already_in_the_daemon
+    a_run("r-1")
+    hold("r-1")
+    @store.append("r-1", type: "run.started", author: "runner",
+                         payload: { "cause" => "resume", "pid" => Process.pid, "holder" => "daemon", "host" => Socket.gethostname })
+    assert_refused "wf: r-1 is already in the daemon", "r-1"
+  end
+
   def test_a_run_started_on_another_host_is_detached_there
     a_run("r-1", host: "elsewhere")
     hold("r-1", advertises: true)

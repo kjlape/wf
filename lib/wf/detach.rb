@@ -56,12 +56,12 @@ module Wf
         raise Refused, "wf: #{shown} is stale (no runner holds it); wf resume #{shown} --background"
       end
       raise Refused, "wf: #{shown} is paused; wf resume #{shown} --background" if state.state == :paused
-      raise Refused, "wf: #{shown} is already in the daemon" if in_daemon?(env, store, run)
+      pid, advertised = lock_holder(store, run)
+      raise Refused, "wf: #{shown} is already in the daemon" if in_daemon?(env, store, run, started, pid, advertised)
 
       host = started["host"]
       raise Refused, "wf: #{shown} is held by a runner on #{host}; detach it there" if host && host != Socket.gethostname
 
-      pid, advertised = lock_holder(store, run)
       raise Refused, "wf: #{shown} is held by another user's runner" if pid && other_user?(pid, proc_dir)
       return if advertised
 
@@ -197,16 +197,22 @@ module Wf
     # The project the daemon's registry names for the run, else the root's
     # noted name.
     def project_name(env, store, run)
-      entry = Daemon::Registry.new(Daemon::Paths.new(env).held_dir).all.find do |e|
-        e["run"] == run && File.expand_path(e["root"].to_s) == store.root
-      end
-      entry&.fetch("project", nil) || Projects.new(env).all.find { |p| File.expand_path(p.root) == store.root }&.name ||
+      daemon_entry(env, store, run)&.fetch("project", nil) || Projects.new(env).all.find { |p| File.expand_path(p.root) == store.root }&.name ||
         File.basename(File.dirname(store.root))
     end
 
-    # The daemon's registry names the run (read from its files, so a daemon
-    # that is down still knows its children's runs).
-    def in_daemon?(env, store, run) = !daemon_entry(env, store, run).nil?
+    # Whether pid, the run's lock holder, is the daemon's child: its registry
+    # entry names it (read from its files, so a daemon that is down still
+    # knows its children's runs), or has no pid yet (a launch under way),
+    # when the holder is no terminal's (it would advertise); or the log's
+    # latest run.started says so. An entry a crashed daemon left says
+    # nothing of a terminal that has taken the run since.
+    def in_daemon?(env, store, run, started, pid, advertised)
+      return true if started["holder"] == "daemon" && started["pid"] == pid && [nil, Socket.gethostname].include?(started["host"])
+
+      entry = daemon_entry(env, store, run) or return false
+      entry["pid"].nil? ? !advertised : entry["pid"] == pid
+    end
 
     # The daemon's registry entry for the run, or nil.
     def daemon_entry(env, store, run)
