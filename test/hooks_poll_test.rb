@@ -88,7 +88,7 @@ class HooksPollTest < Minitest::Test
     asked
     wf_poll # forwards; nothing to poll yet
     signals(*option_comments, comment("c1", "octocat", "02:00", text: "and fix .editorconfig"), up("o1", "octocat", "03:00"))
-    assert_equal [0, "fake  forwarded 0\n", ""], wf_poll
+    assert_equal [0, "fake  forwarded 0, closed 1\n", ""], wf_poll
 
     assert_equal [{ "key" => KEY, "ref" => "fake:#{KEY}" }], polls.last["items"]
     answer, = answers
@@ -262,7 +262,7 @@ class HooksPollTest < Minitest::Test
     assert_equal ["the question was already closed"], state.ignored.map { |i| i["why"] }
   end
 
-  def test_a_held_answer_is_kept_while_its_question_is_answered_in_wf
+  def test_a_held_answer_is_not_recorded_once_its_question_is_answered_in_wf
     asked
     wf_poll
     signals(*option_comments, up("o2", "octocat", "03:00"))
@@ -270,7 +270,7 @@ class HooksPollTest < Minitest::Test
     store.hold_run("r-1") { Wf::Actions::Reply.call(store: store, run: "r-1", text: "Spaces.", key: @key) }
     wf_poll
     assert_equal 1, answers.size
-    assert_equal 2, state.items[KEY]["pending"]["pick"] # for slice 05 to drop and note
+    refute state.items[KEY].key?("pending") # dropped and noted: hooks_close_test
   end
 
   # As a daemon started without a locale: the notes and the signals hold 👍.

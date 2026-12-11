@@ -146,4 +146,152 @@ class HooksCloseTest < Minitest::Test
     assert_equal "Answered in wf: picked Spaces.", outcome.text
     assert_equal "step_ended", outcome("r-1:9").kind
   end
+
+  # -- the close phase --
+
+  def test_a_question_answered_in_wf_is_closed_on_the_next_pass_and_polled_no_more
+    asked
+    wf_poll
+    reply(pick: 1)
+    @clock.sleep(30)
+    assert_equal [0, "fake  forwarded 0, closed 1\n"], wf_poll
+    close, = requests("close")
+    assert_equal({ "key" => KEY, "ref" => "fake:#{KEY}" }, close["item"])
+    assert_equal({ "kind" => "answered_local", "text" => "Answered in wf: picked Spaces." }, close["outcome"])
+    assert_equal "2026-11-16T22:00:30Z", item["closed_at"]
+
+    polls = requests("poll").size
+    picked_remotely
+    assert_equal [0, "fake  forwarded 0\n"], wf_poll
+    assert_equal [polls, 1, []], [requests("poll").size, requests("close").size, state.ignored]
+  end
+
+  def test_a_remote_answer_closes_its_item_in_the_pass_that_records_it
+    asked
+    wf_poll
+    picked_remotely
+    wf_poll
+    assert_equal [["answered_remote", "Answered via fake (octocat): picked Tabs."]], outcomes
+  end
+
+  def test_a_step_ending_closes_the_item
+    asked
+    wf_poll
+    append("step.entered", LEFT)
+    wf_poll
+    assert_equal [["step_ended", "Closed: step build ended before an answer."]], outcomes
+  end
+
+  def test_a_run_ending_closes_the_item
+    asked
+    wf_poll
+    append("run.ended", { "cause" => "error", "reason" => "interrupted", "rc" => 130 })
+    wf_poll(live: false)
+    assert_equal [["run_ended", "Closed: the run ended (error) before an answer."]], outcomes
+  end
+
+  def test_a_stale_or_paused_runs_question_stays_open_with_its_held_answer
+    asked
+    wf_poll
+    picked_remotely
+    wf_poll(live: false)
+    append("run.paused", { "by" => "owner" })
+    wf_poll(live: false)
+    assert_empty outcomes
+    assert_equal 2, item["pending"]["pick"]
+    refute item.key?("closed_at")
+  end
+
+  def held
+    asked
+    wf_poll
+    picked_remotely
+    wf_poll(live: false)
+    assert item["pending"]
+  end
+
+  def test_a_held_answer_whose_step_ended_is_dropped_and_noted
+    held
+    append("step.entered", LEFT)
+    wf_poll
+    assert_equal ["step_ended"], outcomes.map(&:first)
+    refute item.key?("pending")
+    assert_equal [[KEY, "octocat", "held answer dropped: the step ended"]], dropped
+  end
+
+  def test_a_held_answer_whose_run_ended_is_dropped_and_noted
+    held
+    append("run.ended", { "cause" => "done", "rc" => 0 })
+    wf_poll(live: false)
+    assert_equal [[KEY, "octocat", "held answer dropped: the run ended"]], dropped
+  end
+
+  def test_a_held_answer_to_a_question_answered_in_wf_is_dropped_and_noted
+    held
+    reply(pick: 1)
+    wf_poll
+    assert_equal [[KEY, "octocat", "held answer dropped: the question was answered in wf"]], dropped
+  end
+
+  def test_a_held_answer_to_a_question_answered_through_another_hook_is_dropped_and_noted
+    held
+    reply(pick: 1, via: { hook: "other", author: "octocat", url: nil })
+    wf_poll
+    assert_equal [[KEY, "octocat", "held answer dropped: the question was answered via other"]], dropped
+  end
+
+  # A pass cut short after recording the held answer left it in the state.
+  def test_a_held_answer_that_was_recorded_is_not_noted_as_dropped
+    held
+    reply(pick: 2, via: { hook: "fake", author: "octocat", url: URL })
+    wf_poll
+    assert_empty dropped
+    refute item.key?("pending")
+  end
+
+  def test_a_failing_close_is_the_hook_failing_and_is_retried
+    held
+    append("step.entered", LEFT)
+    script("close" => { "error" => "example/inbox#12: locked" })
+    assert_equal [1, "fake  failing: example/inbox#12: locked\n"], wf_poll
+    assert_equal [2, nil, []], [item["pending"]["pick"], item["closed_at"], state.ignored]
+    assert_equal "example/inbox#12: locked", state.error
+
+    script({})
+    assert_equal [0, "fake  forwarded 0, closed 1\n"], wf_poll
+    assert_nil state.error
+    assert_equal 1, dropped.size
+  end
+
+  # One item the service will not close does not keep the others open.
+  def test_a_refused_close_does_not_hold_up_the_other_items
+    asked
+    asked(run: "r-2")
+    store.hold_run("r-2") { wf_poll }
+    %w[r-1 r-2].each { |run| append("run.ended", { "cause" => "done", "rc" => 0 }, run: run) }
+    calls = []
+    call = lambda do |_hook, verb, body, **|
+      next { "signals" => [] } unless verb == "close"
+
+      calls << body[:item][:key]
+      calls.size == 1 ? raise(Wf::Hooks::Refused, "no") : {}
+    end
+    hook = Wf::Hooks::Hook.new(name: "fake", adapter: FAKE, whitelist: %w[octocat], settings: {})
+    error = assert_raises(Wf::Hooks::Failed) { Wf::Hooks::Pass.new(hook, env: @env, clock: @clock, key: @key, call: call).run }
+    assert_equal ["no", ["r-2:6@alpha", KEY]], [error.message, calls]
+    assert_equal [false, true], state.items.values.map { |i| i.key?("closed_at") }
+  end
+
+  def test_an_item_whose_runs_log_cannot_be_read_is_left_for_the_next_pass
+    asked
+    wf_poll
+    reply(pick: 1)
+    path = store.events_path("r-1")
+    log = File.read(path)
+    File.write(path, "junk\n#{log}")
+    Wf::Hooks::Close.new(Wf::Hooks::Hook.new(name: "fake"), state: state, call: ->(*) { flunk "closed" }, clock: @clock, now: "now").run
+    File.write(path, log)
+    wf_poll
+    assert_equal ["answered_local"], outcomes.map(&:first)
+  end
 end
