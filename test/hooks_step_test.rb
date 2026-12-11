@@ -2,6 +2,7 @@
 
 require "test_helper"
 require "support/acceptance"
+require "open3"
 
 # Trust and step hooks 04: a run waiting at an owner step goes out through a
 # hook that sends steps (Hooks::Kinds::Step), and a 👍 on one of its exits
@@ -699,6 +700,18 @@ class HooksStepTest < Minitest::Test
     store.hold_run("r-2") { assert_equal 0, wf_poll.first }
     assert_equal 1, requests("poll").last["protocol"]
     assert_equal 1, store.events("r-2").count { |e| e["type"] == "question.answered" }
+  end
+
+  # -- a locale that isn't UTF-8 (a service manager may set none) --
+
+  def test_a_pass_reads_a_project_noted_under_a_name_that_is_not_ascii
+    @env["LC_ALL"] = "C"
+    note = -> { Wf::Projects.new(@env).note(Struct.new(:name, :state_root, :checkout).new("größe", store.root, "#{@tmp}/größe")) }
+    waiting
+    note.call
+    out, err, st = store.hold_run("r-1") { Open3.capture3(@env, RbConfig.ruby, File.join(Wf::ROOT, "exe", "wf"), "hooks", "poll", unsetenv_others: true) }
+    assert_equal ["fake  forwarded 1\n", "", 0], [out, err, st.exitstatus]
+    assert_equal "r-1:9@größe", requests("forward").first["item"]["key"]
   end
 
   # -- end to end: acceptance/007's workflow, its owner away from the machine --
