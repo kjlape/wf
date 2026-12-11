@@ -17,6 +17,17 @@ module Wf
       runs.filter_map { |run, s, _| run if s.running? && live.include?(run) }.to_set
     end
 
+    # A live run (one live_runs lists) that the daemon does not hold is held
+    # by a terminal. held: the [root, run] pairs the daemon holds (its status's
+    # held; empty when it is not running), or nil when it could not be asked,
+    # which marks nothing. store: a Store, or Stores (a run id is routed).
+    def in_terminal?(store, run, held)
+      return false unless held
+
+      root, local = store.respond_to?(:route) ? store.route(run).then { |st, r| [st.root, r] } : [store.root, run]
+      !held.include?([root, local])
+    end
+
     # A run waiting on the owner: live, with an open owner turn that has no
     # report yet. opened: the runner's turn.started.
     Waiting = Struct.new(:run, :step, :exits, :question, :bound_key_id, :opened_at, keyword_init: true)

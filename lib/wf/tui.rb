@@ -31,7 +31,8 @@ module Wf
     # clean: run -> the one line a one-run clean printed (Clean.line).
     def start(store:, owner_key_id:, stdin:, out:, clock:, key: nil, stamp: -> { CodeStamp.of },
               exec: Kernel.method(:exec), argv: own_argv, env: ENV.to_h, clean: nil, trust: nil, workflow: nil,
-              workflows: nil, start: nil, adapter: nil, resolver: nil, resume: nil, paused: nil, stop: nil, daemon: nil)
+              workflows: nil, start: nil, adapter: nil, resolver: nil, resume: nil, paused: nil, stop: nil, daemon: nil,
+              detach: nil)
       painter = Painter.new(out)
       restart = lambda do
         stdin.cooked! if stdin.tty?
@@ -41,7 +42,7 @@ module Wf
         run(store: store, owner_key_id: owner_key_id, key: key, input: Input.new(stdin), painter: painter, clock: clock,
             stamp: stamp, restart: restart, clean: clean, trust: trust, workflow: workflow, workflows: workflows,
             start: start, adapter: adapter, resolver: resolver, resume: resume, paused: paused, stop: stop,
-            daemon: daemon)
+            daemon: daemon, detach: detach)
       end
       stdin.tty? ? stdin.raw { go.call } : go.call
     rescue Interrupt
@@ -70,12 +71,14 @@ module Wf
     # stop: why -> the notice, for S: starts a stop of every run on the
     # machine and returns at once (never waits, never kills).
     # daemon: -> App::Machine, asked on every poll for the top line.
+    # detach: run -> the notice, for y on D (a run a terminal holds): runs
+    # `wf detach <run>`, which may wait up to about 30 s.
     # adapter: the mux, for notifications of new inbox entries (with :notify).
     # resolver: ->(mux) { adapter } for g, given the viewed run's recorded mux
     # ({kind:, socket:}, Muxes.of_run).
     def run(store:, owner_key_id:, input:, painter:, clock:, interval: 1, key: nil, stamp: nil, restart: nil,
             clean: nil, trust: nil, workflow: nil, workflows: nil, start: nil, adapter: nil, resolver: nil, resume: nil,
-            paused: nil, stop: nil, daemon: nil)
+            paused: nil, stop: nil, daemon: nil, detach: nil)
       app = App.new(owner_key_id: owner_key_id, state_dir: store.root)
       painter.open
       closed = false
@@ -118,6 +121,7 @@ module Wf
         if app.resume
           app = app.update(App::Resumed.new(text: resume_notice(app.resume.paused ? paused : resume, app.resume.run)))
         end
+        app = app.update(App::Detached.new(text: detach_notice(detach, app.detach.run))) if app.detach
         app = app.update(App::Stopped.new(text: stop ? stop.call(app.stop.why) : "wf: cannot stop runs here")) if app.stop
         next unless app.submit
 
@@ -137,6 +141,9 @@ module Wf
 
       result.tab ? "resuming #{run} in #{result.word} #{result.tab}" : "resuming #{run} in the daemon"
     end
+
+    # y on D: the notice for what detach (run -> its line) said.
+    def detach_notice(detach, run) = detach ? detach.call(run) : "wf: cannot detach runs here"
 
     # nil once focused, else why not, or the adapter's own notice (tmux's
     # attach command, cycle multiplexers 08). Through the mux the run
@@ -238,10 +245,13 @@ module Wf
 
     # The inbox always (a from the run view needs its entry), plus the run
     # view or the runs list when the App shows one.
+    # machine's held marks the runs a terminal holds.
     def poll(store, owner_key_id, now, app = nil, outdated: false, untrusted: nil, behind: nil, machine: nil)
-      App::Poll.new(entries: Views::Inbox.build(store, owner_key_id: owner_key_id, now: now), now: now,
-                    view: app&.viewing && Views::Run.build(store, run: app.viewing, now: now),
-                    runs: (Views::Runs.build(store, now: now) if app&.mode == :runs), live: store.live_runs.size,
+      held = machine&.held
+      App::Poll.new(entries: Views::Inbox.build(store, owner_key_id: owner_key_id, now: now, held: held), now: now,
+                    view: app&.viewing && Views::Run.build(store, run: app.viewing, now: now, held: held),
+                    runs: (Views::Runs.build(store, now: now, held: held) if app&.mode == :runs),
+                    live: store.live_runs.size,
                     outdated: outdated, untrusted: untrusted, behind: behind, machine: machine)
     rescue Store::Error => e
       App::Poll.new(entries: nil, now: now, error: e.message, outdated: outdated, untrusted: untrusted, behind: behind,

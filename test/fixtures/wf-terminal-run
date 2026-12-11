@@ -15,10 +15,39 @@ require_relative "../support/no_tmux"
 # No tmux the run starts reaches a server outside the test's (no_tmux.rb).
 WfTestNoTmux.child!
 
+# Detach tests (cycle detach 02): once the runner's detach flag is set, the
+# file $WF_TEST_DETACH_SEEN names is written, so a script step can wait for
+# the request before it ends.
+seen = ENV.fetch("WF_TEST_DETACH_SEEN", "")
+unless seen.empty?
+  Wf::DetachSignal.prepend(Module.new do
+    define_method(:asked!) do |via|
+      super(via).tap { File.write(seen, via) }
+    end
+  end)
+end
+
+# Detach tests: how long the runner waits for the daemon's answer.
+wait = ENV.fetch("WF_TEST_HANDOVER_WAIT", "")
+unless wait.empty?
+  Wf::Runner.send(:remove_const, :HANDOVER_WAIT)
+  Wf::Runner.const_set(:HANDOVER_WAIT, wait.to_f)
+end
+
+# Detach tests (cycle detach 03): the fake adapter's script from the YAML
+# file $WF_TEST_TERMINAL_SCRIPT names, if any; each sleep plays its next tick.
+require "yaml"
+path = ENV.fetch("WF_TEST_TERMINAL_SCRIPT", "")
+script = path.empty? ? {} : YAML.safe_load_file(path)
+
 dir, *args = ARGV
 clock = Wf::Clock.new
+ticks = []
+clock.define_singleton_method(:on_tick) { |&block| ticks << block }
 clock.define_singleton_method(:sleep) do |seconds|
   super([seconds, 0.01].min)
+  ticks.each(&:call)
 end
-adapter = Wf::Adapters::Fake.new({}, clock: Wf::FakeClock.new, post: ->(*) { 0 })
+# $WF_TEST_HERDR: the real herdr adapter, over the herdr $HERDR_BIN_PATH names.
+adapter = Wf::Adapters::Fake.new(script, clock: clock, post: ->(*) { 0 }) unless ENV.key?("WF_TEST_HERDR")
 exit Wf::CLI.start(args, env: ENV.to_h, cwd: dir, out: $stdout, err: $stderr, clock: clock, adapter: adapter)

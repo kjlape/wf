@@ -279,7 +279,7 @@ class TuiDaemonTest < Minitest::Test
     r = start("fix", "x")
     held(r.run)
     wait_for { store.live?(r.run) }
-    assert_equal Wf::Tui::App::Machine.new, machine
+    assert_equal Wf::Tui::App::Machine.new(held: Set[[store.root, r.run]]), machine
     notice = cli.send(:tui_stop, "kernel update")
     assert_equal "stopping (kernel update): every run pauses at its next step", notice
     assert_equal "kernel update", flag.request[:why]
@@ -289,12 +289,12 @@ class TuiDaemonTest < Minitest::Test
     assert_includes [0, 1], m.to_pause # 1 until the run pauses
     wait_for { state(r.run).state == :paused }
     wait_for { !Wf::Daemon::Client.running?(@env) } # the daemon exits once childless
-    assert_equal Wf::Tui::App::Machine.new(stopping: true, why: "kernel update", to_pause: 0), machine
+    assert_equal Wf::Tui::App::Machine.new(stopping: true, why: "kernel update", to_pause: 0, held: Set.new), machine
   end
 
   def test_a_stop_without_a_daemon_writes_the_request
     assert_equal "stopping: every run pauses at its next step", cli.send(:tui_stop, nil)
-    assert_equal Wf::Tui::App::Machine.new(stopping: true), machine
+    assert_equal Wf::Tui::App::Machine.new(stopping: true, held: Set.new), machine
     refute Wf::Daemon::Stopping.waiting?(@env), "S kept the stopping lock: no start could follow"
   end
 
@@ -306,5 +306,16 @@ class TuiDaemonTest < Minitest::Test
     c = cli
     c.define_singleton_method(:tui_daemon_version) { |_status| "0.3.0" }
     assert_equal "0.3.0", c.send(:tui_machine).version
+  end
+
+  # It holds its lock and does not answer: nothing says which runs it holds.
+  def test_a_daemon_that_does_not_answer_leaves_the_held_runs_unknown
+    assert_empty machine.held, "no daemon holds no run"
+    lock = Wf::Daemon::Paths.new(@env).lock
+    FileUtils.mkdir_p(File.dirname(lock))
+    File.open(lock, File::RDWR | File::CREAT) do |f|
+      f.flock(File::LOCK_EX)
+      assert_nil machine.held
+    end
   end
 end

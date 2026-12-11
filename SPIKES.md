@@ -172,7 +172,7 @@ For the multiplexers pitch: how a tmux adapter does each `Adapter` operation, un
 **cwd (LEAKS §10).**
 - tmux behaves like herdr. A nonexistent or unreadable `-c` dir is **not an error**: exit 0, and the pane opens in `$HOME`. This held for both `new-window` and `new-session`.
 - `#{pane_start_path}` echoes the *requested* path even when it failed, so never check it.
-- `#{pane_current_path}` is the real cwd (the realpath, with symlinks resolved), and it is right already in the `-P -F` output at creation.
+- `#{pane_current_path}` is the real cwd (the realpath, with symlinks resolved), and it is usually right already in the `-P -F` output at creation. On a busy machine tmux can answer before the forked shell has taken its terminal, and prints an empty path; asked again a moment later, it knows.
 - The post-launch check is therefore `File.realpath(pane_current_path) == File.realpath(cwd)`, or close the window and refuse, as herdr does.
 - A relative `-c` resolves against the calling process's cwd.
 

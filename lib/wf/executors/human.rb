@@ -29,6 +29,7 @@ module Wf
           report = @r.projection.report
           unless report && report["step"] == step.name && report["turn"] == TURN
             @r.pause_if_stopping!(waiting: "owner")
+            @r.detach_if_asked!(waiting: "owner")
             next
           end
 

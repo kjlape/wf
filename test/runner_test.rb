@@ -195,8 +195,9 @@ class RunnerTest < Minitest::Test
       assert_equal "claude --name dev", opened["command"]
       assert_equal "TESTDIR/sub", opened["cwd"]
       env = at.adapter.launches.first[:env]
-      assert_equal %w[PATH WF_DAEMON_RUN WF_ROLE WF_RUN WF_STATE_DIR WF_WORKTREE], env.keys.sort
+      assert_equal %w[PATH WF_DAEMON_CHILD WF_DAEMON_RUN WF_ROLE WF_RUN WF_STATE_DIR WF_WORKTREE], env.keys.sort
       assert_nil env["WF_DAEMON_RUN"], "the id the daemon handed this run is not the agent's"
+      assert_nil env["WF_DAEMON_CHILD"], "a wf run the agent starts is a terminal's, not the daemon's child"
       assert env["PATH"].start_with?("#{Wf::CLI::BIN_DIR}:")
     end
   end
@@ -421,6 +422,68 @@ class RunnerTest < Minitest::Test
       assert_equal %w[owner owner], events.select { |e| e["type"] == "step.reported" && e["payload"]["step"] == "approve" }
                                           .map { |e| e["author"] }
       assert_equal({ "cause" => "done", "rc" => 0 }, events.last["payload"])
+    end
+  end
+
+  # The start-up line says how to move a terminal's run to the daemon (cycle
+  # detach 07); a daemon child's log keeps the plain line.
+  DONE_TURN = { "on_prompt" => [[{ "status" => "busy" }, { "post" => { "exit" => "done", "text" => "ok" } },
+                                 { "status" => "idle" }]] }.freeze
+
+  def run_hello(script, terminal:, key: false)
+    with_tmp do |tmp|
+      dir = File.join(tmp, "at")
+      FileUtils.mkdir_p(dir)
+      File.write(File.join(dir, "workflow.rb"), HELLO)
+      File.write(File.join(dir, "script.yml"),
+                 JSON.parse(JSON.generate({ "run" => { "workflow" => "fix", "request" => "do it" } }.merge(script))).to_yaml)
+      work = File.join(tmp, "work")
+      FileUtils.mkdir_p(work)
+      yield AcceptanceRun.new(dir, work).call { |a|
+        a.terminal = terminal
+        a.key = key
+      }
+    end
+  end
+
+  def test_a_terminal_start_says_how_to_detach_the_run
+    run_hello(DONE_TURN, terminal: true, key: true) do |at|
+      assert_equal 0, at.rc
+      assert_includes at.log.string, "wf: r-0001 started (fix); wf detach r-0001 or Ctrl-\\ moves it to the daemon\n"
+      refute_includes at.log.string, "started: workflow"
+    end
+  end
+
+  def test_a_daemon_childs_start_keeps_the_plain_line
+    run_hello(DONE_TURN, terminal: false) do |at|
+      assert_equal 0, at.rc
+      assert_includes at.log.string, "wf: run r-0001 started: workflow fix\n"
+      refute_includes at.log.string, "wf detach"
+    end
+  end
+
+  def test_a_terminal_resume_says_how_to_detach_the_run_at_the_end_of_its_resumed_line
+    run_hello(DONE_TURN.merge("stop_after" => { "type" => "turn.started" }), terminal: true, key: true) do |at|
+      assert_equal 0, at.rc
+      assert_match(/^wf: run r-0001 resumed: workflow fix, [^\n]*; wf detach r-0001 or Ctrl-\\ moves it to the daemon\n/, at.log.string)
+    end
+  end
+
+  # A terminal runner whose stdin is no tty does not trap Ctrl-\.
+  def test_without_the_key_neither_line_names_it
+    run_hello(DONE_TURN, terminal: true) do |at|
+      assert_includes at.log.string, "wf: r-0001 started (fix); wf detach r-0001 moves it to the daemon\n"
+    end
+    run_hello(DONE_TURN.merge("stop_after" => { "type" => "turn.started" }), terminal: true) do |at|
+      assert_match(/^wf: run r-0001 resumed: workflow fix, [^\n]*; wf detach r-0001 moves it to the daemon\n/, at.log.string)
+    end
+  end
+
+  def test_a_daemon_childs_resume_says_nothing_of_detach
+    run_hello(DONE_TURN.merge("stop_after" => { "type" => "turn.started" }), terminal: false) do |at|
+      assert_equal 0, at.rc
+      assert_includes at.log.string, "wf: run r-0001 resumed: workflow fix"
+      refute_includes at.log.string, "wf detach"
     end
   end
 end

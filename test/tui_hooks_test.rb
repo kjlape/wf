@@ -135,9 +135,10 @@ class TuiHooksTest < Minitest::Test
     File.write(Wf::Hooks::State.path(name, env), text.is_a?(String) ? text : JSON.generate(text))
   end
 
+  # Without held, the runs the daemon holds: that is tui_detach_cli_test's.
   def read(env, cwd: env["HOME"])
     Wf::CLI.new(env: env, cwd: cwd, out: StringIO.new, err: StringIO.new, clock: Wf::FakeClock.new)
-           .send(:tui_machine)
+           .send(:tui_machine).with(held: nil)
   end
 
   def test_the_machine_has_the_failing_hooks_and_every_hooks_ignored_replies_oldest_first

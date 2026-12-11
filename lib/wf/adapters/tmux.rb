@@ -1,8 +1,8 @@
 # frozen_string_literal: true
 
-require "open3"
 require "shellwords"
 require_relative "../adapter"
+require_relative "../subprocess"
 
 module Wf
   module Adapters
@@ -16,25 +16,37 @@ module Wf
       # tmux prints a tab in -F's output as _, so fields are split on |; the
       # tag is a run id and the pid a number.
       PANE = '#{@wf_run}|#{pane_pid}|#{pane_current_command}' # rubocop:disable Lint/InterpolationCheck
+      # A session's windows: the run each is tagged for, and the run whose
+      # session opened with it.
+      WINDOW = '#{session_name}|#{@wf_run}|#{@wf_first}|#{window_id}|#{pane_id}' # rubocop:disable Lint/InterpolationCheck
       START_WAIT = 60 # seconds send_text waits for the agent to take the foreground
       SETTLE = 1.0 # seconds between the agent taking the foreground and its first prompt
       POLL = 0.2
+      PATH_WAIT = 5 # seconds a new pane with no path yet is asked for it again
+      PANE_PATH = '#{pane_id}|#{pane_current_path}' # rubocop:disable Lint/InterpolationCheck
       # The target, or its server, is not there: the window is gone.
       GONE = /can't find|no server running|error connecting/
 
       # Runs one tmux CLI call, without the caller's TMUX and TMUX_PANE, so a
       # plain `tmux` never drifts to the server the caller sits in (D18),
-      # unless env: gives them (the TUI's host, and its switch-client).
+      # unless env: gives them (the TUI's host, and its switch-client), and
+      # without what the daemon tells its children: a server the call starts
+      # keeps its environment for every window, the owner's too. That is its
+      # mark and run id, and in the daemon's child (daemon_child:) also
+      # WF_STATE_DIR, the run's project's; a terminal's is the owner's own.
       # Injectable for tests.
       class Shell
         UNSET = { "TMUX" => nil, "TMUX_PANE" => nil }.freeze
 
-        def initialize(bin)
+        def initialize(bin, daemon_child: false)
           @bin = bin
+          @unset = { Daemon::CHILD_MARK => nil, "WF_DAEMON_RUN" => nil }
+          @unset["WF_STATE_DIR"] = nil if daemon_child
         end
 
         def call(*args, stdin: nil, env: UNSET)
-          out, err, st = Open3.capture3(env, @bin, *args, stdin_data: stdin.to_s)
+          env = @unset.merge(env)
+          out, err, st = Subprocess.capture3(env, @bin, *args, stdin_data: stdin.to_s)
           [out, err, st.exitstatus]
         rescue Errno::ENOENT
           raise Adapter::Missing, "tmux: #{@bin} not found on PATH"
@@ -54,13 +66,14 @@ module Wf
       # The tty's foreground process group, from the pane's shell pid; nil
       # when the process is gone.
       TPGID = lambda do |pid|
-        out, = Open3.capture2("ps", "-o", "tpgid=", "-p", pid.to_s)
+        out, = Subprocess.capture3("ps", "-o", "tpgid=", "-p", pid.to_s)
         out.strip.empty? ? nil : out.to_i
       end
 
       # host: the TUI's own tmux (Muxes.host): every call keeps the env's TMUX
       # and TMUX_PANE, so it reaches $TMUX's server; socket: is ignored.
-      def initialize(env:, invocation_dir:, socket: nil, bin: "tmux", shell: Shell.new(bin), tpgid: TPGID,
+      def initialize(env:, invocation_dir:, socket: nil, bin: "tmux",
+                     shell: Shell.new(bin, daemon_child: Daemon.child?(env)), tpgid: TPGID,
                      sleep: ->(s) { Kernel.sleep(s) }, now: -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) },
                      host: false)
         super()
@@ -102,7 +115,8 @@ module Wf
       end
 
       # The run's session, wf-<project>-<run>; returns its id. Its initial
-      # window is kept for the first launch (D21).
+      # window is kept for the first launch (D21), marked in case another
+      # runner makes it: a run can be detached before its first agent.
       def group(path:, repo:, label:) # rubocop:disable Lint/UnusedMethodArgument
         session = session_name(label)
         begin
@@ -113,10 +127,8 @@ module Wf
           raise Error, "tmux: a tmux session named #{session} already exists; the run was not started"
         end
         id, window, pane, actual = out.chomp.split(" ", 4)
-        unless same_dir?(actual, path)
-          tmux("kill-session", "-t", id)
-          raise Error, "tmux: opened the session in #{actual} instead of #{path}; the agent was not started"
-        end
+        check_path("session", actual, path, pane) { kill("kill-session", "-t", id) }
+        tmux("set-option", "-w", "-t", window, "@wf_first", label)
         @firsts[id] = [window, pane]
         @sessions[id] = id
       end
@@ -212,11 +224,7 @@ module Wf
       # Kills the handle's window, unless it carries another run's tag (ids
       # are reused after a server restart, D25).
       def close(handle)
-        return unless window_exists?(handle)
-
-        tmux("kill-window", "-t", handle.window_id)
-      rescue CommandError => e
-        raise unless e.stderr.match?(GONE)
+        kill("kill-window", "-t", handle.window_id) if window_exists?(handle)
       end
 
       def window_exists?(handle) = !pane_info(handle.window_id, handle.run).nil?
@@ -262,14 +270,49 @@ module Wf
         out = tmux("new-window", "-d", "-t", "#{session}:", "-n", label, "-c", cwd, *vars, "-P", "-F", FORMAT)
         _, window, pane, actual = out.chomp.split(" ", 4)
         # A missing -c opens the window in $HOME, with exit 0.
-        unless same_dir?(actual, cwd)
-          tmux("kill-window", "-t", window)
-          raise Error, "tmux: opened the window in #{actual} instead of #{cwd}; the agent was not started"
-        end
+        check_path("window", actual, cwd, pane) { kill("kill-window", "-t", window) }
         handle = Handle.new(window, pane, tag)
         tag(handle)
         type(handle, env["PATH"] ? "export PATH=#{quote(env["PATH"])}; #{command}" : command)
         handle
+      end
+
+      # Refuses a new session or window that opened anywhere but in dir. The
+      # block closes it, also when the check itself is cut short (Ctrl-C).
+      def check_path(thing, actual, dir, pane)
+        actual = await_path(pane) if actual.to_s.empty?
+        opened = same_dir?(actual, dir)
+        return if opened
+
+        raise Error, "tmux: opened the #{thing} in #{actual} instead of #{dir}; the agent was not started"
+      ensure
+        yield unless opened
+      end
+
+      # A new pane's path, or "" once its wait is over or the pane is gone.
+      # tmux reads it from the terminal's foreground process, and prints none
+      # when it answers before the forked shell has taken the terminal, as on
+      # a busy machine.
+      def await_path(pane)
+        deadline = @now.call + PATH_WAIT
+        loop do
+          lines = tmux("list-panes", "-t", pane, "-F", PANE_PATH).lines.map { |l| l.chomp.split("|", 2) }
+          path = lines.assoc(pane)&.last.to_s
+          return path if !path.empty? || @now.call >= deadline
+
+          @sleep.call(POLL)
+        end
+      rescue CommandError => e
+        raise unless e.stderr.match?(GONE)
+
+        ""
+      end
+
+      # What is gone already needs no closing.
+      def kill(*args)
+        tmux(*args)
+      rescue CommandError => e
+        raise unless e.stderr.match?(GONE)
       end
 
       def tag(handle)
@@ -343,8 +386,16 @@ module Wf
         @sessions[recorded] = our_session?(recorded, run) ? recorded : group(path: cwd, repo: nil, label: run)
       end
 
+      # Named for the run; whatever the project part, which is $WF_PROJECT
+      # only in some runners' environment. Finds its initial window too, if
+      # no agent has been launched there yet.
       def our_session?(id, run)
-        tmux("list-windows", "-t", id, "-F", '#{session_name}').lines.first&.chomp == session_name(run) # rubocop:disable Lint/InterpolationCheck
+        windows = tmux("list-windows", "-t", id, "-F", WINDOW).lines.map { |l| l.chomp.split("|", 5) }
+        return false unless windows.dig(0, 0).to_s.match?(/\Awf-.*-#{Regexp.escape(run)}\z/)
+
+        first = windows.find { |_, tag, mark| tag.empty? && mark == run }
+        @firsts[id] = first.last(2) if first
+        true
       rescue CommandError => e
         raise unless e.stderr.match?(GONE)
 

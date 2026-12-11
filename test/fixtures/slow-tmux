@@ -1,0 +1,29 @@
+#!/bin/sh
+# A tmux for tests of a run's own terminal, and the ps its adapter asks (by
+# the name it is run as): one session with one window, whose agent holds its
+# foreground at once. Once $HOME/hang-tmux (hang-ps) holds a number of
+# seconds, the next `tmux list-panes` (ps) hangs that long, its pid in
+# $HOME/in-flight meanwhile. Only their output is faked; the process is as
+# real as theirs to a signal. Each call is noted in $HOME/tmux-calls.
+name=$(basename "$0")
+echo "$name $*" >> "$HOME/tmux-calls"
+hang() {
+  if mv "$HOME/hang-$name" "$HOME/hung" 2>/dev/null; then
+    echo $$ > "$HOME/in-flight.tmp" && mv "$HOME/in-flight.tmp" "$HOME/in-flight"
+    sleep "$(cat "$HOME/hung")" || exit
+  fi
+}
+case "$name $1" in
+"ps "*) hang; echo 200 ;;
+"tmux -V") echo "tmux 3.7b" ;;
+"tmux new-session")
+  while [ "$1" != -c ]; do shift; done
+  echo '$4 @7 %9' "$2"
+  ;;
+"tmux set-option") echo "$6" > "$HOME/tmux-tag" ;;
+"tmux list-panes")
+  hang
+  echo "$(cat "$HOME/tmux-tag")|100|claude"
+  ;;
+"tmux load-buffer") cat > /dev/null ;;
+esac

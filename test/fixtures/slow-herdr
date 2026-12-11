@@ -1,0 +1,22 @@
+#!/bin/sh
+# A herdr for tests of a run's own terminal: one agent tab, idle until it is
+# prompted, then at work. Once $HOME/hang holds a number of seconds, the next
+# `agent get` hangs that long, its pid in $HOME/in-flight meanwhile. Only
+# herdr's output is faked; the process is as real as herdr's to a signal.
+case "$1 $2" in
+"status --json") echo '{"client":{},"server":{"running":true,"compatible":true}}' ;;
+"tab create") echo '{"result":{"tab":{"tab_id":"fake-tab-1"},"root_pane":{"pane_id":"fake-pane-1"}}}' ;;
+"agent prompt") touch "$HOME/prompted" ;;
+"agent get")
+  if mv "$HOME/hang" "$HOME/hung" 2>/dev/null; then
+    echo $$ > "$HOME/in-flight.tmp" && mv "$HOME/in-flight.tmp" "$HOME/in-flight"
+    exec sleep "$(cat "$HOME/hung")"
+  fi
+  status=idle
+  [ -f "$HOME/prompted" ] && status=working
+  echo '{"result":{"agent":{"agent":"claude","agent_status":"'$status'","state_change_seq":1}}}'
+  ;;
+"pane process-info")
+  echo '{"result":{"process_info":{"foreground_process_group_id":2,"shell_pid":1,"foreground_processes":[{"name":"claude"}]}}}'
+  ;;
+esac

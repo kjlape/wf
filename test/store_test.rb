@@ -192,6 +192,21 @@ class StoreTest < Minitest::Test
     end
   end
 
+  # Cycle detach 02 (Q1): a runner that traps the detach signal says so in
+  # its lock, `<pid> <run> detach`; wf detach signals no other.
+  def test_a_lock_held_for_a_runner_that_can_be_detached_says_so
+    with_tmp do |dir|
+      s = store(dir)
+      s.claim_run(Wf::SequenceIds.new(["r-1"]), detach: true) do
+        assert_equal "#{Process.pid} r-1 detach\n", File.read(s.run_lock_path("r-1"))
+      end
+      s.hold_run("r-1", detach: true) do
+        assert_equal "#{Process.pid} r-1 detach\n", File.read(s.run_lock_path("r-1"))
+      end
+      s.hold_run("r-1") { assert_equal "#{Process.pid} r-1\n", File.read(s.run_lock_path("r-1")) }
+    end
+  end
+
   def test_holding_an_existing_runs_lock
     with_tmp do |dir|
       s = store(dir)

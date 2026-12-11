@@ -160,6 +160,89 @@ class RunViewTest < Minitest::Test
     end
   end
 
+  # Cycle detach 05: a terminal's runner (pid 100) hands the run over.
+  def detach(store, run, via: "command")
+    store.append(run, type: "run.detached", author: "runner",
+                      payload: { "by" => "owner", "via" => via, "step" => "verify", "waiting" => nil })
+  end
+
+  def resume(store, run, pid)
+    store.append(run, type: "run.started", author: "runner", payload: { "cause" => "resume", "pid" => pid })
+  end
+
+  def detached_lines(store, run, now)
+    Wf::Views::Run.header_lines(Wf::Views::Run.build(store, run: run, now: now).header)
+  end
+
+  def test_a_run_detached_to_the_daemon_says_when_and_how_and_is_not_resumed
+    with_store do |store, clock|
+      running(store, "r-1")
+      store.append("r-1", type: "run.started", author: "runner", payload: { "cause" => "start", "pid" => 100 })
+      detach(store, "r-1")
+      resume(store, "r-1", 200)
+      view = Wf::Views::Run.build(store, run: "r-1", now: clock.now)
+      assert_nil view.header.resumed
+      in_utc do
+        lines = Wf::Views::Run.header_lines(view.header)
+        assert_includes lines, "detached: 2026-11-16 22:00 to the daemon (via wf detach)"
+        refute(lines.any? { |l| l.start_with?("resumed") })
+      end
+    end
+  end
+
+  def test_a_run_detached_with_the_key_names_ctrl_backslash
+    with_store do |store, clock|
+      running(store, "r-1")
+      store.append("r-1", type: "run.started", author: "runner", payload: { "cause" => "start", "pid" => 100 })
+      detach(store, "r-1", via: "key")
+      resume(store, "r-1", 200)
+      in_utc do
+        assert_includes detached_lines(store, "r-1", clock.now), "detached: 2026-11-16 22:00 to the daemon (via Ctrl-\\)"
+      end
+    end
+  end
+
+  def test_a_crash_resume_still_counts_beside_a_detach
+    with_store do |store, clock|
+      running(store, "r-1")
+      store.append("r-1", type: "run.started", author: "runner", payload: { "cause" => "start", "pid" => 100 })
+      resume(store, "r-1", 150)
+      detach(store, "r-1")
+      resume(store, "r-1", 200)
+      in_utc do
+        lines = detached_lines(store, "r-1", clock.now)
+        assert_includes lines, "resumed:  1×"
+        assert_includes lines, "detached: 2026-11-16 22:00 to the daemon (via wf detach)"
+      end
+    end
+  end
+
+  # Another wf resume, in a terminal, took the run in the handover's window
+  # (run.started's holder): nothing moved to the daemon.
+  def test_a_detach_another_terminal_took_is_a_resume_and_no_move
+    with_store do |store, clock|
+      running(store, "r-1")
+      store.append("r-1", type: "run.started", author: "runner", payload: { "cause" => "start", "pid" => 100 })
+      detach(store, "r-1")
+      store.append("r-1", type: "run.started", author: "runner",
+                          payload: { "cause" => "resume", "pid" => 200, "holder" => "terminal" })
+      lines = detached_lines(store, "r-1", clock.now)
+      refute(lines.any? { |l| l.start_with?("detached") })
+      assert_includes lines, "resumed:  1×"
+    end
+  end
+
+  def test_a_detach_the_runner_kept_shows_no_move_and_no_resume
+    with_store do |store, clock|
+      running(store, "r-1")
+      store.append("r-1", type: "run.started", author: "runner", payload: { "cause" => "start", "pid" => 100 })
+      detach(store, "r-1")
+      resume(store, "r-1", 100)
+      lines = detached_lines(store, "r-1", clock.now)
+      refute(lines.any? { |l| l.start_with?("detached") || l.start_with?("resumed") })
+    end
+  end
+
   def test_anomalies_are_listed
     with_store do |store, clock|
       running(store, "r-1")
@@ -224,6 +307,25 @@ class RunViewTest < Minitest::Test
       assert_equal [%w[run.resumed by=owner], %w[run.recovered by=daemon]],
                    view.tail.select { |e| %w[run.resumed run.recovered].include?(e.type) }
                        .map { |e| [e.type, e.summary.split.first] }
+    end
+  end
+
+  # held: the [root, run] pairs the daemon holds (Views.in_terminal?).
+  def test_a_live_run_the_daemon_does_not_hold_is_in_a_terminal
+    with_store do |store, clock|
+      running(store, "r-1")
+      view = ->(held) { store.hold_run("r-1") { Wf::Views::Run.build(store, run: "r-1", now: clock.now, held: held) } }
+      assert_equal "state:    running  [in a terminal]", Wf::Views::Run.header_lines(view.call(Set.new).header)[1]
+      assert_equal "state:    running", Wf::Views::Run.header_lines(view.call(Set[[store.root, "r-1"]]).header)[1]
+      assert_equal "state:    running", Wf::Views::Run.header_lines(view.call(nil).header)[1]
+    end
+  end
+
+  def test_a_stale_run_is_never_in_a_terminal
+    with_store do |store, clock|
+      running(store, "r-1")
+      view = Wf::Views::Run.build(store, run: "r-1", now: clock.now, held: Set.new)
+      assert_equal [:stale, false], [view.header.state, view.header.terminal]
     end
   end
 end
