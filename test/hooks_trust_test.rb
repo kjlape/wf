@@ -294,6 +294,34 @@ class HooksTrustTest < Minitest::Test
     assert_empty state.drafts
   end
 
+  # -- half made --
+
+  # The adapter says it made the item but not all of it.
+  def half_made = Wf::Hooks::Refused.new("HTTP 502", ref: "ref", url: "u")
+
+  def test_an_item_left_half_made_is_sent_again_until_it_is_whole
+    refused("add a button")
+    @answers["forward"] = half_made
+    pass
+    first = sent[0]
+    refused("rename the menu")
+    pass
+    assert_equal [%w[forward], [first]], [verbs, sent], "neither polled nor added to"
+    @answers.clear
+    assert_nil pass
+    assert_equal [%w[forward add poll], [first]], [verbs, sent]
+    assert_equal [@code.digest, %w[w-1 w-2], nil], item.values_at("digest", "runs", "unfinished")
+  end
+
+  def test_an_item_left_half_made_closes_with_its_request
+    refused("add a button")
+    @answers["forward"] = half_made
+    pass
+    started
+    pass
+    assert_equal [%w[close], ["Trusted in wf. Started run r-1."]], [verbs, closed]
+  end
+
   # -- runs added --
 
   def test_a_second_run_is_added_to_the_open_item_once

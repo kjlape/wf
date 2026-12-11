@@ -94,7 +94,8 @@ module Wf
 
         # Nil while a run is being started, or waits for the daemon to.
         def ended(key, item)
-          request = find(key, item) or return lost(item)
+          # One never sent whole has no digest, nor anything said on it.
+          request = find(key, (item unless item["unfinished"])) or return lost(item)
           request = settled(key, request)
           case request["ended"]
           when "trusted" then closing("trusted", started(TRUSTED, request))
@@ -125,10 +126,10 @@ module Wf
           runs.any? { |run| File.directory?(run["dir"]) } ? runs : []
         end
 
-        # Whether its item has been sent. One deleted on the service is sent
+        # Whether its item has been sent, whole. One deleted on the service is sent
         # anew once a run is refused again, and has 7 days again.
         def out?(key, request)
-          item = @state.items[key] or return false
+          item = @state.out[key] or return false
           return true unless item["gone_at"] && request["refused_at"].to_s >= item["gone_at"]
 
           @state.items.delete(key)
