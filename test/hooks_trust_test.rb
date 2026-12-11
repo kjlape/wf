@@ -154,7 +154,7 @@ class HooksTrustTest < Minitest::Test
   def test_code_trusted_during_the_pass_sends_nothing
     refused("add a button")
     other = Wf::Bundle.new("workflow.rb" => OTHER)
-    refused("rename the menu", code: other)
+    refused("rename the menu", code: other, dir: checkout("another", OTHER))
     @answers["forward"] = ->(_) { trust.trust!(other.digest) && { "ref" => "ref", "url" => "u" } }
     pass
     assert_equal ["add a button"], sent.map { |i| words(i).join("\n")[/request    (.+)/, 1] }
@@ -423,7 +423,7 @@ class HooksTrustTest < Minitest::Test
     refused("add a button")
     refused("raise the limit", workflow: "fxi")
     refused("drop the old API", workflow: "gated", dir: newer)
-    refused("one more", dir: newer)
+    refused("one more", dir: checkout("newer still", OTHER))
     refused("by hand")
     pass
     waiting.withdraw(dir: checkout("storefront"), workflow: "fix", request: "by hand", inputs: {}, digest: @code.digest)

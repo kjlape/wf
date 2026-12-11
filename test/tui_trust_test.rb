@@ -376,7 +376,7 @@ class TuiTrustTest < Minitest::Test
       waiting.wait
       assert_empty asked
       after = frames.find { |f| f.last == "workflow.rb changed while you read it; t again" }
-      assert_includes after, "trusting this starts 2 waiting runs"
+      assert_includes after, "trusting this starts 3 waiting runs", "the one that waited for the code before, too"
     end
   end
 

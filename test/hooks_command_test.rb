@@ -224,16 +224,17 @@ class HooksCommandTest < Minitest::Test
     with_env do |env, dir|
       config(env, "#{hook("github", "a")}sends = [\"trust\"]\n#{hook("fizzy", "b")}")
       list = -> { wf(env)[1].lines(chomp: true).map { |l| l[/  .*/] if l.start_with?("  ") }.compact }
-      refuse = lambda do |request, ago, code: HELLO, workflow: "fix"|
+      FileUtils.mkdir_p(elsewhere = File.join(dir, "elsewhere"))
+      refuse = lambda do |request, ago, code: HELLO, workflow: "fix", at: dir|
         Wf::Waiting.new(env, clock: Wf::FakeClock.new(NOW - ago))
-                   .keep(root: "/r", project: "acme/storefront", dir: dir, workflow: workflow, request: request, inputs: {},
+                   .keep(root: "/r", project: "acme/storefront", dir: at, workflow: workflow, request: request, inputs: {},
                          bundle: Wf::Bundle.new("workflow.rb" => code))
       end
       assert_empty list.call
       refute Dir.exist?(Wf::Waiting.dir(env)), "listing writes nothing"
 
       trusted = Wf::Bundle.new("workflow.rb" => "# trusted\n")
-      refuse.call("for the daemon to start", 9000, code: trusted.main)
+      refuse.call("for the daemon to start", 9000, code: trusted.main, at: elsewhere)
       Wf::Trust.from_env(env).trust!(trusted.digest)
       refuse.call("rename the export menu", 7200)
       refuse.call("by hand", 7200)
