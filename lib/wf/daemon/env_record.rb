@@ -24,6 +24,17 @@ module Wf
         AgentEnv::ALWAYS
       end
 
+      # What a detached daemon starts with when it restores (04b, owner):
+      # env with the record's values over it, those the whitelist
+      # (patterns, the config's now) still matches; and a line for each it
+      # keeps over another value of env's, by name. A name env lacks is
+      # what restoring is for, so is not said.
+      def self.restore(env, record, patterns)
+        kept = AgentEnv.select(record["env"], patterns)
+        over = kept.select { |name, value| env.key?(name) && env[name] != value }.keys
+        [env.merge(kept), over.map { |n| "wf: kept the last daemon's #{n} (this shell's differs; --fresh-env takes it)" }]
+      end
+
       # One line per variable that differs between two records' env, in
       # name order.
       def self.changes(before, now)

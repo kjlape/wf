@@ -9,7 +9,9 @@ module Wf
     class Command
       USAGE = <<~TEXT
         wf daemon run                               the daemon in the foreground (what systemd runs)
-        wf daemon start                             start the daemon (its user unit when installed)
+        wf daemon start [--fresh-env]               start the daemon (its user unit when installed),
+                                                    with the last one's agent variables, or with
+                                                    --fresh-env this shell's
         wf daemon status                            the daemon, and every live and paused run on the
                                                     machine (exit 3 when it is not running)
         wf daemon stop [--why <text>] [--timeout <dur>] [--now]
