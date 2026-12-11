@@ -240,6 +240,106 @@ class TmuxAdapterTest < Minitest::Test
     end
   end
 
+  # On a busy machine tmux can answer before the pane's shell has its
+  # terminal, and prints no path: the adapter asks again. paths: what each
+  # later read answers, the last one from then on; a Proc is called.
+  def slow_shell(*paths, server: {})
+    ScriptedShell.new do |args|
+      case args.first
+      when "new-session" then ["$4 @7 %9 \n", "", 0]
+      when "new-window" then ["$4 @8 %10 \n", "", 0]
+      when "display-message" then ["$4\n", "", 0]
+      when "list-panes"
+        path = paths.size > 1 ? paths.shift : paths.first
+        path = path.call if path.is_a?(Proc)
+        path.is_a?(Array) ? path : ["%1|/other\n#{args[2]}|#{path}\n", "", 0]
+      when *server.keys then server[args.first]
+      end
+    end
+  end
+
+  def open_session(shell, dir, clock: nil)
+    adapter(shell, clock: clock).group(path: dir, repo: nil, label: "r-1")
+  end
+
+  def open_window(shell, dir, clock: nil)
+    adapter(shell, clock: clock, env: INSIDE, host: true).launch(command: "wf", env: {}, cwd: dir, label: "wf run fix")
+  end
+
+  OPENERS = { open_session: ["session", %w[kill-session -t $4], "%9"],
+              open_window: ["window", %w[kill-window -t @8], "%10"] }.freeze
+
+  def test_a_path_tmux_does_not_know_yet_is_read_again
+    with_tmp do |dir|
+      OPENERS.each do |opener, (_, kill, pane)|
+        clock = Wf::FakeClock.new
+        start = clock.now
+        shell = slow_shell("", "", dir)
+        send(opener, shell, dir, clock: clock)
+        assert_equal [["list-panes", "-t", pane, "-F", "\#{pane_id}|\#{pane_current_path}"]] * 3,
+                     shell.calls.select { |c| c.first == "list-panes" }
+        assert_in_delta 2 * Wf::Adapters::Tmux::POLL, clock.now - start, 0.001
+        refute_includes shell.calls, kill
+      end
+    end
+  end
+
+  def test_a_wrong_path_is_refused_at_once_even_when_it_was_empty_first
+    with_tmp do |dir|
+      OPENERS.each do |opener, (word, kill, _)|
+        shell = slow_shell("", "/", dir)
+        e = assert_raises(Wf::Adapter::Error) { send(opener, shell, dir) }
+        assert_equal "tmux: opened the #{word} in / instead of #{dir}; the agent was not started", e.message
+        assert_equal kill, shell.calls.last
+        refute_includes shell.cmds, "send-keys"
+      end
+    end
+  end
+
+  def test_a_path_that_stays_empty_is_refused_after_a_short_wait
+    with_tmp do |dir|
+      OPENERS.each do |opener, (word, kill, _)|
+        clock = Wf::FakeClock.new
+        start = clock.now
+        shell = slow_shell("")
+        e = assert_raises(Wf::Adapter::Error) { send(opener, shell, dir, clock: clock) }
+        assert_equal "tmux: opened the #{word} in  instead of #{dir}; the agent was not started", e.message
+        assert_in_delta Wf::Adapters::Tmux::PATH_WAIT, clock.now - start, Wf::Adapters::Tmux::POLL
+        assert_equal kill, shell.calls.last
+        refute_includes shell.cmds, "send-keys"
+      end
+    end
+  end
+
+  # The pane's shell died meanwhile: nothing to wait for, or to close.
+  def test_a_pane_gone_before_its_path_is_known_is_refused_at_once
+    with_tmp do |dir|
+      OPENERS.each do |opener, (word, kill, pane)|
+        clock = Wf::FakeClock.new
+        start = clock.now
+        shell = slow_shell(fail_with("can't find pane: #{pane}"),
+                           server: { kill.first => fail_with("can't find #{word}: #{kill.last}") })
+        e = assert_raises(Wf::Adapter::Error) { send(opener, shell, dir, clock: clock) }
+        assert_equal "tmux: opened the #{word} in  instead of #{dir}; the agent was not started", e.message
+        assert_equal start, clock.now
+      end
+    end
+  end
+
+  # Ctrl-C, or tmux failing, while it asks again.
+  def test_a_read_cut_short_leaves_no_session_or_window
+    with_tmp do |dir|
+      OPENERS.each do |opener, (_, kill, _)|
+        [-> { raise Interrupt }, fail_with("server busy")].each do |cut|
+          shell = slow_shell("", cut)
+          error = assert_raises(Interrupt, Wf::Adapters::Tmux::CommandError) { send(opener, shell, dir) }
+          refute_match(/instead of/, error.message)
+          assert_equal kill, shell.calls.last
+        end
+      end
+    end
+  end
+
   # list-panes answers "<tag>|<pane_pid>|<command>"; tpgid is the tty's
   # foreground group.
   def pane_shell(tag: "r-1", missing: false, paste_fails: false)
