@@ -104,7 +104,7 @@ module Wf
       # at}], at when wf noted it; the last IGNORED_KEPT. Each signal is
       # noted once: its id goes in its item's "noted". An item may also hold
       # "pending", an answer kept while its run isn't live ({text, pick, via,
-      # at}, O4; decided again by each poll until it is recorded), and "first_seen", the first at wf saw for each 👍 whose
+      # at, since}, O4; decided again by each poll until it is recorded), and "first_seen", the first at wf saw for each 👍 whose
       # adapter timed it by the poll ("<comment_id> <by>" => at).
       IGNORED_KEPT = 20
 

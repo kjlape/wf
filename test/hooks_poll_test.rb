@@ -140,7 +140,7 @@ class HooksPollTest < Minitest::Test
     assert_equal [0, "fake  forwarded 0, held 1\n", ""], wf_poll(live: false)
     assert_empty answers
     assert_equal({ "text" => "", "pick" => 2, "via" => { "hook" => "fake", "author" => "octocat", "url" => URL },
-                   "at" => "2026-12-10T10:03:00Z" }, state.items[KEY]["pending"])
+                   "at" => "2026-12-10T10:03:00Z", "since" => "2026-12-10T10:03:00Z" }, state.items[KEY]["pending"])
 
     # Once the run is live, the held answer is recorded and the hold cleared.
     wf_poll
@@ -148,14 +148,15 @@ class HooksPollTest < Minitest::Test
     refute state.items[KEY].key?("pending")
   end
 
-  def test_signals_after_a_held_answer_are_noted_and_not_answered
+  def test_another_persons_answer_after_a_held_one_is_noted_and_does_not_replace_it
+    config(%w[octocat hubot])
     asked
     wf_poll
     signals(*option_comments, up("o2", "octocat", "03:00"))
     wf_poll(live: false)
-    signals(*option_comments, up("o2", "octocat", "03:00"), up("o1", "octocat", "04:00"))
+    signals(*option_comments, up("o2", "octocat", "03:00"), up("o1", "hubot", "04:00"))
     wf_poll(live: false)
-    assert_equal [{ "key" => KEY, "author" => "octocat", "why" => "an answer is already held", "at" => "2026-11-16T22:00:00Z" }],
+    assert_equal [{ "key" => KEY, "author" => "hubot", "why" => "an answer is already held", "at" => "2026-11-16T22:00:00Z" }],
                  state.ignored
     wf_poll
     assert_equal ["Tabs"], answers.map { |e| e["payload"]["pick"] }
@@ -350,6 +351,62 @@ class HooksPollTest < Minitest::Test
     answer_with("error" => "gh: HTTP 502")
     wf_poll
     assert_equal ["Tabs"], picks
+  end
+
+  def test_the_holders_newer_thumbs_up_changes_a_held_answer_though_the_first_is_still_there
+    held
+    signals(up("o1", "OctoCat", "05:00"), *option_comments, up("o2", "octocat", "03:00"))
+    2.times { wf_poll(live: false) }
+    assert_equal [1, []], [pending["pick"], state.ignored]
+    # Taking the newer one back leaves the first.
+    signals(*option_comments, up("o2", "octocat", "03:00"))
+    wf_poll(live: false)
+    assert_equal 2, pending["pick"]
+    signals(*option_comments, up("o2", "octocat", "03:00"), up("o1", "octocat", "06:00"))
+    wf_poll
+    assert_equal ["Spaces"], picks
+  end
+
+  def test_a_thumbs_up_in_place_when_the_hold_starts_does_not_change_it_until_it_is_the_one_left
+    held(up("o1", "octocat", "04:00"))
+    2.times { wf_poll(live: false) }
+    assert_equal 2, pending["pick"]
+    signals(*option_comments, up("o1", "octocat", "04:00"))
+    wf_poll
+    assert_equal ["Spaces"], picks
+  end
+
+  # Whoever takes over holds as the first did.
+  def test_the_earliest_remaining_answer_takes_over_from_a_holder_who_withdraws
+    config(%w[octocat hubot monalisa])
+    others = [up("o1", "hubot", "04:00"), up("o2", "hubot", "04:30"), up("o2", "monalisa", "05:00")]
+    held(*others)
+    signals(*option_comments, *others)
+    2.times { wf_poll(live: false) }
+    assert_equal ["hubot", 1], [pending.dig("via", "author"), pending["pick"]]
+    signals(*option_comments, *others, up("o2", "hubot", "06:00"), up("o1", "octocat", "07:00"))
+    wf_poll
+    assert_equal [["Tabs"], "hubot"], [picks, answers.first.dig("payload", "via", "author")]
+  end
+
+  # Fizzy's 👍s first seen in one poll have one time, in any order.
+  def test_equal_times_do_not_flip_a_held_answer
+    asked
+    wf_poll
+    ups = %w[o1 o2].map { |id| up(id, "octocat", "03:00", "at_is_poll_time" => true) }
+    held = [ups, ups.reverse, ups].map do |list|
+      signals(*option_comments, *list)
+      wf_poll(live: false)
+      pending["pick"]
+    end
+    assert_equal 1, held.uniq.size
+    late = [comment("o3", "bot", "00:02", text: "x", option: 2), *%w[o3 o1].map { |id| up(id, "octocat", "08:00") }]
+    moved = [late, late.reverse].map do |list|
+      signals(*option_comments, *list)
+      wf_poll(live: false)
+      pending["pick"]
+    end
+    assert_equal 1, moved.uniq.size
   end
 
   # The question ends while its held answer has been taken back: nothing is

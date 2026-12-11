@@ -298,7 +298,7 @@ The same pass then polls each hook for what people said on the forwarded questio
 - **Answer in your own words:** comment, then 👍 your own comment. On a question with options, the agent hears that you chose none of them.
 - **A question without options:** a comment answers by itself. (With options, a comment answers nothing until you 👍.)
 
-The first completed answer wins. wf records it as if you had typed `wf reply`, signed with your owner key, with the hook, the remote author and the item's URL (`via github (octocat)` in `wf show`). An answer to a run that is stale or paused is held, and recorded by the first pass after the run is live again if its question is still open. Until then you can change your mind: move the 👍 and the held answer changes, remove it and the answer is withdrawn, and an answer from someone taken off the whitelist is dropped. Once recorded, the first answer stands.
+The first completed answer wins. wf records it as if you had typed `wf reply`, signed with your owner key, with the hook, the remote author and the item's URL (`via github (octocat)` in `wf show`). An answer to a run that is stale or paused is held, and recorded by the first pass after the run is live again if its question is still open. Until then you can change your mind: your newest 👍 (or comment, on a question without options) becomes the held answer, though nobody else's does; take back all of yours and it is withdrawn, the earliest left taking its place; an answer from someone taken off the whitelist is dropped. Once recorded, the first answer stands.
 
 Replies that do not count (from someone not on the whitelist, or after an answer) are noted in the hook's state file, under `ignored`, the last 20 with the reason.
 

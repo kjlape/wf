@@ -22,7 +22,7 @@ class HooksAnswersTest < Minitest::Test
 
   def options = [comment("o1", "bot", "00:00", text: "1. Spaces", option: 1), comment("o2", "bot", "00:01", text: "2. Tabs", option: 2)]
 
-  def decide(signals, count: 2) = Wf::Hooks::Answers.decide(signals, whitelist: WHITELIST, options: count)
+  def decide(signals, count: 2) = Wf::Hooks::Answers.decide(signals, whitelist: WHITELIST, options: count).except(:since)
 
   def answer(text, pick, author, at, id)
     { text: text, pick: pick, author: author, at: "2026-12-10T10:#{at}Z", id: id }

@@ -16,8 +16,9 @@ module Wf
     # author, url} (url: the remote item's). An answer to a run that isn't live
     # is held on the item as pending until a pass finds the run live and the
     # question still open (O4). Until then each poll that reads the item
-    # decides it again, so it follows what people say now; a poll that can't
-    # read it leaves it held, and nothing is signed.
+    # decides it again, so it follows what its author says now, and no one
+    # else's answer replaces it while it stands; a poll that can't read it
+    # leaves it held, and nothing is signed.
     class Poll
       ANSWERED = "the question was already answered"
       CLOSED = "the question was already closed"
@@ -129,14 +130,16 @@ module Wf
       # answer whose question ended stays held, for the close phase (05).
       def item_pass(key, item, signals)
         with_question(key, item) do |store, run, question, open|
-          decided = Answers.decide(signals, whitelist: @hook.whitelist, options: question[:options].size)
           held = item["pending"]
+          decided = Answers.decide(signals, whitelist: @hook.whitelist, options: question[:options].size,
+                                            held: held && { author: held.dig("via", "author"), since: held["since"] || held["at"] })
           decided[:ignored].each { |i| note(key, i[:id], i[:author], held && i[:why] == Answers::TAKEN ? HELD : i[:why]) }
           answer = decided[:answer] or next item.delete("pending")
           next note_late(key, question, answer) unless open || held
 
           via = { "hook" => @hook.name, "author" => answer[:author], "url" => item["url"] }
-          said = { "text" => answer[:text], "pick" => answer[:pick], "via" => via, "at" => answer[:at] }
+          said = { "text" => answer[:text], "pick" => answer[:pick], "via" => via, "at" => answer[:at],
+                   "since" => decided[:since] }
           open ? record(store, run, key, item, said, answer[:id]) : hold(item, said)
         end
       end
