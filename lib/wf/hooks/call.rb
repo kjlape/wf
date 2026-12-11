@@ -22,9 +22,9 @@ module Wf
     module Call
       KILL_GRACE = 2
 
-      def self.call(hook, verb, body, env:, timeout: 60, bundled: BUNDLED)
+      def self.call(hook, verb, body, env:, protocol: 1, timeout: 60, bundled: BUNDLED)
         path = Hooks.resolve(hook.adapter, env, bundled: bundled) or raise Failed, "adapter #{hook.adapter} not found"
-        request = { protocol: 1, verb: verb, hook: { name: hook.name, settings: hook.settings }, **body }
+        request = { protocol: protocol, verb: verb, hook: { name: hook.name, settings: hook.settings }, **body }
         out, err, status = run(env, path, JSON.generate(request), timeout)
         unless status.success?
           how = status.exitstatus ? "exit #{status.exitstatus}" : "signal #{status.termsig}"
