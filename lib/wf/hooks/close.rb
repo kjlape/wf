@@ -12,34 +12,34 @@ module Wf
     class Close
       attr_reader :closed
 
-      def initialize(hook, state:, call:, clock:, now:)
+      # failed: told each Failed call.
+      def initialize(hook, state:, call:, clock:, now:, failed:)
         @hook = hook
         @state = state
         @call = call
         @clock = clock
         @now = now
+        @failed = failed
         @closed = 0
       end
 
-      # A refused close ({error}) is the hook failing, raised once the other
-      # items have had their turn; the next pass tries it again.
+      # A failed close is the hook failing; the other items have their turn,
+      # unless it timed out, and the next pass tries it again.
       def run
-        refused = nil
         @state.items.reject { |_, item| item["closed_at"] }.each do |key, item|
           outcome = outcome(key, item) or next
           next drop_held(key, item, outcome) if item["gone_at"]
 
           result = @call.call("close", { item: { key: key, ref: item["ref"] }, outcome: { kind: outcome.kind, text: outcome.text } })
           drop_held(key, item, outcome)
-          next @state.gone!(key, at: @now) if result["gone"] == true
-
-          @state.closed!(key, at: @now)
-          @closed += 1
-        rescue Refused => e
-          refused ||= e
+          gone = result["gone"] == true
+          gone ? @state.gone!(key, at: @now) : @state.closed!(key, at: @now)
+          @state.save
+          @closed += 1 unless gone
+        rescue Failed => e
+          @failed.(e)
+          break if e.is_a?(TimedOut)
         end
-        raise refused if refused
-
         self
       end
 
@@ -50,7 +50,7 @@ module Wf
         id = key.split("@", 2).first
         store = Store.new(item["root"], clock: @clock)
         Outcome.for(store.events(id.split(":", 2).first), id, hook: @hook.name, blob: store.method(:blob))
-      rescue Store::Error, SystemCallError
+      rescue StandardError
         nil
       end
 

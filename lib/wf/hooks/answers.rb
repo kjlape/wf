@@ -23,12 +23,20 @@ module Wf
       # comments made before it as the note; a whitelisted 👍 on the person's
       # own comment answers in its words, outside the options; on a question
       # without options a whitelisted comment answers by itself. The earliest
-      # wins. A comment without text (an image, say) answers nothing.
+      # wins, the lower id when two are at one time. A comment without text (an
+      # image, say) answers nothing.
+      #
+      # held: {author, since} when an answer is held (Poll): its author's
+      # candidates come before anyone else's, the newest of those after since,
+      # else their earliest. since is the time of the author's last candidate
+      # when the hold started, so what was in place then changes nothing.
       #
       # Returns {answer: {text, pick, author, at, id} or nil, ignored: [{id,
-      # author, why}]}, in time order; id names the signal (comment:<id> or
-      # thumbs_up:<comment_id>:<by>) so each is noted once.
-      def decide(signals, whitelist:, options:)
+      # author, why}], since: what a hold of the answer has}, ignored in time
+      # order; id names the signal (comment:<id> or
+      # thumbs_up:<comment_id>:<by>) so each is noted once. A holder's own
+      # other candidates are not ignored, only not chosen.
+      def decide(signals, whitelist:, options:, held: nil)
         allowed = whitelist.to_set { |w| w.downcase }
         comments = signals.select { |s| s["kind"] == "comment" }
         by_id = comments.to_h { |c| [c["id"], c] }
@@ -58,9 +66,27 @@ module Wf
           end
         end
         # A later 👍 on the very comment that answered is not another answer.
-        first, *later = candidates
-        later.each { |c| ignored << { id: c[:id], author: c[:author], why: TAKEN, at: c[:at] } unless c[:on] == first[:on] }
-        { answer: first&.except(:on), ignored: timed(ignored).map { |i| i.except(:at) } }
+        chosen, since, holds = choose(candidates.sort_by { |c| [Time.iso8601(c[:at]), c[:id]] }, held)
+        candidates.each do |c|
+          next if c[:on] == chosen[:on] || (holds && c[:author].casecmp?(chosen[:author]))
+
+          ignored << { id: c[:id], author: c[:author], why: TAKEN, at: c[:at] }
+        end
+        { answer: chosen&.except(:on), ignored: timed(ignored).map { |i| i.except(:at) }, since: since }
+      end
+
+      # [the answer, its hold's since, whether its author held it already] of
+      # the candidates, in time order.
+      def choose(candidates, held)
+        by = ->(author) { candidates.select { |c| c[:author].casecmp?(author) } }
+        mine = held ? by.(held[:author]) : []
+        if (last = mine.last)
+          newer = Time.iso8601(last[:at]) > Time.iso8601(held[:since])
+          return [newer ? last : mine.first, held[:since], true]
+        end
+
+        first = candidates.first
+        [first, first && by.(first[:author]).last[:at], false]
       end
 
       # Sorted by time, ties kept in the order given.

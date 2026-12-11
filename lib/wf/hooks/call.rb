@@ -13,6 +13,9 @@ module Wf
     # question; for poll and close, about the call.
     class Refused < Failed; end
 
+    # No result before the call's deadline.
+    class TimedOut < Failed; end
+
     # One adapter call (P2): the resolved adapter, run with no arguments in its
     # own process group and with wf's environment as it is, gets one JSON
     # request on stdin; its one JSON object on stdout is the result.
@@ -34,40 +37,54 @@ module Wf
         result
       end
 
+      # One deadline for the whole exchange: writing the request, waiting and
+      # reading the output, which a child the adapter left behind can hold
+      # open after it.
       def self.run(env, path, input, timeout)
+        deadline = monotonic + timeout
         Open3.popen3(env, path, pgroup: true, unsetenv_others: true) do |i, o, e, t|
-          out = Thread.new { o.read }
-          err = Thread.new { e.read }
-          begin
-            i.write(input)
-          rescue Errno::EPIPE
-            nil # the adapter did not read its request
-          end
-          i.close
-          unless t.join(timeout)
-            kill_group(t)
-            raise Failed, "no result in #{timeout}s"
-          end
+          pipes = []
+          pipes << Thread.new { write(i, input) }
+          pipes << (out = Thread.new { o.read })
+          pipes << (err = Thread.new { e.read })
+          ended = [*pipes, t].all? { |th| th.join([deadline - monotonic, 0].max) }
+          raise TimedOut, "no result in #{timeout}s" unless ended
+
           [utf8(out.value), utf8(err.value), t.value]
         ensure
-          # The calling thread was killed (the daemon's stop): popen3 would
-          # wait the adapter out.
-          kill_group(t) if t.alive?
+          # Also when the calling thread is killed (the daemon's stop): popen3
+          # would wait the adapter out.
+          kill_group(t) unless ended
+          pipes&.each(&:kill)&.each(&:join)
         end
       end
+
+      def self.write(pipe, input)
+        pipe.write(input)
+        pipe.close
+      rescue Errno::EPIPE
+        nil # the adapter did not read its request
+      end
+
+      def self.monotonic = Process.clock_gettime(Process::CLOCK_MONOTONIC)
 
       # An adapter's output, UTF-8 whatever the locale; bytes that are not are
       # replaced, as the state file (JSON) takes only UTF-8.
       def self.utf8(text) = text.force_encoding("UTF-8").scrub
 
+      # Ends the adapter and whatever it left running: TERM, then KILL for
+      # what is still there after the grace.
       def self.kill_group(thread)
         Process.kill("TERM", -thread.pid)
-        return if thread.join(KILL_GRACE)
-
+        deadline = monotonic + KILL_GRACE
+        while monotonic < deadline
+          Process.kill(0, -thread.pid)
+          sleep 0.02
+        end
         Process.kill("KILL", -thread.pid)
         thread.join
-      rescue Errno::ESRCH
-        nil
+      rescue Errno::ESRCH, Errno::EPERM
+        nil # none left
       end
 
       def self.parse(out)

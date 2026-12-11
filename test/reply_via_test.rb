@@ -94,4 +94,59 @@ class ReplyViaTest < Minitest::Test
     assert_refused act(via: VIA.merge(author: long), text: "x"),
                    "wf: the answer's via author is #{long.bytesize} bytes; the limit is #{Wf::Store::INLINE_CAP}."
   end
+
+  # -- question: the one the answer is for (a hook's answer, given a while ago) --
+
+  def answer_to(question, store: @store)
+    @store.hold_run("r-1") do
+      Wf::Actions::Reply.call(store: store, run: "r-1", text: "", key: @key, pick: 2, via: VIA, question: question)
+    end
+  end
+
+  def ask_again
+    append("question.delivered", { "question" => "r-1:6", "turn" => 1 })
+    append("question.asked", { "step" => "build", "turn" => 1, "text_ref" => @store.put_blob("Two or four?"),
+                               "options" => OPTIONS }, author: "agent:r-1/dev")
+  end
+
+  def test_an_answer_to_the_open_question_is_recorded
+    asked
+    assert_instance_of Wf::Actions::Reply::Ok, answer_to("r-1:6")
+    assert_equal "r-1:6", last.dig("payload", "question")
+  end
+
+  def test_an_answer_to_an_earlier_question_is_refused
+    asked
+    act(via: VIA, pick: 1)
+    ask_again
+    result = answer_to("r-1:6")
+    assert_instance_of Wf::Actions::Reply::Rejected, result
+    assert_equal [67, "wf: question r-1:6 is no longer open in run r-1.\nwf: nothing was recorded."], [result.code, result.message]
+    assert_equal [9, nil], [@store.events("r-1").size, state.question[:answer_seq]]
+  end
+
+  # The run moves on between the check and the append: the answer is checked
+  # again, against the log it is appended to.
+  def test_a_question_that_ends_as_its_answer_is_recorded_is_not_answered
+    asked
+    racing = racing_store { append("step.entered", { "from" => "build", "to" => "review", "trigger" => "done", "turn" => 1 }) }
+    assert_instance_of Wf::Actions::Reply::Rejected, answer_to("r-1:6", store: racing)
+    assert_equal "step.entered", last["type"]
+  end
+
+  def test_an_event_that_leaves_the_question_open_does_not_refuse_its_answer
+    asked
+    assert_instance_of Wf::Actions::Reply::Ok, answer_to("r-1:6", store: racing_store { append("note.added", {}) })
+    assert_equal [8, "Tabs"], [last["seq"], state.question[:pick]]
+  end
+
+  # A store in which the block runs just before the first answer is appended.
+  def racing_store(&meanwhile)
+    Class.new(Wf::Store) do
+      define_method(:append) do |run, **more|
+        (race, meanwhile = meanwhile, nil).first&.call
+        super(run, **more)
+      end
+    end.new(@store.root, clock: Wf::FakeClock.new)
+  end
 end

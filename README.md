@@ -284,7 +284,7 @@ fizzy   failing: exit 1: fizzy: not authenticated
 
 `forwarded` always shows; `answered` (answers recorded in this pass), `held` (answers newly held in it) and `closed` (items closed) only above 0; the sections below say what they are.
 
-It exits 1 when any hook failed: its adapter was not found, exited non-zero (wf shows its stderr's last line), printed something other than one JSON object, or gave no result within 60 seconds. A failing hook is tried again on the next pass.
+It exits 1 when any hook failed: its adapter was not found, exited non-zero (wf shows its stderr's last line), printed something other than one JSON object, or gave no result within 60 seconds. A failing hook is tried again on the next pass. One failed call does not hold up the pass's other questions, answers and closes.
 
 A question the adapter refuses (it answers `{error}`, such as for a project with no repository) is only not forwarded: the hook is not failing, the line says why after `not forwarded:` (each reason once), and the exit status is 0. Every pass tries that question again, and it does not hold up the others.
 
@@ -298,7 +298,7 @@ The same pass then polls each hook for what people said on the forwarded questio
 - **Answer in your own words:** comment, then 👍 your own comment. On a question with options, the agent hears that you chose none of them.
 - **A question without options:** a comment answers by itself. (With options, a comment answers nothing until you 👍.)
 
-The first completed answer wins. wf records it as if you had typed `wf reply`, signed with your owner key, with the hook, the remote author and the item's URL (`via github (octocat)` in `wf show`). An answer to a run that is stale or paused is held, and recorded by the first pass after the run is live again if its question is still open.
+The first completed answer wins. wf records it as if you had typed `wf reply`, signed with your owner key, with the hook, the remote author and the item's URL (`via github (octocat)` in `wf show`). An answer to a run that is stale or paused is held, and recorded by the first pass after the run is live again if its question is still open. Until then you can change your mind: your newest 👍 (or comment, on a question without options) becomes the held answer, though nobody else's does; take back all of yours and it is withdrawn, the earliest left taking its place; an answer from someone taken off the whitelist is dropped. Once recorded, the first answer stands.
 
 Replies that do not count (from someone not on the whitelist, or after an answer) are noted in the hook's state file, under `ignored`, the last 20 with the reason.
 

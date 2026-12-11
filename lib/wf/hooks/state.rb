@@ -15,34 +15,41 @@ module Wf
       def self.path(name, env) = File.join(dir(env), "#{name}.json")
 
       # Yields the hook's state while holding the flock on <name>.lock, then
-      # writes it atomically (tmp + rename). A block that raises writes
-      # nothing.
+      # writes it atomically (tmp + rename). A block that raises, or whose
+      # thread is killed, writes nothing but what it saved (#save).
       def self.with(name, env)
         FileUtils.mkdir_p(dir(env), mode: 0o700)
         File.open(File.join(dir(env), "#{name}.lock"), File::RDWR | File::CREAT, 0o600) do |lock|
           lock.flock(File::LOCK_EX)
-          state = read(name, env)
+          state = new(read_data(name, env), path: path(name, env))
           result = yield state
-          state.write(path(name, env))
+          state.save
           result
         end
       end
 
       # The state as last written, without the lock: for showing, not changing.
-      def self.read(name, env)
-        new(JSON.parse(File.read(path(name, env), encoding: "UTF-8")))
+      def self.read(name, env) = new(read_data(name, env))
+
+      def self.read_data(name, env)
+        JSON.parse(File.read(path(name, env), encoding: "UTF-8"))
       rescue Errno::ENOENT, JSON::ParserError
-        new({})
+        {}
       end
 
-      def initialize(data)
+      # path: where #save writes it; only .with, which holds the lock, gives one.
+      def initialize(data, path: nil)
         @data = data.is_a?(Hash) ? data : {}
+        @path = path
       end
 
-      def write(path)
-        tmp = "#{path}.tmp"
+      # Writes the state as it is now, so a pass killed later keeps it.
+      def save
+        return unless @path
+
+        tmp = "#{@path}.tmp"
         File.write(tmp, "#{JSON.generate(@data)}\n", perm: 0o600)
-        File.rename(tmp, path)
+        File.rename(tmp, @path)
       end
 
       # Health (slice 02): the last pass that ran to its end, the error that
@@ -97,7 +104,7 @@ module Wf
       # at}], at when wf noted it; the last IGNORED_KEPT. Each signal is
       # noted once: its id goes in its item's "noted". An item may also hold
       # "pending", an answer kept while its run isn't live ({text, pick, via,
-      # at}, O4), and "first_seen", the first at wf saw for each 👍 whose
+      # at, since}, O4; decided again by each poll until it is recorded), and "first_seen", the first at wf saw for each 👍 whose
       # adapter timed it by the poll ("<comment_id> <by>" => at).
       IGNORED_KEPT = 20
 

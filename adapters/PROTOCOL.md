@@ -37,8 +37,8 @@ An inbox hook sends an agent's open question to a service the owner already uses
 
 A question's **key** is `<run>:<seq>@<project>`, for example `r-3f2a:9@acme/storefront`: the run, the sequence number of its `question.asked` event, and the project's name. It is unique on the owner's machine. To an adapter it is an opaque string.
 
-- `forward` must **embed the key in the remote item** it creates, as the text `wf:key <key>`, hidden from people where the service allows (on GitHub, an HTML comment `<!-- wf:key <key> -->` in the issue body).
-- Given a `forward` whose key already has an item (found by that marker), the adapter **returns that item** and creates nothing. wf can lose its state file; the remote item must never be duplicated.
+- `forward` must **embed the key in the remote item** it creates, as the text `wf:key <key>`, hidden from people where the service allows (on GitHub, an HTML comment `<!-- wf:key <key> -->` in the issue body), on the item's last line (see [Markers](#markers)).
+- Given a `forward` whose key already has an item (found by that marker, in an item the adapter's own account posted), the adapter **returns that item** and creates nothing. wf can lose its state file; the remote item must never be duplicated.
 
 ## Markers
 
@@ -47,7 +47,14 @@ Every comment the adapter posts for wf carries a marker, hidden where the servic
 - `wf:option N` on the comment for the question's option N (counting from 1);
 - `wf:closed` on the comment that says how the question ended (`close`).
 
-The adapter tells wf's comments from the owner's **by the marker, never by the author**. The adapter's own login may be the owner's: an owner answering from the same account the adapter uses is still the owner.
+Anyone who can write on the service can write a marker, so the adapter trusts one only when **both** hold:
+
+- it is in something posted by **the account the adapter runs as**, and
+- it is that text's **last non-blank line**, with nothing else on it.
+
+The same goes for `wf:key` in an item. An item or comment that fails either test is not wf's: the item is never adopted, and the comment is an ordinary one, reported with `option: null`. So when the text above a marker has to be cut to fit the service, keep the marker.
+
+The account alone proves nothing. The adapter's login may be the owner's: an owner answering from the same account the adapter uses is still the owner, and their comments have no marker.
 
 ## The verbs
 
@@ -81,7 +88,7 @@ Request:
 - `question.text` is the question in full and may span lines. `options` is `[]` for a question without options; with options there are 2 to 4, and each `description` is a string or `null`. `seq` is an integer. `asked_at` is ISO 8601 in UTC.
 - The adapter creates one item (an issue, a card) showing the question, the run, project, step and role, how to answer (below), and the key's marker. Then, for a question with options, it posts **one comment per option**, in order, each with its `wf:option N` marker.
 - How to answer, for the item's text: with options, *👍 the option you pick. To add a note, comment first, then 👍 the option. To answer in your own words, comment and 👍 your own comment.* Without options, *comment to answer.* Each adapter words this for its service.
-- If an item with the key's marker exists already, it returns that item and creates no other. It completes an item that a failed `forward` left partly made: for each option whose `wf:option N` comment is missing, it posts that comment, and it never posts a second copy of one that is there.
+- If an item with the key's marker exists already (a trusted one: Markers, above), it returns that item and creates no other. It completes an item that a failed `forward` left partly made: for each option whose `wf:option N` comment is missing, it posts that comment, and it never posts a second copy of one that is there.
 
 Result:
 
@@ -137,7 +144,7 @@ Two kinds of signal, for all the items together, in any order:
   - `text`: a string, the comment as written.
   - `at`: a string, when the comment was made, ISO 8601 with a zone, from the service.
   - `url`: a string, the comment's web address, or the item's when the service has none for a comment.
-  - `option`: the integer N when the comment carries `wf:option N`, else `null`.
+  - `option`: the integer N when the comment carries a trusted `wf:option N` (Markers, above), else `null`.
 - `thumbs_up`: one for **every 👍** (GitHub's `+1`) on any of those comments, wf's option comments included. A 👍 on the item itself is not reported.
   - `key`: the item's key.
   - `comment_id`: the `id` of the comment it is on.
@@ -150,11 +157,15 @@ The adapter **reports everything and decides nothing**:
 - It reports every comment and every 👍, by anyone. It never filters by the whitelist (wf applies it, and notes whom it ignored), and never works out which answer a person meant.
 - It reports each item's signals as they are now, on every poll, not only the new ones. wf works out what is new and what is already answered. A deleted comment or a removed 👍 simply stops being reported.
 
+A 👍 no longer reported is a 👍 taken back, so an item the adapter could not read must be named in `errors`, below, never left with fewer signals than it has.
+
+- `errors`: optional, the items the adapter **could not read** this time, each key with a one-line message, as in `{"signals": [...], "errors": {"r-77c0:4@example/app": "example/inbox#13: HTTP 502"}}`. wf uses the other items' signals, leaves these items as they were, and takes the hook as failing with the first message, so it polls again on a later pass. An item in `errors` needs no signals; wf uses none it has.
+
 So the shape of `signals` does not depend on polling: a relay told of each comment and 👍 as it happens can hand wf the same objects.
 
-- `gone`: optional, the keys of the items that were **deleted** on the service, as in `{"signals": [...], "gone": ["r-77c0:4@example/app"]}`. wf stops tracking each one, polling and closing it no more, and notes it once; its question stays open in wf and is not forwarded again. Name an item only when the service says unambiguously that it was deleted. "Not found" from a service that says the same of an item the login may not see is not that: it is an `{error}`. An adapter that cannot tell leaves `gone` out.
+- `gone`: optional, the keys of the items that were **deleted** on the service, as in `{"signals": [...], "gone": ["r-77c0:4@example/app"]}`. wf stops tracking each one, polling and closing it no more, and notes it once; its question stays open in wf and is not forwarded again. Name an item only when the adapter can tell a deletion from lost access. Some services say so outright. Where "not found" may mean either, it counts only with a check that the login still has access: the Fizzy adapter takes a card that answers 404 for deleted while its configured board still reads. An adapter that cannot tell names the item in `errors` instead.
 
-`{"error": "..."}` when the items cannot be read (an item that may be deleted or out of reach, a service that refuses): wf counts the call as failed and polls again on a later pass.
+`{"error": "..."}` when none of the items can be read (no login, a service that refuses): wf counts the call as failed, uses no signals, and polls again on a later pass. When only some can't be read (one that may be deleted or out of reach), name them in `errors` instead.
 
 ### `close`: say how the question ended and close the item
 
@@ -181,7 +192,7 @@ Result: `{}`; `{"gone": true}` when the item was deleted on the service, told as
 
 - **A result** is one JSON object on stdout, on one line, with exit status 0. Results may gain fields; wf ignores those it does not know.
 - **`{"error": "<one line>"}`, exit 0**: the adapter ran but could not do this call. The text is shown to the owner as is, so make it say what is wrong (`no repo for acme/storefront`, `fizzy: not authenticated`). For `forward` it is about that one question; for `poll` and `close`, about the call.
-- **Anything else is the hook failing**: a non-zero exit, stdout that is not one JSON object, or no result within **60 seconds** (wf kills the adapter's process group). The error wf shows is stderr's last non-empty line. A failing hook is retried on later passes, backing off up to five minutes.
+- **Anything else is the hook failing**: a non-zero exit, stdout that is not one JSON object, or no result within **60 seconds** (wf kills the adapter's process group). The 60 seconds cover the whole call: reading the request, exiting, and closing stdout and stderr, so an adapter must not leave a child running that holds them open. The error wf shows is stderr's last non-empty line. One failed call does not stop wf's pass: it goes on to its other questions, the poll and the other items' closes (after a timeout, to no more calls of that verb), and the hook is failing with the first failure. A failing hook is retried on later passes, backing off up to five minutes.
 - An adapter that hits an unexpected error says so on stderr and exits non-zero, rather than guess. The shared helper does this for any exception: `{"error": "<message>"}` on stdout, the message on stderr, exit 1.
 
 ## The helper for Ruby adapters

@@ -61,10 +61,12 @@ module Wf
 
     # [[run, events, projection, started_at]] for every run in the store.
     def load_runs(store)
-      store.runs.map do |run|
-        events = store.events(run)
-        [run, events, Signatures.project(events), events.first&.fetch("ts", nil).to_s]
-      end
+      store.runs.map { |run| load_run(store, run) }
+    end
+
+    def load_run(store, run)
+      events = store.events(run)
+      [run, events, Signatures.project(events), events.first&.fetch("ts", nil).to_s]
     end
 
     # One bad ref must not hide the rest of a view.

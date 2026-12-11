@@ -50,7 +50,7 @@ After the owner answers with `wf reply`, the next `wf hooks poll` sends one `clo
 - **The answer's first line is posted on the service** only for an answer given through a hook; one given in wf stays local (owner). The 200-character cut also keeps a long answer under a service's comment limit.
 - **`Outcome.for(events, id, hook:, blob:)`** takes the item's hook and a blob reader besides the log, and watches the projection fold, so an earlier question of a step that asked twice still has its outcome. It also returns the dropped note.
 - **The close phase is its own file,** `lib/wf/hooks/close.rb`, like `poll.rb`; `pass.rb` gains one call.
-- **A refused close** (`{error}`) does not hold up the pass's other closes; the hook is failing once they are done. Any other failure (a crash, a timeout) stops the pass, as elsewhere.
+- **A failed close** (`{error}`, a crash) does not hold up the pass's other closes; the hook is failing once they are done. After one times out, the others wait for the next pass (02).
 - **The held answer is dropped only once its item is closed.** One the log shows was recorded (a pass cut short before it wrote the state) is cleared without a note.
 - **`closed N`** shows in `wf hooks poll` only when N is not 0. The daemon's log has it too, since `Pass#did` (owner).
 

@@ -20,6 +20,10 @@ module Wf
     # full, ignoring case; the event records the option's own label, and text
     # is then an optional note. nil answers outside the options (or a
     # question without them).
+    #
+    # question: the id of the question the answer is for, when it was given
+    # elsewhere a while ago (a hook's); refused once another is open, or none.
+    # The answer is appended only to the very log that was checked.
     module Reply
       Ok = Data.define(:event)
       Rejected = Data.define(:code, :message)
@@ -27,13 +31,15 @@ module Wf
 
       module_function
 
-      def call(store:, run:, text:, key:, pick: nil, via: nil)
-        Ok.new(reply(store, run, text.to_s, key, pick, via))
+      def call(store:, run:, text:, key:, pick: nil, via: nil, question: nil)
+        Ok.new(reply(store, run, text.to_s, key, pick, via, question))
+      rescue Store::Moved # the log grew meanwhile: check it again
+        retry
       rescue WritePath::Rejected => e
         Rejected.new(e.code, e.message)
       end
 
-      def reply(store, run, text, key, pick = nil, via = nil)
+      def reply(store, run, text, key, pick = nil, via = nil, expected = nil)
         reject WritePath::ENV_MISSING, "wf: there is no owner key. Run: wf owner init" unless key
 
         run ||= asked_run(store, key)
@@ -51,6 +57,9 @@ module Wf
           closed = state.closed_question
           reject WritePath::BAD_STATE, "wf: run #{run} has no open question" \
                                        "#{" (it was asked in step #{closed[:step]}, which has ended)" if closed}."
+        end
+        if expected && question[:id] != expected
+          reject WritePath::BAD_STATE, "wf: question #{expected} is no longer open in run #{run}."
         end
         bound = state.principals[Projection::OWNER]
         unless key.key_id == bound
@@ -72,7 +81,10 @@ module Wf
 
         begin
           payload["text_ref"] = store.put_blob(text)
-          store.append(run, type: "question.answered", author: Projection::OWNER, payload: payload, signer: key)
+          store.append(run, type: "question.answered", author: Projection::OWNER, payload: payload, signer: key,
+                            after: expected && events.last["seq"])
+        rescue Store::Moved
+          raise
         rescue Store::Error => e
           reject WritePath::STORE_FAILED, "wf: could not record the answer: #{e.message}", "wf: run the same command again."
         end
