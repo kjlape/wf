@@ -2,10 +2,11 @@
 
 module Wf
   class Daemon
-    # {"op": "start", "root", "dir", "workflow", "inputs", "request", "env"}
-    # (D3): the daemon picks the run's id, writes its registry entry, and
+    # {"op": "start", "root", "dir", "workflow", "inputs", "request", "env",
+    # "digest"} (D3): the daemon picks the run's id, writes its registry entry, and
     # spawns `wf run <workflow> [--input k=v]... <request>` with
     # WF_DAEMON_RUN=<id>; answers once the child's run.started is in the log.
+    # digest, optional: the child runs the workflow only if it is that code.
     Server::OPS["start"] = lambda do |daemon, request|
       root, dir, workflow, text = request.values_at("root", "dir", "workflow", "request")
       unless [root, dir, workflow, text].all? { |v| v.is_a?(String) && !v.empty? }
@@ -17,12 +18,17 @@ module Wf
       unless inputs.is_a?(Hash) && inputs.all? { |k, v| k.is_a?(String) && v.is_a?(String) }
         next { "ok" => false, "error" => "start: inputs must be an object of strings" }
       end
+      digest = request["digest"]
+      unless digest.nil? || (digest.is_a?(String) && digest.match?(Trust::DIGEST))
+        next { "ok" => false, "error" => "start: digest must be a sha256 digest" }
+      end
 
       children = daemon.children
       argv = ["run", workflow, *RunInputs.to_args(inputs), text]
       entry = children.reserve(root: root, dir: dir, workflow: workflow, env: env)
       begin
-        answer = children.launch(entry, argv, env: env.merge("WF_DAEMON_RUN" => entry["run"]))
+        own = { "WF_DAEMON_RUN" => entry["run"], Daemon::EXPECT_DIGEST => digest }.compact
+        answer = children.launch(entry, argv, env: env.merge(own))
       rescue StandardError
         children.release(children.registry.key(root, entry["run"])) # the reservation, unless a child holds it
         raise

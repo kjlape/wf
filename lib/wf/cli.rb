@@ -218,7 +218,7 @@ module Wf
         return 64
       end
 
-      definition = Loader.load_file(project.workflow_path!, trust: trust_store, project: project.info)
+      definition = Loader.load_file(project.workflow_path!, trust: trust_store, project: project.info, expect: expected_digest)
       workflow = definition.workflow(name)
       unless workflow
         @err.puts "wf: no workflow :#{name} in workflow.rb (declared: #{definition.workflows.keys.join(", ")})"
@@ -255,12 +255,20 @@ module Wf
       @err.puts e.message
       wait_for_trust(e.bundle, workflow: name, request: request, inputs: inputs)
       1
-    rescue Store::Error, DSL::Error, Adapter::Error, Runner::Error, Git::Error, OwnerKey::Error,
+    rescue Store::Error, DSL::Error, Adapter::Error, Runner::Error, Git::Error, OwnerKey::Error, Loader::Changed,
            Project::NoWorkflow, Config::Error, NotImplementedError => e
       @err.puts e.message
       1
     ensure
       detach&.restore
+    end
+
+    # The code the daemon was told to start this run with (Waiting::Start), or
+    # nil. Nothing the run starts sees it.
+    def expected_digest
+      ENV.delete(Daemon::EXPECT_DIGEST)
+      digest = @env[Daemon::EXPECT_DIGEST].to_s
+      digest unless digest.empty?
     end
 
     # What became of a refused run (Waiting#keep), with %s the hooks that
