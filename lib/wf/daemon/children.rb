@@ -239,11 +239,14 @@ module Wf
       # The child's last non-empty line, from what it wrote after offset (a
       # resume's log holds earlier children's output too), passing over
       # `usage:` lines: wf run prints its usage after the line that says
-      # what was wrong (a missing input).
+      # what was wrong (a missing input). What follows the line that the
+      # workflow isn't trusted says what became of the run, and comes with it.
       def refusal(log, offset)
         File.open(log) do |f|
           f.seek(offset)
-          f.read.lines(chomp: true).reverse.find { |l| !l.strip.empty? && !l.start_with?("usage: ") }
+          lines = f.read.scrub.lines(chomp: true).reject { |l| l.strip.empty? || l.start_with?("usage: ") }
+          untrusted = lines.rindex { |l| l.start_with?("wf: ") && l.include?(" is not trusted (sha256 ") }
+          untrusted ? lines[untrusted..].join("\n") : lines.last
         end
       rescue SystemCallError
         nil
