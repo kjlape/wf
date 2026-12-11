@@ -127,7 +127,7 @@ There are three groups. D1 to D8 are the owner's decisions from before the pitch
 
 **D20. Every tmux run gets its own session, even without a worktree (was Q5).** The runner asks for a group for every run when the adapter wants one. herdr does not, so herdr is unchanged.
 
-**D21. The first window.** The per-run session's initial window (which `new-session` always makes, with a shell) is used for the first agent. Later agents get new windows. No stray shell window is left behind.
+**D21. The first window.** The per-run session's initial window (which `new-session` always makes, with a shell) is used for the first agent. Later agents get new windows. No stray shell window is left behind. (Superseded by Agent env 04a in DECISIONS.md: the first agent gets a new window too, and the initial window is killed once it exists; still no stray shell window.)
 
 **D22. Agent exit.** The agent command is typed into the window's shell, as herdr does, and never given as the window's command. So the shell stays when the agent exits, and wf never sets `remain-on-exit` (spike, ⚠ §10.3).
 
