@@ -77,6 +77,15 @@ class HooksAnswersTest < Minitest::Test
                  decide(signals))
   end
 
+  def test_a_comment_made_at_the_thumbs_ups_own_time_is_not_before_it
+    assert_equal "", decide([*options, comment("c1", "octocat", "05:00"), up("o1", "octocat", "05:00")])[:answer][:text]
+  end
+
+  def test_a_comment_without_text_answers_nothing_and_does_not_block_a_later_one
+    signals = [comment("c1", "octocat", "01:00", text: " "), up("c1", "octocat", "01:30"), comment("c2", "octocat", "02:00", text: "8080")]
+    assert_equal "8080", decide(signals, count: 0)[:answer][:text]
+  end
+
   def test_an_out_of_range_option_and_a_thumbs_up_on_a_missing_comment_answer_nothing
     signals = [comment("o3", "bot", "00:00", option: 3), up("o3", "octocat", "02:00"), up("gone", "octocat", "03:00")]
     assert_equal({ answer: nil, ignored: [] }, decide(signals))

@@ -23,8 +23,10 @@ module Wf
       # comments made before it as the note; a whitelisted 👍 on the person's
       # own comment answers in its words, outside the options; on a question
       # without options a whitelisted comment answers by itself. The earliest
-      # wins. Returns {answer: {text, pick, author, at, id} or nil, ignored:
-      # [{id, author, why}]}, in time order; id names the signal (comment:<id>,
+      # wins. A comment without text (an image, say) answers nothing.
+      #
+      # Returns {answer: {text, pick, author, at, id} or nil, ignored: [{id,
+      # author, why}]}, in time order; id names the signal (comment:<id> or
       # thumbs_up:<comment_id>:<by>) so each is noted once.
       def decide(signals, whitelist:, options:)
         allowed = whitelist.to_set { |w| w.downcase }
@@ -39,7 +41,7 @@ module Wf
 
             next ignored << note(s, who, NOT_WHITELISTED) unless allowed.include?(who.downcase)
 
-            candidates << answer(s, s["text"], nil, s["id"]) if options.zero?
+            candidates << answer(s, s["text"], nil, s["id"]) if options.zero? && !blank?(s)
           elsif s["kind"] == "thumbs_up"
             on = by_id[s["comment_id"]] or next
             next ignored << note(s, who, NOT_WHITELISTED) unless allowed.include?(who.downcase)
@@ -49,7 +51,7 @@ module Wf
 
               candidates << answer(s, note_text(comments, who, s["at"]), on["option"], id(s))
             elsif on["author"].casecmp?(who)
-              candidates << answer(s, on["text"], nil, on["id"])
+              candidates << answer(s, on["text"], nil, on["id"]) unless blank?(on)
             else
               ignored << note(s, who, OTHERS_COMMENT)
             end
@@ -64,6 +66,8 @@ module Wf
       # Sorted by time, ties kept in the order given.
       def timed(list) = list.each_with_index.sort_by { |x, i| [Time.iso8601(x["at"] || x[:at]), i] }.map(&:first)
 
+      def blank?(comment) = comment["text"].strip.empty?
+
       def id(signal)
         signal["kind"] == "comment" ? "comment:#{signal["id"]}" : "thumbs_up:#{signal["comment_id"]}:#{signal["by"].downcase}"
       end
@@ -76,7 +80,7 @@ module Wf
 
       # The same person's own comments, not options, made before the 👍.
       def note_text(comments, who, at)
-        mine = comments.select { |c| !c["option"] && c["author"].casecmp?(who) && Time.iso8601(c["at"]) <= Time.iso8601(at) }
+        mine = comments.select { |c| !c["option"] && c["author"].casecmp?(who) && Time.iso8601(c["at"]) < Time.iso8601(at) }
         timed(mine).map { |c| c["text"].strip }.join("\n\n")
       end
     end

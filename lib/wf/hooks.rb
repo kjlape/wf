@@ -32,5 +32,6 @@ end
 require_relative "hooks/answers"
 require_relative "hooks/state"
 require_relative "hooks/call"
+require_relative "hooks/poll"
 require_relative "hooks/pass"
 require_relative "hooks/command"
