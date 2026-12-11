@@ -182,6 +182,54 @@ class AdapterGithubTest < Minitest::Test
     assert_includes flag(create, "--body"), text.strip
   end
 
+  # GitHub refuses a body over 65,536 characters; one command-line argument
+  # holds at most 128 KiB.
+  def test_an_over_long_question_option_or_outcome_is_cut_and_keeps_its_marker
+    ["x" * 262_144, "👍" * 65_536].each do |long|
+      options = [{ "label" => "Spaces", "description" => long }, { "label" => long, "description" => nil }]
+      status, result, _, calls = run_adapter(forward_request(text: long, options: options), fresh_routes)
+      assert_equal [0, "example/inbox#12"], [status, result["ref"]]
+      close = close_request.merge("outcome" => { "kind" => "answered_remote", "text" => long })
+      status, result, _, closed = run_adapter(close, fresh_routes)
+      assert_equal [0, {}], [status, result]
+
+      bodies = [created(calls), *calls_of(calls, "issue", "comment"), closed.first].map { |c| flag(c, "--body") }
+      bodies.each { |b| assert_operator b.length, :<=, 65_536 }
+      bodies.each { |b| assert_operator b.length, :>, 30_000 }
+      assert_equal ["<!-- wf:key #{KEY} -->", "<!-- wf:option 1 -->", "<!-- wf:option 2 -->", "<!-- wf:closed -->"],
+                   bodies.map { |b| b.lines.last }
+      assert_includes bodies[0], "#{long[0]}…\n\nrun r-3f2a · acme/storefront · build · dev\n\n👍 the option"
+      bodies.drop(1).each { |b| assert_match(/#{long[0]}…\n\n<!-- /, b) }
+    end
+  end
+
+  def test_a_question_that_just_fits_is_not_cut
+    room = 65_536 - "\n\nrun r-3f2a · acme/storefront · build · dev\n\nComment to answer.\n\n<!-- wf:key #{KEY} -->".length
+    [room, room + 1].each do |size|
+      _, _, _, calls = run_adapter(forward_request(text: "x" * size, options: []), fresh_routes)
+      body = flag(created(calls), "--body")
+      assert_equal [65_536, size > room], [body.length, body.include?("…")]
+    end
+  end
+
+  # GitHub refuses a label over 50 characters, and a description over 100.
+  def test_a_long_projects_label_is_cut_and_stays_its_own
+    labels = %w[one two].map do |tail|
+      project = "acme/#{"storefront-" * 12}#{tail}"
+      _, _, _, calls = run_adapter(forward_request(settings: { "default_repo" => "example/inbox" }, project: project), fresh_routes)
+      label = calls_of(calls, "label", "create").first
+      assert_equal ["wf", label[2]], flags(created(calls), "--label")
+      assert_equal [50, true], [label[2].length, label[2].start_with?("wf:acme/storefront-")]
+      assert_match(/…\h{6}\z/, label[2])
+      assert_equal [100, "…"], [flag(label, "--description").length, flag(label, "--description")[-1]]
+      label[2]
+    end
+    refute_equal(*labels)
+    assert_equal 50, "wf:#{"a" * 47}".length
+    _, _, _, calls = run_adapter(forward_request(settings: { "default_repo" => "example/inbox" }, project: "a" * 47), fresh_routes)
+    assert_equal "wf:#{"a" * 47}", flags(created(calls), "--label").last, "one that fits is left alone"
+  end
+
   def test_an_unmapped_project_is_not_forwarded_and_says_why
     status, result, err, calls = run_adapter(forward_request(project: "example/app"), fresh_routes)
     assert_equal [0, { "error" => "no repo for example/app" }, ""], [status, result, err]

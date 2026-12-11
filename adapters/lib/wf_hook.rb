@@ -19,6 +19,10 @@ module WfHook
   PROTOCOL = 1
   VERBS = %w[forward poll close].freeze
 
+  # The longest one command-line argument may be, in bytes (Linux's
+  # MAX_ARG_STRLEN, less its NUL): text given to a CLI must fit.
+  ARG_BYTES = (128 * 1024) - 1
+
   class Error < StandardError; end
 
   # Reads one request from stdin, answers it with the handler for its verb
@@ -85,6 +89,13 @@ module WfHook
   # text's last non-blank line, stripped. A marker counts only there, where the
   # adapter puts its own: text wf quotes (a question, a label) may hold one.
   def self.last_line(text) = text.to_s.lines.map(&:strip).reject(&:empty?).last.to_s
+
+  # text in at most so many characters and bytes, ending in … when cut.
+  def self.clip(text, chars: text.length, bytes: ARG_BYTES)
+    return text if text.length <= chars && text.bytesize <= bytes
+
+    "#{text[0, chars - 1].byteslice(0, bytes - "…".bytesize).scrub("").rstrip}…"
+  end
 
   # text's bytes read as UTF-8, any that are not replaced.
   def self.utf8(text) = text.dup.force_encoding(Encoding::UTF_8).scrub

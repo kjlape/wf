@@ -133,6 +133,29 @@ class AdapterFizzyTest < Minitest::Test
     assert title.end_with?("…")
   end
 
+  # Fizzy documents no limit; one command-line argument holds at most 128 KiB.
+  def test_over_long_text_is_cut_and_keeps_its_marker
+    ["x" * 262_144, "👍" * 65_536, "<a> & 'b'\n" * 26_000].each do |long|
+      options = [{ "label" => "Spaces", "description" => long }, { "label" => long, "description" => nil }]
+      status, result, _, calls = run_adapter(forward(question: QUESTION.merge("text" => long, "options" => options)))
+      assert_equal [0, "42"], [status, result["ref"]]
+      close = close_request.merge("outcome" => { "kind" => "answered_remote", "text" => long })
+      status, result, _, closed = run_adapter(close)
+      assert_equal [0, {}], [status, result]
+
+      bodies = [flag(sole(calls_of(calls, "card", "create")), "--description")] +
+               (calls_of(calls, "comment", "create") + calls_of(closed, "comment", "create")).map { |c| flag(c, "--body") }
+      assert_equal ["wf:key #{KEY}", "wf:option 1", "wf:option 2", "wf:closed"],
+                   bodies.map { |b| b[%r{…</p>(?:<p>.*)?<p><code>(.*?)</code></p>\z}, 1] }
+      bodies.each do |b|
+        assert_operator b.bytesize, :<, 131_072
+        assert_operator b.bytesize, :>, 130_000
+        refute_match(/&(?!(?:amp|lt|gt|quot|#39);)|<(?!\/?(?:p|code|br)>)/, b, "no entity or tag is cut in two")
+      end
+      assert_includes bodies[0], "…</p><p>run r-3f2a · acme/storefront · build · dev</p><p>👍 the option"
+    end
+  end
+
   def test_the_title_is_the_first_non_empty_line_and_an_empty_description_is_dropped
     question = QUESTION.merge("text" => "\n  \nTabs or spaces?\nmore",
                               "options" => [{ "label" => "Spaces", "description" => "" }])

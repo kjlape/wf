@@ -65,7 +65,25 @@ module WfHookFizzy
 
   # Text as one HTML paragraph, lines kept, with no blank line: the CLI passes
   # an HTML block through untouched only until a blank line.
-  def paragraph(text) = "<p>#{text.to_s.strip.lines.map { |l| CGI.escapeHTML(l.chomp) }.join("<br>")}</p>"
+  def paragraph(text, bytes: WfHook::ARG_BYTES)
+    html = text.to_s.strip.lines.map { |l| CGI.escapeHTML(l.chomp) }.join("<br>")
+    "<p>#{clip_html(html, bytes - "<p></p>".bytesize)}</p>"
+  end
+
+  # Escaped text and its <br>s in at most so many bytes, ending in … when cut,
+  # with no entity or tag cut in two.
+  def clip_html(html, bytes)
+    return html if html.bytesize <= bytes
+
+    "#{html.byteslice(0, bytes - "…".bytesize).scrub("").sub(/[&<][^&<;>]*\z/, "").sub(/(?:<br>|\s)+\z/, "")}…"
+  end
+
+  # A paragraph of text, then the HTML after it (its end is a marker), text cut
+  # so that the whole is one command-line argument: Fizzy has no limit of its own.
+  def text_with(text, *html)
+    rest = html.join
+    paragraph(text, bytes: WfHook::ARG_BYTES - rest.bytesize) + rest
+  end
 
   def forward(req)
     forward!(req)
@@ -103,7 +121,7 @@ module WfHookFizzy
     q["options"].to_a.each.with_index(1) do |option, n|
       next if skip.include?(n)
 
-      fizzy("comment", "create", "--card", number, "--body", paragraph(option_text(option, n)) + marker("wf:option #{n}"))
+      fizzy("comment", "create", "--card", number, "--body", text_with(option_text(option, n), marker("wf:option #{n}")))
     end
   end
 
@@ -139,8 +157,8 @@ module WfHookFizzy
 
   def body(q)
     how = q["options"].to_a.empty? ? HOW_WITHOUT_OPTIONS : HOW_WITH_OPTIONS
-    [paragraph(q["text"]), paragraph("run #{q["run"]} · #{q["project"]} · #{q["step"]} · #{q["role"]}"),
-     paragraph(how), marker("wf:key #{q["key"]}")].join
+    text_with(q["text"], paragraph("run #{q["run"]} · #{q["project"]} · #{q["step"]} · #{q["role"]}"),
+              paragraph(how), marker("wf:key #{q["key"]}"))
   end
 
   # Raw signals only, as GitHub Issues reports them: every comment but wf's
@@ -179,7 +197,7 @@ module WfHookFizzy
     posted = comments(number).any? { |c| closing?(c) }
     unless posted
       fizzy("comment", "create", "--card", number, "--body",
-            paragraph(req.dig("outcome", "text")) + marker("wf:closed"))
+            text_with(req.dig("outcome", "text"), marker("wf:closed")))
     end
     fizzy("card", "close", number)
     {}
