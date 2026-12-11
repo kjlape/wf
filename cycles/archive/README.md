@@ -17,3 +17,4 @@ Plans for cycles that are done, kept for their decisions and status lines. `bin/
 | [mvp-closeout](mvp-closeout/00-overview.md) | 1 and 2 (close-out) | done (01–03 in one `wf run cycle` from the installed wf, r-6a60) |
 | [daemon](daemon/00-overview.md) | 1 (after the MVP) | done (01–15 on branch `daemon`; a real machine survived a hard reset, r-ebb8, a planned reboot and a clean reboot, 2026-12-05; `rake e2e:reboot`) |
 | [structured-questions](structured-questions/00-overview.md) | none (`pitches/structured-questions.md`) | done (01–04 on branch `structured-questions`; 05, the owner's real run with a real agent, not done: the owner closed the cycle without it, 2026-12-10) |
+| [detach](detach/00-overview.md) | none (`pitches/detach.md`) | done (01–10 on branch `detach`; the ship checkpoints, the owner's real runs, not reported as run: the owner chose to release without reporting them, 2026-12-11) |

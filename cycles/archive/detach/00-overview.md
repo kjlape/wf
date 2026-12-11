@@ -1,6 +1,6 @@
 # Cycle: wf detach
 
-Status: not started; ready to build (questions Q1 to Q8 decided 2026-12-10, see Decisions). Written 2026-12-10. Pitch: `pitches/detach.md` (small batch, a few days). Drafted with the `draft-slices` skill; see "Departures" at the end.
+Status: done (10 slices, all done, and two review rounds; the owner chose to release without reporting the ship checkpoints, real runs on their own machine, so they are not recorded as run; archived 2026-12-11). Written 2026-12-10. Pitch: `pitches/detach.md` (small batch, a few days). Drafted with the `draft-slices` skill; see "Departures" at the end.
 
 ## Goal
 
@@ -178,6 +178,8 @@ No new gems, no new config keys.
 
 ## Ship checkpoints (not slices)
 
+Not reported as run: the owner chose to release without reporting them (2026-12-11).
+
 - After 03: the owner detaches a real `wf run fix` mid agent turn from an SSH terminal and watches it deliver from the daemon (`wf show`, TUI).
 - After 08 and 10: the owner tries the terminal key and the TUI key once each on a herdr-tab run the TUI started while the daemon was down. That's the pitch's last problem case.
 
@@ -191,7 +193,7 @@ No new gems, no new config keys.
 
 ## Departures from the draft-slices procedure
 
-- **Layout and format:** `cycles/detach/`, not `slices/detach/`. This repository's cycles live under `cycles/`, and `bin/cycle` reads that layout and the `Status:` lines (as in `cycles/archive/daemon/00-overview.md`). Slice files follow the repository's format with the skill's Job, size, axis and dependencies added. A slice whose Status mentions the owner makes `bin/cycle pick` ask the owner, so no ready slice's Status does.
+- **Layout and format:** `cycles/detach/` (now `cycles/archive/detach/`), not `slices/detach/`. This repository's cycles live under `cycles/`, and `bin/cycle` reads that layout and the `Status:` lines (as in `cycles/archive/daemon/00-overview.md`). Slice files follow the repository's format with the skill's Job, size, axis and dependencies added. A slice whose Status mentions the owner makes `bin/cycle pick` ask the owner, so no ready slice's Status does.
 - **Parallel waves:** the skill sequences slices strictly. The repository's cycles list waves of disjoint slices, so this one does too.
 - **No product review:** there is no `pitches/.reviews/detach.md`, and `stress-test-pitch` has not been run. Planning was asked for by the developer. That's recorded here as an exception, not as a passing review or an approved bet.
 - **Design decisions:** the developer asked that no product, UX or significant design decision be made while planning. The first draft left them as open questions Q1 to Q8; the owner decided them on 2026-12-10 (Decisions, above), and the slices now carry the decided behavior.
