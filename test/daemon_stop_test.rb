@@ -65,7 +65,7 @@ class DaemonStopTest < Minitest::Test
 
   FLOW = <<~RUBY
     human :owner
-    script :work, run: 'until [ -f "$STOP_FILE" ]; do sleep 0.05; done'
+    script :work, run: 'until [ -f "$GO_FILE" ]; do sleep 0.05; done'
     script :long, run: "sleep 60"
     script :after, run: "true"
 
@@ -112,7 +112,7 @@ class DaemonStopTest < Minitest::Test
   def terminal_run(env, repo, workflow, until_type)
     store = store_for(env, repo)
     before = store.runs
-    pid = Process.spawn(env.merge("STOP_FILE" => Wf::Daemon::Paths.new(env).stop), RbConfig.ruby, FIXTURE, repo,
+    pid = Process.spawn(env.merge("GO_FILE" => File.join(repo, "go")), RbConfig.ruby, FIXTURE, repo,
                         "run", workflow, "go", pgroup: true, out: File::NULL, err: File.join(repo, "#{workflow}.err"))
     @pids << pid
     run = nil
@@ -339,7 +339,9 @@ class DaemonStopTest < Minitest::Test
       owner_pid, owner_run = terminal_run(env, repo, "owner", "turn.started")
       daemon, thread = start_daemon(env)
 
-      code, out, err = daemon_wf(env, "stop", "--why", "kernel update")
+      # The script ends once the stop has printed both runs and waits on it.
+      clock = fast_clock.tap { |c| c.on_tick { FileUtils.touch(File.join(repo, "go")) } }
+      code, out, err = daemon_wf(env, "stop", "--why", "kernel update", clock: clock)
       assert_equal 0, code, err
       lines = out.lines.map(&:chomp)
       assert_equal "wf: pausing 2 runs; no new steps will start", lines[0]

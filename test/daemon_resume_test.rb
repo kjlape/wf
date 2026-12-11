@@ -22,7 +22,7 @@ class DaemonResumeTest < Minitest::Test
     script :gate, run: "until [ -e ../gate ]; do sleep 0.01; done"
     script :prep, run: "true"
     script :finish, run: "true"
-    script :slow, run: "echo $$ > slow.pid; exec sleep 30"
+    script :slow, run: "echo $$ > pid && mv pid slow.pid; exec sleep 30"
     human :owner
 
     workflow :gated do

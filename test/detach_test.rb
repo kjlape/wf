@@ -290,6 +290,31 @@ class DetachTest < Minitest::Test
     end
   end
 
+  # Ctrl-C just as the signal is sent: the runner has been asked.
+  def test_ctrl_c_as_the_runner_is_asked_says_the_run_still_moves
+    a_run("r-1")
+    hold("r-1", pid: 4242, advertises: true)
+    err = assert_raises(Wf::Detach::StoppedWaiting) { move_interrupted }
+    assert_equal "wf: stopped waiting; r-1 still moves to the daemon when it can", err.message
+  end
+
+  # Ctrl-C as the signal fails to reach a runner: nothing was asked of one.
+  def test_ctrl_c_as_a_runner_that_is_gone_is_asked_is_just_an_interrupt
+    a_run("r-1")
+    hold("r-1", pid: 4242, advertises: true)
+    err = assert_raises(Interrupt) { move_interrupted { raise Errno::ESRCH } }
+    refute_kind_of Wf::Detach::StoppedWaiting, err
+  end
+
+  # Detach.move, the signal it sends followed by a Ctrl-C of this process.
+  def move_interrupted
+    kill = lambda do |*|
+      Process.kill("INT", Process.pid)
+      yield if block_given?
+    end
+    Wf::Detach.move(store: @store, run: "r-1", shown: "r-1", env: @env, pid: 4242, wait: 5, kill: kill)
+  end
+
   # Before that nothing is claimed: here the daemon has yet to answer.
   def test_ctrl_c_before_the_runner_is_asked_says_nothing
     a_run("r-1")

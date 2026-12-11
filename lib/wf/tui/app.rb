@@ -55,6 +55,11 @@ module Wf
     # keep it hidden; a different error, or the same one after a good poll,
     # shows again.
     #
+    # drafts: run => the text of a form on it that was refused as stale (what
+    # it answered is over), as it stood when Esc closed it. The next answer
+    # or reply form on that run offers it (draft): ctrl-r moves it into the
+    # form, and only then can it be sent. It lives as long as the TUI.
+    #
     # behind: workflow.rb pins a wf older than this one, with migration steps
     # since (the pin), shown on the top line until a poll finds it migrated.
     #
@@ -70,13 +75,14 @@ module Wf
                       :form, :submit, :notice, :viewing, :view, :row, :run_from, :runs, :runs_selected, :load,
                       :pager, :height, :width, :live, :outdated, :restart, :clean, :untrusted,
                       :review, :trust, :workflows, :focus, :confirm, :resume, :hushed, :behind, :machine, :stop,
-                      :detach, :ignored_seen, :ignored_new) do
+                      :detach, :ignored_seen, :ignored_new, :drafts) do
       def initialize(owner_key_id:, state_dir:, entries: [], selected_run: nil, now: nil, mode: :inbox, text: "",
                      quit: false, error: nil, form: nil, submit: nil, notice: nil, viewing: nil, view: nil, row: 0,
                      run_from: :inbox, runs: nil, runs_selected: nil, load: nil, pager: nil, height: 24, width: 80,
                      live: 0, outdated: false, restart: false, clean: nil, untrusted: nil, review: nil,
                      trust: nil, workflows: false, focus: nil, confirm: nil, resume: nil, hushed: nil, behind: nil,
-                     machine: nil, stop: nil, detach: nil, ignored_seen: nil, ignored_new: [])
+                     machine: nil, stop: nil, detach: nil, ignored_seen: nil, ignored_new: [],
+                     drafts: {})
         super
       end
 
@@ -85,6 +91,7 @@ module Wf
       def selected = entries.index { |e| e.run == selected_run }
       def selected_entry = selected && entries[selected]
       def shown_error = (error unless error == hushed)
+      def draft = (drafts[form.run] if form && %i[answer reply].include?(form.kind))
       def runs_index = runs&.index { |r| r.run == runs_selected }
       def wants_poll? = (mode == :run && view.nil?) || (mode == :runs && runs.nil?)
 
@@ -364,7 +371,8 @@ module Wf
         return field_key(event) if form.in_field?
 
         case event
-        when :escape then with(mode: form.from, form: nil, text: "")
+        when :escape then with(mode: form.from, form: nil, text: "", drafts: drafts_kept)
+        when :restore then draft ? bring_back : self
         when :tab, :right then with(form: form.pick(1))
         when :left then with(form: form.pick(-1))
         when :up then with(form: form.move(-1))
@@ -382,6 +390,17 @@ module Wf
         when String then with(text: text + event)
         else self
         end
+      end
+
+      # The drafts as Esc leaves them: a stale form's text is its run's.
+      def drafts_kept
+        form.stale && !text.strip.empty? ? drafts.merge(form.run => text) : drafts
+      end
+
+      # The draft goes under anything already typed, and is text like any other.
+      def bring_back
+        typed = text.empty? || text.end_with?("\n") ? text : "#{text}\n"
+        with(text: typed + draft, drafts: drafts.except(form.run))
       end
 
       # A key while a start form's input field has the focus: typing edits
@@ -431,7 +450,8 @@ module Wf
                    end
           with(mode: form&.from || :inbox, notice: notice, form: nil, submit: nil, text: "")
         else
-          with(submit: nil, form: form&.with(message: result.message))
+          stale = result.respond_to?(:stale) && result.stale
+          with(submit: nil, form: form&.with(message: result.message, stale: form.stale || stale))
         end
       end
 
@@ -528,10 +548,13 @@ module Wf
     # picked when it opens. An option is never an exit: exit stays nil.
     # opened_by: the inbox entry's, so that what is submitted answers only
     # what the owner was shown when the form opened, however long ago.
+    # stale: a submit was refused because that is over; Esc keeps the text as
+    # its run's draft (App#drafts).
     App::Form = Data.define(:run, :step, :question, :exits, :choice, :message, :from, :kind, :role, :reason,
-                            :inputs, :values, :field, :options, :opened_by) do
+                            :inputs, :values, :field, :options, :opened_by, :stale) do
       def initialize(run:, step:, question:, exits:, choice: 0, message: nil, from: :inbox, kind: :answer, role: nil,
-                     reason: nil, inputs: {}, values: {}, field: 0, options: [], opened_by: nil) = super
+                     reason: nil, inputs: {}, values: {}, field: 0, options: [], opened_by: nil,
+                     stale: false) = super
 
       def exit = exits[choice]
       def options? = !options.empty?

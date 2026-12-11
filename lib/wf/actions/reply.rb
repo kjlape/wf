@@ -27,7 +27,10 @@ module Wf
     # The answer is appended only to the very log that was checked.
     module Reply
       Ok = Data.define(:event)
-      Rejected = Data.define(:code, :message)
+      # stale: what it was for is over (WritePath::Stale).
+      Rejected = Data.define(:code, :message, :stale) do
+        def initialize(code:, message:, stale: false) = super
+      end
       USAGE = "usage: wf reply [--run <id>] [--pick <n|label>] <text>"
 
       module_function
@@ -37,7 +40,7 @@ module Wf
       rescue Store::Moved # the log grew meanwhile: check it again
         retry
       rescue WritePath::Rejected => e
-        Rejected.new(e.code, e.message)
+        Rejected.new(e.code, e.message, e.is_a?(WritePath::Stale))
       end
 
       def reply(store, run, text, key, pick = nil, via = nil, expected = nil)
@@ -56,11 +59,11 @@ module Wf
         question = state.question
         unless question
           closed = state.closed_question
-          reject WritePath::BAD_STATE, "wf: run #{run} has no open question" \
-                                       "#{" (it was asked in step #{closed[:step]}, which has ended)" if closed}."
+          reject_stale "wf: run #{run} has no open question" \
+                       "#{" (it was asked in step #{closed[:step]}, which has ended)" if closed}."
         end
         if expected && question[:id] != expected
-          reject WritePath::BAD_STATE, "wf: question #{expected} is no longer open in run #{run}."
+          reject_stale "wf: question #{expected} is no longer open in run #{run}."
         end
         bound = state.principals[Projection::OWNER]
         unless key.key_id == bound
@@ -71,7 +74,7 @@ module Wf
           reject WritePath::BAD_SHAPE, "wf: the answer is #{text.bytesize} bytes; the limit is #{Store::BLOB_CAP}."
         end
         if question[:answer_seq]
-          reject WritePath::BAD_STATE, "wf: the question in run #{run} was already answered at ##{question[:answer_seq]}."
+          reject_stale "wf: the question in run #{run} was already answered at ##{question[:answer_seq]}."
         end
         if (why = store.not_live_reason(run))
           reject WritePath::BAD_STATE, "wf: #{why}."
@@ -133,10 +136,12 @@ module Wf
                "wf: nothing was recorded."
       end
 
-      def reject(code, *lines)
+      def reject(code, *lines, as: WritePath::Rejected)
         lines << "wf: nothing was recorded." if lines.size == 1
-        raise WritePath::Rejected.new(code, lines.join("\n"))
+        raise as.new(code, lines.join("\n"))
       end
+
+      def reject_stale(*lines) = reject(WritePath::BAD_STATE, *lines, as: WritePath::Stale)
     end
   end
 end

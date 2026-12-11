@@ -106,8 +106,10 @@ module Wf
       # Another process may hold it by now (the daemon's child, say).
       pid = check!(store: store, run: run, shown: shown, env: env) unless held_by?(store, run, pid)
       begin
-        kill.call("USR1", pid)
-        sent = true
+        holding_interrupts do
+          kill.call("USR1", pid)
+          sent = true
+        end
       rescue Errno::ESRCH
         check!(store: store, run: run, shown: shown, env: env) # it ended or crashed just now: say which
         raise Refused, gone_line(shown)
@@ -138,6 +140,22 @@ module Wf
       raise StoppedWaiting, "wf: stopped waiting; #{shown} still moves to the daemon when it can"
     rescue Errno::EPERM, Errno::EACCES # the signal, or the run's files
       raise Refused, theirs_line(shown)
+    end
+
+    # Ctrl-C during the block raises once it is done, so none comes between
+    # the signal to the runner and the note that it was sent. Only the main
+    # thread is interrupted; another (wf tui's) leaves the handler alone.
+    def holding_interrupts
+      return yield unless Thread.current == Thread.main
+
+      pressed = false
+      previous = Signal.trap("INT") { pressed = true }
+      begin
+        yield
+      ensure
+        Signal.trap("INT", previous || "DEFAULT")
+        Process.kill("INT", Process.pid) if pressed
+      end
     end
 
     def held_by?(store, run, pid) = store.live?(run) && lock_holder(store, run).first == pid
