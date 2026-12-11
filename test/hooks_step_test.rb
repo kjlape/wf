@@ -273,8 +273,7 @@ class HooksStepTest < Minitest::Test
   # wf shows all of a result or none of it.
   def test_a_step_with_a_result_wf_cannot_read_whole_goes_out_without_exits
     { "gone" => ->(path) { File.delete(path) },
-      "cut short" => ->(path) { File.truncate(path, 100) },
-      "unreadable" => ->(path) { File.delete(path) && Dir.mkdir(path) } }.each do |what, harm|
+      "cut short" => ->(path) { File.truncate(path, 100) } }.each do |what, harm|
       ref, = shows(LONG, "ok")
       harm.call(store.blob_path(ref))
       item = forwarded
@@ -284,6 +283,28 @@ class HooksStepTest < Minitest::Test
       wf_poll
       assert_empty answers, what
       FileUtils.rm_rf([store.root, @env["WF_HOOK_FAKE_SCRIPT"], Wf::Hooks::State.dir(@env)])
+      root_of("alpha")
+    end
+  end
+
+  # What fails for now (too many open files, say) is tried again, not posted
+  # short for good. A directory stands in for the blob.
+  def test_a_step_wf_cannot_read_now_is_not_forwarded_until_it_can
+    { "a result" => ->(refs) { refs.first }, "the question" => ->(_) { blob(OPENING) },
+      "the prompt" => ->(_) { store.events("r-1").last.dig("payload", "prompt_ref") } }.each do |what, which|
+      path = store.blob_path(which.call(shows(LONG, "ok")))
+      text = File.binread(path)
+      File.delete(path) && Dir.mkdir(path)
+      assert_equal [0, "fake  forwarded 0; not forwarded: cannot read run r-1: Is a directory @ io_fread - #{path}\n"], wf_poll, what
+      assert_equal [{}, %w[r-1:13@alpha]], [state.items, state.not_forwarded.keys]
+
+      Dir.rmdir(path) && File.binwrite(path, text)
+      assert_equal 2, forwarded["choices"].size, what
+
+      # One already out isn't called not forwarded.
+      File.delete(path) && Dir.mkdir(path)
+      assert_equal [0, "fake  forwarded 0\n"], wf_poll, what
+      FileUtils.rm_rf([store.root, Wf::Hooks::State.dir(@env)])
       root_of("alpha")
     end
   end

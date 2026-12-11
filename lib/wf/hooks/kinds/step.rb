@@ -53,11 +53,7 @@ module Wf
         # project on the machine.
         def outgoing
           each_project do |store, project, runs|
-            by_run = runs.to_h { |run, *rest| [run, rest] }
-            Views.waiting_on_owner(store, runs).select { |w| w.bound_key_id == @key.key_id }.map do |w|
-              key = "#{w.turn}@#{project}"
-              Outgoing.new(root: store.root, key: key, body: { item: item(store, project, key, w, *by_run[w.run]) })
-            end
+            runs.sort_by { |run, _, _, started_at| [started_at, run] }.reverse.filter_map { |run| going_out(store, project, run) }
           end
         end
 
@@ -139,13 +135,31 @@ module Wf
 
         private
 
-        # A blob of the run's that can't be read whole.
+        # The run's Outgoing, when it waits at a step of the owner's. One that
+        # can't be read now is not forwarded, and the next pass tries again.
+        def going_out(store, project, run)
+          id, events, state, = run
+          return unless Views.waiting?(state) && state.principals[Projection::OWNER] == @key.key_id
+
+          waiting, = Views.waiting_on_owner(store, [run])
+          return unless waiting
+
+          key = "#{waiting.turn}@#{project}"
+          Outgoing.new(root: store.root, key: key, body: { item: item(store, project, key, waiting, events, state) })
+        rescue SystemCallError => e
+          opened = events.reverse_each.find { |ev| ev["author"] == Projection::RUNNER && ev["type"] == "turn.started" }
+          out = Outgoing.new(root: store.root, key: "#{opened["id"]}@#{project}", body: nil)
+          @refuse.(out.key, "cannot read run #{id}: #{Hooks.reason(e)}") unless sent?(out, @state.items)
+          nil
+        end
+
+        # A blob of the run's that is missing, or isn't what was written.
         class Unread < StandardError; end
 
         # The item a forward sends. Every word of it that isn't wf's is made
         # visible, and what isn't the step's own question is shown as it is.
-        # With anything in it that wf can't read whole, it's the short one.
-        def item(store, project, key, waiting, events, state, _started_at)
+        # With anything in it that is lost, it's the short one.
+        def item(store, project, key, waiting, events, state)
           item = { kind: NAME, key: key, project: project, title: Visible.call(waiting.step), body: [],
                    choices: waiting.exits.map { |label| { label: Visible.call(label) } } }
           turn = events.find { |e| e["id"] == waiting.turn }["payload"]
@@ -198,7 +212,7 @@ module Wf
         def whole(store, ref)
           text = store.blob(ref)
           Digest::SHA256.hexdigest(text) == ref ? text : raise(Unread)
-        rescue Store::Error, SystemCallError
+        rescue Store::Error
           raise Unread
         end
 
