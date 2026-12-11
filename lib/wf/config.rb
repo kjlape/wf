@@ -17,7 +17,7 @@ module Wf
   #   [hooks.github]          # an inbox hook (Hooks::Hook)
   #   adapter = "wf-hook-github"
   #   whitelist = ["octocat"]
-  #   sends = ["questions", "steps"]  # optional; ["questions"] when left out
+  #   sends = ["questions", "steps", "trust"]  # optional; ["questions"] when left out
   #
   #   [hooks.github.repos]    # one level of sub-table, keys may be quoted
   #   "acme/storefront" = "example/inbox"
@@ -35,7 +35,7 @@ module Wf
     # wf's own keys in a hook's table, both required; sends is wf's too, and optional.
     WF_HOOK_KEYS = %w[adapter whitelist].freeze
     # What a hook's sends may name.
-    SENDS = %w[questions steps].freeze
+    SENDS = %w[questions steps trust].freeze
     NOT_READ = %(not read (wf reads only key = "string" and key = ["string", ...]))
     DURATION = /\A([1-9][0-9]*)([smh])\z/
     UNITS = { "s" => 1, "m" => 60, "h" => 3600 }.freeze
