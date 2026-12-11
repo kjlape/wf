@@ -563,15 +563,33 @@ module Wf
 
     # The TUI's top line, asked on every poll: the stop under way (the
     # daemon's, else the request's) with the machine's live runs still to
-    # pause, and the daemon's wf when it is not this one.
+    # pause, the daemon's wf when it is not this one, and what the inbox
+    # hooks' states say.
     def tui_machine
       status = Daemon::Stopping.daemon_status(@env)
       stop = status&.dig("stopping") || Daemon::StopFlag.new(@env).request&.transform_keys(&:to_s)
       Tui::App::Machine.new(stopping: !stop.nil?, why: stop&.dig("why"),
                             to_pause: stop ? Stores.machine(env: @env, clock: @clock).live_runs.size : 0,
-                            version: tui_daemon_version(status))
+                            version: tui_daemon_version(status), **tui_hooks)
     rescue Store::Error
       nil
+    end
+
+    # The failing hooks' names and every hook's ignored replies, oldest first.
+    # The TUI never fails on hooks, so whatever is wrong with a state file
+    # it reads as empty; a config error leaves ignored nil (unknown).
+    def tui_hooks
+      states = Config.load(@env).hooks.to_h { |h| [h.name, tui_hook_state(h.name)] }
+      ignored = states.values.flat_map { |s| Array(s.ignored).grep(Hash) }
+      { hooks_failing: states.select { |_, s| s.error }.keys, ignored: ignored.sort_by { |i| i["at"].to_s } }
+    rescue StandardError
+      { hooks_failing: [], ignored: nil }
+    end
+
+    def tui_hook_state(name)
+      Hooks::State.read(name, @env)
+    rescue StandardError
+      Hooks::State.new({})
     end
 
     # The daemon's wf when it is not this one, else nil: slice 11's

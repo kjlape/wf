@@ -1,0 +1,185 @@
+# frozen_string_literal: true
+
+require "test_helper"
+require "wf/tui"
+
+# Inbox hooks 12: the TUI's top line says a hook is failing, and a newly
+# ignored reply shows once as the notice.
+class TuiHooksTest < Minitest::Test
+  include WfTestHelpers
+
+  F = Wf::Tui::Frame
+  A = Wf::Tui::App
+  NOW = Time.utc(2026, 12, 10, 9, 30, 0)
+  MALLORY = "ignored: mallory on r-3f2a (not on the whitelist)"
+
+  def machine(**kw) = A::Machine.new(**kw)
+  def poll(a, machine, **kw) = a.update(A::Poll.new(entries: [], now: NOW, machine: machine, **kw))
+  def app(machine = nil, **kw) = poll(A.new(owner_key_id: "k1", state_dir: "/state/wf"), machine, **kw)
+  def top(a, width: 80) = F.build(a, width: width, height: 10).first
+  def bottom(a, width: 80) = F.build(a, width: width, height: 10).last.rstrip
+
+  def entry(author = "mallory", run: "r-3f2a", at: "2026-12-10T09:29:00Z")
+    { "key" => "#{run}:4@acme/storefront", "author" => author, "why" => "not on the whitelist", "at" => at }
+  end
+
+  # The top line
+
+  def test_one_failing_hook
+    a = app(machine(hooks_failing: ["fizzy"]), live: 1)
+    assert_equal "wf  owner k1  /state/wf  hook fizzy failing: wf hooks  live 1", top(a).rstrip
+  end
+
+  def test_two_failing_hooks
+    assert top(app(machine(hooks_failing: %w[fizzy github]))).rstrip.end_with?("  2 hooks failing: wf hooks")
+  end
+
+  def test_narrow_cuts_the_start_for_the_note
+    line = top(app(machine(hooks_failing: ["fizzy"]), live: 1), width: 40)
+    assert_equal "wf  owner   hook fizzy failing: wf hooks", line
+  end
+
+  def test_the_note_sits_among_the_others
+    a = app(machine(hooks_failing: ["fizzy"], version: "0.3.0"), untrusted: "abc")
+    assert top(a, width: 200).rstrip.end_with?(
+      "  daemon wf 0.3.0: wf daemon restart  hook fizzy failing: wf hooks  #{F::UNTRUSTED}"
+    )
+  end
+
+  def test_no_hook_failing_no_note
+    refute_includes top(app(machine)), "hook"
+    refute_includes top(app), "hook"
+  end
+
+  # The notice
+
+  def test_a_new_ignored_reply_shows_once
+    a = poll(app(machine), machine(ignored: [entry]))
+    assert_equal MALLORY, a.notice
+    assert_equal MALLORY, bottom(a)
+    a = poll(a.update(:ack), machine(ignored: [entry]))
+    assert_nil a.notice
+    assert_equal F::HELP, bottom(a)
+  end
+
+  def test_it_stays_until_a_key_over_later_polls
+    a = poll(app(machine), machine(ignored: [entry]))
+    a = poll(a, machine(ignored: [entry]))
+    assert_equal MALLORY, a.notice
+    assert_nil a.update(:down).notice
+  end
+
+  def test_replies_ignored_before_the_tui_started_are_not_shown
+    a = app(machine(ignored: [entry]))
+    assert_nil a.notice
+    a = poll(a, machine(ignored: [entry, entry("trudy")]))
+    assert_equal "ignored: trudy on r-3f2a (not on the whitelist)", a.notice
+  end
+
+  def test_nor_when_the_first_polls_could_not_read_the_hooks
+    a = poll(poll(app(nil), machine(ignored: nil)), machine(ignored: [entry]))
+    assert_nil a.notice
+    assert_equal "ignored: trudy on r-3f2a (not on the whitelist)", poll(a, machine(ignored: [entry, entry("trudy")])).notice
+  end
+
+  def test_a_hooks_read_that_fails_for_a_while_repeats_nothing
+    a = app(machine(ignored: [entry]))
+    a = poll(poll(a, machine(ignored: nil)), machine(ignored: []))
+    assert_nil poll(a, machine(ignored: [entry])).notice
+  end
+
+  def test_several_at_once_show_in_turn
+    both = machine(ignored: [entry, entry("trudy")])
+    a = poll(app(machine), both)
+    assert_equal MALLORY, a.notice
+    a = poll(a.update(:ack), both)
+    assert_equal "ignored: trudy on r-3f2a (not on the whitelist)", a.notice
+    assert_nil poll(a.update(:ack), both).notice
+  end
+
+  def test_it_waits_for_another_notice_and_for_an_open_form
+    said = app(machine).with(notice: "replied r-1")
+    a = poll(said, machine(ignored: [entry]))
+    assert_equal "replied r-1", a.notice
+    assert_equal MALLORY, poll(a.update(:ack), machine(ignored: [entry])).notice
+
+    a = poll(app(machine).update("S"), machine(ignored: [entry]))
+    assert_nil a.notice
+    assert_equal MALLORY, poll(a.update(:escape), machine(ignored: [entry])).notice
+  end
+
+  def test_it_waits_for_an_error_to_go
+    a = poll(app(machine), machine(ignored: [entry]), error: "boom")
+    assert_nil a.notice
+    assert_equal MALLORY, poll(a, machine(ignored: [entry])).notice
+  end
+
+  # What the CLI reads on each poll
+
+  def with_hooks(*names)
+    with_tmp do |dir|
+      env = { "XDG_CONFIG_HOME" => File.join(dir, "config"), "XDG_STATE_HOME" => File.join(dir, "state"), "HOME" => dir }
+      config(env, names.map { |n| %([hooks.#{n}]\nadapter = "a"\nwhitelist = ["octocat"]\n) }.join)
+      yield env
+    end
+  end
+
+  def config(env, text)
+    path = Wf::Config.path(env)
+    FileUtils.mkdir_p(File.dirname(path))
+    File.write(path, text)
+  end
+
+  def state(env, name, text)
+    FileUtils.mkdir_p(Wf::Hooks::State.dir(env))
+    File.write(Wf::Hooks::State.path(name, env), text.is_a?(String) ? text : JSON.generate(text))
+  end
+
+  def read(env)
+    Wf::CLI.new(env: env, cwd: env["HOME"], out: StringIO.new, err: StringIO.new, clock: Wf::FakeClock.new)
+           .send(:tui_machine)
+  end
+
+  def test_the_machine_has_the_failing_hooks_and_every_hooks_ignored_replies_oldest_first
+    with_hooks("github", "fizzy") do |env|
+      late = entry("trudy", at: "2026-12-10T09:30:00Z")
+      state(env, "github", "ignored" => [late])
+      state(env, "fizzy", "error" => "exit 1", "failing_since" => "2026-12-10T09:00:00Z", "ignored" => [entry])
+      assert_equal machine(hooks_failing: ["fizzy"], ignored: [entry, late]), read(env)
+    end
+  end
+
+  def test_a_question_not_forwarded_is_not_the_hook_failing
+    with_hooks("github") do |env|
+      state(env, "github", "not_forwarded" => { "r-1:2@notes" => "no repo for notes" })
+      assert_equal machine, read(env)
+    end
+  end
+
+  def test_no_hooks_reads_nothing_not_even_a_left_over_state
+    with_hooks do |env|
+      state(env, "fizzy", "error" => "exit 1")
+      assert_equal machine, read(env)
+    end
+  end
+
+  def test_a_state_file_that_cannot_be_read_shows_nothing
+    with_hooks("github") do |env|
+      assert_equal machine, read(env)
+      ["", "{", "[1]", "\xFF", { "ignored" => "x" }, { "ignored" => [1, nil] }].each do |bad|
+        state(env, "github", bad)
+        assert_equal machine, read(env), bad.inspect
+      end
+      FileUtils.rm(Wf::Hooks::State.path("github", env))
+      FileUtils.mkdir(Wf::Hooks::State.path("github", env))
+      assert_equal machine, read(env)
+    end
+  end
+
+  def test_a_config_error_shows_nothing
+    with_hooks do |env|
+      config(env, "[hooks.github]\n")
+      assert_equal machine(ignored: nil), read(env)
+    end
+  end
+end
