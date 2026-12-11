@@ -42,6 +42,7 @@ The stub shows the item, its parts and its exits in order; a version 1 question 
 - **An exit whose label doesn't fit a comment** is `too_long` too: nothing at version 2 may be cut.
 - Parts are left out of a `poll` at version 2 only; at 1 nothing changes.
 - The "10 posts" are the item and its parts; exits aren't counted.
+- **An issue found by its key must say what's being sent** (its body, and each part and exit it has), or it gets nothing and the step is not forwarded: `example/inbox#12 is already there for this, but says something else`. It may be the short form of a step sent in full now. Compared with `WfHook.fingerprint`. A question's is completed as before.
 - No change in `wf_hook.rb` or the stub `gh`.
 
 ## Deployment

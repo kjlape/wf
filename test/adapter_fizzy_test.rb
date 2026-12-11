@@ -512,9 +512,16 @@ class AdapterFizzyTest < Minitest::Test
   def v2(verb, **fields) = request(verb, **fields).merge("protocol" => 2)
   def forward_step(**fields) = v2("forward", item: STEP.merge(fields.transform_keys(&:to_s)))
 
-  def step_card(number = 41)
-    { "number" => number, "creator" => user("owner@example.com"), "description" => "Is the plan right?\n\nwf:key #{STEP_KEY}",
+  def step_card(description, number = 41)
+    { "number" => number, "creator" => user("owner@example.com"), "description" => description,
       "url" => "https://app.fizzy.example/123/cards/#{number}" }
+  end
+
+  # What Fizzy gives as the plain text of each post of a forward, the card's first.
+  def posts_of(req)
+    _, _, _, calls = run_adapter(req)
+    html = [flag(sole(calls_of(calls, "card", "create")), "--description"), *calls_of(calls, "comment", "create").map { |c| flag(c, "--body") }]
+    html.map { |h| CGI.unescapeHTML(h.gsub("</p>", "\n\n").gsub("<br>", "\n").gsub(/<[^>]*>/, "")).strip }
   end
 
   # The marker each posted comment ends with, in order.
@@ -594,9 +601,9 @@ class AdapterFizzyTest < Minitest::Test
 
   def test_a_forward_cut_short_posts_only_the_missing_parts_and_exits
     req = forward_step(body: [{ "literal" => LONG }])
-    have = [comment("p3", "Part 3 of 3\n\nx\nwf:part 3"), comment("f2", "wf:part 2", by: "mallory@example.com"),
-            comment("o1", "1. approve\n\nwf:option 1")]
-    routes = [{ "args" => %w[comment list], "stdout" => have }] + default_routes(cards: [step_card])
+    card, _, third, exit_one = posts_of(req)
+    have = [comment("p3", third), comment("f2", "wf:part 2", by: "mallory@example.com"), comment("o1", exit_one)]
+    routes = [{ "args" => %w[comment list], "stdout" => have }] + default_routes(cards: [step_card(card)])
     status, result, _, calls = run_adapter(req, routes)
     assert_equal [0, "41", %w[]], [status, result["ref"], calls_of(calls, "card", "create")]
     assert_equal ["wf:part 2", "wf:option 2"], markers_posted(calls)
@@ -613,6 +620,25 @@ class AdapterFizzyTest < Minitest::Test
     routes = [{ "args" => %w[card column], "exit" => 1, "stderr" => "Error: 502" }] + default_routes
     status, result, = run_adapter(forward(settings: { "board" => "Inbox", "column" => "Asked" }), routes)
     assert_equal [1, "42"], [status, result["ref"]]
+  end
+
+  # The key's card may be another form of the step: a short one posted as too
+  # long, or one somebody edited. It gets nothing of this one.
+  def test_a_card_that_says_something_else_is_not_completed
+    whole = forward_step(body: [{ "literal" => LONG }])
+    short = forward_step(body: [{ "text" => "This is too long to show here." }], choices: [])
+    other = { "error" => "card 41 is already there for this, but says something else", "ref" => "41", "url" => "https://app.fizzy.example/123/cards/41" }
+    posts = [whole, short].to_h { |r| [r, posts_of(r)] }
+    card, *comments = posts[whole]
+    { "the short one" => [whole, posts[short]], "the whole one" => [short, posts[whole]],
+      "an edited card" => [whole, [card.sub("00003 <b>", "00003 <i>"), *comments]],
+      "an edited part" => [whole, [card, comments.first.sub("some", "none")]],
+      "an edited exit" => [whole, [card, "1. rework\n\nwf:option 1"]] }.each do |what, (req, (description, *rest))|
+      have = rest.map.with_index { |text, i| comment("c#{i}", text) }
+      routes = [{ "args" => %w[comment list], "stdout" => have }] + default_routes(cards: [step_card(description)])
+      status, result, _, calls = run_adapter(req, routes)
+      assert_equal [0, other, []], [status, result, markers_posted(calls)], what
+    end
   end
 
   # Fizzy keeps a <pre> as it is, read from real Fizzy; what ends one early is

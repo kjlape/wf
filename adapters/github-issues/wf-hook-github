@@ -59,28 +59,40 @@ module WfHookGithub
     return { "error" => "this adapter doesn't send trust requests yet" } if item["react"]
 
     posts = item_posts(item) or return { "too_long" => true }
-    put(req, item, item["title"], posts)
+    put(req, item, item["title"], posts, whole: true)
   end
 
   # Opens the issue of an item (or question) in its project's repository, or
   # completes the one it has. The posts are the issue's body, then its comments,
-  # in order.
-  def put(req, item, heading, posts)
+  # in order. whole: what the issue has already must be just what's being sent,
+  # or it gets nothing: it may be the short form of an item sent in full now,
+  # and the whole one's exits under it would be answered unseen.
+  def put(req, item, heading, posts, whole: false)
     settings = req.dig("hook", "settings") || {}
     repo = (settings["repos"] || {})[item["project"]] || settings["default_repo"]
     return { "error" => "no repo for #{item["project"]}" } if repo.to_s.empty?
 
     body, *comments = posts
     issue = existing(repo, item["key"])
-    have = issue && comments.any? ? posted(repo, issue["number"]) : []
+    have = issue && comments.any? ? posted(repo, issue["number"]) : {}
+    if issue && whole && !same?(body, issue["body"], comments, have)
+      return { "error" => "#{repo}##{issue["number"]} #{WfHook::SAYS_ELSE}", **ref(repo, issue) }
+    end
+
     issue ||= open_issue(repo, item["project"], title(heading), body)
     comments.each do |text|
-      comment(repo, issue["number"], text) unless have.include?(WfHook.last_line(text))
+      comment(repo, issue["number"], text) unless have.key?(WfHook.last_line(text))
     end
     ref(repo, issue)
   rescue WfHook::Error => e
     e.item = ref(repo, issue) if issue
     raise
+  end
+
+  # Whether an issue's body, and what it has (posted) of the comments, are these.
+  def same?(body, has, comments, have)
+    there = comments.filter_map { |text| [text, have[WfHook.last_line(text)]] if have.key?(WfHook.last_line(text)) }
+    [[body, has], *there].all? { |sent, found| WfHook.fingerprint(sent) == WfHook.fingerprint(found) }
   end
 
   def ref(repo, issue) = { "ref" => "#{repo}##{issue["number"]}", "url" => issue["url"] }
@@ -190,9 +202,9 @@ module WfHookGithub
 
   def comment(repo, number, text) = gh("issue", "comment", number, "--repo", repo, "--body", text)
 
-  # The markers of wf's comments on the issue already, so a forward cut short
-  # is completed and never duplicated.
-  def posted(repo, number) = api("repos/#{repo}/issues/#{number}/comments").map { |c| marker(c) }
+  # wf's comments on the issue already, each by its marker, so a forward cut
+  # short is completed and never duplicated.
+  def posted(repo, number) = api("repos/#{repo}/issues/#{number}/comments").to_h { |c| [marker(c), c["body"]] }
 
   def ensure_labels(repo, labels, project)
     listed = gh("label", "list", "--repo", repo, "--search", "wf", "--json", "name", "--limit", "1000")

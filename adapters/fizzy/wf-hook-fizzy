@@ -123,12 +123,16 @@ module WfHookFizzy
 
     parts = posts.drop(1).map.with_index(2) { |html, n| ["wf:part #{n}", html + marker("wf:part #{n}")] }
     choices = item["choices"].to_a.map.with_index(1) { |choice, n| option_comment(choice, n) }
-    { key: item["key"], title: title(item["title"]), description: posts.first + key, comments: (parts + choices).to_h }
+    { key: item["key"], title: title(item["title"]), description: posts.first + key, comments: (parts + choices).to_h,
+      whole: true }
   end
 
   # Opens the card, or finds it again by its key, and posts in order each of
-  # the comments (marker => HTML) it lacks.
-  def put(req, key:, title:, description:, comments:)
+  # the comments (marker => HTML) it lacks. whole: what the card has already
+  # must be just what's being sent, or it gets nothing: it may be the short form
+  # of an item sent in full now, and the whole one's exits under it would be
+  # answered unseen.
+  def put(req, key:, title:, description:, comments:, whole: false)
     settings = req.dig("hook", "settings") || {}
     name = board_name(req)
     raise Refusal, %(no board in [hooks.#{req.dig("hook", "name")}]: set board = "<name or id>") if name.empty?
@@ -138,18 +142,27 @@ module WfHookFizzy
     column = settings["column"] && find_column(board, name, settings["column"])
 
     if (card = card_with_key(board["id"], key))
-      have = comments(card["number"].to_s).map { |c| comment_marker(c) }
+      have = comments(card["number"].to_s).to_h { |c| [comment_marker(c), c.dig("body", "plain_text")] }
+      if whole && !([[description, card["description"]], *comments.slice(*have.keys).map { |m, html| [html, have[m]] }].all? { |p| same?(*p) })
+        return { "error" => "card #{card["number"]} #{WfHook::SAYS_ELSE}", **ref(card) }
+      end
     else
+      have = {}
       card = fizzy("card", "create", "--board", board["id"], "--title", title, "--description", description)
       fizzy("card", "column", card["number"].to_s, "--column", column["id"]) if column
     end
-    comments.except(*have).each_value do |html|
+    comments.except(*have.keys).each_value do |html|
       fizzy("comment", "create", "--card", card["number"].to_s, "--body", html)
     end
     ref(card)
   rescue WfHook::Error => e
     e.item = ref(card) if card
     raise
+  end
+
+  # Whether Fizzy's plain text is of this HTML, however it spaces it.
+  def same?(html, plain)
+    [CGI.unescapeHTML(html.gsub(/<[^>]*>/, "")), plain.to_s].map { |text| text.gsub(/[[:space:]]/, "") }.uniq.one?
   end
 
   # The comment for option n (from 1): its marker and its HTML.

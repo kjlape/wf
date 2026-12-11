@@ -27,6 +27,10 @@ module WfHook
   # MAX_ARG_STRLEN, less its NUL): text given to a CLI must fit.
   ARG_BYTES = (128 * 1024) - 1
 
+  # Why a version 2 item isn't forwarded (after which of the service's it is)
+  # when the one its key has isn't what's being sent.
+  SAYS_ELSE = "is already there for this, but says something else"
+
   class Error < StandardError
     # The item ({"ref", "url"}) that a failed forward has left on the service,
     # unfinished, or nil. It goes out with the error.
