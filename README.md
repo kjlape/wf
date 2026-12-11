@@ -262,12 +262,12 @@ default_repo = "example/inbox"  # everything else is the adapter's own settings
 
 `adapter` and a non-empty `whitelist` are required. Every other key, and each sub-table (one level, whose keys may be quoted), goes to the adapter as it is. A hook covers every project on the machine. wf refuses a malformed table, naming its line, as it does anything else in the file it does not read.
 
-`wf hooks` lists each hook, its adapter and where the adapter was found, an absolute path, the first on `PATH`, or wf's bundled `adapters/` (your own copy on `PATH` wins):
+`wf hooks` lists each hook, its adapter, where the adapter was found (an absolute path, the first on `PATH`, or wf's bundled `adapters/`; your own copy on `PATH` wins) and how the hook is doing (see [When a hook fails](#when-a-hook-fails)):
 
 ```
 $ wf hooks
-github  wf-hook-github  ~/.local/bin/wf-hook-github
-fizzy   wf-hook-fizzy   adapter not found on PATH
+github  wf-hook-github  ~/.local/bin/wf-hook-github  ok  2 open, last poll 12s ago
+fizzy   wf-hook-fizzy   adapter not found on PATH    never polled
 ```
 
 An adapter is any executable that speaks the protocol in [`adapters/PROTOCOL.md`](adapters/PROTOCOL.md): one process per call, one JSON object in and one out, with the verbs `forward`, `poll` and `close`.
@@ -315,6 +315,18 @@ The card says what a GitHub issue says, in the same words: the question, its run
 ### In the daemon
 
 ### When a hook fails
+
+A hook is failing when its last pass could not run: the adapter was not found, crashed, timed out or printed something wf could not read, or refused a `poll` or `close`. `wf hooks` says since when and why, and exits 1 while any hook is failing:
+
+```
+$ wf hooks
+github  wf-hook-github  ~/.local/bin/wf-hook-github  ok  2 open, 1 held, last poll 12s ago
+  ignored: octocat on r-3f2a@acme/storefront (not on the whitelist), 4m ago
+  not forwarded: r-9b1c@example/app (no repo for example/app)
+fizzy   wf-hook-fizzy   ~/.local/bin/wf-hook-fizzy   failing since 10:42: exit 1: fizzy: not authenticated
+```
+
+A hook that is not failing is `ok`, with its open remote items, those holding an answer for a run that isn't live (`held`), and its last poll, or `never polled`. Under it are the last three replies wf ignored and the first three questions the adapter refused; a refused question leaves the hook `ok` and the exit status 0. `wf daemon status` sums it up in one line after `herdr`, `hooks     github ok, fizzy failing since 10:42` (`none` without hooks). Both read the hooks' state files, so they work whether or not the daemon is running.
 
 ## wf tui
 
