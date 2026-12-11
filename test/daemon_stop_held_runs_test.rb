@@ -22,8 +22,8 @@ class DaemonStopHeldRunsTest < Minitest::Test
   WORKFLOW = <<~RUBY
     script :gate, run: "until [ -e ../gate ]; do sleep 0.01; done"
     script :finish, run: "true"
-    script :slow, run: "echo $$ > slow.pid; exec sleep 30"
-    script :once, run: "test -f once && exit 0; touch once; echo $$ > slow.pid; exec sleep 30"
+    script :slow, run: "echo $$ > pid && mv pid slow.pid; exec sleep 30"
+    script :once, run: "test -f once && exit 0; touch once; echo $$ > pid && mv pid slow.pid; exec sleep 30"
 
     workflow :gated do
       step :gate, by: :gate

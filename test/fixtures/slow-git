@@ -1,8 +1,8 @@
 #!/bin/sh
 # A git for tests of a run's own terminal, first on its PATH as `git`: once
-# $HOME/hang holds a number of seconds, the next `worktree add` hangs that
-# long first, its pid in $HOME/in-flight; $HOME/hang-list does the same to a
-# `worktree list`. $HOME/real-git does the work.
+# $HOME/hang exists, the next `worktree add` hangs first, until a line is
+# written to the fifo $HOME/release, its pid in $HOME/in-flight;
+# $HOME/hang-list does the same to a `worktree list`. $HOME/real-git does the work.
 hang=
 case " $* " in
 *" worktree add "*) hang=hang ;;
@@ -11,10 +11,9 @@ esac
 case "$hang" in
 ?*)
   if mv "$HOME/$hang" "$HOME/hung" 2>/dev/null; then
-    seconds=$(cat "$HOME/hung")
     # A builtin last: bash, interrupted while a command ends well, goes on.
     echo $$ > "$HOME/in-flight"
-    sleep "$seconds" || exit
+    head -n 1 "$HOME/release" > /dev/null || exit
   fi
   ;;
 esac

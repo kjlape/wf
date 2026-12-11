@@ -16,7 +16,7 @@ class DaemonBackgroundTest < Minitest::Test
   WORKFLOW = <<~RUBY
     script :prep, run: "true"
     script :finish, run: "true"
-    script :slow, run: "echo $$ > slow.pid; exec sleep 30"
+    script :slow, run: "echo $$ > pid && mv pid slow.pid; exec sleep 30"
     human :owner
 
     workflow :fix do
