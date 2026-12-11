@@ -297,8 +297,9 @@ class AdapterFizzyTest < Minitest::Test
   end
 
   def test_only_a_thumbs_up_counts_as_one
-    yes = ["👍", "👍🏻", "👍🏼", "👍🏽", "👍🏾", "👍🏿", "+1", ":+1:", " 👍 ", "\t+1\n"]
-    no = ["🎉", "👎", "👍👍", "👍 nice", "+1!", "+2", "1", "thumbs up", "", ":thumbsup:"]
+    yes = ["👍", "👍🏻", "👍🏼", "👍🏽", "👍🏾", "👍🏿", "+1", ":+1:", " 👍 ", "\t+1\n",
+           "👍\u{FE0F}", "👍🏽\u{FE0F}"]
+    no = ["🎉", "👎", "👍👍", "👍\u{FE0F}\u{FE0F}", "\u{FE0F}👍", "👍\u{FE0F}🏽", "👍 nice", "+1!", "+2", "1", "thumbs up", "", ":thumbsup:"]
     reactions = (yes + no).each_with_index.map { |content, i| reaction(content, by: "u#{i}@example.com") }
     _, result, = run_adapter(poll_request, poll_routes({ "n1" => reactions }))
     thumbs = result["signals"].select { |s| s["kind"] == "thumbs_up" }

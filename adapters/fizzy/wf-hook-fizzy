@@ -28,8 +28,8 @@ module WfHookFizzy
   HOW_WITHOUT_OPTIONS = "Comment to answer."
   CLOSED = /wf:closed(?!\S)/
   # Fizzy's reactions are free text: a 👍 is 👍 with or without a skin tone,
-  # +1 or :+1:, trimmed; nothing else.
-  THUMBS_UP = /\A(?:👍[\u{1F3FB}-\u{1F3FF}]?|\+1|:\+1:)\z/
+  # then an optional U+FE0F (the same glyph), +1 or :+1:, trimmed; nothing else.
+  THUMBS_UP = /\A(?:👍[\u{1F3FB}-\u{1F3FF}]?\u{FE0F}?|\+1|:\+1:)\z/
 
   # A question this hook cannot forward as configured: {error}, exit 0, as
   # PROTOCOL.md asks for one question's error. A failing fizzy raises
