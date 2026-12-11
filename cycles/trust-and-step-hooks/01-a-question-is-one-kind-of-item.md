@@ -60,6 +60,7 @@ The toy kind goes through a pass with no edit to `pass.rb`, `poll.rb` or `close.
 - **An update answered `{"gone": true}`** marks the item gone, as a close does, and isn't passed to its callback.
 - **The poll** hands a kind `thumbs_down` and a comment's `react` among `reading.signals`, and the item's `posts` as `reading.posts` (nil when the adapter gave none). An item in `errors` reaches no kind.
 - **A kind that raises** sits out the rest of the pass, its items unpolled and unclosed, as the whole pass did before. The state's `not_forwarded` is then kept from the pass before.
+- **Later: a poll for each protocol,** lowest first, rather than one at the highest (Behavior, above). An adapter that goes back to version 1 with a step's item open would otherwise refuse every poll, its questions' too.
 - **`sends` isn't read from the config here:** a hook that has no `sends`, or nil, sends `["questions"]`, so this doesn't wait for 02.
 
 ## Deployment

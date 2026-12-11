@@ -372,7 +372,7 @@ class HooksStepTest < Minitest::Test
     assert_equal({ "r-2:6@alpha" => 1, KEY => 2 },
                  requests("forward").to_h { |r| [(r["question"] || r["item"])["key"], r["protocol"]] })
     store.hold_run("r-2") { wf_poll }
-    assert_equal [2, %w[question step]], requests("poll").last.then { |r| [r["protocol"], r["items"].map { |i| i["kind"] }] }
+    assert_equal [[1, ["r-2:6@alpha"]], [2, [KEY]]], requests("poll").last(2).map { |r| [r["protocol"], r["items"].map { |i| i["key"] }] }
   end
 
   # -- coming back --
@@ -741,6 +741,28 @@ class HooksStepTest < Minitest::Test
     store.hold_run("r-2") { assert_equal 0, wf_poll.first }
     assert_equal 1, requests("poll").last["protocol"]
     assert_equal 1, store.events("r-2").count { |e| e["type"] == "question.answered" }
+  end
+
+  # An adapter that went back to version 1 with a step's item open: what it
+  # can do goes on, and the hook says what it can't.
+  def test_an_adapter_gone_back_to_version_1_still_answers_and_closes_questions
+    waiting
+    agent_asks
+    store.hold_run("r-2") { wf_poll }
+    config(adapter: "#{FAKE}-v1")
+    signals(comment("c1", "octocat", "01:00", text: "Tabs", key: "r-2:6@alpha"))
+    failing = [1, "fake  failing: unknown protocol 2 (this adapter speaks 1)\n"]
+    store.hold_run("r-2") { assert_equal failing, wf_poll }
+    assert_equal 1, store.events("r-2").count { |e| e["type"] == "question.answered" }
+    assert_equal [["r-2:6@alpha", "Answered via fake (octocat): Tabs"]], outcomes
+    assert_equal "unknown protocol 2 (this adapter speaks 1)", state.error
+
+    # The step answered in wf, its item stays open until it can be closed.
+    answer
+    assert_equal failing, wf_poll
+    refute item["closed_at"]
+    config
+    assert_equal [0, "fake  forwarded 0, closed 1\n"], wf_poll
   end
 
   # -- a locale that isn't UTF-8 (a service manager may set none) --
