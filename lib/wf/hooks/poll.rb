@@ -7,8 +7,9 @@ require_relative "outcome"
 
 module Wf
   module Hooks
-    # The poll phase of a pass (slice 03): one poll call with every open item
-    # of the hook, those the adapter says are gone tracked no more; each item's
+    # The poll phase of a pass (slice 03): one poll call for each protocol the
+    # hook's open items are of, with every item of it, those the adapter says
+    # are gone tracked no more; each item's
     # signals go through its kind's rules (Kinds::Kind#decide), and its answer
     # is recorded by its kind, with via {hook, author, url} (url: the remote
     # item's). One the kind can't record yet (a run that isn't live, O4) is
@@ -46,7 +47,7 @@ module Wf
       # pass.
       def run
         tracked = @state.tracked.select { |_, item| @kinds.of(item) }
-        readings = tracked.empty? ? {} : poll(tracked)
+        readings = poll_all(tracked)
         readings.each { |key, reading| in_turn(tracked[key]) { |kind| item_pass(kind, key, tracked[key], reading) } }
         @state.items.each do |key, item|
           in_turn(item) { |kind| gone_pass(kind, key, item) } if item["gone_at"] && item["pending"]
@@ -62,11 +63,25 @@ module Wf
         @kinds.turn(kind) { yield kind }
       end
 
-      # The Reading by key of every item the poll could read; an item the
-      # adapter says is gone is noted.
-      def poll(items)
-        protocol = items.values.map { |item| @kinds.of(item).protocol }.max
+      # The Reading by key of every item a poll could read. Each protocol has a
+      # poll of its own, the lowest first, so one the adapter doesn't speak (it
+      # went back to an older version) costs only that one's items. After one
+      # times out there is no other.
+      def poll_all(tracked)
+        tracked.group_by { |_, item| @kinds.of(item).protocol }.sort.each_with_object({}) do |(protocol, items), read|
+          read.update(poll(items.to_h, protocol))
+        rescue Failed => e
+          @failed.(e)
+          break read if e.is_a?(TimedOut)
+        end
+      end
+
+      # The Readings of one poll, of items of one protocol; an item the adapter
+      # says is gone is noted.
+      def poll(items, protocol)
         asked = items.filter_map { |key, item| in_turn(item) { |kind| request(kind, key, item, protocol) } }
+        return {} if asked.empty?
+
         result = @call.call("poll", { items: asked }, protocol: protocol)
         raise Failed, "poll: no signals" unless result["signals"].is_a?(Array)
 
@@ -78,12 +93,9 @@ module Wf
         by_key(result["signals"], asked.map { |a| a[:key] } - gone - unread).to_h do |key, signals|
           [key, Kinds::Reading.new(signals: first_seen(items[key], signals), posts: posts[key])]
         end
-      rescue Failed => e
-        @failed.(e)
-        {}
       end
 
-      # The item as the poll at this protocol asks for it.
+      # The item as a poll at its protocol asks for it.
       def request(kind, key, item, protocol)
         asked = { key: key, ref: item["ref"] }
         protocol > 1 ? { **asked, kind: kind.name, **kind.poll_fields(key, item) } : asked

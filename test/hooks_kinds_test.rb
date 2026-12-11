@@ -180,6 +180,46 @@ class HooksKindsTest < Minitest::Test
     assert_equal({ KEY => "too long to show" }, state.not_forwarded)
   end
 
+  # A forward that failed part way, whose adapter says what it left: that is
+  # tried again and no answer taken there, and it's closed if it ends first.
+  def test_an_item_made_only_in_part_is_tried_again_and_closed_if_it_ends_first
+    half = { "forward" => Wf::Hooks::Failed.new("HTTP 502", ref: "ref", url: "u"), "poll" => { "signals" => PICKED } }
+    @answers = half.dup
+    @world.updates = %w[w-2]
+    2.times do
+      assert_equal "HTTP 502", pass
+      assert_equal %w[forward], verbs
+      assert_equal ["toy", "/toys", "ref", "u", true], item.values_at("kind", "root", "ref", "url", "unfinished")
+      assert_equal 0, @pass.counts["forwarded"]
+    end
+
+    @answers["forward"] = Wf::Hooks::Refused.new("no repo") # no ref this time: the item stays
+    assert_nil pass
+    assert_equal [true, { KEY => "no repo" }], [item["unfinished"], state.not_forwarded]
+
+    @answers.delete("forward")
+    @world.updates = []
+    assert_nil pass
+    assert_equal [%w[forward poll], nil, 1], [verbs, item["unfinished"], @pass.counts["answered"]]
+
+    Wf::Hooks::State.with("fake", @env) { |s| s.items.clear }
+    @answers = half.dup
+    pass
+    @world.toys = []
+    @world.ended = true
+    assert_nil pass
+    assert_equal [%w[close], { key: KEY, ref: "ref" }], [verbs, @calls.last.last[:item]]
+    assert item["closed_at"]
+    assert_nil pass
+    assert_empty verbs
+  end
+
+  def test_an_item_the_adapter_made_in_part_and_refused_is_kept
+    @answers["forward"] = Wf::Hooks::Refused.new("already there", ref: "ref", url: "u")
+    assert_nil pass
+    assert_equal [true, { KEY => "already there" }], [item["unfinished"], state.not_forwarded]
+  end
+
   def test_an_item_whose_update_finds_it_gone_is_tracked_no_more
     pass
     @world.updates = %w[w-2 w-3]
@@ -240,15 +280,33 @@ class HooksKindsTest < Minitest::Test
     assert_equal 1, store.events("r-1").count { |e| e["type"] == "question.answered" }
   end
 
-  # In one poll with another kind's item, a question's goes at its protocol.
-  def test_a_poll_is_at_the_highest_protocol_among_its_items_and_a_close_at_its_own
+  # A poll for each protocol, so an adapter that refuses one still reads the
+  # items of the other.
+  def test_an_item_is_polled_and_closed_at_its_own_protocol
     asked
     pass
     store.append("r-1", type: "run.ended", author: "runner", payload: { "cause" => "done", "rc" => 0 })
     @world.ended = true
     assert_nil pass
-    assert_equal [2, %w[question toy]], calls("poll").first.then { |_, protocol, body| [protocol, body[:items].map { |i| i[:kind] }] }
+    assert_equal [[nil, [{ key: QUESTION, ref: "ref" }]], [2, [{ key: KEY, ref: "ref", kind: "toy", react: true }]]],
+                 calls("poll").map { |_, protocol, body| [protocol, body[:items]] }
     assert_equal({ QUESTION => nil, KEY => 2 }, calls("close").to_h { |_, protocol, body| [body[:item][:key], protocol] })
+  end
+
+  def test_a_poll_refused_at_one_protocol_leaves_the_others_and_a_timeout_stops_them
+    asked
+    pass
+    newer = ->(body) { body[:items].any? { |i| i[:kind] } }
+    said = { "signals" => [{ "key" => QUESTION, "kind" => "comment", "id" => "c1", "author" => "octocat", "text" => "Tabs",
+                             "at" => "2026-12-10T10:00:00Z" }] }
+    @answers["poll"] = ->(body) { newer.(body) ? Wf::Hooks::Refused.new("unknown protocol 2") : said }
+    assert_equal "unknown protocol 2", pass
+    assert_equal [1, 1], [@pass.counts["answered"], @pass.counts["closed"]]
+
+    put(QUESTION => { "root" => store.root, "ref" => "x", "url" => "u", "forwarded_at" => "t" })
+    @answers["poll"] = Wf::Hooks::TimedOut.new("no result in 60s")
+    assert_equal "no result in 60s", pass
+    assert_equal 1, calls("poll").size
   end
 
   # An older wf reading a newer one's state file.

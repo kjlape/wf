@@ -34,14 +34,20 @@ class AdapterGithubSmokeTest < Minitest::Test
   def call(verb, protocol: 1, **fields)
     request = { "protocol" => protocol, "verb" => verb,
                 "hook" => { "name" => "github", "settings" => { "repos" => { PROJECT => @repo } } } }.merge(fields)
-    out, err, st = Open3.capture3(ADAPTER, stdin_data: JSON.generate(request))
+    out, err, st = capture(ADAPTER, stdin_data: JSON.generate(request))
     result = JSON.parse(out)
     assert st.success?, "#{verb} failed: #{result} #{err}"
     refute result.key?("error"), "#{verb}: #{result["error"]}"
     result
   end
 
-  def gh_json(*argv) = JSON.parse(Open3.capture2("gh", *argv).first)
+  # What a command printed is UTF-8, whatever the locale.
+  def capture(*argv, **opts)
+    *texts, st = Open3.capture3(*argv, **opts)
+    [*texts.map { |t| t.force_encoding("UTF-8") }, st]
+  end
+
+  def gh_json(*argv) = JSON.parse(capture("gh", *argv).first)
 
   def test_a_question_opens_an_issue_and_closes
     key = "smoke-#{Time.now.utc.strftime("%Y%m%d%H%M%S")}:1@#{PROJECT}"
@@ -69,7 +75,7 @@ class AdapterGithubSmokeTest < Minitest::Test
     again = nil
     6.times do
       sleep 5
-      found = Open3.capture2("gh", "issue", "list", "--repo", @repo, "--label", "wf", "--state", "all",
+      found = capture("gh", "issue", "list", "--repo", @repo, "--label", "wf", "--state", "all",
                              "--search", %("wf:key #{key}" in:body), "--json", "number").first
       next if JSON.parse(found).empty?
 

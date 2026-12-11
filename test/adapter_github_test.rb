@@ -641,11 +641,38 @@ class AdapterGithubTest < Minitest::Test
     assert_equal comments, strangers, "somebody else's markers stand in for nothing"
   end
 
+  # The key's issue may be another form of the step: a short one posted as too
+  # long, or one somebody edited. It gets nothing of this one.
+  def test_an_issue_that_says_something_else_is_not_completed
+    whole = item_request(body: [{ "literal" => long_report(2) }])
+    short = item_request(body: [{ "text" => "This is too long to show here." }], choices: [])
+    other = { "error" => "example/inbox#12 is already there for this, but says something else", "ref" => "example/inbox#12", "url" => URL }
+    posts = [whole, short].to_h { |r| [r, posted(run_adapter(r, fresh_routes)[3])] }
+    first, *comments = posts[whole]
+    { "the short one" => [whole, posts[short]], "the whole one" => [short, posts[whole]],
+      "an edited body" => [whole, [first.sub("line 3 ", "line 4 "), *comments]],
+      "an edited part" => [whole, [first, comments.first.sub("xxx", "yyy")]],
+      "an edited exit" => [whole, [first, "1. reject\n\n<!-- wf:option 1 -->"]] }.each do |what, (request, (body, *rest))|
+      status, result, _, calls = run_adapter(request, [found_issue(body: body), thread(*rest), *fresh_routes])
+      assert_equal [0, other, []], [status, result, posted(calls)], what
+    end
+
+    # Its line ends, and blanks around it, may be the service's own.
+    _, result, _, calls = run_adapter(whole, [found_issue(body: "#{first.gsub("\n", "\r\n")}\n"), thread(*comments), *fresh_routes])
+    assert_equal ["example/inbox#12", nil, []], [result["ref"], result["error"], posted(calls)]
+  end
+
   def test_no_exit_is_posted_after_a_part_that_could_not_be
     failing = { "argv" => %w[issue comment], "stderr" => "HTTP 502\n", "exit" => 1 }
     status, result, _, calls = run_adapter(item_request(body: [{ "literal" => long_report(3) }]), [failing, *fresh_routes])
-    assert_equal [1, { "error" => "gh: exit 1: HTTP 502" }], [status, result]
+    assert_equal [1, { "error" => "gh: exit 1: HTTP 502", "ref" => "example/inbox#12", "url" => URL }], [status, result]
     assert_equal ["<!-- wf:key #{KEY} -->", "<!-- wf:part 2 -->"], markers(posted(calls))
+  end
+
+  def test_a_question_whose_option_could_not_be_posted_says_which_issue_it_left
+    failing = { "argv" => %w[issue comment], "stderr" => "HTTP 502\n", "exit" => 1 }
+    status, result, = run_adapter(forward_request, [failing, *fresh_routes])
+    assert_equal [1, { "error" => "gh: exit 1: HTTP 502", "ref" => "example/inbox#12", "url" => URL }], [status, result]
   end
 
   # What GitHub shows as code in a post, and the post without it: a fence at

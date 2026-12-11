@@ -95,8 +95,17 @@ module Wf
         ignore!(key, "gone", author: nil, why: GONE, at: at)
       end
 
-      # The items still on their service and not closed, as key => item.
-      def tracked = items.reject { |_, item| item["closed_at"] || item["gone_at"] }
+      # The items still on their service and not closed, as key => item; not
+      # the unfinished ones.
+      def tracked = out.reject { |_, item| item["closed_at"] || item["gone_at"] }
+
+      # Every item but the unfinished: those a forward left there when it
+      # failed part way, as its adapter said. One is forwarded again until it's
+      # whole, and no answer is taken on it before; it's closed as any other,
+      # should what it's about end first.
+      def out = items.reject { |_, item| item["unfinished"] && !item["closed_at"] }
+
+      def unfinished!(key, **item) = forwarded!(key, **item)["unfinished"] = true
 
       def forwarded!(key, root:, ref:, url:, at:, kind: Kinds::Question::NAME)
         items[key] = { "root" => root, "ref" => ref, "url" => url, "forwarded_at" => at }

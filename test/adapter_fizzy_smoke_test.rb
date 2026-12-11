@@ -31,14 +31,20 @@ class AdapterFizzySmokeTest < Minitest::Test
     skip "fizzy is not installed"
   end
 
+  # What a command printed is UTF-8, whatever the locale.
+  def capture(*argv, **opts)
+    *texts, st = Open3.capture3(*argv, **opts)
+    [*texts.map { |t| t.force_encoding("UTF-8") }, st]
+  end
+
   def call(request)
-    out, err, st = Open3.capture3(ADAPTER, stdin_data: JSON.generate(request))
+    out, err, st = capture(ADAPTER, stdin_data: JSON.generate(request))
     assert st.success?, err
     JSON.parse(out).tap { |r| refute r.key?("error"), r["error"] }
   end
 
   def fizzy(*args)
-    out, err, st = Open3.capture3("fizzy", *args, "--quiet")
+    out, err, st = capture("fizzy", *args, "--quiet")
     assert st.success?, err
     JSON.parse(out)
   end
@@ -62,7 +68,7 @@ class AdapterFizzySmokeTest < Minitest::Test
     assert_equal item, call(forward), "a second forward finds the card by its marker"
 
     second = fizzy("comment", "list", "--card", item["ref"], "--all").find { |c| c.dig("body", "plain_text").include?("wf:option 2") }
-    _, err, st = Open3.capture3("fizzy", "comment", "delete", second["id"], "--card", item["ref"])
+    _, err, st = capture("fizzy", "comment", "delete", second["id"], "--card", item["ref"])
     assert st.success?, err
     assert_equal item, call(forward), "a forward of a card missing an option comment"
     options = fizzy("comment", "list", "--card", item["ref"], "--all").map { |c| c.dig("body", "plain_text")[/wf:option (\d+)/, 1] }

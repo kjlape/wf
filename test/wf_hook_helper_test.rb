@@ -69,6 +69,13 @@ class WfHookHelperTest < Minitest::Test
     end
   end
 
+  def test_an_errors_item_goes_out_with_it
+    out = StringIO.new
+    failing = ->(_) { raise WfHook::Error.new("HTTP 502").tap { |e| e.item = { "ref" => "x#12", "url" => "u" } } }
+    status = WfHook.call({ "forward" => failing }, StringIO.new(JSON.generate(REQUEST)), out, StringIO.new)
+    assert_equal [1, { "error" => "HTTP 502", "ref" => "x#12", "url" => "u" }], [status, JSON.parse(out.string)]
+  end
+
   def test_an_unknown_verb_or_protocol_answers_error
     with_fake do |env, _|
       status, out, = call(env, REQUEST.merge("verb" => "dismiss"))

@@ -27,7 +27,15 @@ module WfHook
   # MAX_ARG_STRLEN, less its NUL): text given to a CLI must fit.
   ARG_BYTES = (128 * 1024) - 1
 
-  class Error < StandardError; end
+  # Why a version 2 item isn't forwarded (after which of the service's it is)
+  # when the one its key has isn't what's being sent.
+  SAYS_ELSE = "is already there for this, but says something else"
+
+  class Error < StandardError
+    # The item ({"ref", "url"}) that a failed forward has left on the service,
+    # unfinished, or nil. It goes out with the error.
+    attr_accessor :item
+  end
 
   # Reads one request from stdin, answers it with the handler for its verb
   # and exits: 0 with the handler's result (or with {error} for a protocol or
@@ -61,7 +69,7 @@ module WfHook
   rescue StandardError => e
     message = utf8(e.message).lines.first.to_s.strip
     err.puts message
-    answer(out, { "error" => message }, status: 1)
+    answer(out, { "error" => message, **(e.item if e.is_a?(Error)).to_h }, status: 1)
   end
 
   def self.parse(text)
