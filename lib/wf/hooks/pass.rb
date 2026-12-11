@@ -6,10 +6,13 @@ require_relative "../views/support"
 module Wf
   module Hooks
     # One pass of one hook (P5), under the hook's state lock: forward, then
-    # poll (Poll), then close (Close). The state is saved after each forward,
-    # recorded answer and close, so a pass killed under way keeps them. Each phase is its own method or
-    # file, so the pass gains one call per phase. A failed call stops the pass
-    # and makes the hook failing; a pass that ends with no error clears that.
+    # poll (Poll), then close (Close). Each phase is its own method or
+    # file, so the pass gains one call per phase. The state is saved after each
+    # forward, recorded answer and close, so a pass killed under way keeps
+    # them. A failed call does not stop the pass: its other items and phases
+    # have their turn, so one bad item can't wedge the hook, and the first
+    # failure makes the hook failing at the end; a pass without one clears
+    # that. After a call times out, its verb is tried no more in the pass.
     # A question the adapter refuses ({error} for forward) is only not
     # forwarded: the hook is not failing for it, and the next pass tries again.
     class Pass
@@ -29,23 +32,15 @@ module Wf
         @refused = {}
       end
 
-      # Raises Failed, or any error the pass did not foresee, after recording it
-      # on the hook's state.
+      # Raises the pass's first Failed, or any error it did not foresee (which
+      # stops it), after recording it on the hook's state.
       def run
-        failure = nil
         State.with(@hook.name, @env) do |state|
           @state = state
-          forward
-          polled = Poll.new(@hook, state: state, call: @call, clock: @clock, key: @key, now: now).run
-          @counts.update("answered" => polled.answered, "held" => polled.held)
-          @counts["closed"] = Close.new(@hook, state: state, call: @call, clock: @clock, now: now).run.closed
-          state.polled!(now)
-          state.ok!
-        rescue StandardError => e
-          failure = e
-          state.failed!(Hooks.reason(e), now)
+          phases
+          settle
         end
-        raise failure if failure
+        raise @failure if @failure
 
         self
       end
@@ -60,13 +55,33 @@ module Wf
 
       private
 
+      def phases
+        forward
+        polled = Poll.new(@hook, state: @state, call: @call, clock: @clock, key: @key, now: now, failed: method(:failed)).run
+        @counts.update("answered" => polled.answered, "held" => polled.held)
+        @counts["closed"] = Close.new(@hook, state: @state, call: @call, clock: @clock, now: now, failed: method(:failed)).run.closed
+      rescue StandardError => e
+        failed(e)
+      end
+
+      # The pass's first failure is the hook's reason.
+      def failed(error) = @failure ||= error
+
+      def settle
+        return @state.failed!(Hooks.reason(@failure), now) if @failure
+
+        @state.polled!(now)
+        @state.ok!
+      end
+
       def now = @clock.now.utc.iso8601
 
       # Every open question of the owner on this machine not yet forwarded
       # goes out once; the remote item it returns is kept. A question the
       # adapter refuses is noted in the state's not_forwarded, which this pass
-      # replaces whole, and the pass goes on with the others.
+      # replaces whole unless a call timed out.
       def forward
+        timed_out = false
         open_questions.each do |root, key, question|
           next if forwarded?(root, key)
 
@@ -76,8 +91,11 @@ module Wf
           @counts["forwarded"] += 1
         rescue Refused => e
           @refused[key] = e.message
+        rescue Failed => e
+          failed(e)
+          timed_out = e.is_a?(TimedOut) and break
         end
-        @state.not_forwarded = @refused
+        @state.not_forwarded = @refused unless timed_out
       end
 
       # A question once forwarded, under its key or (should a duplicate
@@ -89,18 +107,32 @@ module Wf
 
       # [root, key, question] for every live run's open question bound to the
       # owner key, in every project on the machine (pitch: asked entries only).
+      # A project wf can't read has none.
       def open_questions
         stores = Stores.machine(env: @env, clock: @clock)
         stores.roots.flat_map do |r|
-          runs = Views.load_runs(r.store)
+          project = stores.label_of(r)
+          runs = live_runs(r.store, project)
           workflows = runs.to_h { |run, _, s, _| [run, s.workflow] }
           Views.asked_of_owner(r.store, runs).select { |a| a.bound_key_id == @key.key_id }.map do |a|
-            project = stores.label_of(r)
             key = "#{a.run}:#{a.seq}@#{project}"
             [r.store.root, key, { key: key, project: project, run: a.run, seq: a.seq, workflow: workflows[a.run],
-                                  step: a.step, role: a.role, text: a.question, options: a.options,
+                                  step: a.step, role: a.role, text: a.question.scrub, options: a.options,
                                   asked_at: a.asked_at }]
           end
+        rescue SystemCallError
+          []
+        end
+      end
+
+      # The live runs as Views.load_runs loads them, without those whose log
+      # can't be read: such a run's question is not forwarded.
+      def live_runs(store, project)
+        store.live_runs.filter_map do |run|
+          Views.load_run(store, run)
+        rescue StandardError => e
+          @refused["#{run}@#{project}"] = "cannot read run #{run}: #{Hooks.reason(e)}"
+          nil
         end
       end
     end

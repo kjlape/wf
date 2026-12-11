@@ -22,41 +22,73 @@ module Wf
       # Answers recorded, and answers newly held, by this run.
       attr_reader :answered, :held
 
-      def initialize(hook, state:, call:, clock:, key:, now:)
+      # failed: told each Failed: the poll's, or an item's it could not read.
+      def initialize(hook, state:, call:, clock:, key:, now:, failed:)
         @hook = hook
         @state = state
         @call = call
         @clock = clock
         @key = key
         @now = now
+        @failed = failed
         @answered = 0
         @held = 0
       end
 
-      # A refused poll ({error}) is the hook failing: Refused propagates.
+      # A failed poll is the hook failing, and leaves its items for the next
+      # pass.
       def run
         tracked = @state.tracked
-        held = @state.items.select { |_, item| item["gone_at"] && item["pending"] }
         signals = tracked.empty? ? {} : poll(tracked)
-        { **tracked, **held }.each { |key, item| item_pass(key, item, first_seen(item, signals.fetch(key, []))) }
+        signals.each { |key, list| item_pass(key, tracked[key], first_seen(tracked[key], list)) }
+        @state.items.select { |_, item| item["gone_at"] && item["pending"] }.each { |key, item| item_pass(key, item, []) }
         self
       end
 
       private
 
-      # The items' signals by key; an item the adapter says is gone is noted.
+      # The signals by key of every item the poll could read; an item the
+      # adapter says is gone is noted.
       def poll(items)
         result = @call.call("poll", { items: items.map { |key, item| { key: key, ref: item["ref"] } } })
-        signals = Array(result["signals"]).filter_map { |s| checked(s) }.group_by { |s| s["key"] }
-        (Array(result["gone"]) & items.keys).each { |key| @state.gone!(key, at: @now) }
+        raise Failed, "poll: no signals" unless result["signals"].is_a?(Array)
+
+        unread = unread(result["errors"] || {}, items)
+        gone = Array(result["gone"]) & items.keys
+        gone.each { |key| @state.gone!(key, at: @now) }
         @state.save
-        signals
+        by_key(result["signals"], items.keys - gone - unread)
+      rescue Failed => e
+        @failed.(e)
+        {}
+      end
+
+      # The keys of the items the adapter could not read (errors, key =>
+      # message): the hook is failing with the first's message.
+      def unread(errors, items)
+        raise Failed, "poll: errors is not an object" unless errors.is_a?(Hash)
+
+        errors = errors.slice(*items.keys)
+        errors.first(1).each { |_, message| @failed.(Refused.new(message.to_s.lines.first.to_s.strip)) }
+        errors.keys
+      end
+
+      # An item with a signal the rules can't read is not read.
+      def by_key(signals, keys)
+        keys.to_h { |key| [key, []] }.tap do |read|
+          signals.each do |signal|
+            good = checked(signal) and read[good["key"]]&.push(good)
+          rescue Failed => e
+            @failed.(e)
+            read.delete(signal["key"]) if signal.is_a?(Hash)
+          end
+        end
       end
 
       # The signal, for the rules; nil for one from nobody (a deleted or
       # system account has no identity) or of a kind this wf does not know. One
-      # the rules can't read is the adapter's fault: the hook fails, rather
-      # than wf guess.
+      # the rules can't read is the adapter's fault: the hook is failing,
+      # rather than wf guess.
       def checked(signal)
         fields = { "comment" => %w[key id author text at], "thumbs_up" => %w[key comment_id by at] }
         raise ArgumentError unless signal.is_a?(Hash)
@@ -94,7 +126,7 @@ module Wf
         id = key.split("@", 2).first
         run = id.split(":", 2).first
         store = Store.new(item["root"], clock: @clock)
-        projected = Signatures.project(store.events(run))
+        projected = projected(store, run) or return
         question = [projected.question, projected.closed_question].compact.find { |q| q[:id] == id } or return
 
         decided = Answers.decide(signals, whitelist: @hook.whitelist, options: question[:options].size)
@@ -114,7 +146,14 @@ module Wf
                  answer[:id])
         end
       rescue Store::Error, SystemCallError
-        nil # the run's log can't be read now; the next pass tries again
+        nil # the run's store can't be read now; the next pass tries again
+      end
+
+      # nil when the run's log can't be read now; the next pass tries again.
+      def projected(store, run)
+        Signatures.project(store.events(run))
+      rescue StandardError
+        nil
       end
 
       # While an answer is held, any other one is noted.

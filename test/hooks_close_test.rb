@@ -317,7 +317,8 @@ class HooksCloseTest < Minitest::Test
     path = store.events_path("r-1")
     log = File.read(path)
     File.write(path, "junk\n#{log}")
-    Wf::Hooks::Close.new(Wf::Hooks::Hook.new(name: "fake"), state: state, call: ->(*) { flunk "closed" }, clock: @clock, now: "now").run
+    Wf::Hooks::Close.new(Wf::Hooks::Hook.new(name: "fake"), state: state, call: ->(*) { flunk "closed" }, clock: @clock, now: "now",
+                                                                        failed: method(:raise)).run
     File.write(path, log)
     wf_poll
     assert_equal ["answered_local"], outcomes.map(&:first)

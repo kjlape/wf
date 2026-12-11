@@ -150,11 +150,15 @@ The adapter **reports everything and decides nothing**:
 - It reports every comment and every 👍, by anyone. It never filters by the whitelist (wf applies it, and notes whom it ignored), and never works out which answer a person meant.
 - It reports each item's signals as they are now, on every poll, not only the new ones. wf works out what is new and what is already answered. A deleted comment or a removed 👍 simply stops being reported.
 
+A 👍 no longer reported is a 👍 taken back, so an item the adapter could not read must be named in `errors`, below, never left with fewer signals than it has.
+
+- `errors`: optional, the items the adapter **could not read** this time, each key with a one-line message, as in `{"signals": [...], "errors": {"r-77c0:4@example/app": "example/inbox#13: HTTP 502"}}`. wf uses the other items' signals, leaves these items as they were, and takes the hook as failing with the first message, so it polls again on a later pass. An item in `errors` needs no signals; wf uses none it has.
+
 So the shape of `signals` does not depend on polling: a relay told of each comment and 👍 as it happens can hand wf the same objects.
 
-- `gone`: optional, the keys of the items that were **deleted** on the service, as in `{"signals": [...], "gone": ["r-77c0:4@example/app"]}`. wf stops tracking each one, polling and closing it no more, and notes it once; its question stays open in wf and is not forwarded again. Name an item only when the service says unambiguously that it was deleted. "Not found" from a service that says the same of an item the login may not see is not that: it is an `{error}`. An adapter that cannot tell leaves `gone` out.
+- `gone`: optional, the keys of the items that were **deleted** on the service, as in `{"signals": [...], "gone": ["r-77c0:4@example/app"]}`. wf stops tracking each one, polling and closing it no more, and notes it once; its question stays open in wf and is not forwarded again. Name an item only when the service says unambiguously that it was deleted. "Not found" from a service that says the same of an item the login may not see is not that: it belongs in `errors`. An adapter that cannot tell leaves `gone` out.
 
-`{"error": "..."}` when the items cannot be read (an item that may be deleted or out of reach, a service that refuses): wf counts the call as failed and polls again on a later pass.
+`{"error": "..."}` when none of the items can be read (no login, a service that refuses): wf counts the call as failed, uses no signals, and polls again on a later pass. When only some can't be read (one that may be deleted or out of reach), name them in `errors` instead.
 
 ### `close`: say how the question ended and close the item
 
@@ -181,7 +185,7 @@ Result: `{}`; `{"gone": true}` when the item was deleted on the service, told as
 
 - **A result** is one JSON object on stdout, on one line, with exit status 0. Results may gain fields; wf ignores those it does not know.
 - **`{"error": "<one line>"}`, exit 0**: the adapter ran but could not do this call. The text is shown to the owner as is, so make it say what is wrong (`no repo for acme/storefront`, `fizzy: not authenticated`). For `forward` it is about that one question; for `poll` and `close`, about the call.
-- **Anything else is the hook failing**: a non-zero exit, stdout that is not one JSON object, or no result within **60 seconds** (wf kills the adapter's process group). The 60 seconds cover the whole call: reading the request, exiting, and closing stdout and stderr, so an adapter must not leave a child running that holds them open. The error wf shows is stderr's last non-empty line. A failing hook is retried on later passes, backing off up to five minutes.
+- **Anything else is the hook failing**: a non-zero exit, stdout that is not one JSON object, or no result within **60 seconds** (wf kills the adapter's process group). The 60 seconds cover the whole call: reading the request, exiting, and closing stdout and stderr, so an adapter must not leave a child running that holds them open. The error wf shows is stderr's last non-empty line. One failed call does not stop wf's pass: it goes on to its other questions, the poll and the other items' closes (after a timeout, to no more calls of that verb), and the hook is failing with the first failure. A failing hook is retried on later passes, backing off up to five minutes.
 - An adapter that hits an unexpected error says so on stderr and exits non-zero, rather than guess. The shared helper does this for any exception: `{"error": "<message>"}` on stdout, the message on stderr, exit 1.
 
 ## The helper for Ruby adapters

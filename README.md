@@ -284,7 +284,7 @@ fizzy   failing: exit 1: fizzy: not authenticated
 
 `forwarded` always shows; `answered` (answers recorded in this pass), `held` (answers newly held in it) and `closed` (items closed) only above 0; the sections below say what they are.
 
-It exits 1 when any hook failed: its adapter was not found, exited non-zero (wf shows its stderr's last line), printed something other than one JSON object, or gave no result within 60 seconds. A failing hook is tried again on the next pass.
+It exits 1 when any hook failed: its adapter was not found, exited non-zero (wf shows its stderr's last line), printed something other than one JSON object, or gave no result within 60 seconds. A failing hook is tried again on the next pass. One failed call does not hold up the pass's other questions, answers and closes.
 
 A question the adapter refuses (it answers `{error}`, such as for a project with no repository) is only not forwarded: the hook is not failing, the line says why after `not forwarded:` (each reason once), and the exit status is 0. Every pass tries that question again, and it does not hold up the others.
 

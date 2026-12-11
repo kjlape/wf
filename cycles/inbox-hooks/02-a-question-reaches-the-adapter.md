@@ -42,6 +42,8 @@ With the fake adapter configured, `wf hooks poll` after an agent's `wf ask` logs
 - **`workflow`** comes from the run's projection (`Views::Asked` has none); the views are unchanged.
 - **`wf hooks poll`** checks the owner key first (exit 64, `wf reply`'s message), then the config; with no hooks it prints `wf hooks`' two no-hooks lines and exits 0. Columns are padded to the widest hook name. The CLI passes its clock to `Hooks::Command`.
 - **For 03 and 05:** add a phase as a private method (or a file) and one call after `forward` in `Pass#run`; raise `Failed` to stop the pass. `@call.call(verb, body)` sends a request with the hook and timeout filled in; let its `Refused` propagate (a refused poll or close is the hook failing). `Pass#forwarded` and `Pass#not_forwarded` are what `wf hooks poll` prints; add readers beside them for more.
+- **One bad item does not wedge a hook** (a review finding; changes "stops the pass" above and under Behavior): a failed call is kept as the pass's failure and the pass goes on through its other questions, the poll and the closes. At its end the hook is failing with the first failure's reason, and `Pass#run` raises it as before. After a call times out, its verb is tried no more in that pass, as each try may cost 60s; `not_forwarded` then stays as it was. Only an error wf did not foresee stops the pass where it is.
+- **A run's log that can't be read** costs only that run: its question is not forwarded, and shows as the adapter's refusals do (`not forwarded: cannot read run r-3f2a: <why>` in `wf hooks poll` and the daemon log, the run's line in `wf hooks`), not as the hook failing. Only live runs' logs are read. A question's text that is not UTF-8 is sent with its bad bytes replaced.
 
 ## Deployment
 
