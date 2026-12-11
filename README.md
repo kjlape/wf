@@ -261,13 +261,14 @@ An inbox hook sends an agent's open question (an `asked` entry) to a service you
 [hooks.github]
 adapter = "wf-hook-github"      # a command: on PATH first, then wf's own adapters/
 whitelist = ["octocat"]         # the remote identities whose answers count
+sends = ["questions", "steps"]  # what it sends; only questions when left out
 default_repo = "example/inbox"  # everything else is the adapter's own settings
 
 [hooks.github.repos]
 "acme/storefront" = "example/inbox"
 ```
 
-`adapter` and a non-empty `whitelist` are required. Every other key, and each sub-table (one level, whose keys may be quoted), goes to the adapter as it is. A hook covers every project on the machine. wf refuses a malformed table, naming its line, as it does anything else in the file it does not read.
+`adapter` and a non-empty `whitelist` are required. `sends` lists what the hook sends: `questions` (agents' questions) and `steps` (owner steps). Every other key, and each sub-table (one level, whose keys may be quoted), goes to the adapter as it is. A hook covers every project on the machine. wf refuses a malformed table, naming its line, as it does anything else in the file it does not read.
 
 `wf hooks` lists each hook, its adapter, where the adapter was found (an absolute path, the first on `PATH`, or wf's bundled `adapters/`; your own copy on `PATH` wins) and how the hook is doing (see [When a hook fails](#when-a-hook-fails)):
 
@@ -277,7 +278,7 @@ github  wf-hook-github  ~/.local/bin/wf-hook-github  ok  2 open, last poll 12s a
 fizzy   wf-hook-fizzy   adapter not found on PATH    never polled
 ```
 
-An adapter is any executable that speaks the protocol in [`adapters/PROTOCOL.md`](adapters/PROTOCOL.md): one process per call, one JSON object in and one out, with the verbs `forward`, `poll` and `close`.
+An adapter is any executable that speaks the protocol in [`adapters/PROTOCOL.md`](adapters/PROTOCOL.md): one process per call, one JSON object in and one out, with the verbs `forward`, `poll` and `close` (and `add` at version 2).
 
 ### Forwarding questions
 

@@ -2,7 +2,8 @@
 # frozen_string_literal: true
 
 # A wf hook adapter for tests (inbox hooks 01), built on the shared helper as
-# the real ones are. It appends every request it gets to $WF_HOOK_FAKE_LOG
+# the real ones are, that speaks versions 1 and 2 of the protocol
+# (wf-hook-fake-v1 speaks 1 alone). It appends every request it gets to $WF_HOOK_FAKE_LOG
 # (JSON lines; requests refused for their protocol or verb are not logged)
 # and answers from $WF_HOOK_FAKE_SCRIPT, a JSON file read on every call:
 #
@@ -18,7 +19,7 @@
 #   { "sleep": 2, ... }  wait that many seconds first, then go on as above
 # A verb with no entry (or no script file) answers harmlessly: forward with
 # {ref: "fake:<key>", url: "https://example.invalid/fake/<key>"}, poll with
-# {signals: []}, close with {}.
+# {signals: []}, close with {}, add with {posts: {}}.
 require_relative "../../adapters/lib/wf_hook"
 
 def script
@@ -28,11 +29,12 @@ end
 
 DEFAULTS = {
   "forward" => lambda do |req|
-    key = req.dig("question", "key")
+    key = (req["question"] || req["item"])["key"]
     { "ref" => "fake:#{key}", "url" => "https://example.invalid/fake/#{key}" }
   end,
   "poll" => ->(_req) { { "signals" => [] } },
-  "close" => ->(_req) { {} }
+  "close" => ->(_req) { {} },
+  "add" => ->(_req) { { "posts" => {} } }
 }.freeze
 
 handlers = DEFAULTS.to_h do |verb, default|
@@ -55,4 +57,4 @@ handlers = DEFAULTS.to_h do |verb, default|
   end]
 end
 
-WfHook.run(handlers)
+WfHook.run(handlers, **(defined?(FAKE_PROTOCOLS) ? FAKE_PROTOCOLS : { protocols: [1, 2] }))

@@ -12,11 +12,11 @@ class HooksCallTest < Minitest::Test
   def setup = @tmp = File.realpath(Dir.mktmpdir("wf-hooks-call"))
   def teardown = FileUtils.rm_rf(@tmp)
 
-  def call(script, body = {}, timeout: 0.5)
+  def call(script, body = {}, timeout: 0.5, **more)
     adapter = File.join(@tmp, "wf-hook-sh")
     File.write(adapter, "#!/bin/sh\ncd '#{@tmp}'\n#{script}\n", perm: 0o755)
     hook = Wf::Hooks::Hook.new(name: "sh", adapter: adapter, whitelist: %w[octocat], settings: {})
-    Wf::Hooks::Call.call(hook, "poll", body, env: { "PATH" => ENV.fetch("PATH") }, timeout: timeout)
+    Wf::Hooks::Call.call(hook, "poll", body, env: { "PATH" => ENV.fetch("PATH") }, timeout: timeout, **more)
   end
 
   # The call's error, which must not take long after its deadline.
@@ -74,5 +74,19 @@ class HooksCallTest < Minitest::Test
     thread.kill
     assert thread.join(5), "the thread ended"
     assert_ended("pid")
+  end
+
+  def test_a_call_at_protocol_2_says_so
+    echo = "printf '{\"got\":'; cat; echo '}'"
+    assert_equal 1, call(echo, timeout: 20).dig("got", "protocol")
+    assert_equal 2, call(echo, timeout: 20, protocol: 2).dig("got", "protocol")
+  end
+
+  def test_an_adapter_of_version_1_refuses_a_call_at_2
+    hook = Wf::Hooks::Hook.new(name: "fake", adapter: File.expand_path("fixtures/wf-hook-fake-v1", __dir__), whitelist: %w[octocat], settings: {})
+    call = ->(**at) { Wf::Hooks::Call.call(hook, "poll", { items: [] }, env: ENV.to_h, **at) }
+    assert_equal({ "signals" => [] }, call.call)
+    error = assert_raises(Wf::Hooks::Refused) { call.call(protocol: 2) }
+    assert_equal "unknown protocol 2 (this adapter speaks 1)", error.message
   end
 end

@@ -17,6 +17,7 @@ module Wf
   #   [hooks.github]          # an inbox hook (Hooks::Hook)
   #   adapter = "wf-hook-github"
   #   whitelist = ["octocat"]
+  #   sends = ["questions", "steps"]  # optional; ["questions"] when left out
   #
   #   [hooks.github.repos]    # one level of sub-table, keys may be quoted
   #   "acme/storefront" = "example/inbox"
@@ -31,7 +32,10 @@ module Wf
     # [section], [hooks.<name>] or [hooks.<name>.<sub>]; dots may have spaces.
     HEADER = /\A\[\s*(#{BARE}(?:\s*\.\s*#{BARE})*)\s*\]\z/o
     HOOK_NAME = /\A[a-z][a-z0-9_-]*\z/
+    # wf's own keys in a hook's table, both required; sends is wf's too, and optional.
     WF_HOOK_KEYS = %w[adapter whitelist].freeze
+    # What a hook's sends may name.
+    SENDS = %w[questions steps].freeze
     NOT_READ = %(not read (wf reads only key = "string" and key = ["string", ...]))
     DURATION = /\A([1-9][0-9]*)([smh])\z/
     UNITS = { "s" => 1, "m" => 60, "h" => 3600 }.freeze
@@ -111,6 +115,7 @@ module Wf
       else
         hook = hooks[name] or raise Error, "#{at} [hooks.#{name}.#{sub}] is under no [hooks.#{name}] above it"
         raise Error, "#{at} [hooks.#{name}.#{sub}]: adapter and whitelist are wf's keys, not tables" if WF_HOOK_KEYS.include?(sub)
+        raise Error, "#{at} [hooks.#{name}.#{sub}]: sends is wf's key, not a table" if sub == "sends"
         raise Error, "#{at} [hooks.#{name}.#{sub}] appears twice" if hook.key?(sub)
 
         [:sub, hook[sub] = {}]
@@ -155,8 +160,19 @@ module Wf
         raise Error, "#{at} adapter must be a string" unless value.is_a?(String) && !value.empty?
       when "whitelist"
         raise Error, "#{at} whitelist must be a non-empty list of strings" unless value.is_a?(Array) && !value.empty?
+      when "sends" then check_sends(value, at)
       end
       value
+    end
+
+    def self.check_sends(value, at)
+      raise Error, "#{at} sends must be a non-empty list of strings" unless value.is_a?(Array) && !value.empty?
+
+      unknown = value.find { |word| !SENDS.include?(word) }
+      raise Error, "#{at} sends: unknown #{JSON.generate(unknown)} (known: #{SENDS.join(", ")})" if unknown
+
+      twice = value.find { |word| value.count(word) > 1 }
+      raise Error, "#{at} sends: #{JSON.generate(twice)} appears twice" if twice
     end
 
     # A hook table without adapter or whitelist, named by its header's line.
@@ -219,7 +235,7 @@ module Wf
       @daemon_stop_timeout = values.fetch("daemon", {})["stop_timeout"]
       @hooks = values.fetch("hooks", {}).map do |name, table|
         Hooks::Hook.new(name: name, adapter: table["adapter"], whitelist: table["whitelist"],
-                        settings: table.except(*WF_HOOK_KEYS)).freeze
+                        sends: table["sends"], settings: table.except(*WF_HOOK_KEYS, "sends")).freeze
       end.freeze
     end
   end

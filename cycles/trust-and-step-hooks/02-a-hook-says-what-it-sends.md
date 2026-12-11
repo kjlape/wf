@@ -1,6 +1,6 @@
 # 02: a hook says what it sends, and protocol version 2 is written down
 
-Status: not started.
+Status: done.
 
 - **Depends on:** none. **Parallel with:** 01, 03 (wave 0). **Lane:** B (protocol).
 - **Size:** M, est ~140 LOC (bottom-up ~93 × 1.5: config ~15, call ~5, helper ~55, fake ~18). **Axis:** entry method.
@@ -63,7 +63,10 @@ A config with `sends = ["questions", "steps"]` loads and a misspelt one is refus
 
 ## Decisions (made while building)
 
-None yet.
+- `WfHook.run` takes its handlers with braces or without: adapters pass them without, and a method with keywords reads string keys as keywords, so every existing adapter would have broken.
+- `WfHook.posts` also takes `join:` (what goes between two rendered blocks, a blank line unless given), as Fizzy's HTML has none. The lines that say it continues are given to the block too, as `text`.
+- A `text` that doesn't fit what's left of a post starts the next one, and is split between lines only when it's too long for a whole post. A literal fills what's left.
+- An unknown verb's error names only the verbs of the request's version.
 
 ## Deployment
 
