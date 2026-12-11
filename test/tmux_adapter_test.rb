@@ -212,6 +212,23 @@ class TmuxAdapterTest < Minitest::Test
     end
   end
 
+  # Agent env 02a: a whitelisted value reaches both the first window's typed
+  # exports, quoted for the shell, and a later window's -e, as is.
+  def test_a_whitelisted_value_is_quoted_on_the_typed_line_and_passed_as_is_with_e
+    with_tmp do |dir|
+      shell = session_shell(dir)
+      a = adapter(shell)
+      group = a.group(path: dir, repo: nil, label: "r-1")
+      env = { "CLAUDE_CONFIG_DIR" => "/a b/it's $HOME", "WF_RUN" => "r-1" }
+      a.launch(command: "claude", env: env, cwd: dir, label: "r-1/dev", group: group)
+      assert_includes shell.calls.map(&:last), "cd '#{dir}' && export CLAUDE_CONFIG_DIR='/a b/it'\"'\"'s $HOME' && " \
+                                               "export WF_RUN='r-1' && claude"
+      shell.calls.clear
+      a.launch(command: "pi", env: env, cwd: dir, label: "r-1/rev", group: group)
+      assert_includes shell.calls.first, "CLAUDE_CONFIG_DIR=/a b/it's $HOME"
+    end
+  end
+
   def test_a_launch_needs_the_runs_session
     e = assert_raises(Wf::Adapter::Error) do
       adapter(ScriptedShell.new).launch(command: "claude", env: ENV1, cwd: Dir.pwd, label: "r-1/dev")
