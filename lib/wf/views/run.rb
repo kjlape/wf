@@ -27,8 +27,9 @@ module Wf
 
       # question: the run's open question (Question), or nil.
       View = Struct.new(:header, :steps, :sessions, :anomalies, :tail, :question, keyword_init: true)
-      # status: :open, :answered (not yet delivered) or :delivered.
-      Question = Struct.new(:step, :role, :text, :answer, :status, :seq, :options, :picked, keyword_init: true)
+      # status: :open, :answered (not yet delivered) or :delivered. via: the
+      # fold's {hook, author, url} for an answer given through a hook, else nil.
+      Question = Struct.new(:step, :role, :text, :answer, :status, :seq, :options, :picked, :via, keyword_init: true)
       # dismissed: { seq:, age:, note: } once the owner dismissed a blocked run.
       Header = Struct.new(:run, :workflow, :state, :step, :turns, :worktree, :blocked_reason, :halt_message,
                           :dismissed, :asked, :resumed, :inputs, :paused, :not_resumed, keyword_init: true)
@@ -99,7 +100,7 @@ module Wf
                  end
         Question.new(step: q[:step], role: q[:role], text: Views.blob_text(store, q[:text_ref]).to_s,
                      answer: q[:answer_ref] && Views.blob_text(store, q[:answer_ref]).to_s, status: status, seq: q[:seq],
-                     options: q[:options], picked: Views.picked(q))
+                     options: q[:options], picked: Views.picked(q), via: q[:via])
       end
 
       # The question's row, under the step rows (an open question is always
@@ -109,19 +110,31 @@ module Wf
         return [] unless q
 
         ["    asked: #{Inbox.first_line(q.text)}#{"  #{q.status}" unless q.status == :open}" \
-         "#{"  picked: #{q.picked}" if q.picked}",
+         "#{"  picked: #{q.picked}" if q.picked}#{"  via #{Views.via(q.via)}" if q.via}",
          *Views.option_lines(q.options.to_a).map { |l| "      #{l}" }]
       end
 
       # The question, its options and its answer, as the TUI's pager shows them;
-      # with a pick, what was picked and the note, if any.
+      # with a pick, what was picked and the note, if any; through a hook, which
+      # hook, who and the remote item.
       def question_text(q)
         options = Views.option_lines(q.options.to_a).map { |l| "  #{l}\n" }.join
         text = "#{q.role} asked (##{q.seq}):\n#{q.text.chomp}\n#{options}"
         return text unless q.answer
-        return "#{text}\nThe owner's answer:\n#{q.answer.chomp}\n" unless q.picked
 
-        text += "\nThe owner picked: #{q.picked}\n"
+        "#{text}#{answer_text(q)}#{via_line(q.via)}"
+      end
+
+      def via_line(via)
+        return "" unless via
+
+        "Answered via #{via[:hook]} by #{via[:author]}#{": #{via[:url]}" if via[:url]}\n"
+      end
+
+      def answer_text(q)
+        return "\nThe owner's answer:\n#{q.answer.chomp}\n" unless q.picked
+
+        text = "\nThe owner picked: #{q.picked}\n"
         return "#{text}The owner's answer:\n#{q.answer.chomp}\n" if q.picked == "other"
 
         q.answer.strip.empty? ? text : "#{text}Their note:\n#{q.answer.chomp}\n"

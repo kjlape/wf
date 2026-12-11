@@ -1,0 +1,35 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+# A stand-in for the `fizzy` CLI in the Fizzy adapter's tests (inbox hooks
+# 08). Installed as `fizzy` in a temp dir first on PATH, it appends its argv
+# to $FIZZY_STUB_LOG (one JSON array per line) and answers from
+# $FIZZY_STUB_ROUTES, a JSON list read on every call:
+#
+#   [ { "args": ["board", "list"], "stdout": "[...]" },
+#     { "args": ["card", "close"], "exit": 2, "stderr": "Not Found" } ]
+#
+# The first route whose args are a prefix of argv answers: its stdout (a
+# string, or any other JSON value, printed as JSON), its stderr, its exit
+# status (default 0). With no route, it exits 1 saying so on stderr.
+require "json"
+
+# The real CLI speaks UTF-8 whatever the locale.
+Encoding.default_external = Encoding::UTF_8
+argv = ARGV.map { |a| a.dup.force_encoding("UTF-8") }
+
+log = ENV.fetch("FIZZY_STUB_LOG", "")
+File.open(log, "a") { |f| f.puts JSON.generate(argv) } unless log.empty?
+
+path = ENV.fetch("FIZZY_STUB_ROUTES", "")
+routes = !path.empty? && File.file?(path) ? JSON.parse(File.read(path)) : []
+route = routes.find { |r| ARGV.first(r["args"].size) == r["args"] }
+unless route
+  warn "fizzy-stub: no route for #{ARGV.join(" ")}"
+  exit 1
+end
+
+out = route["stdout"]
+print out.is_a?(String) ? out : JSON.generate(out) unless out.nil?
+warn route["stderr"] if route["stderr"]
+exit route.fetch("exit", 0)

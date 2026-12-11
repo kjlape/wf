@@ -156,10 +156,10 @@ class TuiRunViewTest < Minitest::Test
 
   # Cycle structured-questions 02: the run view's question row and its pager
   # say what the owner picked.
-  def picked_question(picked:, answer:)
+  def picked_question(picked:, answer:, via: nil)
     V::Question.new(step: "build", role: "dev", text: "Tabs or spaces?", answer: answer, status: :delivered, seq: 9,
                     options: [{ label: "Spaces", description: "matches the repo" }, { label: "Tabs", description: nil }],
-                    picked: picked)
+                    picked: picked, via: via)
   end
 
   def test_the_question_row_says_what_was_picked
@@ -177,5 +177,27 @@ class TuiRunViewTest < Minitest::Test
                  V.question_text(picked_question(picked: "Tabs", answer: "and fix it\n"))
     assert_equal "dev asked (#9):\nTabs or spaces?\n#{options}\nThe owner picked: other\nThe owner's answer:\nNeither.\n",
                  V.question_text(picked_question(picked: "other", answer: "Neither."))
+  end
+
+  # Cycle inbox-hooks 04: the row and the pager say which hook and who.
+  VIA = { hook: "github", author: "octocat", url: "https://example.test/1" }.freeze
+
+  def test_the_question_row_says_where_the_answer_came_from
+    assert_equal "    asked: Tabs or spaces?  delivered  picked: Tabs  via github (octocat)",
+                 V.question_rows(picked_question(picked: "Tabs", answer: "", via: VIA)).first
+    plain = V::Question.new(step: "build", role: "dev", text: "Tabs or spaces?", answer: "Spaces.", status: :answered,
+                            seq: 9, options: [], picked: nil, via: VIA)
+    assert_equal ["    asked: Tabs or spaces?  answered  via github (octocat)"], V.question_rows(plain)
+    refute_includes V.question_rows(picked_question(picked: "Tabs", answer: "")).first, "via"
+  end
+
+  def test_the_pager_says_where_the_answer_came_from
+    options = "  1. Spaces — matches the repo\n  2. Tabs\n"
+    assert_equal "dev asked (#9):\nTabs or spaces?\n#{options}\nThe owner picked: Tabs\nTheir note:\nand fix it\n" \
+                 "Answered via github by octocat: https://example.test/1\n",
+                 V.question_text(picked_question(picked: "Tabs", answer: "and fix it\n", via: VIA))
+    assert_equal "dev asked (#9):\nTabs or spaces?\n#{options}\nThe owner picked: Tabs\nAnswered via github by octocat\n",
+                 V.question_text(picked_question(picked: "Tabs", answer: "", via: VIA.merge(url: nil)))
+    refute_includes V.question_text(picked_question(picked: "Tabs", answer: "")), "Answered via"
   end
 end

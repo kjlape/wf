@@ -1,0 +1,584 @@
+# frozen_string_literal: true
+
+require "test_helper"
+require "open3"
+require "json"
+
+# Inbox hooks 06: the GitHub Issues adapter, adapters/github-issues/wf-hook-github,
+# run as a process the way wf runs it, with test/fixtures/gh-stub as `gh`
+# first on PATH. Nothing here reaches GitHub: the stub records every call and
+# answers from the routes a test gives it.
+class AdapterGithubTest < Minitest::Test
+  include WfTestHelpers
+
+  ADAPTER = File.expand_path("../adapters/github-issues/wf-hook-github", __dir__)
+  STUB = File.expand_path("fixtures/gh-stub", __dir__)
+
+  KEY = "r-3f2a:9@acme/storefront"
+  SETTINGS = { "repos" => { "acme/storefront" => "example/inbox" } }.freeze
+  OPTIONS = [{ "label" => "Spaces", "description" => "matches the rest of the repo" },
+             { "label" => "Tabs", "description" => nil }].freeze
+  URL = "https://github.com/example/inbox/issues/12"
+
+  def forward_request(settings: SETTINGS, project: "acme/storefront", text: "Tabs or spaces for the config file?",
+                      options: OPTIONS)
+    { "protocol" => 1, "verb" => "forward", "hook" => { "name" => "github", "settings" => settings },
+      "question" => { "key" => "r-3f2a:9@#{project}", "project" => project, "run" => "r-3f2a", "seq" => 9,
+                      "workflow" => "fix", "step" => "build", "role" => "dev", "text" => text,
+                      "options" => options, "asked_at" => "2026-12-10T10:41:07Z" } }
+  end
+
+  def close_request(ref: "example/inbox#12")
+    { "protocol" => 1, "verb" => "close", "hook" => { "name" => "github", "settings" => SETTINGS },
+      "item" => { "key" => KEY, "ref" => ref },
+      "outcome" => { "kind" => "answered_remote", "text" => "Answered via github (octocat): picked Spaces." } }
+  end
+
+  # The routes of a repository with the wf label but no issue for the key yet.
+  def fresh_routes(labels: ["wf"])
+    [{ "argv" => %w[issue list], "stdout" => "[]\n" },
+     { "argv" => %w[label list], "stdout" => "#{JSON.generate(labels.map { |l| { "name" => l } })}\n" },
+     { "argv" => %w[label create], "stdout" => "" },
+     { "argv" => %w[issue create], "stdout" => "#{URL}\n" },
+     { "argv" => %w[issue comment], "stdout" => "#{URL}#issuecomment-1\n" },
+     { "argv" => %w[issue close], "stdout" => "" }]
+  end
+
+  # The account the adapter runs as, unless a test's own routes say otherwise.
+  LOGIN = { "argv" => %w[api user], "stdout" => JSON.generate("login" => "octocat", "id" => 583_231) }.freeze
+
+  # Runs the adapter once with the stub: [status, result (parsed), stderr, gh calls].
+  def run_adapter(request, routes, locale: {})
+    with_tmp do |dir|
+      bin = File.join(dir, "bin")
+      Dir.mkdir(bin)
+      File.symlink(STUB, File.join(bin, "gh"))
+      File.write(File.join(dir, "routes.json"), JSON.generate(routes + [LOGIN]))
+      env = { "PATH" => "#{bin}:#{ENV.fetch("PATH")}", "GH_STUB_LOG" => File.join(dir, "gh.log"),
+              "GH_STUB_ROUTES" => File.join(dir, "routes.json") }.merge(locale)
+      out, err, st = Open3.capture3(env, ADAPTER, stdin_data: JSON.generate(request))
+      calls = File.exist?(env["GH_STUB_LOG"]) ? File.readlines(env["GH_STUB_LOG"], encoding: "UTF-8").map { |l| JSON.parse(l) } : []
+      [st.exitstatus, JSON.parse(out.force_encoding("UTF-8")), err.force_encoding("UTF-8"), calls]
+    end
+  end
+
+  def flag(argv, name) = argv[argv.index(name) + 1]
+  def flags(argv, name) = argv.each_index.select { |i| argv[i] == name }.map { |i| argv[i + 1] }
+  def calls_of(calls, *verb) = calls.select { |c| c.first(verb.size) == verb }
+
+  def created(calls)
+    creates = calls_of(calls, "issue", "create")
+    assert_equal 1, creates.size, "one gh issue create, got #{creates.size}"
+    creates.first
+  end
+
+  def test_forward_opens_one_labelled_issue_with_the_question_and_a_comment_per_option
+    status, result, err, calls = run_adapter(forward_request, fresh_routes)
+    assert_equal [0, ""], [status, err]
+    assert_equal({ "ref" => "example/inbox#12", "url" => URL }, result)
+
+    create = created(calls)
+    assert_equal "example/inbox", flag(create, "--repo")
+    assert_equal "Tabs or spaces for the config file?", flag(create, "--title")
+    assert_equal ["wf", "wf:acme/storefront"], flags(create, "--label")
+    body = flag(create, "--body")
+    assert_includes body, "Tabs or spaces for the config file?"
+    assert_includes body, "run r-3f2a · acme/storefront · build · dev"
+    assert_includes body, "👍 the option you pick. To add a note, comment first, then 👍 the option. " \
+                          "To answer in your own words, comment and 👍 your own comment."
+    assert_includes body, "<!-- wf:key #{KEY} -->"
+
+    comments = calls_of(calls, "issue", "comment")
+    assert_equal [%w[12 example/inbox]] * 2, comments.map { |c| [c[2], flag(c, "--repo")] }
+    assert_equal ["1. Spaces — matches the rest of the repo\n\n<!-- wf:option 1 -->",
+                  "2. Tabs\n\n<!-- wf:option 2 -->"], comments.map { |c| flag(c, "--body") }
+    assert_equal [%w[issue list], %w[label list], %w[label create], %w[issue create], %w[issue comment],
+                  %w[issue comment]], calls.map { |c| c.first(2) }
+  end
+
+  def test_forward_looks_for_the_keys_marker_first_across_open_and_closed_issues
+    _, _, _, calls = run_adapter(forward_request, fresh_routes)
+    list = calls.first
+    assert_equal %w[issue list], list.first(2)
+    assert_equal "example/inbox", flag(list, "--repo")
+    assert_equal "wf", flag(list, "--label")
+    assert_equal "all", flag(list, "--state")
+    assert_includes flag(list, "--search"), %("wf:key #{KEY}")
+    assert_equal "number,url,body,author", flag(list, "--json")
+  end
+
+  def test_an_issue_already_carrying_the_keys_marker_is_returned_and_nothing_is_created
+    found = [{ "number" => 7, "url" => "https://github.com/example/inbox/issues/7",
+               "author" => { "login" => "octocat" }, "body" => "Other?\n\n<!-- wf:key r-3f2a:99@acme/storefront -->" },
+             { "number" => 12, "url" => URL, "author" => { "login" => "octocat" }, "body" => "Tabs?\n\n<!-- wf:key #{KEY} -->" }]
+    options = [{ "id" => 2001, "user" => OCTOCAT, "body" => "1. Spaces — matches the rest of the repo\n\n<!-- wf:option 1 -->" },
+               { "id" => 2002, "user" => OCTOCAT, "body" => "2. Tabs\n\n<!-- wf:option 2 -->" }]
+    routes = [{ "argv" => %w[issue list], "stdout" => JSON.generate(found) },
+              { "argv" => ["api", "repos/example/inbox/issues/12/comments"], "stdout" => JSON.generate([options]) }]
+    status, result, err, calls = run_adapter(forward_request, routes)
+    assert_equal [0, ""], [status, err]
+    assert_equal({ "ref" => "example/inbox#12", "url" => URL }, result)
+    assert_equal [%w[issue list], %w[api user], %w[api repos/example/inbox/issues/12/comments]],
+                 calls.map { |c| c.first(2) }, "the login is looked up once"
+  end
+
+  # A forward cut short after the issue was created (an option comment failed)
+  # is completed by the next forward: the missing option comments are posted,
+  # the ones there are not posted again.
+  def test_a_found_issue_missing_option_comments_gets_only_the_missing_ones
+    found = [{ "number" => 12, "url" => URL, "author" => { "login" => "octocat" }, "body" => "Tabs?\n\n<!-- wf:key #{KEY} -->" }]
+    comments = [{ "id" => 2001, "user" => OCTOCAT, "body" => "1. Spaces — matches the rest of the repo\n\n<!-- wf:option 1 -->" },
+                { "id" => 2003, "user" => OCTOCAT, "body" => "the owner, quoting wf:option 2 without the marker" }]
+    routes = [{ "argv" => %w[issue list], "stdout" => JSON.generate(found) },
+              { "argv" => ["api", "repos/example/inbox/issues/12/comments"],
+                "stdout" => JSON.generate([[comments.first], [comments.last]]) },
+              { "argv" => %w[issue comment], "stdout" => "#{URL}#issuecomment-2004\n" }]
+    status, result, err, calls = run_adapter(forward_request, routes)
+    assert_equal [0, "", { "ref" => "example/inbox#12", "url" => URL }], [status, err, result]
+    assert_empty calls_of(calls, "issue", "create")
+    posted = calls_of(calls, "issue", "comment")
+    assert_equal [%w[12 example/inbox]], posted.map { |c| [c[2], flag(c, "--repo")] }
+    assert_equal ["2. Tabs\n\n<!-- wf:option 2 -->"], posted.map { |c| flag(c, "--body") }
+  end
+
+  def test_a_found_issue_for_a_question_without_options_reads_no_comments
+    found = [{ "number" => 12, "url" => URL, "author" => { "login" => "octocat" }, "body" => "Tabs?\n\n<!-- wf:key #{KEY} -->" }]
+    routes = [{ "argv" => %w[issue list], "stdout" => JSON.generate(found) }]
+    status, result, _, calls = run_adapter(forward_request(options: []), routes)
+    assert_equal [0, { "ref" => "example/inbox#12", "url" => URL }], [status, result]
+    assert_equal [%w[issue list], %w[api user]], calls.map { |c| c.first(2) }
+  end
+
+  def test_missing_labels_are_created_and_existing_ones_left_alone
+    _, _, _, calls = run_adapter(forward_request, fresh_routes(labels: []))
+    creates = calls_of(calls, "label", "create")
+    assert_equal ["wf", "wf:acme/storefront"], creates.map { |c| c[2] }
+    creates.each do |c|
+      assert_equal "example/inbox", flag(c, "--repo")
+      assert_includes c, "--force"
+    end
+
+    _, _, _, calls = run_adapter(forward_request, fresh_routes(labels: ["wf", "wf:acme/storefront"]))
+    assert_empty calls_of(calls, "label", "create")
+  end
+
+  # gh prints nothing at all, not [], when no label matches --search.
+  def test_a_repository_with_no_wf_label_yet_gets_both
+    routes = [{ "argv" => %w[label list], "stdout" => "" }] + fresh_routes
+    status, result, err, calls = run_adapter(forward_request, routes)
+    assert_equal [0, URL, ""], [status, result["url"], err]
+    assert_equal ["wf", "wf:acme/storefront"], calls_of(calls, "label", "create").map { |c| c[2] }
+  end
+
+  def test_a_question_without_options_posts_no_option_comments
+    status, result, _, calls = run_adapter(forward_request(options: []), fresh_routes)
+    assert_equal [0, { "ref" => "example/inbox#12", "url" => URL }], [status, result]
+    assert_empty calls_of(calls, "issue", "comment")
+    body = flag(created(calls), "--body")
+    assert_includes body, "Comment to answer."
+    refute_includes body, "👍"
+  end
+
+  def test_the_title_is_the_questions_first_line_cut_at_80
+    text = "#{"Which of these should the config file use, given what the rest of the repo does? " * 2}\nMore detail."
+    _, _, _, calls = run_adapter(forward_request(text: text), fresh_routes)
+    create = created(calls)
+    title = flag(create, "--title")
+    assert_equal 80, title.length
+    assert title.start_with?("Which of these should the config file use")
+    assert title.end_with?("…")
+    assert_includes flag(create, "--body"), text.strip
+  end
+
+  # GitHub refuses a body over 65,536 characters; one command-line argument
+  # holds at most 128 KiB.
+  def test_an_over_long_question_option_or_outcome_is_cut_and_keeps_its_marker
+    ["x" * 262_144, "👍" * 65_536].each do |long|
+      options = [{ "label" => "Spaces", "description" => long }, { "label" => long, "description" => nil }]
+      status, result, _, calls = run_adapter(forward_request(text: long, options: options), fresh_routes)
+      assert_equal [0, "example/inbox#12"], [status, result["ref"]]
+      close = close_request.merge("outcome" => { "kind" => "answered_remote", "text" => long })
+      status, result, _, closed = run_adapter(close, fresh_routes)
+      assert_equal [0, {}], [status, result]
+
+      bodies = [created(calls), *calls_of(calls, "issue", "comment"), closed.first].map { |c| flag(c, "--body") }
+      bodies.each { |b| assert_operator b.length, :<=, 65_536 }
+      bodies.each { |b| assert_operator b.length, :>, 30_000 }
+      assert_equal ["<!-- wf:key #{KEY} -->", "<!-- wf:option 1 -->", "<!-- wf:option 2 -->", "<!-- wf:closed -->"],
+                   bodies.map { |b| b.lines.last }
+      assert_includes bodies[0], "#{long[0]}…\n\nrun r-3f2a · acme/storefront · build · dev\n\n👍 the option"
+      bodies.drop(1).each { |b| assert_match(/#{long[0]}…\n\n<!-- /, b) }
+    end
+  end
+
+  def test_a_question_that_just_fits_is_not_cut
+    room = 65_536 - "\n\nrun r-3f2a · acme/storefront · build · dev\n\nComment to answer.\n\n<!-- wf:key #{KEY} -->".length
+    [room, room + 1].each do |size|
+      _, _, _, calls = run_adapter(forward_request(text: "x" * size, options: []), fresh_routes)
+      body = flag(created(calls), "--body")
+      assert_equal [65_536, size > room], [body.length, body.include?("…")]
+    end
+  end
+
+  # GitHub refuses a label over 50 characters, and a description over 100.
+  def test_a_long_projects_label_is_cut_and_stays_its_own
+    labels = %w[one two].map do |tail|
+      project = "acme/#{"storefront-" * 12}#{tail}"
+      _, _, _, calls = run_adapter(forward_request(settings: { "default_repo" => "example/inbox" }, project: project), fresh_routes)
+      label = calls_of(calls, "label", "create").first
+      assert_equal ["wf", label[2]], flags(created(calls), "--label")
+      assert_equal [50, true], [label[2].length, label[2].start_with?("wf:acme/storefront-")]
+      assert_match(/…\h{6}\z/, label[2])
+      assert_equal [100, "…"], [flag(label, "--description").length, flag(label, "--description")[-1]]
+      label[2]
+    end
+    refute_equal(*labels)
+    assert_equal 50, "wf:#{"a" * 47}".length
+    _, _, _, calls = run_adapter(forward_request(settings: { "default_repo" => "example/inbox" }, project: "a" * 47), fresh_routes)
+    assert_equal "wf:#{"a" * 47}", flags(created(calls), "--label").last, "one that fits is left alone"
+  end
+
+  def test_an_unmapped_project_is_not_forwarded_and_says_why
+    status, result, err, calls = run_adapter(forward_request(project: "example/app"), fresh_routes)
+    assert_equal [0, { "error" => "no repo for example/app" }, ""], [status, result, err]
+    assert_empty calls
+  end
+
+  def test_default_repo_covers_an_unmapped_project
+    settings = SETTINGS.merge("default_repo" => "example/catchall")
+    routes = fresh_routes.map do |r|
+      r["argv"] == %w[issue create] ? r.merge("stdout" => "https://github.com/example/catchall/issues/3\n") : r
+    end
+    status, result, _, calls = run_adapter(forward_request(settings: settings, project: "example/app"), routes)
+    assert_equal [0, { "ref" => "example/catchall#3", "url" => "https://github.com/example/catchall/issues/3" }],
+                 [status, result]
+    assert_equal ["example/catchall"], calls.map { |c| flag(c, "--repo") }.uniq
+    assert_equal ["wf", "wf:example/app"], flags(created(calls), "--label")
+  end
+
+  def test_a_mapped_project_uses_its_repo_over_default_repo
+    settings = SETTINGS.merge("default_repo" => "example/catchall")
+    _, _, _, calls = run_adapter(forward_request(settings: settings), fresh_routes)
+    assert_equal ["example/inbox"], calls.map { |c| flag(c, "--repo") }.uniq
+  end
+
+  def test_a_failing_gh_answers_error_with_what_gh_said
+    routes = [{ "argv" => %w[issue list], "stderr" => "HTTP 401: Bad credentials\n", "exit" => 1 }]
+    status, result, err, = run_adapter(forward_request, routes)
+    assert_equal 1, status
+    assert_equal({ "error" => "gh: exit 1: HTTP 401: Bad credentials" }, result)
+    assert_includes err, "HTTP 401: Bad credentials"
+  end
+
+  def test_what_gh_prints_on_stdout_is_not_its_reason
+    routes = [{ "argv" => %w[issue list], "stdout" => JSON.generate("error" => "on stdout"), "exit" => 1 }]
+    assert_equal({ "error" => "gh: exit 1" }, run_adapter(forward_request, routes)[1])
+  end
+
+  def test_close_comments_with_the_outcome_and_its_marker_then_closes
+    status, result, err, calls = run_adapter(close_request, fresh_routes)
+    assert_equal [0, {}, ""], [status, result, err]
+    assert_equal [%w[issue comment], %w[issue close]], calls.map { |c| c.first(2) }
+    comment, close = calls
+    assert_equal ["12", "example/inbox"], [comment[2], flag(comment, "--repo")]
+    assert_equal "Answered via github (octocat): picked Spaces.\n\n<!-- wf:closed -->", flag(comment, "--body")
+    assert_equal ["12", "example/inbox"], [close[2], flag(close, "--repo")]
+  end
+
+  def test_closing_an_issue_already_closed_is_fine
+    routes = fresh_routes.map do |r|
+      r["argv"] == %w[issue close] ? r.merge("stderr" => "! Issue example/inbox#12 (Tabs?) is already closed\n") : r
+    end
+    status, result, = run_adapter(close_request, routes)
+    assert_equal [0, {}], [status, result]
+  end
+
+  # Inbox hooks 07: poll. Canned gh api JSON in the shape of GitHub's REST
+  # responses (issue comments and their reactions), as `gh api --paginate
+  # --slurp` prints it: one array per page.
+  COMMENTS_PATH = "repos/example/inbox/issues/12/comments"
+  OCTOCAT = { "login" => "octocat", "id" => 583_231, "type" => "User" }.freeze
+  HUBOT = { "login" => "hubot", "id" => 480_938, "type" => "User" }.freeze
+
+  def poll_request(items = [{ "key" => KEY, "ref" => "example/inbox#12" }])
+    { "protocol" => 1, "verb" => "poll", "hook" => { "name" => "github", "settings" => SETTINGS }, "items" => items }
+  end
+
+  def gh_comment(id, body, at, user: OCTOCAT, issue: URL, plus_one: 0, total: plus_one)
+    { "id" => id, "node_id" => "IC_#{id}", "html_url" => "#{issue}#issuecomment-#{id}",
+      "issue_url" => issue.sub("https://github.com/", "https://api.github.com/repos/"), "user" => user,
+      "body" => body, "created_at" => at, "updated_at" => at, "author_association" => "OWNER",
+      "reactions" => { "url" => "https://api.github.com/repos/example/inbox/issues/comments/#{id}/reactions",
+                       "total_count" => total, "+1" => plus_one, "-1" => 0, "laugh" => 0, "hooray" => 0,
+                       "confused" => 0, "heart" => total - plus_one, "rocket" => 0, "eyes" => 0 } }
+  end
+
+  def gh_reaction(id, content, at, user: OCTOCAT)
+    { "id" => id, "node_id" => "REA_#{id}", "user" => user, "content" => content, "created_at" => at }
+  end
+
+  # The issue of the slice's "done when": two option comments, octocat's own
+  # note from the same account, a 👍 by octocat on option 2 (beside hubot's
+  # heart), hubot's heart on option 1, and wf's closing comment.
+  def thread_routes
+    comments = [
+      gh_comment(2001, "1. Spaces — matches the rest of the repo\n\n<!-- wf:option 1 -->", "2026-12-10T10:41:09Z",
+                 total: 1),
+      gh_comment(2002, "2. Tabs\n\n<!-- wf:option 2 -->", "2026-12-10T10:41:10Z", plus_one: 1, total: 2),
+      gh_comment(2003, "and fix .editorconfig while you are there", "2026-12-10T11:02:30Z"),
+      gh_comment(2004, "Answered via github (octocat): picked Tabs.\n\n<!-- wf:closed -->", "2026-12-10T11:04:00Z")
+    ]
+    [{ "argv" => ["api", COMMENTS_PATH], "stdout" => JSON.generate([comments.first(2), comments.drop(2)]) },
+     { "argv" => ["api", "repos/example/inbox/issues/comments/2001/reactions"],
+       "stdout" => JSON.generate([[gh_reaction(91, "heart", "2026-12-10T11:00:00Z", user: HUBOT)]]) },
+     { "argv" => ["api", "repos/example/inbox/issues/comments/2002/reactions"],
+       "stdout" => JSON.generate([[gh_reaction(92, "heart", "2026-12-10T11:01:00Z", user: HUBOT),
+                                   gh_reaction(93, "+1", "2026-12-10T11:03:12Z")]]) }]
+  end
+
+  def test_poll_reports_every_comment_and_every_thumbs_up_with_author_time_and_url
+    status, result, err, calls = run_adapter(poll_request, thread_routes)
+    assert_equal [0, ""], [status, err]
+    assert_equal [
+      { "key" => KEY, "kind" => "comment", "id" => "2001", "author" => "octocat",
+        "text" => "1. Spaces — matches the rest of the repo\n\n<!-- wf:option 1 -->", "at" => "2026-12-10T10:41:09Z",
+        "url" => "#{URL}#issuecomment-2001", "option" => 1 },
+      { "key" => KEY, "kind" => "comment", "id" => "2002", "author" => "octocat",
+        "text" => "2. Tabs\n\n<!-- wf:option 2 -->", "at" => "2026-12-10T10:41:10Z",
+        "url" => "#{URL}#issuecomment-2002", "option" => 2 },
+      { "key" => KEY, "kind" => "comment", "id" => "2003", "author" => "octocat",
+        "text" => "and fix .editorconfig while you are there", "at" => "2026-12-10T11:02:30Z",
+        "url" => "#{URL}#issuecomment-2003", "option" => nil },
+      { "key" => KEY, "kind" => "thumbs_up", "comment_id" => "2002", "by" => "octocat", "at" => "2026-12-10T11:03:12Z" }
+    ], result["signals"].sort_by { |s| [s["kind"], s["id"].to_s] }
+    assert_equal [%w[api user], ["api", COMMENTS_PATH]], calls.first(2).map { |c| c.first(2) }
+    list = calls[1]
+    assert_includes list, "--paginate"
+    assert_includes list, "--slurp"
+  end
+
+  def test_poll_asks_for_reactions_only_on_comments_with_a_thumbs_up
+    _, _, _, calls = run_adapter(poll_request, thread_routes)
+    asked = calls_of(calls, "api").map { |c| c[1] }.grep(/reactions/)
+    assert_equal %w[2002], asked.map { |p| p[%r{comments/(\d+)/reactions}, 1] }
+    calls_of(calls, "api").drop(1).each { |c| assert_includes c, "--paginate" }
+  end
+
+  def test_poll_reports_a_thumbs_up_on_the_owners_own_comment
+    comments = [gh_comment(2003, "Neither: use the repo's .editorconfig", "2026-12-10T11:02:30Z", plus_one: 1)]
+    routes = [{ "argv" => ["api", COMMENTS_PATH], "stdout" => JSON.generate([comments]) },
+              { "argv" => ["api", "repos/example/inbox/issues/comments/2003/reactions"],
+                "stdout" => JSON.generate([[gh_reaction(93, "+1", "2026-12-10T11:02:40Z")],
+                                           [gh_reaction(94, "+1", "2026-12-10T11:05:00Z", user: HUBOT)]]) }]
+    _, result, = run_adapter(poll_request, routes)
+    thumbs = result["signals"].select { |s| s["kind"] == "thumbs_up" }
+    assert_equal [%w[2003 octocat 2026-12-10T11:02:40Z], %w[2003 hubot 2026-12-10T11:05:00Z]],
+                 thumbs.map { |s| s.values_at("comment_id", "by", "at") }
+    assert_nil result["signals"].find { |s| s["kind"] == "comment" }["option"]
+  end
+
+  def test_poll_covers_every_item_in_one_call
+    other = "https://github.com/example/inbox/issues/13"
+    routes = thread_routes + [
+      { "argv" => ["api", "repos/example/inbox/issues/13/comments"],
+        "stdout" => JSON.generate([[gh_comment(3001, "ship it", "2026-12-10T12:00:00Z", user: HUBOT, issue: other)]]) }
+    ]
+    items = [{ "key" => KEY, "ref" => "example/inbox#12" },
+             { "key" => "r-77c0:4@example/app", "ref" => "example/inbox#13" }]
+    status, result, = run_adapter(poll_request(items), routes)
+    assert_equal 0, status
+    assert_equal({ KEY => 4, "r-77c0:4@example/app" => 1 }, result["signals"].map { |s| s["key"] }.tally)
+    hubot = result["signals"].find { |s| s["key"] == "r-77c0:4@example/app" }
+    assert_equal ["3001", "hubot", "#{other}#issuecomment-3001"], hubot.values_at("id", "author", "url")
+  end
+
+  def test_poll_with_no_items_calls_nothing
+    status, result, _, calls = run_adapter(poll_request([]), [])
+    assert_equal [0, { "signals" => [] }], [status, result]
+    assert_empty calls
+  end
+
+  def test_an_issue_that_cannot_be_read_is_an_error_naming_it_and_the_others_are_reported
+    unread = { "r-1:1@acme/storefront" => "example/inbox#13", "r-2:1@acme/storefront" => "nonsense",
+               "r-3:1@acme/storefront" => "example/inbox#14", "r-4:1@acme/storefront" => "example/inbox#15" }
+    routes = thread_routes + [
+      { "argv" => ["api", "repos/example/inbox/issues/13/comments"], "stderr" => "gh: Not Found (HTTP 404)\n", "exit" => 1 },
+      { "argv" => ["api", "repos/example/inbox/issues/14/comments"],
+        "stdout" => JSON.generate([[gh_comment(3001, "hi", "2026-12-10T12:00:00Z", plus_one: 1)]]) },
+      { "argv" => ["api", "repos/example/inbox/issues/comments/3001/reactions"], "stderr" => "HTTP 502\n", "exit" => 1 },
+      { "argv" => ["api", "repos/example/inbox/issues/15/comments"], "stdout" => "<html>" },
+      { "argv" => ["api", "repos/example/inbox/issues/13"], "stderr" => "gh: Not Found (HTTP 404)\n", "exit" => 1 },
+      { "argv" => ["api", "repos/example/inbox/issues/14"], "stdout" => "{}" },
+      { "argv" => ["api", "repos/example/inbox/issues/15"], "stdout" => "{}" }
+    ]
+    items = unread.map { |key, ref| { "key" => key, "ref" => ref } }
+    status, result, err, = run_adapter(poll_request([items[0], { "key" => KEY, "ref" => "example/inbox#12" }, *items.drop(1)]), routes)
+    assert_equal [0, ""], [status, err]
+    assert_equal [KEY], result["signals"].map { |s| s["key"] }.uniq, "nothing of an item half read"
+    assert_equal({ "r-1:1@acme/storefront" => "example/inbox#13: gh: exit 1: gh: Not Found (HTTP 404)",
+                   "r-2:1@acme/storefront" => %(nonsense: not a GitHub issue ref: "nonsense" (want owner/repo#number)),
+                   "r-3:1@acme/storefront" => "example/inbox#14: gh: exit 1: HTTP 502",
+                   "r-4:1@acme/storefront" => "example/inbox#15: gh: not JSON: <html>" }, result["errors"])
+    refute result.key?("gone")
+  end
+
+  def test_a_poll_without_a_login_or_gh_fails_whole
+    routes = [{ "argv" => %w[api user], "stderr" => "gh: To get started, run gh auth login\n", "exit" => 4 }] + thread_routes
+    status, result, = run_adapter(poll_request, routes)
+    assert_equal [1, { "error" => "gh: exit 4: gh: To get started, run gh auth login" }], [status, result]
+
+    with_tmp do |dir|
+      out, _, st = Open3.capture3({ "PATH" => dir }, RbConfig.ruby, ADAPTER, stdin_data: JSON.generate(poll_request))
+      assert_equal [1, { "error" => "gh: not found" }], [st.exitstatus, JSON.parse(out)]
+    end
+  end
+
+  # Anyone may write a marker; only the adapter's own account's counts, and
+  # only as the last line, so no text wf quotes is taken for one.
+  def poll_comments(*comments, reactions: {})
+    routes = [{ "argv" => ["api", COMMENTS_PATH], "stdout" => JSON.generate([comments]) }] +
+             reactions.map { |id, list| { "argv" => ["api", "repos/example/inbox/issues/comments/#{id}/reactions"], "stdout" => JSON.generate([list]) } }
+    run_adapter(poll_request, routes)
+  end
+
+  def test_a_strangers_option_marker_is_an_ordinary_comment
+    forged = gh_comment(2005, "Agreed\n\n<!-- wf:option 2 -->", "2026-12-10T11:00:00Z", user: HUBOT, plus_one: 1)
+    status, result, _, calls = poll_comments(forged, reactions: { 2005 => [gh_reaction(93, "+1", "2026-12-10T11:03:12Z")] })
+    assert_equal [0, ["hubot", nil]], [status, result["signals"].first.values_at("author", "option")]
+    assert_equal "Agreed\n\n<!-- wf:option 2 -->", result["signals"].first["text"]
+    assert_equal "2005", result["signals"].last["comment_id"], "its 👍 is reported as any other"
+    assert_equal 1, calls_of(calls, "api", "user").size
+  end
+
+  def test_a_strangers_closed_marker_hides_nothing
+    _, result, = poll_comments(gh_comment(2005, "not so\n\n<!-- wf:closed -->", "2026-12-10T11:00:00Z", user: HUBOT))
+    assert_equal [["2005", nil]], result["signals"].map { |s| s.values_at("id", "option") }
+  end
+
+  def test_only_the_last_line_is_a_marker
+    _, result, = poll_comments(
+      gh_comment(2001, "1. use <!-- wf:option 2 -->\n<!-- wf:closed -->\n\n<!-- wf:option 1 -->\r\n \n", "2026-12-10T10:41:09Z"),
+      gh_comment(2003, "I'd say <!-- wf:option 2 -->", "2026-12-10T11:00:00Z"),
+      gh_comment(2004, "> <!-- wf:option 2 -->\n\nthis one", "2026-12-10T11:00:01Z"),
+      gh_comment(2006, "why does it say <!-- wf:closed --> here?", "2026-12-10T11:00:02Z")
+    )
+    assert_equal [["2001", 1], ["2003", nil], ["2004", nil], ["2006", nil]], result["signals"].map { |s| s.values_at("id", "option") }
+  end
+
+  def test_an_issue_a_stranger_opened_with_the_keys_marker_is_not_adopted
+    forged = [{ "number" => 7, "url" => "https://github.com/example/inbox/issues/7", "author" => { "login" => "hubot" },
+                "body" => "Mine\n\n<!-- wf:key #{KEY} -->" }]
+    quoted = [{ "number" => 8, "url" => "https://github.com/example/inbox/issues/8", "author" => { "login" => "octocat" },
+                "body" => "Why <!-- wf:key #{KEY} -->?\n\n<!-- wf:key r-1:1@acme/storefront -->" }]
+    [forged, quoted].each do |found|
+      routes = [{ "argv" => %w[issue list], "stdout" => JSON.generate(found) }] + fresh_routes
+      _, result, _, calls = run_adapter(forward_request, routes)
+      assert_equal "example/inbox#12", result["ref"]
+      assert_equal 1, calls_of(calls, "issue", "create").size
+    end
+  end
+
+  def test_a_strangers_option_marker_does_not_stand_in_for_a_missing_option_comment
+    found = [{ "number" => 12, "url" => URL, "author" => { "login" => "octocat" }, "body" => "Tabs?\n\n<!-- wf:key #{KEY} -->" }]
+    comments = [{ "id" => 2001, "user" => OCTOCAT, "body" => "1. Spaces\n\n<!-- wf:option 1 -->" },
+                { "id" => 2002, "user" => HUBOT, "body" => "2. Tabs\n\n<!-- wf:option 2 -->" }]
+    routes = [{ "argv" => %w[issue list], "stdout" => JSON.generate(found) },
+              { "argv" => ["api", COMMENTS_PATH], "stdout" => JSON.generate([comments]) }] + fresh_routes
+    _, _, _, calls = run_adapter(forward_request, routes)
+    assert_equal ["2. Tabs\n\n<!-- wf:option 2 -->"], calls_of(calls, "issue", "comment").map { |c| flag(c, "--body") }
+  end
+
+  # A deleted issue answers 410 Gone, and only when the login can read its
+  # repository; so do a repository's issues once they are turned off.
+  ISSUE_PATH = "repos/example/inbox/issues/12"
+  GONE = { "stderr" => "gh: This issue was deleted (HTTP 410)\n", "exit" => 1 }.freeze
+
+  def gone_routes(has_issues: true)
+    [{ "argv" => ["api", COMMENTS_PATH], **GONE }, { "argv" => ["api", ISSUE_PATH], **GONE },
+     { "argv" => ["api", "repos/example/inbox"], "stdout" => JSON.generate("has_issues" => has_issues) },
+     { "argv" => %w[issue comment], "exit" => 1,
+       "stderr" => "GraphQL: Could not resolve to an issue or pull request with the number of 12. (repository.issue)\n" }]
+  end
+
+  def test_poll_reports_a_deleted_issue_as_gone_and_reads_the_others
+    other = "https://github.com/example/inbox/issues/13"
+    routes = gone_routes + [
+      { "argv" => ["api", "repos/example/inbox/issues/13/comments"],
+        "stdout" => JSON.generate([[gh_comment(3001, "ship it", "2026-12-10T12:00:00Z", issue: other)]]) }
+    ]
+    items = [{ "key" => KEY, "ref" => "example/inbox#12" }, { "key" => "r-77c0:4@example/app", "ref" => "example/inbox#13" }]
+    status, result, = run_adapter(poll_request(items), routes)
+    assert_equal [0, [KEY], ["3001"]], [status, result["gone"], result["signals"].map { |s| s["id"] }]
+  end
+
+  def test_close_of_a_deleted_issue_says_it_is_gone
+    status, result, _, calls = run_adapter(close_request, gone_routes)
+    assert_equal [0, { "gone" => true }], [status, result]
+    assert_empty calls_of(calls, "issue", "close")
+  end
+
+  def test_a_repository_whose_issues_are_turned_off_is_an_error_not_gone
+    routes = gone_routes(has_issues: false)
+    status, result, = run_adapter(poll_request, routes)
+    assert_equal [0, { "signals" => [], "errors" => { KEY => "example/inbox#12: gh: exit 1: gh: This issue was deleted (HTTP 410)" } }],
+                 [status, result]
+    status, result, = run_adapter(close_request, routes)
+    assert_equal 1, status
+    assert_match(/Could not resolve/, result["error"])
+  end
+
+  # 404 is also a repository the login can't see; what can't be told is no deletion.
+  def test_only_410_is_gone
+    ["gh: Not Found (HTTP 404)", "gh: Server Error (HTTP 502)", "dial tcp: lookup api.github.com: no such host"].each do |said|
+      routes = gone_routes.map { |r| r["argv"].first == "api" && r["exit"] ? r.merge("stderr" => "#{said}\n") : r }
+      _, result, = run_adapter(poll_request, routes)
+      assert_equal({ "signals" => [], "errors" => { KEY => "example/inbox#12: gh: exit 1: #{said}" } }, result)
+      status, result, = run_adapter(close_request, routes)
+      assert_equal [1, true], [status, result.key?("error")]
+    end
+    routes = gone_routes.reject { |r| r["argv"] == ["api", "repos/example/inbox"] }
+    assert_match(/HTTP 410/, run_adapter(poll_request, routes)[1]["errors"][KEY])
+  end
+
+  def test_a_ref_that_is_not_repo_hash_number_is_an_error
+    status, result, _, calls = run_adapter(close_request(ref: "example/inbox"), fresh_routes)
+    assert_equal [1, { "error" => %(not a GitHub issue ref: "example/inbox" (want owner/repo#number)) }],
+                 [status, result]
+    assert_empty calls
+  end
+
+  # As under systemd without LANG: text in and out is UTF-8 all the same.
+  C_LOCALE = { "LC_ALL" => "C", "LANG" => nil }.freeze
+
+  def test_every_verb_speaks_utf_8_without_a_utf_8_locale
+    text = "Größe — 👍 or 日本?"
+    options = [{ "label" => "Ja 👍", "description" => "größer" }]
+    status, result, err, calls = run_adapter(forward_request(text: text, options: options), fresh_routes, locale: C_LOCALE)
+    assert_equal [0, "", { "ref" => "example/inbox#12", "url" => URL }], [status, err, result]
+    assert_equal text, flag(created(calls), "--title")
+    assert_includes flag(created(calls), "--body"), text
+    assert_equal ["1. Ja 👍 — größer\n\n<!-- wf:option 1 -->"], calls_of(calls, "issue", "comment").map { |c| flag(c, "--body") }
+
+    found = [{ "number" => 12, "url" => URL, "author" => { "login" => "octocat" }, "body" => "#{text}\n\n<!-- wf:key #{KEY} -->" }]
+    posted = [[{ "id" => 2001, "user" => OCTOCAT, "body" => "1. Ja 👍 — größer\n\n<!-- wf:option 1 -->" }]]
+    routes = [{ "argv" => %w[issue list], "stdout" => JSON.generate(found) },
+              { "argv" => ["api", COMMENTS_PATH], "stdout" => JSON.generate(posted) }]
+    status, result, _, calls = run_adapter(forward_request(text: text, options: options), routes, locale: C_LOCALE)
+    assert_equal [0, "example/inbox#12", 3], [status, result["ref"], calls.size]
+
+    comments = [[gh_comment(2003, "schön 👍", "2026-12-10T11:02:30Z")]]
+    status, result, = run_adapter(poll_request, [{ "argv" => ["api", COMMENTS_PATH], "stdout" => JSON.generate(comments) }],
+                                  locale: C_LOCALE)
+    assert_equal [0, ["schön 👍"]], [status, result["signals"].map { |s| s["text"] }]
+
+    close = close_request.merge("outcome" => { "kind" => "answered_remote", "text" => "Answered: 👍 größer." })
+    status, result, _, calls = run_adapter(close, fresh_routes, locale: C_LOCALE)
+    assert_equal [0, {}], [status, result]
+    assert_equal "Answered: 👍 größer.\n\n<!-- wf:closed -->", flag(calls.first, "--body")
+  end
+
+  def test_gh_failing_in_utf_8_is_the_error_without_a_utf_8_locale
+    status, result, err, = run_adapter(forward_request, [{ "argv" => [], "stderr" => "✗ größer\n", "exit" => 1 }], locale: C_LOCALE)
+    assert_equal [1, { "error" => "gh: exit 1: ✗ größer" }, "gh: exit 1: ✗ größer\n"], [status, result, err]
+  end
+end

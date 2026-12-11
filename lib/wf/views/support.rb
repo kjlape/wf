@@ -61,10 +61,12 @@ module Wf
 
     # [[run, events, projection, started_at]] for every run in the store.
     def load_runs(store)
-      store.runs.map do |run|
-        events = store.events(run)
-        [run, events, Signatures.project(events), events.first&.fetch("ts", nil).to_s]
-      end
+      store.runs.map { |run| load_run(store, run) }
+    end
+
+    def load_run(store, run)
+      events = store.events(run)
+      [run, events, Signatures.project(events), events.first&.fetch("ts", nil).to_s]
     end
 
     # One bad ref must not hide the rest of a view.
@@ -83,8 +85,13 @@ module Wf
               elsif question[:answer_ref] then ", answered, not yet delivered"
               end
       picked = (p = picked(question)) && ", picked: #{p}"
-      "asked:    #{question[:role]}: #{text} (##{question[:seq]})#{state}#{picked}"
+      via = (v = via(question[:via])) && ", via #{v}"
+      "asked:    #{question[:role]}: #{text} (##{question[:seq]})#{state}#{picked}#{via}"
     end
+
+    # Which hook and which remote person gave the answer (cycle inbox-hooks
+    # 04): "github (octocat)", or nil for an answer given in wf.
+    def via(via) = via && "#{via[:hook]} (#{via[:author]})"
 
     # What the owner's answer picked (cycle structured-questions 02): the
     # option's label, "other" for a plain answer to a question with options,

@@ -149,7 +149,9 @@ module Wf
     # belongs to the step it was asked in: step.entered and run.ended close
     # it, a turn ending does not. Its options, if the agent offered any, are
     # [{label, description}] (cycle structured-questions 01); else []. pick:
-    # the label of the option the owner's answer picked (02), else nil.
+    # the label of the option the owner's answer picked (02), else nil. via:
+    # {hook, author, url} when the answer came through a hook (cycle
+    # inbox-hooks 04), else nil.
     def ask!(s, e)
       return s.anomalies << anomaly(e, question_rejection(s, e)) if question_rejection(s, e)
 
@@ -157,7 +159,7 @@ module Wf
       s.question = { seq: e["seq"], id: e["id"], role: AGENT_AUTHOR.match(e["author"])[:role], step: p["step"],
                      turn: p["turn"], text_ref: p["text_ref"], answer_ref: nil, answer_seq: nil, delivered: false,
                      options: Array(p["options"]).map { |o| { label: o["label"], description: o["description"] } },
-                     pick: nil }
+                     pick: nil, via: nil }
     end
 
     # Why an agent-authored question.asked would not be accepted in state s,
@@ -193,8 +195,10 @@ module Wf
       why = answer_rejection(s, e, verified)
       return s.anomalies << anomaly(e, why) if why
 
+      via = e.dig("payload", "via")
       s.question = s.question.merge(answer_ref: e.dig("payload", "text_ref"), answer_seq: e["seq"],
-                                    pick: e.dig("payload", "pick"))
+                                    pick: e.dig("payload", "pick"),
+                                    via: via && { hook: via["hook"], author: via["author"], url: via["url"] })
     end
 
     def answer_rejection(s, e, verified)
@@ -208,8 +212,16 @@ module Wf
       if pick && s.question[:options].none? { |o| o[:label] == pick }
         return "pick #{pick.to_s.inspect} is not an option of question #{id}; ignored"
       end
+      via = e.dig("payload", "via")
+      return "via #{via.inspect} is not a hook and an author; ignored" unless via.nil? || via?(via)
 
       nil
+    end
+
+    # A well-formed via: hook and author strings, url a string or absent.
+    def via?(via)
+      via.is_a?(Hash) && [via["hook"], via["author"]].all? { |v| v.is_a?(String) && !v.empty? } &&
+        (via["url"].nil? || via["url"].is_a?(String))
     end
 
     def close_question!(s)

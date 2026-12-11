@@ -20,6 +20,10 @@ module Wf
     # full, ignoring case; the event records the option's own label, and text
     # is then an optional note. nil answers outside the options (or a
     # question without them).
+    #
+    # question: the id of the question the answer is for, when it was given
+    # elsewhere a while ago (a hook's); refused once another is open, or none.
+    # The answer is appended only to the very log that was checked.
     module Reply
       Ok = Data.define(:event)
       Rejected = Data.define(:code, :message)
@@ -27,13 +31,15 @@ module Wf
 
       module_function
 
-      def call(store:, run:, text:, key:, pick: nil)
-        Ok.new(reply(store, run, text.to_s, key, pick))
+      def call(store:, run:, text:, key:, pick: nil, via: nil, question: nil)
+        Ok.new(reply(store, run, text.to_s, key, pick, via, question))
+      rescue Store::Moved # the log grew meanwhile: check it again
+        retry
       rescue WritePath::Rejected => e
         Rejected.new(e.code, e.message)
       end
 
-      def reply(store, run, text, key, pick = nil)
+      def reply(store, run, text, key, pick = nil, via = nil, expected = nil)
         reject WritePath::ENV_MISSING, "wf: there is no owner key. Run: wf owner init" unless key
 
         run ||= asked_run(store, key)
@@ -52,6 +58,9 @@ module Wf
           reject WritePath::BAD_STATE, "wf: run #{run} has no open question" \
                                        "#{" (it was asked in step #{closed[:step]}, which has ended)" if closed}."
         end
+        if expected && question[:id] != expected
+          reject WritePath::BAD_STATE, "wf: question #{expected} is no longer open in run #{run}."
+        end
         bound = state.principals[Projection::OWNER]
         unless key.key_id == bound
           reject WritePath::NOT_ALLOWED, "wf: your owner key #{key.key_id} is not the key bound to run #{run} (#{bound})."
@@ -68,10 +77,14 @@ module Wf
         end
         payload = { "question" => question[:id], "text_ref" => nil }
         payload["pick"] = resolve(pick, question[:options], run) unless pick.nil?
+        payload["via"] = via_payload(via) unless via.nil?
 
         begin
           payload["text_ref"] = store.put_blob(text)
-          store.append(run, type: "question.answered", author: Projection::OWNER, payload: payload, signer: key)
+          store.append(run, type: "question.answered", author: Projection::OWNER, payload: payload, signer: key,
+                            after: expected && events.last["seq"])
+        rescue Store::Moved
+          raise
         rescue Store::Error => e
           reject WritePath::STORE_FAILED, "wf: could not record the answer: #{e.message}", "wf: run the same command again."
         end
@@ -100,6 +113,23 @@ module Wf
         shown = name.match?(/\A\d+\z/) ? name.to_i.to_s : name.inspect
         reject WritePath::BAD_SHAPE, "wf: no option #{shown}; the options are:",
                *Views.option_lines(options).map { |l| "  #{l}" }, "wf: nothing was recorded."
+      end
+
+      # via as the payload records it, or a refusal saying what was wrong.
+      def via_payload(via)
+        field = ->(name) { via[name.to_sym] || via[name] if via.is_a?(Hash) }
+        if %w[hook author].any? { |f| !field.(f).is_a?(String) || field.(f).strip.empty? }
+          reject WritePath::BAD_SHAPE, "wf: the answer's via needs a hook and an author."
+        end
+        %w[hook author url].to_h do |f|
+          value = field.(f)
+          reject WritePath::BAD_SHAPE, "wf: the answer's via #{f} is not a string." unless value.nil? || value.is_a?(String)
+          if value && value.bytesize > Store::INLINE_CAP
+            reject WritePath::BAD_SHAPE, "wf: the answer's via #{f} is #{value.bytesize} bytes; " \
+                                         "the limit is #{Store::INLINE_CAP}."
+          end
+          [f, value]
+        end
       end
 
       # With no run: the one live run whose open question is bound to this
