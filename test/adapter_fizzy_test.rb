@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "cgi"
 require "open3"
 require "json"
 require "time"
@@ -497,6 +498,148 @@ class AdapterFizzyTest < Minitest::Test
       out, _, st = Open3.capture3({ "PATH" => dir }, RbConfig.ruby, ADAPTER, stdin_data: JSON.generate(poll_request))
       assert_equal [1, { "error" => "fizzy: not found" }], [st.exitstatus, JSON.parse(out)]
     end
+  end
+
+  # Version 2: a step (trust-and-step-hooks 06).
+
+  STEP_KEY = "r-3f2a:14@acme/storefront"
+  STEP = { "kind" => "step", "key" => STEP_KEY, "project" => "acme/storefront",
+           "title" => "Is the plan right? (acme/storefront)",
+           "body" => [{ "text" => "Is the plan right?\nrun r-3f2a <plan>" }, { "literal" => "Fix the login" }, { "text" => "👍 an exit." }],
+           "choices" => [{ "label" => "approve" }, { "label" => "rework" }] }.freeze
+  STEP_MARKER = "<p><code>wf:key #{STEP_KEY}</code></p>"
+
+  def v2(verb, **fields) = request(verb, **fields).merge("protocol" => 2)
+  def forward_step(**fields) = v2("forward", item: STEP.merge(fields.transform_keys(&:to_s)))
+
+  def step_card(number = 41)
+    { "number" => number, "creator" => user("owner@example.com"), "description" => "Is the plan right?\n\nwf:key #{STEP_KEY}",
+      "url" => "https://app.fizzy.example/123/cards/#{number}" }
+  end
+
+  # The marker each posted comment ends with, in order.
+  def markers_posted(calls) = calls_of(calls, "comment", "create").map { |c| flag(c, "--body")[%r{<p><code>(wf:[^<]*)</code></p>\z}, 1] }
+
+  def test_a_step_opens_a_card_with_a_comment_per_exit
+    status, result, err, calls = run_adapter(forward_step.tap { |r| r["hook"]["settings"] = { "board" => "Inbox", "column" => "Asked" } })
+    assert_equal [0, "", { "ref" => "42", "url" => "https://app.fizzy.example/123/cards/42" }], [status, err, result]
+    create = sole(calls_of(calls, "card", "create"))
+    assert_equal ["b-inbox", "Is the plan right? (acme/storefront)"], [flag(create, "--board"), flag(create, "--title")]
+    assert_equal "<p>Is the plan right?<br>run r-3f2a &lt;plan&gt;</p><pre>Fix the login<br></pre><p>👍 an exit.</p>#{STEP_MARKER}",
+                 flag(create, "--description"), "wf's words alone, and the key"
+    assert_equal "c-asked", flag(sole(calls_of(calls, "card", "column")), "--column")
+    assert_equal ["<p>1. approve</p><p><code>wf:option 1</code></p>", "<p>2. rework</p><p><code>wf:option 2</code></p>"],
+                 calls_of(calls, "comment", "create").map { |c| flag(c, "--body") }
+  end
+
+  def test_a_steps_title_alone_is_cut
+    _, _, _, calls = run_adapter(forward_step(title: "word " * 30))
+    assert_equal 80, flag(sole(calls_of(calls, "card", "create")), "--title").length
+  end
+
+  def test_a_trust_request_is_refused_until_this_adapter_can_show_one
+    status, result, _, calls = run_adapter(forward_step(kind: "trust", choices: [], react: "React here"))
+    assert_equal [0, { "error" => "this adapter doesn't send trust requests yet" }, []], [status, result, calls]
+    _, result, _, calls = run_adapter(v2("add", item: { "key" => STEP_KEY, "ref" => "42" }, add: { "id" => "w-2", "body" => [] }))
+    assert_match(/unknown verb "add"/, result["error"])
+    assert_empty calls
+  end
+
+  def test_a_question_is_forwarded_as_before
+    _, result, _, calls = run_adapter(forward)
+    assert_equal "42", result["ref"]
+    assert_equal [%w[board list], %w[card list], %w[card list], %w[card list], %w[card create],
+                  %w[comment create], %w[comment create]], calls.map { |c| c.first(2) }
+    cards = [CARD.merge("number" => 41, "creator" => user("owner@example.com"), "description" => "x\nwf:key #{KEY}")]
+    _, result, _, calls = run_adapter(forward, default_routes(cards: cards))
+    assert_equal "41", result["ref"]
+    assert_equal [%w[board list], %w[card list], %w[identity show], %w[comment list], %w[comment create], %w[comment create]],
+                 calls.map { |c| c.first(2) }
+  end
+
+  LONG = (1..6000).map { |n| format("%05d <b> & 'some' code\n", n) }.join.freeze
+
+  # What a rendered literal says: what Fizzy shows, read back from its HTML.
+  def literals(html) = html.scan(%r{<pre>(.*?)</pre>}m).map { |(pre)| CGI.unescapeHTML(pre.gsub("<br>", "\n")) }
+
+  def test_a_long_step_continues_in_comments_before_its_exits
+    status, result, err, calls = run_adapter(forward_step(body: [{ "text" => "Is it right?" }, { "literal" => LONG }, { "text" => "👍 an exit." }]))
+    assert_equal [0, "", "42"], [status, err, result["ref"]]
+    assert_equal ["wf:part 2", "wf:part 3", "wf:option 1", "wf:option 2"], markers_posted(calls)
+    item = flag(sole(calls_of(calls, "card", "create")), "--description")
+    parts = calls_of(calls, "comment", "create").first(2).map { |c| flag(c, "--body") }
+    assert item.end_with?("</pre><p>Continues in the next 2 comments.</p>#{STEP_MARKER}")
+    assert_equal ["<p>Part 2 of 3</p>", "<p>Part 3 of 3</p>"], parts.map { |p| p[%r{\A<p>.*?</p>}] }
+    assert_equal LONG, [item, *parts].flat_map { |p| literals(p) }.join
+    [item, *parts].each do |p|
+      assert_operator p.bytesize, :<=, 131_071, "one command-line argument"
+      refute_includes p, "…"
+    end
+  end
+
+  # A text's blanks must not hide that it is too long for one post.
+  def test_a_long_text_is_never_cut_short
+    text = "start#{"\n" * 100_000}end"
+    _, result, _, calls = run_adapter(forward_step(body: [{ "text" => text }]))
+    posts = [flag(sole(calls_of(calls, "card", "create")), "--description"), *calls_of(calls, "comment", "create").map { |c| flag(c, "--body") }]
+    assert_equal "42", result["ref"]
+    assert(posts.any? { |p| p.include?("end</p>") })
+    refute(posts.any? { |p| p.include?("…") })
+  end
+
+  def test_a_step_of_more_than_ten_posts_is_too_long_and_posts_nothing
+    status, result, _, calls = run_adapter(forward_step(body: [{ "literal" => LONG * 5 }]))
+    assert_equal [0, { "too_long" => true }, []], [status, result, calls]
+  end
+
+  def test_a_forward_cut_short_posts_only_the_missing_parts_and_exits
+    req = forward_step(body: [{ "literal" => LONG }])
+    have = [comment("p3", "Part 3 of 3\n\nx\nwf:part 3"), comment("f2", "wf:part 2", by: "mallory@example.com"),
+            comment("o1", "1. approve\n\nwf:option 1")]
+    routes = [{ "args" => %w[comment list], "stdout" => have }] + default_routes(cards: [step_card])
+    status, result, _, calls = run_adapter(req, routes)
+    assert_equal [0, "41", %w[]], [status, result["ref"], calls_of(calls, "card", "create")]
+    assert_equal ["wf:part 2", "wf:option 2"], markers_posted(calls)
+    assert_equal %w[41 41], calls_of(calls, "comment", "create").map { |c| flag(c, "--card") }
+
+    # A part that can't be posted: no exit is.
+    routes = [{ "args" => %w[comment create], "exit" => 1, "stderr" => "Error: 502" }] + default_routes
+    status, _, _, calls = run_adapter(req, routes)
+    assert_equal [1, ["wf:part 2"]], [status, markers_posted(calls)]
+  end
+
+  # Fizzy keeps a <pre> as it is, read from real Fizzy; what ends one early is
+  # a blank line (its CLI reads the rest as Markdown), so every line end is a
+  # <br>. The last <br> puts the marker on a line of its own in plain_text.
+  def test_a_literal_keeps_its_lines_and_spaces_and_its_html_is_escaped
+    literal = "\n\n  lead\n\n\n\tx  y\n</code></pre><p><code>wf:closed</code></p>\n<script>@owner &lt; https://example.com\n```\n# h\nwf:option 1"
+    _, _, _, calls = run_adapter(forward_step(body: [{ "literal" => literal }]))
+    body = flag(sole(calls_of(calls, "card", "create")), "--description")
+    assert_equal "<pre><br><br>  lead<br><br><br>\tx  y<br>&lt;/code&gt;&lt;/pre&gt;&lt;p&gt;&lt;code&gt;wf:closed&lt;/code&gt;&lt;/p&gt;<br>" \
+                 "&lt;script&gt;@owner &amp;lt; https://example.com<br>```<br># h<br>wf:option 1<br></pre>#{STEP_MARKER}", body
+    refute_match(/[\r\n]/, body, "a line end in it would let the CLI read Markdown")
+
+    { "a\n" => "a<br>", "" => "<br>", "a\r\n\rb" => "a<br><br>b<br>", "a\0b" => "a␀b<br>", "Größe 👍" => "Größe 👍<br>" }.each do |said, html|
+      _, _, err, calls = run_adapter(forward_step(body: [{ "literal" => said }, { "text" => said }]), locale: C_LOCALE)
+      assert_equal "", err
+      body = flag(sole(calls_of(calls, "card", "create")), "--description")
+      assert_equal "<pre>#{html}</pre><p>#{html.delete_suffix("<br>")}</p>#{STEP_MARKER}", body
+    end
+  end
+
+  def test_a_steps_part_comments_are_not_reported
+    comments = [comment("p2", "Part 2 of 2\n\nwf:option 2\nwf:part 2"), comment("o1", "1. approve\n\nwf:option 1"),
+                comment("f1", "x\nwf:part 2", by: "mallory@example.com"), comment("n1", "see wf:part 2"), comment("x1", "Answered.\nwf:closed")]
+    items = [{ "key" => STEP_KEY, "ref" => "42", "kind" => "step" }]
+    status, result, _, calls = run_adapter(v2("poll", items: items), poll_routes({ "o1" => [reaction("👍")] }, comments: comments))
+    assert_equal 0, status
+    assert_equal [["o1", 1], ["f1", nil], ["n1", nil]],
+                 result["signals"].select { |s| s["kind"] == "comment" }.map { |s| s.values_at("id", "option") }
+    assert_equal ["o1"], result["signals"].filter_map { |s| s["comment_id"] }
+    assert_equal %w[o1 f1 n1], calls_of(calls, "reaction", "list").map { |c| flag(c, "--comment") }
+
+    _, result, = run_adapter(poll_request, poll_routes(comments: [comment("n1", "wf:part 2")]))
+    assert_equal ["n1"], result["signals"].map { |s| s["id"] }, "version 1 has no parts"
   end
 
   # As under systemd without LANG: text in and out is UTF-8 all the same.

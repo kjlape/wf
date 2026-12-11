@@ -1,6 +1,6 @@
 # 06: a step opens a Fizzy card
 
-Status: not started.
+Status: done.
 
 - **Depends on:** 02. **Parallel with:** 04 and 05, 08. **Lane:** E (Fizzy).
 - **Size:** S, est ~110 LOC. **Axis:** data variant.
@@ -37,7 +37,16 @@ The stub shows the item, its parts and its exits in order; a version 1 question 
 
 ## Decisions (made while building)
 
-None yet.
+**Fizzy shows code exactly.** Settled on real Fizzy (2026-12-11), and kept by the smoke test. A `<pre>` whose line ends are `<br>` comes back as it was sent: blank lines, leading and trailing spaces, tabs, a 3,000-character line, a post of 125 KB. Escaped HTML stays text. Fizzy links addresses in a paragraph but not in a `<pre>`, and makes no mention in either. Its stylesheet shows a `<pre>` unwrapped, a long line scrolling sideways, and its scripts recolor only a `<pre>` that names a language, which ours doesn't. So 17 needn't stop.
+
+- A `<pre>` with real line ends does break, after a paragraph: at the first blank line the CLI reads the rest as Markdown. Hence `<br>`. (`&#10;` survives too, but HTML drops a `<pre>`'s first line end, and a piece of a literal may begin with one.)
+- A literal always ends with a `<br>`, which shows as no line of its own. Without it Fizzy's plain text puts the marker after it on the literal's last line, where it isn't found.
+- A carriage return is a line end. A NUL, which no argument can hold, is shown as `␀`. Other control characters reach Fizzy unseen: making them visible is wf's (PROTOCOL.md).
+- A `text` isn't cut by `paragraph`, which a version 1 question's is: cutting would hide from `WfHook.posts` that it doesn't fit.
+- `question` and `step` each say what a card is to hold, and `put` finds or makes it. A question's calls and their order are unchanged.
+- Version 1's `poll` still reports a comment that says `wf:part N`.
+
+For 17: a comment's `updated_at` changes on an edit **and on a reaction**, so it can't tell that a post was edited. A card has only `last_active_at`.
 
 ## Deployment
 
