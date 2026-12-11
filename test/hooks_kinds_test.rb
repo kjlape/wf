@@ -173,6 +173,13 @@ class HooksKindsTest < Minitest::Test
     assert_equal ["ref", true, 1], [item["ref"], item["short"], @pass.counts["forwarded"]]
   end
 
+  def test_an_item_too_long_even_as_the_kind_says_is_not_forwarded
+    @answers["forward"] = { "too_long" => true }
+    assert_nil pass
+    assert_equal [%w[forward forward], {}], [verbs, state.items]
+    assert_equal({ KEY => "too long to show" }, state.not_forwarded)
+  end
+
   def test_an_item_whose_update_finds_it_gone_is_tracked_no_more
     pass
     @world.updates = %w[w-2 w-3]
