@@ -741,6 +741,27 @@ class AdapterGithubTest < Minitest::Test
     end
   end
 
+  def test_a_steps_part_comments_are_not_reported
+    part = gh_comment(2001, "Part 2 of 2\n\n<!-- wf:part 2 -->", "2026-12-11T10:41:09Z", plus_one: 1)
+    comments = [part, gh_comment(2002, "1. approve\n\n<!-- wf:option 1 -->", "2026-12-11T10:41:10Z"),
+                gh_comment(2003, "mine\n\n<!-- wf:part 3 -->", "2026-12-11T10:41:11Z", user: HUBOT),
+                gh_comment(2004, "Answered.\n\n<!-- wf:closed -->", "2026-12-11T10:41:12Z")]
+    routes = [{ "argv" => ["api", COMMENTS_PATH], "stdout" => JSON.generate([comments]) }]
+    item = { "key" => KEY, "ref" => "example/inbox#12", "kind" => "step" }
+    status, result, = run_adapter(poll_request([item]).merge("protocol" => 2), routes)
+    assert_equal [0, [["2002", 1], ["2003", nil]]], [status, result["signals"].map { |s| s.values_at("id", "option") }]
+  end
+
+  def test_a_version_2_poll_reports_a_question_as_before
+    was, now = [1, 2].map { |v| run_adapter(poll_request.merge("protocol" => v), thread_routes) }
+    assert_equal was, now
+  end
+
+  def test_a_step_is_closed_as_a_question_is
+    was, now = [1, 2].map { |v| run_adapter(close_request.merge("protocol" => v), fresh_routes) }
+    assert_equal was, now
+  end
+
   def test_a_trust_request_is_refused_until_this_adapter_can_show_one
     status, result, err, calls = run_adapter(item_request(kind: "trust", choices: [], react: "React here"), fresh_routes)
     assert_equal [0, { "error" => "this adapter doesn't send trust requests yet" }, "", []], [status, result, err, calls]

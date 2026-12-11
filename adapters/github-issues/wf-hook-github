@@ -16,7 +16,7 @@
 # repository, labelled wf and wf:<project>, with the key's marker in its body,
 # then a comment for each part that didn't fit and one per option (an issue
 # found by its marker gets only the comments it lacks);
-# poll reports every comment on each issue but wf's closing one, and
+# poll reports every comment on each issue but wf's parts and closing one, and
 # every 👍 on those comments, as they are now; close comments with the outcome
 # and closes the issue; both say when the issue was deleted (gone). A ref is "<owner>/<repo>#<number>".
 #
@@ -37,6 +37,7 @@ module WfHookGithub
                      "To answer in your own words, comment and 👍 your own comment."
   HOW_WITHOUT_OPTIONS = "Comment to answer."
   OPTION_MARKER = /\A<!-- wf:option (\d+) -->\z/
+  PART_MARKER = /<!-- wf:part \d+ -->/
   # The line that opens a code block in Markdown: its indent, fence and language.
   FENCE = /\A( {0,3})(`{3,}(?=[^`]*$)|~{3,})[ \t]*([\w+#.-]*)/
   # The < of an HTML tag or comment, and not of a link (<https://...>).
@@ -83,13 +84,15 @@ module WfHookGithub
   # whitelist and the 👍 rules are wf's, not the adapter's.
   def poll(req)
     me unless req["items"].to_a.empty? # not logged in, or no gh: the whole poll fails
+    silent = req["protocol"] == 2 ? [CLOSED_MARKER, PART_MARKER] : [CLOSED_MARKER]
     WfHook.collect(req["items"], gone: method(:deleted_item?)) do |item|
-      issue_signals(item["key"], *parse_ref(item["ref"]))
+      issue_signals(item["key"], *parse_ref(item["ref"]), silent: Regexp.union(silent))
     end
   end
 
-  def issue_signals(key, repo, number)
-    comments = api("repos/#{repo}/issues/#{number}/comments").reject { |c| marker(c) == CLOSED_MARKER }
+  # silent: the markers of the comments that say nothing to wf.
+  def issue_signals(key, repo, number, silent:)
+    comments = api("repos/#{repo}/issues/#{number}/comments").reject { |c| marker(c).match?(/\A(?:#{silent})\z/) }
     comments.flat_map do |c|
       id = c["id"].to_s
       comment = { "key" => key, "kind" => "comment", "id" => id, "author" => c.dig("user", "login"),
