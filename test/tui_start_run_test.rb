@@ -320,6 +320,18 @@ class TuiStartRunTest < Minitest::Test
     assert_equal({ "PATH" => "/bin" }, l[:env])
   end
 
+  # Agent env 02a: the run's tab carries the TUI's whitelisted variables, so
+  # its agents get the TUI's, not whatever the mux keeps; wf's own win.
+  def test_a_start_and_a_resume_carry_the_whitelisted_variables
+    env = { "PATH" => "/bin", "CLAUDE_CONFIG_DIR" => "/cfg", "EXAMPLE_TOKEN" => "t", "WF_RUN" => "x", "OTHER" => "o" }
+    adapter = fake
+    Wf::Tui::StartRun.call(workflow: "fix", request: "go", cwd: "/repo", env: env, adapter: adapter, bin: "/w",
+                           agent_env: %w[CLAUDE_CONFIG_DIR EXAMPLE_* WF_* PATH])
+    Wf::Tui::StartRun.resume(run: "r-1", cwd: "/repo", env: env, adapter: adapter, bin: "/w")
+    assert_equal({ "CLAUDE_CONFIG_DIR" => "/cfg", "EXAMPLE_TOKEN" => "t", "PATH" => "/bin" }, adapter.launches[0][:env])
+    assert_equal({ "CLAUDE_CONFIG_DIR" => "/cfg", "PATH" => "/bin" }, adapter.launches[1][:env])
+  end
+
   def test_a_resume_without_herdr_gives_the_shell_command
     adapter = fake
     adapter.define_singleton_method(:bind!) { raise Wf::Adapter::Error, "herdr: no server is running" }

@@ -245,7 +245,7 @@ module Wf
                           clock: @clock, invocation_dir: @cwd, wf_bin_dir: bin_dir, env: @env, log: @err,
                           owner_key: definition.human? ? OwnerKey.load(OwnerKey.dir(@env)) : nil,
                           stop_check: Daemon::StopFlag.new(@env), detach_check: detach,
-                          terminal: terminal?, key: key?)
+                          terminal: terminal?, key: key?, agent_env: project.config.agent_env)
       taken = take_off_list(typed)
       started = -> { taken&.settle("withdrawn") }
       # Claimed before the run's first event; the run holds its lock until it
@@ -472,7 +472,8 @@ module Wf
     def resume_runner(st, plan, detach, adapter: @adapter || adapter_for(plan.definition.mux))
       Runner.new(store: st, definition: plan.definition, workflow: plan.workflow, adapter: adapter, clock: @clock, invocation_dir: @cwd,
                  wf_bin_dir: bin_dir, env: @env, log: @err, owner_key: plan.owner_key,
-                 stop_check: Daemon::StopFlag.new(@env), detach_check: detach, terminal: terminal?, key: key?)
+                 stop_check: Daemon::StopFlag.new(@env), detach_check: detach, terminal: terminal?, key: key?,
+                 agent_env: project.config.agent_env)
     end
 
     # rc, unless the runner detached the run: then the daemon takes it, or
@@ -742,7 +743,8 @@ module Wf
         return Tui::StartRun.resume_via_daemon(run: t.run, root: t.store.root, cwd: t.dir, env: @env)
       end
 
-      Tui::StartRun.resume(run: t.run, cwd: t.dir, env: env, adapter: tui_adapter, bin: bin_dir)
+      Tui::StartRun.resume(run: t.run, cwd: t.dir, env: env, adapter: tui_adapter, bin: bin_dir,
+                           agent_env: project.config.agent_env)
     rescue Resume::Refused, Store::Error, Loader::Untrusted, DSL::Error, Git::Error, OwnerKey::Error => e
       Tui::StartRun::Rejected.new(message: e.message)
     end
@@ -862,7 +864,8 @@ module Wf
                                         root: project.state_root)
       end
 
-      Tui::StartRun.call(workflow: workflow, request: request, cwd: @cwd, env: @env, adapter: tui_adapter, bin: bin_dir)
+      Tui::StartRun.call(workflow: workflow, request: request, cwd: @cwd, env: @env, adapter: tui_adapter, bin: bin_dir,
+                         agent_env: project.config.agent_env)
     end
 
     # The workflow file `wf run` would load here (a path that does not exist
