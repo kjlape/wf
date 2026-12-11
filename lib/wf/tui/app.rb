@@ -44,7 +44,10 @@ module Wf
     # list row or the run screen) asks first too (ConfirmDetach), and y asks
     # the loop to run `wf detach <run>` (detach).
     # machine: the last poll's App::Machine (a stop under way, the daemon's
-    # wf), for the top line.
+    # wf, failing inbox hooks), for the top line.
+    # ignored_seen: every ignored hook reply a poll has brought, nil until one
+    # could tell; ignored_new: those that came since, until each has been the
+    # notice (in turn, waiting for a notice, an error or a form to go).
     # Esc goes back one level; q quits everywhere but the form. A Pick (a
     # tap on an entry) selects it, and a second one opens it.
     #
@@ -67,13 +70,13 @@ module Wf
                       :form, :submit, :notice, :viewing, :view, :row, :run_from, :runs, :runs_selected, :load,
                       :pager, :height, :width, :live, :outdated, :restart, :clean, :untrusted,
                       :review, :trust, :workflows, :focus, :confirm, :resume, :hushed, :behind, :machine, :stop,
-                      :detach) do
+                      :detach, :ignored_seen, :ignored_new) do
       def initialize(owner_key_id:, state_dir:, entries: [], selected_run: nil, now: nil, mode: :inbox, text: "",
                      quit: false, error: nil, form: nil, submit: nil, notice: nil, viewing: nil, view: nil, row: 0,
                      run_from: :inbox, runs: nil, runs_selected: nil, load: nil, pager: nil, height: 24, width: 80,
                      live: 0, outdated: false, restart: false, clean: nil, untrusted: nil, review: nil,
                      trust: nil, workflows: false, focus: nil, confirm: nil, resume: nil, hushed: nil, behind: nil,
-                     machine: nil, stop: nil, detach: nil)
+                     machine: nil, stop: nil, detach: nil, ignored_seen: nil, ignored_new: [])
         super
       end
 
@@ -87,7 +90,7 @@ module Wf
 
       def update(event)
         case event
-        when App::Poll then poll(event)
+        when App::Poll then poll(event).note_ignored(event.machine&.ignored)
         when App::Answered then answered(event.result)
         when App::Loaded then loaded(event)
         when App::Cleaned then with(clean: nil, notice: event.text)
@@ -219,7 +222,25 @@ module Wf
         end
       end
 
+      # A poll's ignored hook replies (nil: it could not tell): the new ones
+      # are queued, and the oldest queued one becomes the notice when nothing
+      # else would hide or overwrite it. The first poll's are all seen.
+      def note_ignored(replies)
+        fresh = ignored_seen && replies ? replies - ignored_seen : []
+        seen = replies ? [*ignored_seen, *replies].uniq : ignored_seen
+        queue = [*ignored_new, *fresh]
+        busy = notice || confirm || shown_error || mode == :form
+        return with(ignored_seen: seen, ignored_new: queue) if busy || queue.empty?
+
+        with(ignored_seen: seen, ignored_new: queue.drop(1), notice: ignored_notice(queue.first))
+      end
+
       private
+
+      # No author: a remote item that was deleted.
+      def ignored_notice(i)
+        i["author"] ? "ignored: #{i["author"]} on #{i["run"]} (#{i["why"]})" : "#{i["run"]}: #{i["why"]}"
+      end
 
       # Enter on a stale run asks first (y/n); y asks the loop to resume it.
       def confirm_resume(run, step, last_event_at, age: nil)
@@ -469,9 +490,14 @@ module Wf
     # the machine still to pause; version: the daemon's wf when it is not
     # this one's, else nil; held: the [root, run] pairs the daemon holds
     # (empty when it is not running), which tell the views which live runs a
-    # terminal holds (Views.in_terminal?), or nil when not asked or not answered.
-    App::Machine = Data.define(:stopping, :why, :to_pause, :version, :held) do
-      def initialize(stopping: false, why: nil, to_pause: 0, version: nil, held: nil) = super
+    # terminal holds (Views.in_terminal?), or nil when not asked or not
+    # answered. hooks_failing: the names of the inbox hooks that are failing;
+    # ignored: the replies the hooks' states say wf ignored ([{key, author,
+    # why, at, run}], string keys; run: as the inbox names it), oldest first,
+    # nil when the config could not be read.
+    App::Machine = Data.define(:stopping, :why, :to_pause, :version, :held, :hooks_failing, :ignored) do
+      def initialize(stopping: false, why: nil, to_pause: 0, version: nil, held: nil, hooks_failing: [], ignored: []) =
+        super
     end
 
     # The reply picker's last choice: an answer outside the options.

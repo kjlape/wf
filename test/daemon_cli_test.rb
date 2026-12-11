@@ -98,9 +98,10 @@ class DaemonCliTest < Minitest::Test
                        lines[0])
           assert_equal "herdr     up", lines[1]
           assert_equal "tmux      installed (3.7b)", lines[2]
-          assert_equal "runs      1 live, 0 paused", lines[3]
-          assert_equal "  r-aaaa@alpha   fix   build   agent turn (dev)   in a terminal", lines[4]
-          assert_equal 5, lines.size
+          assert_equal "hooks     none", lines[3]
+          assert_equal "runs      1 live, 0 paused", lines[4]
+          assert_equal "  r-aaaa@alpha   fix   build   agent turn (dev)   in a terminal", lines[5]
+          assert_equal 6, lines.size
         end
       end
     end
@@ -114,7 +115,7 @@ class DaemonCliTest < Minitest::Test
       thread = Thread.new { daemon.run }
       wait_for { Wf::Daemon::Client.running?(env) }
       _, out, = wf(env, "status", cwd: dir)
-      assert_includes out, "herdr     not installed\ntmux      not installed\nruns "
+      assert_includes out, "herdr     not installed\ntmux      not installed\nhooks     none\nruns "
     ensure
       daemon&.stop
       thread&.join(5)
@@ -129,7 +130,7 @@ class DaemonCliTest < Minitest::Test
     with_env do |env, dir|
       with_daemon(env) do
         _, out, = wf(env, "status", cwd: dir)
-        assert_includes out, "\nherdr     up\nruns "
+        assert_includes out, "\nherdr     up\nhooks     none\nruns "
       end
     end
   ensure
@@ -143,6 +144,35 @@ class DaemonCliTest < Minitest::Test
         code, out, err = wf(env, "status", cwd: nowhere)
         assert_equal 0, code, err
         assert_includes out, "runs      0 live, 0 paused"
+      end
+    end
+  end
+
+  # Inbox hooks 11: one line of every hook's health, read from its state file.
+  def test_status_shows_each_hooks_health
+    with_env do |env|
+      config = Wf::Config.path(env)
+      FileUtils.mkdir_p(File.dirname(config))
+      tables = %w[github fizzy gitlab].map { |n| %([hooks.#{n}]\nadapter = "a"\nwhitelist = ["o"]\n) }
+      File.write(config, tables.join)
+      dir = Wf::Hooks::State.dir(env)
+      FileUtils.mkdir_p(dir)
+      since = Time.now.utc - 60
+      File.write(File.join(dir, "github.json"),
+                 JSON.generate("last_poll" => Time.now.utc.iso8601, "not_forwarded" => { "r-1:1@a" => "no repo for a" }))
+      File.write(File.join(dir, "fizzy.json"),
+                 JSON.generate("error" => "exit 1: not authenticated", "failing_since" => since.iso8601))
+      with_daemon(env) do
+        code, out, err = wf(env, "status")
+        assert_equal 0, code, err
+        assert_includes out, "\nhooks     github ok, fizzy failing since #{since.localtime.strftime("%H:%M")}, " \
+                             "gitlab never polled\nruns  "
+      end
+
+      File.write(config, "[hooks.github]\nadapter = \"a\"\nwhitelist = []\n")
+      with_daemon(env) do
+        _, out, = wf(env, "status")
+        assert_includes out, "\nhooks     config error (wf hooks says what)\n"
       end
     end
   end

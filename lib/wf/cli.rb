@@ -7,7 +7,7 @@ require_relative "detach"
 module Wf
   # `wf <command>`. Each command returns a process exit code.
   class CLI
-    USAGE = (<<~TEXT + Daemon::Command::USAGE.gsub(/^/, "  ")).freeze
+    USAGE = (<<~TEXT + Daemon::Command::USAGE.gsub(/^/, "  ") + Hooks::Command::USAGE.gsub(/^/, "  ")).freeze
       usage:
         wf run <workflow> [--input k=v]... [--background] <request>
                                                     run a workflow from the project's workflow.rb
@@ -53,9 +53,11 @@ module Wf
     def self.start(argv, **opts) = new(**opts).call(argv)
 
     # adapter: the mux wf clean closes tabs through (herdr unless injected).
+    # hooks_bundled: where wf hooks looks for wf's own adapters.
     def initialize(env: ENV.to_h, cwd: Dir.pwd, stdin: $stdin, out: $stdout, err: $stderr, clock: Clock.new,
-                   adapter: nil)
+                   adapter: nil, hooks_bundled: Hooks::BUNDLED)
       @adapter = adapter
+      @hooks_bundled = hooks_bundled
       @env = env
       @cwd = cwd
       @stdin = stdin
@@ -90,6 +92,7 @@ module Wf
       when "agree" then agree(args)
       when "self-update" then self_update(args)
       when "daemon" then Daemon::Command.new(env: @env, cwd: @cwd, out: @out, err: @err, clock: @clock, bin_dir: bin_dir).call(args)
+      when "hooks" then Hooks::Command.new(env: @env, out: @out, err: @err, clock: @clock, bundled: @hooks_bundled).call(args)
       when "version", "--version", "-v" then @out.puts(Wf.version_line) || 0
       when nil, "help", "-h", "--help" then @out.puts(USAGE) || 0
       else
@@ -681,14 +684,15 @@ module Wf
 
     # The TUI's top line, asked on every poll: the stop under way (the
     # daemon's, else the request's) with the machine's live runs still to
-    # pause, the daemon's wf when it is not this one, and the runs it holds
-    # (#daemon_held), so the rest are marked in a terminal.
+    # pause, the daemon's wf when it is not this one, the runs it holds
+    # (#daemon_held), so the rest are marked in a terminal, and what the inbox
+    # hooks' states say.
     def tui_machine
       status = Daemon::Stopping.daemon_status(@env)
       stop = status&.dig("stopping") || Daemon::StopFlag.new(@env).request&.transform_keys(&:to_s)
       Tui::App::Machine.new(stopping: !stop.nil?, why: stop&.dig("why"),
                             to_pause: stop ? Stores.machine(env: @env, clock: @clock).live_runs.size : 0,
-                            version: tui_daemon_version(status), held: daemon_held(status))
+                            version: tui_daemon_version(status), held: daemon_held(status), **tui_hooks)
     rescue Store::Error
       nil
     end
@@ -700,6 +704,37 @@ module Wf
       return status.fetch("held", []).to_set { |h| [h["root"], h["run"]] } if status
 
       Set.new unless Daemon.lock_held?(Daemon::Paths.new(@env).lock)
+    end
+
+    # The failing hooks' names and every hook's ignored replies, oldest first,
+    # each with its run as the inbox names it.
+    # The TUI never fails on hooks, so whatever is wrong with a state file
+    # it reads as empty; a config error leaves ignored nil (unknown).
+    def tui_hooks
+      states = Config.load(@env).hooks.to_h { |h| [h.name, tui_hook_state(h.name)] }
+      projects = nil # read once, and only for a reply to name
+      ignored = states.values.flat_map do |s|
+        Array(s.ignored).grep(Hash).map do |i|
+          i.merge("run" => tui_ignored_run(projects ||= stores, s, i["key"].to_s))
+        end
+      end
+      { hooks_failing: states.select { |_, s| s.error }.keys, ignored: ignored.sort_by { |i| i["at"].to_s } }
+    rescue StandardError
+      { hooks_failing: [], ignored: nil }
+    end
+
+    def tui_hook_state(name)
+      Hooks::State.read(name, @env)
+    rescue StandardError
+      Hooks::State.new({})
+    end
+
+    # key is <run>:<seq>@<project>, the project labeled as the machine's roots
+    # are; which root it is, its item says. Unplaced, the run keeps that label.
+    def tui_ignored_run(projects, state, key)
+      item = state.items[key] if state.items.is_a?(Hash)
+      root = item["root"] if item.is_a?(Hash)
+      projects.run_at(root, key[/\A[^:]*/]) || Hooks.run_of(key)
     end
 
     # The daemon's wf when it is not this one, else nil: slice 11's

@@ -66,6 +66,16 @@ module Wf
       @roots.find { |r| r.store.equal?(st) }
     end
 
+    # A root's project as run ids spell it after @ (its name, or name#2).
+    def label_of(root) = @labels[root]
+
+    # A run of the project root at root_path, as #runs lists it; nil when no
+    # root here is at that path, or at another path of the same directory.
+    def run_at(root_path, run)
+      root = root_path && @roots.find { |r| Projects.same_root?(r.store.root, root_path) }
+      root && qualify(root, run)
+    end
+
     def runs = @roots.flat_map { |r| r.store.runs.map { |run| qualify(r, run) } }
     def live_runs = @roots.flat_map { |r| r.store.live_runs.map { |run| qualify(r, run) } }
 

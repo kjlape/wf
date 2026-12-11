@@ -141,9 +141,9 @@ module Wf
       end
 
       # The owner key and the state directory, then live <n>. When stopping,
-      # outdated, the daemon runs another wf, untrusted or behind, the line
-      # ends with the stop note, OUTDATED, the daemon note, UNTRUSTED, then
-      # the pin note: the start is cut to make room for them, and live <n>
+      # outdated, the daemon runs another wf, a hook is failing, untrusted or
+      # behind, the line ends with the stop note, OUTDATED, the daemon note,
+      # the hooks note, UNTRUSTED, then the pin note: the start is cut to make room for them, and live <n>
       # follows only when it fits. While stopping, live <n> is left out (the
       # stop note counts the runs).
       def header(app, width)
@@ -151,7 +151,7 @@ module Wf
         m = app.machine
         live = app.live.positive? && !m&.stopping ? "  live #{app.live}" : ""
         notes = [(stopping(m) if m&.stopping), (OUTDATED if app.outdated), (daemon(m.version) if m&.version),
-                 (UNTRUSTED if app.untrusted), (behind(app.behind) if app.behind)].compact
+                 (hooks(m.hooks_failing) if m&.hooks_failing&.any?), (UNTRUSTED if app.untrusted), (behind(app.behind) if app.behind)].compact
         return base + live if notes.empty?
 
         tail = notes.map { |n| "  #{n}" }.join
@@ -164,6 +164,7 @@ module Wf
       def behind(pin) = "workflow.rb pinned to wf #{pin}; wf migrate"
       def stopping(m) = "stopping#{" (#{m.why})" if m.why}: #{m.to_pause} to pause"
       def daemon(version) = "daemon wf #{version}: wf daemon restart"
+      def hooks(names) = "#{names.size == 1 ? "hook #{names.first}" : "#{names.size} hooks"} failing: wf hooks"
 
       def narrow?(width) = width < NARROW
 

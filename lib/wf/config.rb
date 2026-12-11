@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "json"
+require_relative "hooks"
 
 module Wf
   # The owner's user-level config, $XDG_CONFIG_HOME/wf/config.toml. Only the
@@ -12,19 +13,31 @@ module Wf
   #
   #   [daemon]
   #   stop_timeout = "15m"
+  #
+  #   [hooks.github]          # an inbox hook (Hooks::Hook)
+  #   adapter = "wf-hook-github"
+  #   whitelist = ["octocat"]
+  #
+  #   [hooks.github.repos]    # one level of sub-table, keys may be quoted
+  #   "acme/storefront" = "example/inbox"
   class Config
     class Error < StandardError; end
 
     # Known keys per section; nil is the top level, before any [section].
     KEYS = { nil => %w[workflow_repos], "daemon" => %w[stop_timeout] }.freeze
     STRING = /"(?:[^"\\]|\\.)*"/
-    LINE = /\A([A-Za-z_][A-Za-z0-9_-]*)\s*=\s*(.+?)\s*\z/
-    SECTION = /\A\[\s*([A-Za-z_][A-Za-z0-9_-]*)\s*\]\z/
+    BARE = /[A-Za-z_][A-Za-z0-9_-]*/
+    LINE = /\A(#{BARE}|#{STRING})\s*=\s*(.+?)\s*\z/o
+    # [section], [hooks.<name>] or [hooks.<name>.<sub>]; dots may have spaces.
+    HEADER = /\A\[\s*(#{BARE}(?:\s*\.\s*#{BARE})*)\s*\]\z/o
+    HOOK_NAME = /\A[a-z][a-z0-9_-]*\z/
+    WF_HOOK_KEYS = %w[adapter whitelist].freeze
+    NOT_READ = %(not read (wf reads only key = "string" and key = ["string", ...]))
     DURATION = /\A([1-9][0-9]*)([smh])\z/
     UNITS = { "s" => 1, "m" => 60, "h" => 3600 }.freeze
     BAD_DURATION = %(must be "none" or a duration like "15m")
 
-    attr_reader :path, :workflow_repos, :daemon_stop_timeout
+    attr_reader :path, :workflow_repos, :daemon_stop_timeout, :hooks
 
     # Seconds for "<n>s", "<n>m" or "<n>h" (n >= 1); nil for "none", which
     # means no limit. The one duration parser: the config's stop_timeout and
@@ -53,38 +66,104 @@ module Wf
 
     def self.load(env)
       path = path(env)
-      values = File.exist?(path) ? parse(File.read(path), path) : {}
+      values = File.exist?(path) ? parse(File.read(path, encoding: "UTF-8"), path) : {}
       new(path, values, home(env))
     end
 
-    # { "key" => value, "section" => { "key" => value } }; validated values
+    # { "key" => value, "section" => { "key" => value }, "hooks" => { name =>
+    # { "key" => value, "sub" => { "key" => "string" } } } }; validated values
     # (stop_timeout in seconds or nil), so errors still name their line.
     def self.parse(text, path)
-      section = nil
-      text.each_line.with_index(1).each_with_object({}) do |(raw, n), out|
+      out = {}
+      table = [:top, out]
+      headers = {}
+      text.each_line.with_index(1) do |raw, n|
         line = strip_comment(raw).strip
         next if line.empty?
 
-        if (h = line.match(SECTION))
-          section = h[1]
-          raise Error, "wf: #{path}:#{n}: unknown section [#{section}] (known: #{KEYS.keys.compact.join(", ")})" unless KEYS.key?(section)
-          raise Error, "wf: #{path}:#{n}: [#{section}] appears twice" if out.key?(section)
-
-          out[section] = {}
+        if (h = line.match(HEADER))
+          table = header(h[1].split(".").map(&:strip), out, headers, "wf: #{path}:#{n}:", n)
           next
         end
 
-        m = line.match(LINE) or raise Error, "wf: #{path}:#{n}: not read (wf reads only key = \"string\" and key = [\"string\", ...])"
-        unless KEYS[section].include?(m[1])
-          where = section ? " in [#{section}]" : ""
-          raise Error, "wf: #{path}:#{n}: unknown key #{m[1]}#{where} (known: #{KEYS[section].join(", ")})"
-        end
+        m = line.match(LINE) or raise Error, "wf: #{path}:#{n}: #{NOT_READ}"
+        key(table, m[1], value(m[2], path, n), path, n)
+      end
+      check_hooks(out.fetch("hooks", {}), headers, path)
+      out
+    end
 
-        v = value(m[2], path, n)
-        if section
-          out[section][m[1]] = section_value(section, m[1], v, path, n)
-        else
-          out[m[1]] = v
+    # The table a [header] opens: [kind, hash, section name].
+    def self.header(parts, out, headers, at, n)
+      return section_table(parts, out, at) unless parts.first == "hooks"
+
+      name, sub, *deeper = parts.drop(1)
+      raise Error, "#{at} [hooks] needs a name: [hooks.<name>]" unless name
+      raise Error, "#{at} [#{parts.join(".")}] nests too deep (one level under a hook)" unless deeper.empty?
+
+      hooks = out["hooks"] ||= {}
+      if sub.nil?
+        raise Error, "#{at} hook name #{name} must match [a-z][a-z0-9_-]*" unless name.match?(HOOK_NAME)
+        raise Error, "#{at} [hooks.#{name}] appears twice" if hooks.key?(name)
+
+        headers[name] = n
+        [:hook, hooks[name] = {}]
+      else
+        hook = hooks[name] or raise Error, "#{at} [hooks.#{name}.#{sub}] is under no [hooks.#{name}] above it"
+        raise Error, "#{at} [hooks.#{name}.#{sub}]: adapter and whitelist are wf's keys, not tables" if WF_HOOK_KEYS.include?(sub)
+        raise Error, "#{at} [hooks.#{name}.#{sub}] appears twice" if hook.key?(sub)
+
+        [:sub, hook[sub] = {}]
+      end
+    end
+
+    def self.section_table(parts, out, at)
+      section = parts.join(".")
+      unless parts.size == 1 && KEYS.key?(section)
+        raise Error, "#{at} unknown section [#{section}] (known: #{[*KEYS.keys.compact, "hooks.<name>"].join(", ")})"
+      end
+      raise Error, "#{at} [#{section}] appears twice" if out.key?(section)
+
+      [:section, out[section] = {}, section]
+    end
+
+    # Puts key = value in the table the last header opened, or refuses it.
+    def self.key(table, raw, value, path, n)
+      kind, hash, section = table
+      quoted = raw.start_with?('"')
+      key = quoted ? JSON.parse(raw) : raw
+      raise Error, "wf: #{path}:#{n}: a quoted key is read only in a hook's sub-table, such as [hooks.<name>.repos]" if quoted && kind != :sub
+
+      case kind
+      when :hook then hash[key] = hook_value(key, value, "wf: #{path}:#{n}:")
+      when :sub
+        raise Error, "wf: #{path}:#{n}: a hook's sub-table holds only strings" unless value.is_a?(String)
+
+        hash[key] = value
+      else
+        unless KEYS[section].include?(key)
+          where = section ? " in [#{section}]" : ""
+          raise Error, "wf: #{path}:#{n}: unknown key #{key}#{where} (known: #{KEYS[section].join(", ")})"
+        end
+        hash[key] = section ? section_value(section, key, value, path, n) : value
+      end
+    end
+
+    def self.hook_value(key, value, at)
+      case key
+      when "adapter"
+        raise Error, "#{at} adapter must be a string" unless value.is_a?(String) && !value.empty?
+      when "whitelist"
+        raise Error, "#{at} whitelist must be a non-empty list of strings" unless value.is_a?(Array) && !value.empty?
+      end
+      value
+    end
+
+    # A hook table without adapter or whitelist, named by its header's line.
+    def self.check_hooks(hooks, headers, path)
+      hooks.each do |name, table|
+        WF_HOOK_KEYS.each do |k|
+          raise Error, "wf: #{path}:#{headers[name]}: [hooks.#{name}] has no #{k}" unless table.key?(k)
         end
       end
     end
@@ -107,7 +186,7 @@ module Wf
         return m[1].scan(STRING).map { |s| JSON.parse(s) }
       end
 
-      raise Error, "wf: #{path}:#{n}: not read (wf reads only key = \"string\" and key = [\"string\", ...])"
+      raise Error, "wf: #{path}:#{n}: #{NOT_READ}"
     end
 
     # Drops a # comment that is not inside a string.
@@ -138,6 +217,10 @@ module Wf
 
       @workflow_repos = repos.map { |r| File.expand_path(r.sub(/\A~(?=\/|\z)/, home)) }.freeze
       @daemon_stop_timeout = values.fetch("daemon", {})["stop_timeout"]
+      @hooks = values.fetch("hooks", {}).map do |name, table|
+        Hooks::Hook.new(name: name, adapter: table["adapter"], whitelist: table["whitelist"],
+                        settings: table.except(*WF_HOOK_KEYS)).freeze
+      end.freeze
     end
   end
 end

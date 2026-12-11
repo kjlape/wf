@@ -4,7 +4,8 @@ require "rake/testtask"
 
 Rake::TestTask.new(:test) do |t|
   t.libs << "lib" << "test"
-  t.test_files = FileList["test/**/*_test.rb"].exclude("test/herdr_smoke_test.rb", "test/tmux_smoke_test.rb")
+  t.test_files = FileList["test/**/*_test.rb"].exclude("test/herdr_smoke_test.rb", "test/tmux_smoke_test.rb",
+                                                       "test/adapter_*_smoke_test.rb")
   t.warning = false
 end
 
@@ -26,6 +27,13 @@ namespace :smoke do
     t.libs << "lib" << "test"
     t.test_files = ["test/tmux_smoke_test.rb"]
     t.warning = false
+  end
+
+  Rake::TestTask.new(:hooks) do |t|
+    t.description = "Hook adapters against the real services (WF_SMOKE_GITHUB_REPO: a throwaway repo; " \
+                    "WF_SMOKE_FIZZY_BOARD: a throwaway board; each skips without its setting and a login)"
+    t.libs << "lib" << "test"
+    t.test_files = FileList["test/adapter_*_smoke_test.rb"]
   end
 end
 
