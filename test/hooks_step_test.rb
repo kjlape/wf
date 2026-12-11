@@ -215,6 +215,114 @@ class HooksStepTest < Minitest::Test
     assert_equal [{ "text" => "Ship<U+200B> it?" }, { "literal" => "ok<U+001B>[8m<U+202E>no<U+0000>" }], item["body"].values_at(0, 4)
   end
 
+  # -- a step that shows results --
+
+  OPENING = "#{QUESTION}\n\n## Earlier steps (chosen for this step)\n"
+  LONG = "# Review\n\n#{"A line of the review.\n" * 400}The last line."
+
+  # The run at its owner step, showing the results its verify step reported,
+  # as the runner records it.
+  def shows(*texts, refs: nil)
+    started
+    texts.each_with_index { |text, i| verified(from: i.zero? ? nil : "verify", text: text) }
+    reports = store.events("r-1").select { |e| e["type"] == "step.reported" }
+    earlier = reports.map do |r|
+      ref = r["payload"]["text_ref"]
+      { step: "verify", exit: "done", text: store.blob(ref), path: store.blob_path(ref) }
+    end
+    enter("approve", from: "verify", exits: %w[approve changes])
+    prompt = blob("#{QUESTION}\n#{Wf::Render.earlier_section(earlier, nil, fresh: :chosen)}")
+    append("turn.started", { "role" => "owner", "turn" => 1, "prompt_ref" => prompt, "opening_ref" => blob(OPENING),
+                             "shows" => refs || reports.map { |r| r["id"] } })
+    reports.map { |r| r["payload"]["text_ref"] }
+  end
+
+  def forwarded
+    wf_poll
+    requests("forward").last["item"]
+  end
+
+  def assert_short(item)
+    assert_equal [[{ "text" => "This is too long to show here, so it can't be answered here. Answer it in wf: " \
+                               "wf answer --run r-1@alpha approve|changes" }], []], item.values_at("body", "choices")
+  end
+
+  # wf's own prompt opens a long result and names its file; the item has it all.
+  def test_the_results_a_step_shows_are_shown_whole
+    shows(LONG, "ok\u202E")
+    item = forwarded
+    assert_equal "Deliver it, or send it back with changes?", item["title"]
+    assert_equal [{ "text" => OPENING },
+                  { "text" => "### verify (done)" }, { "literal" => LONG },
+                  { "text" => "### verify (done)" }, { "literal" => "ok<U+202E>" },
+                  { "text" => "The run's request:" }, { "literal" => "add a copy-to-clipboard button" },
+                  { "text" => "The latest report (verify, done):" }, { "literal" => "ok<U+202E>" },
+                  { "text" => "run r-1 · alpha · gated · approve" }, { "text" => HOW }], item["body"]
+    assert_equal 2, item["choices"].size
+    refute_includes JSON.generate(item), @tmp
+  end
+
+  def test_a_long_request_and_latest_report_are_shown_whole
+    started
+    verified(text: LONG)
+    asks
+    assert_includes forwarded["body"], { "literal" => LONG }
+  end
+
+  # wf shows all of a result or none of it.
+  def test_a_step_with_a_result_wf_cannot_read_whole_goes_out_without_exits
+    { "gone" => ->(path) { File.delete(path) },
+      "cut short" => ->(path) { File.truncate(path, 100) },
+      "unreadable" => ->(path) { File.delete(path) && Dir.mkdir(path) } }.each do |what, harm|
+      ref, = shows(LONG, "ok")
+      harm.call(store.blob_path(ref))
+      item = forwarded
+      assert_equal "Deliver it, or send it back with changes?", item["title"], what
+      assert_short(item)
+      signals(*exits, up("o1", "octocat", "03:00"))
+      wf_poll
+      assert_empty answers, what
+      FileUtils.rm_rf([store.root, @env["WF_HOOK_FAKE_SCRIPT"], Wf::Hooks::State.dir(@env)])
+      root_of("alpha")
+    end
+  end
+
+  def test_a_step_that_shows_a_report_the_log_lacks_goes_out_without_exits
+    shows("ok", refs: ["r-1:99"])
+    assert_short(forwarded)
+  end
+
+  def test_a_step_whose_latest_report_wf_cannot_read_goes_out_without_exits
+    waiting
+    File.delete(store.blob_path(Digest::SHA256.hexdigest("412 tests, 0 failures")))
+    assert_short(forwarded)
+  end
+
+  def test_a_step_whose_question_wf_cannot_read_goes_out_under_the_steps_name_without_exits
+    waiting
+    File.delete(store.blob_path(Digest::SHA256.hexdigest(QUESTION)))
+    assert_equal "approve", forwarded["title"]
+    assert_short(forwarded)
+  end
+
+  # Its log, from an older wf, has only the prompt, which cuts the result.
+  def test_a_step_an_older_wf_asked_goes_out_without_exits_if_it_cuts_a_result
+    section = ->(text) { Wf::Render.earlier_section([{ step: "verify", exit: "done", text: text, path: "/blobs/x" }], nil, fresh: :chosen) }
+    started
+    verified
+    asks(question: "#{QUESTION}\n#{section.(LONG)}")
+    item = forwarded
+    assert_equal "Deliver it, or send it back with changes?", item["title"]
+    assert_short(item)
+
+    answer
+    come_back_to = "#{QUESTION}\n#{section.("ok")}"
+    append("turn.ended", { "role" => "owner", "turn" => 1, "outcome" => "reported" })
+    verified(from: "approve")
+    asks(question: come_back_to)
+    assert_equal({ "text" => come_back_to }, forwarded["body"].first)
+  end
+
   def test_an_agents_question_and_an_owners_step_go_out_side_by_side
     waiting
     agent_asks
@@ -559,6 +667,15 @@ class HooksStepTest < Minitest::Test
 
     answer
     assert_equal "Answered in wf.", closed_text
+  end
+
+  # One that went out short at first isn't tried again in the same words.
+  def test_a_step_wf_cannot_read_and_too_long_anyway_is_not_forwarded
+    short_of_room('{"too_long":true}')
+    ref, = shows(LONG)
+    File.delete(store.blob_path(ref))
+    assert_equal [0, "fake  forwarded 0; not forwarded: too long to show\n"], wf_poll
+    assert_equal 1, requests("forward").size
   end
 
   def test_a_step_too_long_even_without_exits_is_not_forwarded
