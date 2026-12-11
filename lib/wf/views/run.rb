@@ -44,8 +44,9 @@ module Wf
       # running run, else nil. duration: seconds until the next step.entered
       # or run.ended, or until now. ref: the accepted result's blob. commit:
       # the branch's commit the step reported at (or started at, while it is
-      # open), from step.commit; nil without one.
-      Step = Struct.new(:step, :by, :human, :trigger, :outcome, :duration, :ref, :commit, :fallback, keyword_init: true) do
+      # open), from step.commit; nil without one. via: the fold's {hook, author,
+      # url} for an owner's answer given through a hook, else nil.
+      Step = Struct.new(:step, :by, :human, :trigger, :outcome, :duration, :ref, :commit, :fallback, :via, keyword_init: true) do
         # Who decided a step whose script has a fallback, once it is decided:
         # "review_3 approve (script precheck)" or "review_3 changes (reviewer,
         # after precheck escalated)". nil for any other step.
@@ -180,6 +181,8 @@ module Wf
         runner = events.select { |e| e["author"] == Projection::RUNNER }
         by_id = events.to_h { |e| [e["id"], e] }
         pinned = runner.select { |e| e["type"] == "script.pinned" }.map { |e| e["payload"] }
+        # The fold's: a payload's own via is anyone's word.
+        via = [*s.completed, s.report].compact.to_h { |c| [c["id"], c["via"]] }
         entered = events.each_index.select { |i| events[i]["author"] == Projection::RUNNER && events[i]["type"] == "step.entered" }
         rows = entered.each_with_index.map do |i, k|
           e = events[i]
@@ -194,13 +197,14 @@ module Wf
                    elsif s.report
                      s.report
                    end
+          answer = nxt ? nxt.dig("payload", "cause_ref") : s.report&.fetch("id")
           by, human = performer(p, span, s, pinned)
           # A step paused in place (cycle daemon D4) is still open.
           outcome = report&.fetch("exit", nil) ||
                     ("open" if nxt.nil? && !cleaning && (s.running? || s.state == :paused) && p["to"] != DONE)
           Step.new(step: p["to"], by: by, human: human, trigger: p["trigger"], outcome: outcome,
                    duration: seconds(e["ts"], stop ? stop["ts"] : now), ref: report&.fetch("text_ref", nil),
-                   commit: commit(span), fallback: !p["fallback"].nil?)
+                   commit: commit(span), fallback: !p["fallback"].nil?, via: via[answer])
         end
         [*rows, cleanup_row(runner, s, now)].compact
       end
@@ -359,7 +363,8 @@ module Wf
       # the selected one in the indent).
       def step_rows(steps)
         table(steps.map do |r|
-          [r.step, r.by || "-", r.trigger || "-", r.outcome || "-", Views.age(r.duration), r.ref ? r.ref[0, SHORT] : "-",
+          outcome = "#{r.outcome || "-"}#{"  via #{Views.via(r.via)}" if r.via}"
+          [r.step, r.by || "-", r.trigger || "-", outcome, Views.age(r.duration), r.ref ? r.ref[0, SHORT] : "-",
            r.commit ? "at #{r.commit[0, COMMIT]}" : ""]
         end)
       end

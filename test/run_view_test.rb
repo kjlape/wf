@@ -243,6 +243,37 @@ class RunViewTest < Minitest::Test
     end
   end
 
+  # Cycle trust-and-step-hooks 03: beside the exit, while the step's answer is
+  # being taken and once it is left; an agent's own via counts for nothing.
+  def test_a_step_answered_through_a_hook_says_so
+    with_store do |store, clock|
+      a = ->(type, payload, author = "runner") { store.append("r-1", type: type, author: author, payload: payload) }
+      via = { "hook" => "github", "author" => "octocat", "url" => nil }
+      key = Wf::OwnerKey.init!(File.join(store.root, "owner"))
+      a.("workflow.bound", { "workflow" => "fix", "digest" => "d" })
+      a.("run.started", { "cause" => "start" })
+      a.("principal.bound", { "role" => "owner", "key_id" => key.key_id, "public_key" => key.public_key })
+      a.("step.entered", { "from" => nil, "to" => "build", "trigger" => "start" })
+      a.("turn.started", { "role" => "dev", "turn" => 1 })
+      built = a.("step.reported", { "step" => "build", "exit" => "done", "text_ref" => store.put_blob("Built."), "via" => via }, "agent:r-1/dev")
+      a.("step.entered", { "from" => "build", "to" => "approve", "trigger" => "done", "cause_ref" => built["id"], "exits" => %w[approve changes] })
+      opened = a.("turn.started", { "role" => "owner", "turn" => 1 })
+      rows = -> { Wf::Views::Run.step_rows(Wf::Views::Run.build(store, run: "r-1", now: clock.now).steps) }
+
+      answered = store.hold_run("r-1") do
+        Wf::Actions::Answer.call(store: store, run: "r-1", exit: "approve", text: "ok", key: key, via: via, turn: opened["id"]).event
+      end
+      assert_match(/approve +human owner +done +approve  via github \(octocat\)  0s/, rows.call.last)
+      refute_includes rows.call.first, "via"
+
+      a.("turn.ended", { "role" => "owner", "turn" => 1, "outcome" => "reported" })
+      a.("step.entered", { "from" => "approve", "to" => "done", "trigger" => "approve", "cause_ref" => answered["id"] })
+      assert_match(/approve +human owner +done +approve  via github \(octocat\)  0s/, rows.call[1])
+      assert_equal [false, true, false], rows.call.map { |r| r.include?("via") }
+      assert_includes Wf::Views::Run.render(Wf::Views::Run.build(store, run: "r-1", now: clock.now)), rows.call[1].rstrip
+    end
+  end
+
   def test_anomalies_are_listed
     with_store do |store, clock|
       running(store, "r-1")
