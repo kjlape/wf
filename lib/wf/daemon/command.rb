@@ -15,15 +15,21 @@ module Wf
         wf daemon stop [--why <text>] [--timeout <dur>] [--now]
                                                     pause every live run at a step boundary, then stop
         wf daemon resume <run> | --all              resume paused runs in the daemon
-        wf daemon restart [--why <text>] [--timeout <dur>]
+        wf daemon restart [--why <text>] [--timeout <dur>] [--fresh-env]
                                                     stop, start on the installed wf, and resume what
-                                                    the stop paused
+                                                    the stop paused; the new daemon gets the last
+                                                    one's agent variables, or with --fresh-env this
+                                                    shell's
         wf daemon install | uninstall               start the daemon at boot (a systemd user unit)
       TEXT
 
-      # What a subcommand gets. run: how Systemd calls systemctl. wait: how
-      # long start waits for the daemon to answer, in seconds.
-      Context = Struct.new(:env, :cwd, :out, :err, :clock, :bin_dir, :run, :wait, keyword_init: true) do
+      # How start detaches `wf daemon run`: spawn(env, *argv, **options).
+      SPAWN = ->(env, *argv, **options) { Process.detach(Process.spawn(env, *argv, **options)) }
+
+      # What a subcommand gets. run: how Systemd calls systemctl. spawn: how
+      # start detaches a daemon (SPAWN). wait: how long start waits for the
+      # daemon to answer, in seconds.
+      Context = Struct.new(:env, :cwd, :out, :err, :clock, :bin_dir, :run, :spawn, :wait, keyword_init: true) do
         def paths = Paths.new(env)
         def systemd = Systemd.new(env: env, run: run)
         def wf_argv = [File.join(bin_dir, "wf")]
@@ -83,8 +89,9 @@ module Wf
         end
       end
 
-      def initialize(env:, cwd:, out:, err:, clock:, bin_dir:, run: Systemd::RUN, wait: 10)
-        @ctx = Context.new(env: env, cwd: cwd, out: out, err: err, clock: clock, bin_dir: bin_dir, run: run, wait: wait)
+      def initialize(env:, cwd:, out:, err:, clock:, bin_dir:, run: Systemd::RUN, spawn: SPAWN, wait: 10)
+        @ctx = Context.new(env: env, cwd: cwd, out: out, err: err, clock: clock, bin_dir: bin_dir, run: run,
+                           spawn: spawn, wait: wait)
       end
 
       def call(args)

@@ -13,9 +13,14 @@ module Wf
       # still see it for the stop to end. So is a wf daemon stop under way
       # with no daemon running, from before it writes its request until it
       # is done waiting on runs (Stopping.waiting?).
+      # A daemon it starts records its agent variables (EnvRecord); each one
+      # that differs from the last daemon's record is named on err.
       class Start
-        def initialize(ctx)
+        # env: what a detached daemon is started with, the caller's unless
+        # restart restores the last daemon's agent variables.
+        def initialize(ctx, env: ctx.env)
           @ctx = ctx
+          @env = env
         end
 
         def call(args)
@@ -33,12 +38,15 @@ module Wf
             return 0
           end
 
+          last = record.read
           if @ctx.systemd.installed?
             return 1 unless @ctx.start_unit
           else
             detach
           end
           return 1 unless (answer = @ctx.await_status)
+
+          changes(last, answer["pid"])
 
           @ctx.out.puts "wf: the daemon is running (wf #{answer["version"]}, pid #{answer["pid"]})#{paused}"
           0
@@ -62,13 +70,24 @@ module Wf
           "; #{n} #{n == 1 ? "run is" : "runs are"} paused (wf daemon resume --all, or wf tui)"
         end
 
+        def record = EnvRecord.new(@ctx.paths)
+
+        # Names each agent variable the daemon (pid) recorded otherwise than
+        # the last daemon: nothing when either has no record (the first
+        # daemon; one from before Agent env).
+        def changes(last, pid)
+          now = record.read
+          return unless last && now && now["pid"] == pid
+
+          EnvRecord.changes(last["env"], now["env"]).each { |line| @ctx.err.puts line }
+        end
+
         # `wf daemon run` in its own process group, its output to daemon.log.
         def detach
           paths = @ctx.paths.prepare!
           File.open(paths.log, "a") do |log|
-            pid = Process.spawn(@ctx.env, *@ctx.wf_argv, "daemon", "run", pgroup: true, chdir: paths.dir,
-                                                                           in: File::NULL, out: log, err: log)
-            Process.detach(pid)
+            @ctx.spawn.call(@env, *@ctx.wf_argv, "daemon", "run", pgroup: true, chdir: paths.dir,
+                                                                  in: File::NULL, out: log, err: log)
           end
         end
       end
