@@ -87,19 +87,26 @@ class HooksCloseTest < Minitest::Test
   def test_an_answer_given_in_wf
     asked
     reply("and fix .editorconfig", pick: 1)
-    assert_equal ["answered_local", "Answered in wf: picked Spaces."], [outcome.kind, outcome.text]
+    assert_equal ["answered_local", "Answered in wf."], [outcome.kind, outcome.text]
+  end
+
+  # What was typed in wf stays on this machine.
+  def test_an_answer_given_in_wf_keeps_its_text_out_of_the_comment
+    asked
+    reply("Neither.\nRun the formatter.")
+    assert_equal "Answered in wf.", outcome.text
   end
 
   def test_an_answer_outside_the_options_shows_its_first_line
     asked
-    reply("Neither.\nRun the formatter.")
-    assert_equal "Answered in wf: Neither.…", outcome.text
+    reply("Neither.\nRun the formatter.", via: { hook: "fake", author: "octocat", url: URL })
+    assert_equal "Answered via fake (octocat): Neither.…", outcome.text
   end
 
   def test_a_long_answer_is_cut
     asked
-    reply("x" * 300)
-    assert_equal "Answered in wf: #{"x" * 199}…", outcome.text
+    reply("x" * 300, via: { hook: "fake", author: "octocat", url: URL })
+    assert_equal "Answered via fake (octocat): #{"x" * 199}…", outcome.text
   end
 
   def test_an_answer_through_the_hook_names_who_gave_it
@@ -143,7 +150,7 @@ class HooksCloseTest < Minitest::Test
     append("question.asked", { "step" => "build", "turn" => 1, "text_ref" => store.put_blob("Two?"), "options" => nil },
            author: "agent:r-1/dev")
     append("step.entered", LEFT)
-    assert_equal "Answered in wf: picked Spaces.", outcome.text
+    assert_equal "Answered in wf.", outcome.text
     assert_equal "step_ended", outcome("r-1:9").kind
   end
 
@@ -157,7 +164,7 @@ class HooksCloseTest < Minitest::Test
     assert_equal [0, "fake  forwarded 0, closed 1\n"], wf_poll
     close, = requests("close")
     assert_equal({ "key" => KEY, "ref" => "fake:#{KEY}" }, close["item"])
-    assert_equal({ "kind" => "answered_local", "text" => "Answered in wf: picked Spaces." }, close["outcome"])
+    assert_equal({ "kind" => "answered_local", "text" => "Answered in wf." }, close["outcome"])
     assert_equal "2026-11-16T22:00:30Z", item["closed_at"]
 
     polls = requests("poll").size

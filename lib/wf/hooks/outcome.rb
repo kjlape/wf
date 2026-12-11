@@ -13,7 +13,7 @@ module Wf
       # The closing comment.
       ANSWERED_VIA = "Answered via %<hook>s (%<author>s): %<answer>s"
       ANSWERED_VIA_OTHER = "Answered via %<hook>s: %<answer>s" # another hook than the item's
-      ANSWERED_HERE = "Answered in wf: %<answer>s"
+      ANSWERED_HERE = "Answered in wf." # the answer itself stays local
       PICKED = "picked %<label>s."
       STEP_ENDED = "Closed: step %<step>s ended before an answer."
       RUN_ENDED = "Closed: the run ended (%<state>s) before an answer."
@@ -71,10 +71,10 @@ module Wf
       end
 
       def answered(question, hook, blob)
-        answer = answer(question, blob)
         via = question[:via]
-        return ended("answered_local", format(ANSWERED_HERE, answer: answer), WHY_HERE) unless via
+        return ended("answered_local", ANSWERED_HERE, WHY_HERE) unless via
 
+        answer = answer(question, blob)
         text = format(via[:hook] == hook ? ANSWERED_VIA : ANSWERED_VIA_OTHER, hook: via[:hook], author: via[:author], answer: answer)
         ended("answered_remote", text, format(WHY_VIA, hook: via[:hook]), via)
       end
