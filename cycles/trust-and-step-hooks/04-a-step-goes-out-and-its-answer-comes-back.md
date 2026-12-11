@@ -84,6 +84,8 @@ Made after a security review, before the release (2026-12-11):
 - **An item sent before `posts` were kept** is forwarded again under its own key: the adapter finds it, checks that it reads as sent and reports its posts. Until then nothing on it counts.
 - **An adapter that reports no posts** has its steps `not forwarded: the adapter doesn't say what its posts read`. No version with steps is out, so version 2 can require them.
 - **A name matches the whitelist ignoring the case of ASCII letters alone** (`Hooks.fold`): Ruby's other foldings make U+212A a `k`, another person's address.
+- **The daemon reads the config before every pass** (the owner's decision), so nobody taken off a whitelist is let in until a restart. A hook taken out ends its thread; a thread of its own looks every 30 seconds for hooks added. Back-off stays as it was: a failing hook sees a change at its next try. With a config that can't be read there's no pass, and the log says so once (and `the config is read again`). `wf hooks` and `wf daemon status` already refuse such a config, so nothing is written to the hooks' states. A file that can't be opened, isn't UTF-8 or has a bad escape is such an error too.
+- **The owner key** is read once, but looked for again until there is one.
 
 ## Deployment
 
