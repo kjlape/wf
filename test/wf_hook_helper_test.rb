@@ -177,4 +177,82 @@ class WfHookHelperTest < Minitest::Test
     err = assert_raises(WfHook::Error) { WfHook.sh("wf-no-such-command-anywhere") }
     assert_equal "wf-no-such-command-anywhere: not found", err.message
   end
+
+  # An item's text as posts, as an adapter renders it: a text as it is, a
+  # literal between fences.
+  def posts(body, chars: 100, bytes: 1000, **more)
+    WfHook.posts(body, chars: chars, bytes: bytes, **more) { |b| b["text"] || "<<<\n#{b["literal"].chomp}\n>>>" }
+  end
+
+  # The literals' lines in the posts, in order.
+  def literal_lines(posts) = posts.flat_map { |p| p.scan(/<<<\n(.*?)\n>>>/m).flat_map { |(text)| text.lines(chomp: true) } }
+
+  def test_a_short_body_is_one_post
+    assert_equal ["Ship it?\n\n<<<\na\nb\n>>>\n\nThanks."],
+                 posts([{ "text" => "Ship it?" }, { "literal" => "a\nb\n" }, { "text" => "Thanks." }])
+    assert_equal ["x" * 100], posts([{ "text" => "x" * 100 }]), "just fits"
+    assert_equal [%(<p>a</p><p>b</p>)], WfHook.posts([{ "text" => "a" }, { "text" => "b" }], chars: 99, bytes: 99, join: "") { |b| "<p>#{b["text"]}</p>" }
+  end
+
+  def test_a_long_body_splits_between_lines_and_every_line_is_there_once
+    lines = (1..40).map { |n| "line #{n}" }
+    found = posts([{ "text" => "Ship it?" }, { "literal" => lines.join("\n") }, { "text" => "How to answer." }])
+    assert_equal lines, literal_lines(found)
+    assert_operator found.size, :>, 2
+    found.each { |p| assert_operator p.length, :<=, 100 }
+    assert found.first.start_with?("Ship it?\n\n<<<\nline 1\n"), "the literal fills what the text left of the first post"
+    assert found.last.end_with?("How to answer.")
+
+    bytes = posts([{ "literal" => (["👍" * 5] * 20).join("\n") }], chars: 1000, bytes: 100)
+    assert_equal ["👍" * 5] * 20, literal_lines(bytes)
+    bytes.each { |p| assert_operator p.bytesize, :<=, 100 }
+  end
+
+  def test_a_text_stays_whole_where_it_can
+    found = posts([{ "text" => "x" * 60 }, { "text" => "a\n" * 20 }])
+    assert_equal ["#{"x" * 60}\n\nContinues in the next comment.", "Part 2 of 2\n\n#{"a\n" * 20}"], found
+  end
+
+  def test_the_parts_say_how_many
+    two, three = [12, 18].map { |n| posts([{ "literal" => (["12345678"] * n).join("\n") }]) }
+    assert_equal [2, 3], [two.size, three.size]
+    assert two.first.end_with?(">>>\n\nContinues in the next comment."), two.first
+    assert two.last.start_with?("Part 2 of 2\n\n<<<")
+    assert three.first.end_with?(">>>\n\nContinues in the next 2 comments."), three.first
+    assert three[1].start_with?("Part 2 of 3\n\n<<<")
+    assert three[2].start_with?("Part 3 of 3\n\n<<<")
+    refute three[1].include?("Continues")
+  end
+
+  def test_a_body_of_more_than_ten_posts_is_nil
+    of = ->(n, **more) { posts([{ "literal" => (["x" * 50] * n).join("\n") }], **more) }
+    assert_equal 10, of.(10).size
+    assert_nil of.(11)
+    assert_equal 2, of.(2, max: 2).size
+    assert_nil of.(3, max: 2)
+    assert_nil of.(2, max: 1)
+    assert_nil posts([{ "text" => "much too long" }], chars: 5), "no room for even a word of it"
+  end
+
+  def test_one_overlong_line_is_split_not_cut
+    long = (1..60).map { |n| "w#{n} " }.join
+    [100, 101].each do |chars|
+      found = posts([{ "literal" => "before\n#{long}\nafter" }], chars: chars)
+      assert_equal "before#{long}after", literal_lines(found).join
+      found.each { |p| assert_operator p.length, :<=, chars }
+    end
+    family = "👨\u200D👩\u200D👧"
+    assert_equal family * 60, literal_lines(posts([{ "literal" => family * 60 }]).each { |p| refute_match(/\u200D$|^\u200D/, p) }).join
+  end
+
+  def test_a_fingerprint_changes_with_the_text_and_not_with_line_ends
+    of = WfHook.method(:fingerprint)
+    assert_match(/\A\h{64}\z/, of.("a\nb"))
+    assert_equal of.("a\nb"), of.("\n a\r\nb \r\n\r\n")
+    refute_equal of.("a\nb"), of.("a\nc")
+    refute_equal of.("a\nb"), of.("a\n\nb")
+    refute_equal of.("a\nb"), of.("a\n b")
+    assert_equal of.(""), of.(nil)
+    assert_equal of.("größe"), of.("größe".b), "whatever the encoding it came in"
+  end
 end

@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "digest"
 require "json"
 require "open3"
 
@@ -122,6 +123,90 @@ module WfHook
 
     "#{text[0, chars - 1].byteslice(0, bytes - "…".bytesize).scrub("").rstrip}…"
   end
+
+  # An item's body (its {"text"} and {"literal"} blocks) as the text of each
+  # post it takes: the item itself, then comments. All of it is there, or nil
+  # when it would take more than max posts. The block renders one block for the
+  # service, of no fewer characters when the block holds more; join goes
+  # between two. chars and bytes are what one post may hold, less any marker
+  # the adapter adds.
+  def self.posts(body, chars:, bytes:, max: 10, join: "\n\n", &render)
+    whole = body.map(&render).join(join)
+    return [whole] if whole.length <= chars && whole.bytesize <= bytes
+
+    Splitter.new(chars: chars, bytes: bytes, max: max, join: join, render: render).split(body)
+  end
+
+  # posts' work for a body that doesn't fit one: each post is filled in turn,
+  # with room kept for the line that says it continues, or which part it is.
+  class Splitter
+    def initialize(chars:, bytes:, max:, join:, render:)
+      @chars, @bytes, @max, @join, @render = chars, bytes, max, join, render
+      @posts = [[]] # each a list of rendered blocks
+    end
+
+    def split(body)
+      body.each { |block| block.each { |kind, text| place(kind, text) or return nil } }
+      @posts.map.with_index { |blocks, i| with_note(blocks, i, @posts.size).join(@join) } if @posts.size <= @max
+    end
+
+    private
+
+    # A literal fills what is left of the post it starts in; a text (a
+    # paragraph) that doesn't fit there starts the next. False when even one
+    # character doesn't fit a post, or there are too many.
+    def place(kind, text)
+      @posts << [] if kind == "text" && @posts.last.any? && !room?(kind, text)
+      lines = text.lines
+      until lines.empty?
+        n = most(lines) { |some| room?(kind, some) }
+        if n.positive?
+          add(kind, lines.shift(n).join)
+        elsif @posts.last.any?
+          @posts << []
+        else # a line too long for a post
+          line = lines.shift
+          letters = line[0, @chars].grapheme_clusters
+          n = most(letters) { |some| room?(kind, some) }
+          return false if n.zero?
+
+          start = letters.first(n).join
+          add(kind, start)
+          lines.unshift(line.delete_prefix(start))
+        end
+        return false if @posts.size > @max
+      end
+      true
+    end
+
+    def add(kind, text) = @posts.last << @render.call({ kind => text })
+
+    # Whether the last post also holds text, whatever the number of posts.
+    def room?(kind, text)
+      post = with_note([*@posts.last, @render.call({ kind => text })], @posts.size - 1, @max).join(@join)
+      post.length <= @chars && post.bytesize <= @bytes
+    end
+
+    # How many of the first pieces, joined, the block says there is room for.
+    def most(pieces)
+      limit = [pieces.size, @chars].min
+      over = (1..limit).bsearch { |n| !yield(pieces.first(n).join) }
+      over ? over - 1 : limit
+    end
+
+    def with_note(blocks, index, total)
+      return [note("Part #{index + 1} of #{total}"), *blocks] if index.positive?
+
+      [*blocks, note("Continues in the next #{total == 2 ? "comment" : "#{total - 1} comments"}.")]
+    end
+
+    def note(text) = @render.call({ "text" => text })
+  end
+  private_constant :Splitter
+
+  # What a post says, as a sha256 to compare with another reading of it: the
+  # same however the service ends its lines, or blanks around the whole.
+  def self.fingerprint(text) = Digest::SHA256.hexdigest(utf8(text.to_s).gsub(/\r\n?/, "\n").strip)
 
   # text's bytes read as UTF-8, any that are not replaced.
   def self.utf8(text) = text.dup.force_encoding(Encoding::UTF_8).scrub
