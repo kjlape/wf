@@ -86,7 +86,8 @@ module Wf
     def change
       prepare!
       locked do
-        requests = read
+        requests, whole = parse
+        set_aside unless whole
         sweep(requests)
         result = yield requests
         write(path, "#{JSON.generate("requests" => requests)}\n")
@@ -352,6 +353,15 @@ module Wf
       end
     end
 
+    # The files of runs that waited which wf can't read: requests.json as it
+    # is, or as it was set aside, until the owner deletes them.
+    def damaged
+      return [] unless own?
+
+      aside = Dir.children(@dir).grep(/\Arequests\.json\.damaged-/).sort.map { |name| File.join(@dir, name) }
+      (parse.last ? [] : [path]) + aside
+    end
+
     # What a run started for a waiting one has in its run.started (waiting).
     # There never is another of the same.
     def self.id(request, run) = "#{request["id"]}/#{run["id"]}"
@@ -542,13 +552,33 @@ module Wf
     def monotonic = Process.clock_gettime(Process::CLOCK_MONOTONIC)
 
     # The requests in the file that are whole; none in a file that isn't.
-    def read
+    def read = parse.first
+
+    # [the requests that are whole, whether all of the file is]. There being
+    # none is whole.
+    def parse
       text = File.read(path, encoding: Encoding::UTF_8)
       data = JSON.parse(text) if text.valid_encoding?
       list = data["requests"] if data.is_a?(Hash)
-      list.is_a?(Array) ? list.select { |r| request?(r) } : []
+      return [[], false] unless list.is_a?(Array)
+
+      whole = list.select { |r| request?(r) }
+      [whole, whole.size == list.size]
+    rescue Errno::ENOENT
+      [[], true]
     rescue SystemCallError, JSON::ParserError, EncodingError
-      []
+      [[], false]
+    end
+
+    # Keeps a copy of a damaged file where #damaged finds it, as it's to be
+    # written anew: the runs it kept are known only there.
+    def set_aside
+      stamp = @clock.now.utc.strftime("%Y%m%dT%H%M%SZ")
+      aside = (0..).lazy.map { |n| "#{path}.damaged-#{stamp}#{"-#{n}" if n.positive?}" }.find { |p| !File.exist?(p) }
+      FileUtils.cp(path, aside)
+      File.chmod(0o600, aside)
+    rescue SystemCallError
+      nil
     end
 
     def request?(r)

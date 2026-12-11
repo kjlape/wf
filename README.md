@@ -352,6 +352,8 @@ The next pass sends each request through every hook with `trust` in its `sends`,
   waiting for trust: fix "rename the export menu" (acme/storefront), 2h ago
 ```
 
+Should the file wf keeps them in be damaged, the next change sets a copy aside, and `wf hooks` says so until you delete it: `wf: ~/.local/state/wf/waiting/requests.json.damaged-20261211T090000Z is damaged, so the runs it kept wait no more; delete it once you have looked`.
+
 The bundled [GitHub](#github-issues) and [Fizzy](#fizzy) adapters both send them.
 
 **Approving it.** A 👍 on the comment headed `React here`, from someone on the hook's `whitelist`, trusts the workflow as it was shown and starts every run that waits for it, in the background; the item then closes, saying which started. For one that didn't it posts wf's own reason, such as `no workflow :fxi`, and never a path on your machine or what the run printed: those are in `wf hooks poll`'s line or the daemon's log, after the counts, otherwise `its reason stays on the machine, in wf's output`. Nothing else on the item counts: no comment, and no reaction to anything else. The first 👍 or 👎 there counts, and none once the item is closed on the service. Runs of the same code in other projects start too, and their items close as approved on another project's request. An approval with no daemon running is held, as an answer is, and follows its giver's latest choice until the daemon is back; what's started gets the daemon's environment.

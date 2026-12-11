@@ -339,8 +339,37 @@ class WaitingTest < Minitest::Test
     end
     File.binwrite(file, %({"requests": [{"id": "\\ud800"}]}))
     assert_empty waiting.requests
-    assert_equal :asked, keep
-    assert_equal 1, each_run.size
+    assert_equal [file], waiting.damaged, "until it's set aside"
+  end
+
+  # What's damaged is set aside as it's changed, and said, never taken for nothing waiting.
+  def test_a_damaged_file_is_set_aside_as_it_is
+    keep
+    whole = File.read(file)
+    good = waiting.requests.fetch(0)
+    assert_empty waiting.damaged
+    File.write(file, "{")
+    assert_equal :asked, keep("another")
+    aside = File.join(dir, "requests.json.damaged-20261211T090000Z")
+    assert_equal [[aside], "{"], [waiting.damaged, File.read(aside)]
+    assert_equal ["another"], each_run.map { |r| r["request"] }
+
+    # One with a request it can't read keeps those it can, and a copy.
+    File.write(file, JSON.generate("requests" => [good, { "id" => "x" }]))
+    @clock.sleep(1)
+    set("waiting")
+    again = File.join(dir, "requests.json.damaged-20261211T090001Z")
+    assert_equal [aside, again], waiting.damaged
+    assert_equal [good["id"]], waiting.requests.map { |r| r["id"] }
+    assert_includes File.read(again), %("x")
+
+    # In the same second.
+    File.write(file, "]")
+    waiting.change { nil }
+    assert_equal 3, waiting.damaged.size
+    refute_equal whole, File.read(file)
+    File.delete(*waiting.damaged)
+    assert_empty waiting.damaged
   end
 
   def test_only_its_owner_can_read_it
