@@ -50,6 +50,7 @@ class DetachTest < Minitest::Test
     f.write("#{pid} #{run}#{" detach" if advertises}\n")
     f.flush
     @locks << f
+    f
   end
 
   # Asserts the refusal line and exit 1, and that the log is byte-identical.
@@ -105,6 +106,36 @@ class DetachTest < Minitest::Test
     Wf::Daemon::Registry.new(Wf::Daemon::Paths.new(@env).held_dir)
                         .put("run" => "r-7a2e", "root" => @store.root, "dir" => @tmp, "pid" => Process.pid)
     assert_refused "wf: r-7a2e is already in the daemon", "r-7a2e"
+  end
+
+  # A crashed daemon leaves its entries behind; a terminal that resumed the
+  # run since holds it now.
+  def test_an_entry_a_crashed_daemon_left_does_not_put_a_terminals_run_in_the_daemon
+    a_run("r-1")
+    hold("r-1", advertises: true)
+    registry = Wf::Daemon::Registry.new(Wf::Daemon::Paths.new(@env).held_dir)
+    [999_999, nil].each do |pid|
+      registry.put("run" => "r-1", "root" => @store.root, "dir" => @tmp, "pid" => pid)
+      assert_refused "wf: the daemon is not running; wf daemon start (or wf daemon install), then wf detach r-1", "r-1"
+    end
+  end
+
+  # A launch writes its entry before it knows its child's pid.
+  def test_a_run_the_daemon_is_launching_is_already_in_the_daemon
+    a_run("r-1")
+    hold("r-1")
+    Wf::Daemon::Registry.new(Wf::Daemon::Paths.new(@env).held_dir)
+                        .put("run" => "r-1", "root" => @store.root, "dir" => @tmp, "pid" => nil)
+    assert_refused "wf: r-1 is already in the daemon", "r-1"
+  end
+
+  # The log names the daemon's child though the registry has lost its entry.
+  def test_a_run_whose_runner_said_it_is_the_daemons_is_already_in_the_daemon
+    a_run("r-1")
+    hold("r-1")
+    @store.append("r-1", type: "run.started", author: "runner",
+                         payload: { "cause" => "resume", "pid" => Process.pid, "holder" => "daemon", "host" => Socket.gethostname })
+    assert_refused "wf: r-1 is already in the daemon", "r-1"
   end
 
   def test_a_run_started_on_another_host_is_detached_there
@@ -166,12 +197,98 @@ class DetachTest < Minitest::Test
     hold("r-1", pid: 4242, advertises: true)
     sent = []
     err = assert_raises(Wf::Detach::Refused) do
-      Wf::Detach.move(store: @store, run: "r-1", shown: "r-1", env: @env, wait: 0.3,
+      Wf::Detach.move(store: @store, run: "r-1", shown: "r-1", env: @env, pid: 4242, wait: 0.3,
                       kill: ->(sig, pid) { sent << [sig, pid] })
     end
     assert_equal [["USR1", 4242]], sent
     assert_equal "wf: r-1's runner did not hand it to the daemon within 0.3 s; it moves at its next safe point",
                  err.message
+  end
+
+  # Only a pid check! passed is signalled: when the run changed hands since,
+  # it is checked again (here another wf detach has moved it to the daemon).
+  def test_move_does_not_signal_a_runner_that_took_the_run_after_the_check
+    a_run("r-1")
+    hold("r-1", pid: 4343)
+    Wf::Daemon::Registry.new(Wf::Daemon::Paths.new(@env).held_dir)
+                        .put("run" => "r-1", "root" => @store.root, "dir" => @tmp, "pid" => 4343)
+    sent = []
+    err = assert_raises(Wf::Detach::Refused) do
+      Wf::Detach.move(store: @store, run: "r-1", shown: "r-1", env: @env, pid: 4242, wait: 0.3,
+                      kill: ->(sig, pid) { sent << [sig, pid] })
+    end
+    assert_equal [[], "wf: r-1 is already in the daemon"], [sent, err.message]
+  end
+
+  # A second wf detach while the first hands the run over: the runner has
+  # let go (its process, this one, still waits on the daemon) and the
+  # daemon's child has not started.
+  def test_a_run_between_its_terminal_and_the_daemon_is_not_called_stale
+    a_run("r-1")
+    hold("r-1", advertises: true).close
+    @store.append("r-1", type: "run.detached", author: "runner", payload: { "step" => "build" })
+    @store.append("r-1", type: "step.reported", author: "agent:r-1/dev", payload: { "step" => "build", "exit" => "done" })
+    assert_refused "wf: r-1 left its terminal, but the daemon has not started it yet; check wf show r-1", "r-1"
+  end
+
+  # The runner that let go of it has died since, and the daemon has no
+  # launch of it under way.
+  def test_a_run_whose_runner_died_handing_it_over_is_stale
+    a_run("r-1")
+    hold("r-1", pid: 999_999_999, advertises: true).close
+    @store.append("r-1", type: "run.detached", author: "runner", payload: { "step" => "build" })
+    assert_refused "wf: r-1 is stale (no runner holds it); wf resume r-1 --background", "r-1"
+  end
+
+  def refusal(pid: 4242, wait: 0.2, kill: ->(*) {})
+    assert_raises(Wf::Detach::Refused) do
+      Wf::Detach.move(store: @store, run: "r-1", shown: "r-1", env: @env, pid: pid, wait: wait, kill: kill)
+    end.message
+  end
+
+  # The runner let go of the run; the daemon's child has not started it.
+  def test_move_that_times_out_after_the_runner_let_go_says_so
+    a_run("r-1")
+    lock = hold("r-1", pid: Process.pid, advertises: true)
+    kill = lambda do |*|
+      @store.append("r-1", type: "run.detached", author: "runner", payload: { "step" => "build" })
+      lock.close
+    end
+    assert_equal "wf: r-1 left its terminal, but the daemon has not started it yet; check wf show r-1",
+                 refusal(pid: Process.pid, kill: kill)
+  end
+
+  def test_move_whose_signal_is_not_permitted_is_another_users_runner
+    a_run("r-1")
+    hold("r-1", pid: 4242, advertises: true)
+    assert_equal "wf: r-1 is held by another user's runner", refusal(kill: ->(*) { raise Errno::EPERM })
+  end
+
+  def test_move_whose_runner_is_gone_though_its_lock_is_held
+    a_run("r-1")
+    hold("r-1", pid: 999_999_999, advertises: true)
+    start_daemon
+    assert_equal "wf: r-1's runner could not hand it to the daemon; wf resume r-1 --background",
+                 refusal(pid: 999_999_999, kill: ->(*) { raise Errno::ESRCH })
+  ensure
+    stop_daemon
+  end
+
+  def test_a_lock_file_gone_since_the_check_is_a_refusal
+    a_run("r-1")
+    hold("r-1", pid: 4242, advertises: true)
+    FileUtils.rm_f(@store.run_lock_path("r-1"))
+    assert_equal "wf: r-1 is stale (no runner holds it); wf resume r-1 --background", refusal
+  end
+
+  def test_a_lock_file_this_user_cannot_read_is_another_users_runner
+    skip "root reads any file" if Process.uid.zero?
+
+    a_run("r-1")
+    hold("r-1", pid: 4242, advertises: true)
+    File.chmod(0, @store.run_lock_path("r-1"))
+    assert_equal "wf: r-1 is held by another user's runner", refusal
+    assert_refused "wf: r-1 is held by another user's runner", "r-1"
   end
 
   # A request during the last step lets the run end done (enter(DONE) is no
@@ -184,10 +301,54 @@ class DetachTest < Minitest::Test
         hold("r-1", pid: 4242, advertises: true)
         kill = ->(*) { @store.append("r-1", type: type, author: "runner", payload: { "cause" => "done", "rc" => 0 }) }
         err = assert_raises(Wf::Detach::Refused) do
-          Wf::Detach.move(store: @store, run: "r-1", shown: "r-1", env: @env, wait: 5, kill: kill)
+          Wf::Detach.move(store: @store, run: "r-1", shown: "r-1", env: @env, pid: 4242, wait: 5, kill: kill)
         end
         assert_equal line, err.message
       end
+  end
+
+  # Ctrl-C during a handover the daemon refused: the runner takes the run
+  # back and ends it.
+  def test_a_run_its_runner_kept_and_then_ended_has_ended
+    a_run("r-1")
+    hold("r-1", pid: 4242, advertises: true)
+    kill = lambda do |*|
+      @store.append("r-1", type: "run.detached", author: "runner", payload: { "step" => "build" })
+      @store.append("r-1", type: "run.started", author: "runner",
+                           payload: { "cause" => "resume", "pid" => 4242, "daemon_refused" => "no" })
+      @store.append("r-1", type: "run.ended", author: "runner", payload: { "cause" => "error", "reason" => "interrupted", "rc" => 130 })
+    end
+    assert_equal "wf: r-1 has ended", refusal(kill: kill)
+  end
+
+  # The log says who took a run after its run.detached (run.started's
+  # holder): another terminal's runner is never the daemon's, even one that
+  # took the run and finished it between two polls.
+  def taken_by(holder, *then_types)
+    a_run("r-1")
+    f = hold("r-1", pid: 4242, advertises: true)
+    kill = lambda do |*|
+      @store.append("r-1", type: "run.detached", author: "runner", payload: { "step" => "build" })
+      f.close
+      @store.append("r-1", type: "run.started", author: "runner",
+                           payload: { "cause" => "resume", "pid" => 4343, "holder" => holder })
+      then_types.each { |t| @store.append("r-1", type: t, author: "runner", payload: { "cause" => "done", "rc" => 0 }) }
+      hold("r-1", pid: 4343, advertises: holder == "terminal") if then_types.empty?
+    end
+    Wf::Detach.move(store: @store, run: "r-1", shown: "r-1", env: @env, pid: 4242, wait: 2, kill: kill)
+  end
+
+  def test_a_run_another_terminal_took_is_held_by_another_runner
+    assert_equal ["wf: r-1 is now held by another runner"], taken_by("terminal")
+  end
+
+  def test_a_run_another_terminal_took_and_finished_has_ended
+    err = assert_raises(Wf::Detach::Refused) { taken_by("terminal", "run.ended") }
+    assert_equal "wf: r-1 has ended", err.message
+  end
+
+  def test_a_run_the_daemons_child_took_is_in_the_daemon_even_once_it_ended
+    assert_match(/\Awf: r-1 is now in the daemon/, taken_by("daemon", "run.ended").first)
   end
 
   # Slice 04: a run in a script step moves when the script ends (Q6). wf

@@ -176,13 +176,15 @@ class DetachHandoverTest < Minitest::Test
     resumed = after(run, "run.detached")[1]
     assert_equal ["run.started", "resume"], [resumed["type"], resumed.dig("payload", "cause")]
     refute_equal pid, resumed.dig("payload", "pid")
+    assert_equal %w[terminal daemon], events(run).select { |e| e["type"] == "run.started" }.map { |e| e.dig("payload", "holder") }
     assert_equal [false], @held_at_spawn, "the terminal's runner had let the lock go before the child spawned"
     refute_includes types(run), "run.ended"
     assert_equal 1, types(run).count("turn.started"), "the daemon waits on the same owner turn"
 
     child = registry.all.find { |e| e["run"] == run } or flunk("the daemon does not hold #{run}")
     @pids << child["pid"]
-    assert_equal "#{child["pid"]} #{run} detach", File.read(store.run_lock_path(run)).strip
+    assert_equal "#{child["pid"]} #{run}", File.read(store.run_lock_path(run)).strip, "the daemon's child can't be detached"
+    assert_equal [1, "", "wf: #{run} is already in the daemon\n"], detach(run)
 
     assert_instance_of Wf::Actions::Answer::Ok,
                        Wf::Actions::Answer.call(store: store, run: run, exit: "done", text: "ship it", key: @key)
@@ -259,6 +261,228 @@ class DetachHandoverTest < Minitest::Test
     assert_equal 2, types(run).count("run.detached")
   end
 
+  # The daemon refuses the run, after the block has had its way with what a
+  # wf resume would need.
+  def refuse_once
+    @daemon.children.define_singleton_method(:launch) do |entry, *, **|
+      yield entry["run"]
+      { "ok" => false, "error" => "wf: refused by the test" }
+    end
+  end
+
+  # The runner was driving the run a moment ago: what wf resume would refuse
+  # over (here a digest no longer trusted, the owner's key gone, the
+  # checkout's git broken) does not cost it the run.
+  def test_the_runner_takes_the_run_back_when_wf_resume_would_not
+    workflow = "worktree\n#{WORKFLOW}"
+    File.write(File.join(@repo, "workflow.rb"), workflow)
+    git("commit", "-qam", "worktree")
+    trust = Wf::Trust.from_env(@env)
+    key_dir = Wf::OwnerKey.dir(@env)
+    breakages = {
+      "untrusted" => -> { FileUtils.rm_f(File.join(trust.dir, Wf::Loader.digest(workflow))) },
+      "no owner key" => -> { FileUtils.mv(key_dir, "#{key_dir}.off") },
+      "no repository" => -> { FileUtils.mv(File.join(@repo, ".git"), File.join(@repo, "git.off")) }
+    }
+    start_daemon
+    breakages.each do |name, break_it|
+      trust.trust!(Wf::Loader.digest(workflow))
+      refuse_once { break_it.call }
+      pid, run = terminal_run("fix", "turn.started")
+      code, _, err = detach(run)
+      assert_equal [1, "wf: the daemon could not take #{run} (refused by the test); #{run} stays in this terminal\n"],
+                   [code, err], "#{name}: #{File.read(err_log)}"
+      FileUtils.mv(File.join(@repo, "git.off"), File.join(@repo, ".git")) if name == "no repository"
+      FileUtils.mv("#{key_dir}.off", key_dir) if name == "no owner key"
+      assert store.live?(run), name
+      assert_instance_of Wf::Actions::Answer::Ok, answer(run), name
+      assert_equal 0, exit_status(pid).exitstatus, "#{name}: #{File.read(err_log)}"
+      assert_equal :done, state(run).state, name
+    end
+  end
+
+  # wf clean --force, say, ended it meanwhile: nothing is left to keep.
+  def test_a_run_that_ended_during_the_handover_is_not_taken_back
+    start_daemon
+    refuse_once do |run|
+      store.append(run, type: "run.ended", author: "runner", payload: { "cause" => "error", "reason" => "abandoned", "rc" => 1 })
+    end
+    pid, run = terminal_run("fix", "turn.started")
+    assert_equal [1, "", "wf: #{run} has ended\n"], detach(run)
+    assert_equal 1, exit_status(pid).exitstatus
+    assert_match(/run #{run} ended/, File.read(err_log).lines.last)
+    refute_includes File.read(err_log), "stays in this terminal"
+    assert_equal "run.ended", types(run).last
+  end
+
+  # The run can't be kept (its log can't be written): no traceback, and the
+  # terminal says nobody holds it.
+  def test_a_run_that_cannot_be_kept_says_nobody_holds_it
+    skip "root writes any file" if Process.uid.zero?
+
+    start_daemon
+    log = nil
+    refuse_once { |run| File.chmod(0o400, log = store.events_path(run)) }
+    pid, run = terminal_run("fix", "turn.started")
+    Process.kill("USR1", pid)
+    assert_equal 1, exit_status(pid).exitstatus
+    terminal = File.read(err_log)
+    assert_equal "wf: #{run}'s runner could not hand it to the daemon; wf resume #{run} --background\n", terminal.lines.last
+    refute_match(/\.rb:\d+:in /, terminal)
+    refute_includes terminal, "stays in this terminal"
+    refute store.live?(run)
+  ensure
+    File.chmod(0o600, log) if log && File.exist?(log)
+  end
+
+  # Ctrl-C while the run is handed over: the handover is finished first.
+  # Pressed more than once here, as an impatient owner does.
+  def ctrl_c(pid, times: 3)
+    times.times do
+      Process.kill("INT", pid)
+      sleep 0.03
+    end
+  end
+
+  # Presses Ctrl-C every few ms, from now until pid exits; its exit status.
+  def mash_ctrl_c(pid)
+    loop do
+      _, status = Process.wait2(pid, Process::WNOHANG)
+      if status
+        @pids.delete(pid)
+        return status
+      end
+      Process.kill("INT", pid)
+      sleep 0.002
+    end
+  end
+
+  # The terminal took the run back and ended it as Ctrl-C does.
+  def assert_interrupted(pid, run, why, status = exit_status(pid))
+    terminal = File.read(err_log)
+    assert_equal 130, status.exitstatus, terminal
+    refute_match(/Interrupt|\.rb:\d+:in /, terminal)
+    assert_includes terminal, "wf: the daemon could not take #{run} (#{why}); #{run} stays in this terminal\n"
+    assert_equal "wf: run #{run} ended error (interrupted)\n", terminal.lines.last
+    assert_equal %w[run.detached run.started run.ended], types(run).last(3)
+    assert_equal({ "cause" => "error", "reason" => "interrupted", "rc" => 130 }, events(run).last["payload"])
+    assert_equal [pid, pid], started_pids(run)
+    refute store.live?(run)
+  end
+
+  def test_ctrl_c_during_a_handover_the_daemon_takes_leaves_the_run_in_the_daemon
+    start_daemon
+    pid = nil
+    test = self
+    spawner = @daemon.children.instance_variable_get(:@spawner)
+    spawner.define_singleton_method(:spawn) do |argv, **opts|
+      test.ctrl_c(pid)
+      super(argv, **opts)
+    end
+    pid, run = terminal_run("fix", "turn.started")
+    assert_equal 0, detach(run)[0]
+
+    assert_equal 0, exit_status(pid).exitstatus, File.read(err_log)
+    assert_equal "wf: #{run} detached to the daemon; this terminal is free\n", File.read(err_log).lines.last
+    refute_match(/Interrupt|\.rb:\d+:in /, File.read(err_log))
+    refute_includes types(run), "run.ended"
+    assert store.live?(run)
+    @pids << registry.all.find { |e| e["run"] == run }&.fetch("pid")
+  end
+
+  def test_ctrl_c_during_a_handover_the_daemon_refuses_ends_the_run_interrupted
+    start_daemon
+    pid = nil
+    refuse_once { ctrl_c(pid) }
+    pid, run = terminal_run("fix", "turn.started")
+    Process.kill("USR1", pid)
+    assert_interrupted(pid, run, "refused by the test")
+  end
+
+  # Another process than the daemon answers its socket, or never does.
+  def socket_server(&block)
+    path = Wf::Daemon::Paths.new(@env).socket
+    FileUtils.mkdir_p(File.dirname(path))
+    server = UNIXServer.new(path)
+    thread = Thread.new do
+      conn = server.accept
+      conn.gets
+      block.call(conn)
+    end
+    [server, thread]
+  end
+
+  def test_ctrl_c_during_a_handover_the_daemon_dies_in_ends_the_run_interrupted
+    pid = nil
+    server, thread = socket_server do |conn|
+      ctrl_c(pid)
+      conn.close
+    end
+    pid, run = terminal_run("fix", "turn.started")
+    Process.kill("USR1", pid)
+    assert_interrupted(pid, run, "the daemon closed the connection without an answer")
+  ensure
+    thread&.kill
+    server&.close
+  end
+
+  def test_ctrl_c_during_a_handover_the_daemon_never_answers_ends_the_run_interrupted
+    @env["WF_TEST_HANDOVER_WAIT"] = "0.5"
+    pid = nil
+    server, thread = socket_server do |_conn|
+      ctrl_c(pid)
+      sleep
+    end
+    pid, run = terminal_run("fix", "turn.started")
+    Process.kill("USR1", pid)
+    assert_interrupted(pid, run, "the daemon did not answer within 0.5 s")
+  ensure
+    thread&.kill
+    server&.close
+  end
+
+  # Ctrl-C held down from the handover until the terminal is free.
+  def test_ctrl_c_held_down_through_a_refused_handover_ends_the_run_once
+    start_daemon
+    refuse_once { sleep 0.2 }
+    pid, run = terminal_run("fix", "turn.started")
+    Process.kill("USR1", pid)
+    wait_for { types(run).include?("run.detached") }
+    status = mash_ctrl_c(pid)
+    assert_interrupted(pid, run, "refused by the test", status)
+  end
+
+  def test_ctrl_c_held_down_through_a_handover_the_daemon_takes
+    start_daemon
+    pid, run = terminal_run("fix", "turn.started")
+    Process.kill("USR1", pid)
+    wait_for { types(run).include?("run.detached") }
+    status = mash_ctrl_c(pid)
+    terminal = File.read(err_log)
+    assert_equal 0, status.exitstatus, terminal
+    assert_equal "wf: #{run} detached to the daemon; this terminal is free\n", terminal.lines.last
+    refute_includes types(run), "run.ended"
+    @pids << registry.all.find { |e| e["run"] == run }&.fetch("pid")
+  end
+
+  # The interrupted run's cleanup runs, as after any Ctrl-C, and can be
+  # interrupted itself.
+  def test_ctrl_c_after_a_refused_handover_still_interrupts_the_cleanup
+    workflow = "script :tidy, run: \"sleep 1\"\ncleanup :tidy\n#{WORKFLOW}"
+    File.write(File.join(@repo, "workflow.rb"), workflow)
+    Wf::Trust.from_env(@env).trust!(Wf::Loader.digest(workflow))
+    start_daemon
+    pid = nil
+    refuse_once { ctrl_c(pid) }
+    pid, run = terminal_run("fix", "turn.started")
+    Process.kill("USR1", pid)
+    wait_for { types(run).include?("cleanup.started") }
+    Process.kill("INT", pid)
+    assert_equal 130, exit_status(pid).exitstatus, File.read(err_log)
+    assert_equal "interrupted", events(run).find { |e| e["type"] == "cleanup.ended" }.dig("payload", "error")
+    assert_equal "interrupted", events(run).last.dig("payload", "reason")
+  end
+
   # Another runner (a TUI's wf resume, say) takes the lock in the handover's
   # window: the terminal's runner and wf detach say so, and neither claims
   # the daemon has it; the other carries the run on.
@@ -286,20 +510,51 @@ class DetachHandoverTest < Minitest::Test
     assert_equal :done, state(run).state
   end
 
-  # A daemon child that gets a stray SIGUSR1 asks its own daemon, which
-  # answers that it already holds the run: the child keeps it.
-  def test_a_daemon_child_sent_the_detach_signal_keeps_its_run
+  # The same, with the daemon's own child spawned too: the other runner's
+  # run.started is not the child's, so nobody says the run is in the daemon.
+  def test_a_run_another_runner_takes_before_the_daemons_child_is_not_said_to_have_moved
+    start_daemon
+    other_err = File.join(@tmp, "other.err")
+    other = nil
+    test = self
+    spawner = @daemon.children.instance_variable_get(:@spawner)
+    spawner.define_singleton_method(:spawn) do |argv, **opts|
+      unless other
+        other = test.spawn_terminal("resume", argv[1], err: other_err)
+        test.wait_for { test.store.live?(argv[1]) }
+      end
+      super(argv, **opts)
+    end
+    pid, run = terminal_run("fix", "turn.started")
+
+    code, out, err = detach(run)
+    assert_equal [0, "wf: #{run} is now held by another runner\n", ""], [code, out, err]
+    assert_equal 0, exit_status(pid).exitstatus, File.read(err_log)
+    assert_equal "wf: #{run} is now held by another runner\n", File.read(err_log).lines.last
+    refute_includes File.read(err_log), "detached to the daemon"
+    refute_includes File.read(err_log), "stays in this terminal"
+    assert_equal "terminal", events(run).reverse.find { |e| e["type"] == "run.started" }.dig("payload", "holder")
+    refute(Wf::Views::Run.header_lines(Wf::Views::Run.build(store, run: run, now: Time.now).header)
+                         .any? { |l| l.start_with?("detached") })
+
+    assert_instance_of Wf::Actions::Answer::Ok, answer(run)
+    assert_equal 0, exit_status(other).exitstatus, File.read(other_err)
+  end
+
+  # A stray SIGUSR1 does nothing to a daemon child: its default action would
+  # kill it.
+  def test_a_daemon_child_sent_the_detach_signal_goes_on
     start_daemon
     _, run = terminal_run("fix", "turn.started")
     assert_equal 0, detach(run)[0]
     child = registry.all.find { |e| e["run"] == run }&.fetch("pid") or flunk("the daemon does not hold #{run}")
     @pids << child
-    before = types(run).count("run.started")
+    before = events(run)
 
     Process.kill("USR1", child)
-    wait_for { types(run).count("run.started") > before }
-    assert_equal [child, child], started_pids(run).last(2)
-    assert_equal "#{child} #{run} detach", File.read(store.run_lock_path(run)).strip
+    sleep 0.3
+    assert_equal before, events(run)
+    assert_equal "#{child} #{run}", File.read(store.run_lock_path(run)).strip
     assert_equal child, registry.all.find { |e| e["run"] == run }&.fetch("pid")
 
     assert_instance_of Wf::Actions::Answer::Ok, answer(run)

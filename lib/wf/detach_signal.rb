@@ -24,11 +24,16 @@ module Wf
     # Called with via, on a thread of its own, the first time the owner asks.
     attr_writer :on_ask
 
-    def initialize(signals = SIGNALS)
+    # deaf: a daemon child's, which can't be detached: the signals are
+    # trapped, so a stray one doesn't kill the runner, and ask nothing.
+    def initialize(signals = SIGNALS, deaf: false)
       @signals = signals
+      @deaf = deaf
       @previous = {}
       @via = nil
       @on_ask = nil
+      @int = nil # [the handler #hold_interrupts replaced], while they are held
+      @interrupted = false
     end
 
     # Traps each signal; returns self.
@@ -38,17 +43,40 @@ module Wf
       self
     end
 
-    # Puts back the handlers install replaced.
+    # Puts back the handlers install replaced, as the runner's process is
+    # about to exit. Interrupts still held are then ignored: a last Ctrl-C
+    # would make the exit status a signal's, or print a traceback.
     def restore
+      Signal.trap("INT", "IGNORE") if @int
       @previous.each { |sig, handler| Signal.trap(sig, handler || "DEFAULT") }
       Subprocess.quit_trapped = false if @previous.key?("QUIT")
       @previous = {}
     end
 
+    # From when the runner lets the run go until it is the daemon's or this
+    # process's again, Ctrl-C (SIGINT) is noted instead of raised, so the
+    # handover is finished first. Held until #free_interrupts.
+    def hold_interrupts
+      @interrupted = false
+      @int ||= [Signal.trap("INT") { @interrupted = true }]
+    end
+
+    def holding_interrupts? = !@int.nil?
+
+    # Whether Ctrl-C was pressed since interrupts were held.
+    def interrupted? = @interrupted
+
+    # Ctrl-C raises Interrupt again.
+    def free_interrupts
+      handler, = @int || return
+      Signal.trap("INT", handler || "DEFAULT")
+      @int = nil
+    end
+
     # What the trap does; true for the first ask. A second ask changes
     # nothing.
     def asked!(via)
-      return false if @via
+      return false if @via || @deaf
 
       @via = via
       true

@@ -230,16 +230,16 @@ module Wf
 
       st = store
       Projects.new(@env).note(project)
-      detach = DetachSignal.new(DetachSignal.signals(key: key?)).install
+      detach = detach_signal.install
       runner = Runner.new(store: st, definition: definition, workflow: workflow,
                           adapter: @adapter || adapter_for(definition.mux),
                           clock: @clock, invocation_dir: @cwd, wf_bin_dir: bin_dir, env: @env, log: @err,
                           owner_key: definition.human? ? OwnerKey.load(OwnerKey.dir(@env)) : nil,
                           stop_check: Daemon::StopFlag.new(@env), detach_check: detach,
-                          terminal: terminal?)
+                          terminal: terminal?, key: key?)
       # Claimed before the run's first event; the run holds its lock until it
       # ends, or until it is detached (handed over once the lock is let go).
-      rc = st.claim_run(run_ids, detach: true) { |id| runner.start(request, run: id, inputs: inputs) }
+      rc = st.claim_run(run_ids, detach: terminal?) { |id| runner.start(request, run: id, inputs: inputs) }
       handed_over(st, runner, rc, detach)
     rescue RunInputs::Error => e
       @err.puts "#{e.message}\nusage: wf run <workflow> [--input name=value]... <request>"
@@ -258,6 +258,10 @@ module Wf
     # Ctrl-\ (SIGQUIT) detaches the run (cycle detach 08): a terminal runner
     # on a tty only, so a daemon child keeps SIGQUIT's default.
     def key? = terminal? && @stdin.respond_to?(:tty?) && @stdin.tty?
+
+    # The runner's detach request: a daemon child's is deaf, and its lock
+    # doesn't advertise detach (wf detach signals no such runner).
+    def detach_signal = DetachSignal.new(DetachSignal.signals(key: key?), deaf: !terminal?)
 
     # [--background given?, the rest]: the flag may come anywhere among the
     # leading --input flags, before the request's words.
@@ -342,9 +346,9 @@ module Wf
       Projects.new(@env).note(project)
       plan = Resume.prepare(store: st, run: run, trust: trust_store, cwd: @cwd, project: project.info,
                             load_key: -> { OwnerKey.load(OwnerKey.dir(@env)) })
-      detach = DetachSignal.new(DetachSignal.signals(key: key?)).install
+      detach = detach_signal.install
       runner = resume_runner(st, plan, detach)
-      rc = st.hold_run(run, detach: true) { runner.resume(run: run, recover: recover) }
+      rc = st.hold_run(run, detach: terminal?) { runner.resume(run: run, recover: recover) }
       handed_over(st, runner, rc, detach)
     rescue Resume::Refused, Store::Error, Loader::Untrusted, DSL::Error, Adapter::Error, Runner::Error, Git::Error,
            OwnerKey::Error, NotImplementedError => e
@@ -358,36 +362,58 @@ module Wf
       detach&.restore
     end
 
-    def resume_runner(st, plan, detach)
-      Runner.new(store: st, definition: plan.definition, workflow: plan.workflow,
-                 adapter: @adapter || adapter_for(plan.definition.mux), clock: @clock, invocation_dir: @cwd,
+    def resume_runner(st, plan, detach, adapter: @adapter || adapter_for(plan.definition.mux))
+      Runner.new(store: st, definition: plan.definition, workflow: plan.workflow, adapter: adapter, clock: @clock, invocation_dir: @cwd,
                  wf_bin_dir: bin_dir, env: @env, log: @err, owner_key: plan.owner_key,
-                 stop_check: Daemon::StopFlag.new(@env), detach_check: detach, terminal: terminal?)
+                 stop_check: Daemon::StopFlag.new(@env), detach_check: detach, terminal: terminal?, key: key?)
     end
 
     # rc, unless the runner detached the run: then the daemon takes it, or
     # (slice 06) this process takes it back and carries it on as wf resume
     # does, until it ends, pauses or a later detach is taken. A run another
-    # runner took meanwhile is left to it.
+    # runner took meanwhile is left to it. One that can't be kept (it ended
+    # meanwhile, or its log can't be read or written) says why, and, when it
+    # is left with nobody holding it, how to go on.
     def handed_over(st, runner, rc, detach)
       while runner.detached?
         kept = runner.hand_over or return 0
         run = runner.run
         return held_by_another(run) if st.live?(run)
 
-        plan = Resume.prepare(store: st, run: run, trust: trust_store, cwd: @cwd, project: project.info,
-                              load_key: -> { OwnerKey.load(OwnerKey.dir(@env)) })
-        runner = resume_runner(st, plan, detach)
-        rc = st.hold_run(run, detach: true) { runner.resume(run: run, kept: kept) }
+        before = runner
+        runner = resume_runner(st, take_back(st, before), detach, adapter: before.adapter)
+        rc = st.hold_run(run, detach: terminal?) { runner.resume(run: run, kept: kept, after: before) }
       end
       rc
     rescue Store::Locked
       held_by_another(run)
-    rescue Resume::Refused => e
-      return held_by_another(run) if st.live?(run)
+    rescue StandardError => e
+      return held_by_another(run) if run && st.live?(run)
 
       @err.puts e.message
+      @err.puts Detach.gone_line(run) if run && !ended?(st, run)
       1
+    end
+
+    # How this process carries on a run the daemon could not take: as wf
+    # resume would, with the workflow's source loaded afresh; where wf resume
+    # would refuse (the source no longer trusted, the owner's key gone, git
+    # failing), with what the runner that let it go still has loaded, as it
+    # was driving the run a moment ago. Raises for a run that has ended.
+    def take_back(st, runner)
+      Resume.prepare(store: st, run: runner.run, trust: trust_store, cwd: @cwd, project: project.info,
+                     load_key: -> { OwnerKey.load(OwnerKey.dir(@env)) })
+    rescue StandardError, ScriptError
+      raise if ended?(st, runner.run) || st.live?(runner.run)
+
+      Resume::Plan.new(definition: runner.definition, workflow: runner.workflow, owner_key: runner.owner_key)
+    end
+
+    # Whether the run's log says it is over; an unreadable log does not.
+    def ended?(st, run)
+      ![:running, :paused].include?(Signatures.project(st.events(run)).state)
+    rescue Store::Error, SystemCallError
+      false
     end
 
     def held_by_another(run)
@@ -436,8 +462,8 @@ module Wf
       end
       qrun = args.first
       st, run = Detach.locate(store: -> { store }, stores: -> { stores }, qrun: qrun)
-      Detach.check!(store: st, run: run, shown: qrun, env: @env)
-      lines = Detach.move(store: st, run: run, shown: qrun, env: @env)
+      pid = Detach.check!(store: st, run: run, shown: qrun, env: @env)
+      lines = Detach.move(store: st, run: run, shown: qrun, env: @env, pid: pid)
       lines.each { |l| @out.puts l }
       0
     rescue Detach::Refused, Resume::Refused, Store::Error => e
@@ -643,7 +669,7 @@ module Wf
     # The TUI's top line, asked on every poll: the stop under way (the
     # daemon's, else the request's) with the machine's live runs still to
     # pause, the daemon's wf when it is not this one, and the runs it holds
-    # (none when it is not running), so the rest are marked in a terminal.
+    # (#daemon_held), so the rest are marked in a terminal.
     def tui_machine
       status = Daemon::Stopping.daemon_status(@env)
       stop = status&.dig("stopping") || Daemon::StopFlag.new(@env).request&.transform_keys(&:to_s)
@@ -654,9 +680,14 @@ module Wf
       nil
     end
 
-    # The [root, run] pairs the daemon holds, from its status answer (nil
-    # when it is not running: it holds none), as Views.in_terminal? takes them.
-    def daemon_held(status) = (status&.dig("held") || []).to_set { |h| [h["root"], h["run"]] }
+    # The [root, run] pairs the daemon holds, from its status answer, as
+    # Views.in_terminal? takes them: none when it is not running (status
+    # nil), and nil when it is but did not answer, so nothing is marked.
+    def daemon_held(status)
+      return status.fetch("held", []).to_set { |h| [h["root"], h["run"]] } if status
+
+      Set.new unless Daemon.lock_held?(Daemon::Paths.new(@env).lock)
+    end
 
     # The daemon's wf when it is not this one, else nil: slice 11's
     # Daemon::Version.other (daemon.json) where it is loaded, else the

@@ -92,7 +92,9 @@ module Wf
       # the run.started that follows a run.detached is not one of them.
       # detached: { at:, via: } of the latest run.detached the daemon's child
       # took, a run.started with another pid than the runner that detached
-      # (a runner that kept the run keeps its pid); nil for none.
+      # (a runner that kept the run keeps its pid), and not another
+      # terminal's (run.started's holder, where the log has it): that one is
+      # a resume; nil for none.
       def moves(events)
         resumed = 0
         detached = pending = pid = nil
@@ -101,9 +103,10 @@ module Wf
           when "run.detached" then pending = [e, pid]
           when "run.started"
             p = e["payload"] || {}
-            if pending
-              detached = { at: pending[0]["ts"], via: pending[0].dig("payload", "via") } if p["pid"] != pending[1]
-            elsif p["cause"] == "resume"
+            kept = pending && p["pid"] == pending[1]
+            if pending && !kept && p["holder"] != "terminal"
+              detached = { at: pending[0]["ts"], via: pending[0].dig("payload", "via") }
+            elsif p["cause"] == "resume" && !kept
               resumed += 1
             end
             pending = nil

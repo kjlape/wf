@@ -307,4 +307,15 @@ class TuiDaemonTest < Minitest::Test
     c.define_singleton_method(:tui_daemon_version) { |_status| "0.3.0" }
     assert_equal "0.3.0", c.send(:tui_machine).version
   end
+
+  # It holds its lock and does not answer: nothing says which runs it holds.
+  def test_a_daemon_that_does_not_answer_leaves_the_held_runs_unknown
+    assert_empty machine.held, "no daemon holds no run"
+    lock = Wf::Daemon::Paths.new(@env).lock
+    FileUtils.mkdir_p(File.dirname(lock))
+    File.open(lock, File::RDWR | File::CREAT) do |f|
+      f.flock(File::LOCK_EX)
+      assert_nil machine.held
+    end
+  end
 end

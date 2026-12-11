@@ -26,6 +26,8 @@ class DetachPromptTest < Minitest::Test
   # The request of an owner who detaches once the log has an event of type.
   Asked = Struct.new(:at, :type) do
     def request = at.events.any? { |e| e["type"] == type } ? { by: "owner", via: "command" } : nil
+    # The runner's handover: no Ctrl-C here.
+    def hold_interrupts = nil
   end
 
   # Runs until the runner lets the run go, then as the daemon resumes it.

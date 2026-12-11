@@ -216,6 +216,21 @@ class RunViewTest < Minitest::Test
     end
   end
 
+  # Another wf resume, in a terminal, took the run in the handover's window
+  # (run.started's holder): nothing moved to the daemon.
+  def test_a_detach_another_terminal_took_is_a_resume_and_no_move
+    with_store do |store, clock|
+      running(store, "r-1")
+      store.append("r-1", type: "run.started", author: "runner", payload: { "cause" => "start", "pid" => 100 })
+      detach(store, "r-1")
+      store.append("r-1", type: "run.started", author: "runner",
+                          payload: { "cause" => "resume", "pid" => 200, "holder" => "terminal" })
+      lines = detached_lines(store, "r-1", clock.now)
+      refute(lines.any? { |l| l.start_with?("detached") })
+      assert_includes lines, "resumed:  1×"
+    end
+  end
+
   def test_a_detach_the_runner_kept_shows_no_move_and_no_resume
     with_store do |store, clock|
       running(store, "r-1")

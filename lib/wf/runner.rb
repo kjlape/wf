@@ -78,6 +78,8 @@ module Wf
 
     # The exit code of a run that paused (D12).
     PAUSED_RC = 75
+    # How long the runner waits for the daemon to answer a handover.
+    HANDOVER_WAIT = 60
     # The exit code of a run left for recovery because the mux went away
     # (EX_UNAVAILABLE): no run.ended, the run is stale, as after a crash.
     LEFT_RC = 69
@@ -111,11 +113,11 @@ module Wf
     end
 
     attr_reader :store, :definition, :workflow, :adapter, :clock, :run, :request, :limits, :poll_interval,
-                :workspace, :pins, :scripts, :inputs
+                :workspace, :pins, :scripts, :inputs, :owner_key, :repo_root
 
     def initialize(store:, definition:, workflow:, adapter:, clock:, invocation_dir:, wf_bin_dir:,
                    env: ENV.to_h, log: $stderr, poll_interval: 1, scripts: ScriptRunner.new, owner_key: nil, stop_check: nil,
-                   detach_check: nil, terminal: false)
+                   detach_check: nil, terminal: nil, key: false)
       @store = store
       @definition = definition
       @workflow = workflow
@@ -138,9 +140,13 @@ module Wf
       # (DetachSignal); nil never detaches.
       @detach_check = detach_check
       @detach_check.on_ask = method(:asked_to_detach) if @detach_check.respond_to?(:on_ask=)
-      # true when wf run or wf resume runs in the owner's terminal, not as a
-      # daemon child: its start-up line then says how to detach it.
+      # true when wf run or wf resume runs in the owner's terminal, false as
+      # a daemon child (nil: not said). A terminal's start-up line says how
+      # to detach the run; run.started records which (#holder).
       @terminal = terminal
+      # true when Ctrl-\ in that terminal detaches the run (CLI#key?): only
+      # then does the hint name it, as it kills a runner that doesn't trap it.
+      @key = key
       @pins = {}
       @inputs = {}.freeze
     end
@@ -167,7 +173,7 @@ module Wf
         # dir: where wf run was invoked, so a resume from elsewhere starts there.
         started = { host: Socket.gethostname, pid: Process.pid, cause: "start", runner_version: VERSION,
                     dir: File.expand_path(@invocation_dir),
-                    request_ref: store.put_blob(request) }
+                    request_ref: store.put_blob(request), **holder }
         started[:inputs] = @inputs.transform_keys(&:to_s) unless @inputs.empty?
         append("run.started", **started)
         # Recorded resolution: replays verify the owner against this key, not
@@ -195,16 +201,20 @@ module Wf
     # recover: true when the daemon's recovery started it (cycle daemon 08):
     # run.recovered then records the step the log has open.
     # kept: the daemon's error when this process takes back a run the daemon
-    # could not take (slice 06): no stop refuses it, as the run was never let
-    # go of for good, and run.started records the error for wf detach.
-    def resume(run:, recover: false, kept: nil)
+    # could not take (slice 06; a Ctrl-C meanwhile ends it once it is back):
+    # no stop refuses it, as the run was never let
+    # go of for good, and run.started records the error for wf detach. after:
+    # the runner of this process that drove it until then; what it holds in
+    # memory is used as it is, and a mux that is down is no reason to let go
+    # of the run (its next agent step finds out).
+    def resume(run:, recover: false, kept: nil, after: nil)
       conclude do
         refuse_while_stopping! unless kept
         events = store.events(run)
         state = Signatures.project(events)
         raise Error, "run #{run} is not stale: it ended" unless state.running? || state.state == :paused
 
-        rebuild(events, run)
+        rebuild(events, run, after)
         @run = run
         @resumed = true
         if (paused = state.paused)
@@ -213,8 +223,11 @@ module Wf
         end
         append("run.recovered", by: "daemon", **@replay.recovered, last_event_at: events.last["ts"]) if recover
         append("run.started", host: Socket.gethostname, pid: Process.pid, cause: "resume", runner_version: VERSION,
-                              request_ref: store.put_blob(@request), **(kept ? { daemon_refused: kept } : {}))
-        unless kept
+                              request_ref: store.put_blob(@request), **holder, **(kept ? { daemon_refused: kept } : {}))
+        if kept
+          say "the daemon could not take #{run} (#{kept}); #{run} stays in this terminal"
+          interrupt_if_asked!
+        else
           say "run #{run} resumed: workflow #{workflow.name}, #{@replay.left} steps from the log" \
               "#{" (in #{@workspace.subdir}/)" unless @workspace.subdir.empty?}#{"; #{detach_hint}" if @terminal}"
         end
@@ -358,6 +371,9 @@ module Wf
       request = @detach_check&.request or return
       return if request[:via] == "key" && !daemon_takes_it?
 
+      # From here on Ctrl-C waits for the handover: one that broke it off
+      # would leave the run with nobody holding it.
+      @detach_check.hold_interrupts
       raise Detach.new(request, waiting: waiting)
     end
 
@@ -382,6 +398,19 @@ module Wf
       @log.puts Wf::Detach.script_line(run, script)
     end
 
+    # Once this process holds the run again: a Ctrl-C pressed during the
+    # handover now ends it, as it ends any terminal run. Interrupts are then
+    # still held, so pressing it again can't cut the ending short (but for
+    # the cleanup: #clean_up).
+    def interrupt_if_asked!
+      return unless @detach_check
+
+      raise Interrupt if @detach_check.interrupted?
+
+      @detach_check.free_interrupts
+      raise Interrupt if @detach_check.interrupted? # pressed just now
+    end
+
     # True once the run recorded run.detached: its caller leaves Store#hold,
     # then calls #hand_over.
     def detached? = !@detached.nil?
@@ -391,12 +420,13 @@ module Wf
     # child's run.started{cause: resume}. Writes no event: the lock is not
     # held. Clears the request either way, so a later signal is a new
     # attempt. Returns nil once the daemon has the run, else the daemon's
-    # error (slice 06: the caller takes the run back).
+    # error (slice 06: the caller takes the run back, and #resume says so).
     def hand_over
       answer = begin
         Daemon::Client.request(@env, { "op" => "resume", "root" => store.root, "dir" => started_dir, "run" => run,
-                                       "env" => @env.slice(*Daemon::ENV_KEYS), "recover" => false })
-      rescue Daemon::Client::Down => e
+                                       "env" => @env.slice(*Daemon::ENV_KEYS), "recover" => false },
+                               timeout: HANDOVER_WAIT)
+      rescue StandardError => e # no daemon, or a request that can't be made
         { "ok" => false, "error" => e.message }
       end
       @detach_check.clear!
@@ -405,9 +435,7 @@ module Wf
         return nil
       end
 
-      error = answer["error"].to_s.delete_prefix("wf: ")
-      say "the daemon could not take #{run} (#{error}); #{run} stays in this terminal"
-      error
+      answer["error"].to_s.delete_prefix("wf: ")
     end
 
     def ordinal(n)
@@ -463,9 +491,15 @@ module Wf
 
     def say(message) = @log.puts("wf: #{message}")
 
+    # run.started's holder: what kind of process took the run. wf detach and
+    # wf show read it to tell the daemon's child from another terminal's
+    # runner that took a run as it was handed over. A log from a wf before
+    # this, or a runner that was not told, has none.
+    def holder = { true => { holder: "terminal" }, false => { holder: "daemon" } }.fetch(@terminal, {})
+
     # How the owner moves this terminal's run to the daemon (cycle detach 07,
     # 08: the key is Ctrl-\, SIGQUIT).
-    def detach_hint = "wf detach #{run} or Ctrl-\\ moves it to the daemon"
+    def detach_hint = "wf detach #{run}#{" or Ctrl-\\" if @key} moves it to the daemon"
 
     # While a resume replays, the log only up to the step being answered: what
     # `entries`, the step cap and `shows:` saw the first time.
@@ -645,18 +679,35 @@ module Wf
                 "but the log entered :#{@replay.name(entry)} at ##{entry["seq"]}")
     end
 
-    # Rebuilds what start holds in memory, from the log only: what recall
-    # reads, and the step being left.
-    def rebuild(events, run)
-      recall(events, run)
+    # Rebuilds what start holds in memory, from the log only (or, after a
+    # runner of this process, from it): what recall reads, and the step
+    # being left.
+    def rebuild(events, run, after = nil)
+      after ? take_over(after) : recall(events, run)
       @replay = Replay.new(events)
       @calls = 0
       @cutoff = @replay.entry(0)&.fetch("seq")
       # Only agents use the mux once the run has started, so a run without
       # one resumes while the mux is down (the daemon's recovery, 08).
-      adapter.bind!.each { |w| say "warning: #{w}" } if definition.agents?
+      bind_again(after) if definition.agents?
       bound = events.find { |e| e["type"] == "workflow.bound" }
       @last = { step: nil, exit: "start", cause_ref: bound["id"], turn: 0 }
+    end
+
+    def bind_again(after)
+      adapter.bind!.each { |w| say "warning: #{w}" }
+    rescue Adapter::Error => e
+      raise unless after
+
+      say "warning: #{e.message}"
+    end
+
+    def take_over(runner)
+      @request = runner.request
+      @inputs = runner.inputs
+      @workspace = runner.workspace
+      @repo_root = runner.repo_root
+      @pins = runner.pins
     end
 
     # The request, inputs, workspace and script pins the log records.
@@ -848,9 +899,24 @@ module Wf
       return unless store.events(run).any? { |e| e["type"] == "step.entered" } # before one, nothing is set up
       return if Executors::Cleanup.finished(store.events(run))
 
-      Executors::Cleanup.new(self).call({ cause: ended.cause, reason: ended.reason, message: ended.message }.compact)
+      interruptible do
+        Executors::Cleanup.new(self).call({ cause: ended.cause, reason: ended.reason, message: ended.message }.compact)
+      end
     rescue Interrupt, StandardError => e
       say "cleanup could not be recorded: #{e.class}: #{e.message}"
+    end
+
+    # Ctrl-C cuts a cleanup short, also that of a run it ended during a
+    # handover (#interrupt_if_asked!).
+    def interruptible
+      return yield unless @detach_check&.holding_interrupts?
+
+      begin
+        @detach_check.free_interrupts
+        yield
+      ensure
+        @detach_check.hold_interrupts
+      end
     end
 
     # Pins every file a declared script's string `run:` names by relative path

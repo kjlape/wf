@@ -29,8 +29,10 @@ class AcceptanceRun
   # cycle daemon 08).
   attr_accessor :recover
   # true builds both runners as wf run and wf resume do in a terminal
-  # (Runner terminal:); nil, the default, as a daemon child.
+  # (Runner terminal:), false as a daemon child; nil, the default, says neither.
   attr_accessor :terminal
+  # Runner key:, whether that terminal's Ctrl-\ is trapped.
+  attr_accessor :key
 
   # Raised after the event script.yml's stop_after: names is in the log. It is
   # not a StandardError, so the runner cannot rescue it: the run is left with
@@ -139,7 +141,8 @@ class AcceptanceRun
     runner = Wf::Runner.new(store: store, definition: definition, workflow: definition.workflow(run.fetch("workflow")),
                             adapter: adapter, clock: clock, invocation_dir: tmp,
                             wf_bin_dir: Wf::CLI::BIN_DIR, env: { "PATH" => ENV.fetch("PATH") }, log: log,
-                            owner_key: owner_key, stop_check: stop_check, detach_check: detach_check, terminal: terminal == true)
+                            owner_key: owner_key, stop_check: stop_check, detach_check: detach_check, terminal: terminal,
+                            key: key == true)
     begin
       @rc = store.claim_run(Wf::SequenceIds.new([RUN])) { |id| runner.start(run.fetch("request"), run: id) }
     rescue Stopped
@@ -169,7 +172,7 @@ class AcceptanceRun
     runner = Wf::Runner.new(store: plain, definition: definition, workflow: definition.workflow(run.fetch("workflow")),
                             adapter: adapter, clock: clock, invocation_dir: tmp,
                             wf_bin_dir: Wf::CLI::BIN_DIR, env: { "PATH" => ENV.fetch("PATH") }, log: log,
-                            owner_key: owner_key, stop_check: stop_check, terminal: terminal == true)
+                            owner_key: owner_key, stop_check: stop_check, terminal: terminal, key: key == true)
     @resumed = runner
     plain.hold_run(RUN) { runner.resume(run: RUN, recover: recover == true) }
   end

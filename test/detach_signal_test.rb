@@ -74,6 +74,18 @@ class DetachSignalTest < Minitest::Test
     after = Signal.trap("USR1", before)
     assert_equal before, after
   end
+
+  # A daemon child's: a stray SIGUSR1 does nothing, where its default action
+  # would kill the runner.
+  def test_a_deaf_signal_is_trapped_and_asks_nothing
+    flag = Wf::DetachSignal.new(deaf: true).install
+    Process.kill("USR1", Process.pid)
+    sleep 0.05
+    assert_nil flag.request
+  ensure
+    flag&.restore
+  end
+
   # Cycle detach 08: Ctrl-\ in the run's terminal is SIGQUIT, trapped only
   # by a runner whose terminal can send it.
   def test_sigquit_asks_via_the_key_when_the_key_is_trapped
@@ -95,6 +107,44 @@ class DetachSignalTest < Minitest::Test
     Signal.trap("QUIT", before)
     Wf::DetachSignal.new(Wf::DetachSignal.signals(key: true)).install.restore
     assert_equal before, Signal.trap("QUIT", before)
+  end
+
+  # While the runner hands the run over, Ctrl-C is noted rather than raised,
+  # however often it is pressed; freed, it raises Interrupt again.
+  def test_ctrl_c_is_noted_while_interrupts_are_held
+    flag = Wf::DetachSignal.new
+    before = Signal.trap("INT", "SYSTEM_DEFAULT")
+    Signal.trap("INT", before)
+    flag.hold_interrupts
+    refute flag.interrupted?
+    3.times { Process.kill("INT", Process.pid) }
+    wait_for { flag.interrupted? }
+    assert flag.interrupted?
+    flag.hold_interrupts
+    refute flag.interrupted?, "a new handover starts afresh"
+    flag.free_interrupts
+    assert_equal before, Signal.trap("INT", before)
+  ensure
+    flag&.free_interrupts
+  end
+
+  # Subprocess spares the commands wf runs from Ctrl-\ only while this
+  # runner traps it: never a daemon child's, and still one's whose handover
+  # was refused (#clear!).
+  def test_only_a_runner_that_traps_the_key_spares_its_subprocesses
+    quit_trapped = -> { Wf::Subprocess.instance_variable_get(:@quit_trapped) ? true : false }
+    child = Wf::DetachSignal.new(Wf::DetachSignal.signals(key: false), deaf: true).install
+    refute quit_trapped.call
+    child.restore
+    terminal = Wf::DetachSignal.new(Wf::DetachSignal.signals(key: true)).install
+    terminal.hold_interrupts
+    terminal.clear!
+    terminal.free_interrupts
+    assert quit_trapped.call
+    terminal.restore
+    refute quit_trapped.call
+  ensure
+    [child, terminal].each { |s| s&.restore }
   end
 
   # The first ask is told to the listener, off the trap, once.

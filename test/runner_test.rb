@@ -393,7 +393,7 @@ class RunnerTest < Minitest::Test
   DONE_TURN = { "on_prompt" => [[{ "status" => "busy" }, { "post" => { "exit" => "done", "text" => "ok" } },
                                  { "status" => "idle" }]] }.freeze
 
-  def run_hello(script, terminal:)
+  def run_hello(script, terminal:, key: false)
     with_tmp do |tmp|
       dir = File.join(tmp, "at")
       FileUtils.mkdir_p(dir)
@@ -402,12 +402,15 @@ class RunnerTest < Minitest::Test
                  JSON.parse(JSON.generate({ "run" => { "workflow" => "fix", "request" => "do it" } }.merge(script))).to_yaml)
       work = File.join(tmp, "work")
       FileUtils.mkdir_p(work)
-      yield AcceptanceRun.new(dir, work).call { |a| a.terminal = terminal }
+      yield AcceptanceRun.new(dir, work).call { |a|
+        a.terminal = terminal
+        a.key = key
+      }
     end
   end
 
   def test_a_terminal_start_says_how_to_detach_the_run
-    run_hello(DONE_TURN, terminal: true) do |at|
+    run_hello(DONE_TURN, terminal: true, key: true) do |at|
       assert_equal 0, at.rc
       assert_includes at.log.string, "wf: r-0001 started (fix); wf detach r-0001 or Ctrl-\\ moves it to the daemon\n"
       refute_includes at.log.string, "started: workflow"
@@ -423,9 +426,19 @@ class RunnerTest < Minitest::Test
   end
 
   def test_a_terminal_resume_says_how_to_detach_the_run_at_the_end_of_its_resumed_line
-    run_hello(DONE_TURN.merge("stop_after" => { "type" => "turn.started" }), terminal: true) do |at|
+    run_hello(DONE_TURN.merge("stop_after" => { "type" => "turn.started" }), terminal: true, key: true) do |at|
       assert_equal 0, at.rc
       assert_match(/^wf: run r-0001 resumed: workflow fix, [^\n]*; wf detach r-0001 or Ctrl-\\ moves it to the daemon\n/, at.log.string)
+    end
+  end
+
+  # A terminal runner whose stdin is no tty does not trap Ctrl-\.
+  def test_without_the_key_neither_line_names_it
+    run_hello(DONE_TURN, terminal: true) do |at|
+      assert_includes at.log.string, "wf: r-0001 started (fix); wf detach r-0001 moves it to the daemon\n"
+    end
+    run_hello(DONE_TURN.merge("stop_after" => { "type" => "turn.started" }), terminal: true) do |at|
+      assert_match(/^wf: run r-0001 resumed: workflow fix, [^\n]*; wf detach r-0001 moves it to the daemon\n/, at.log.string)
     end
   end
 

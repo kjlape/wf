@@ -47,6 +47,21 @@ class InboxCLITest < Minitest::Test
     assert_equal [0, "nothing needs you\n", ""], inbox(live: false)
   end
 
+  # The daemon runs (it holds its lock) but does not answer, so nobody
+  # knows which runs are its own: none is tagged.
+  def test_a_daemon_that_does_not_answer_tags_no_run_as_in_a_terminal
+    owner_turn("r-1")
+    lock = Wf::Daemon::Paths.new(@env).lock
+    FileUtils.mkdir_p(File.dirname(lock))
+    File.open(lock, File::RDWR | File::CREAT) do |f|
+      f.flock(File::LOCK_EX)
+      _, out, = inbox
+      assert_includes out, "waiting  r-1  approve"
+      refute_includes out, "in a terminal"
+    end
+    assert_includes inbox[1], "[in a terminal]", "with no daemon running, every live run is a terminal's"
+  end
+
   def test_waiting_and_blocked_entries_exit_1
     blocked("r-777e")
     @clock.sleep(60)

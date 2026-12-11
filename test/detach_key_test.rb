@@ -170,8 +170,8 @@ class DetachKeyTest < Minitest::Test
 
   def fixture(name) = File.expand_path("fixtures/#{name}", __dir__)
 
-  # The next herdr or git call hangs for seconds.
-  def hang(seconds) = File.write(File.join(@tmp, "hang"), seconds.to_s)
+  # The next herdr or git call hangs for seconds (file: which, slow-git).
+  def hang(seconds, file: "hang") = File.write(File.join(@tmp, file), seconds.to_s)
 
   # The pid of the call that hangs, once it does.
   def in_flight
@@ -327,6 +327,72 @@ class DetachKeyTest < Minitest::Test
     type CTRL_C
     assert_interrupted(pid, run)
     assert_gone(git)
+  end
+
+  # The daemon refuses the run, after the block has run.
+  def refuse_once
+    launch = @daemon.children.method(:launch)
+    refused = false
+    @daemon.children.define_singleton_method(:launch) do |*args, **opts|
+      next launch.call(*args, **opts) if refused
+
+      refused = true
+      yield
+      { "ok" => false, "error" => "wf: refused by the test" }
+    end
+  end
+
+  def test_the_key_still_spares_a_herdr_call_once_the_run_was_taken_back
+    workflow(AGENT)
+    daemon_has_the_agents_tab
+    start_daemon
+    refuse_once {}
+    pid, run = terminal_run("build", "turn.started", slow_herdr)
+    wait_for { events(run).any? { |e| e.dig("payload", "signal") == "busy" } }
+    type DETACH_KEY
+    wait_for { @screen.include?("stays in this terminal") }
+    wait_for { events(run).any? { |e| e["type"] == "session.opened" && e.dig("payload", "adopted") } }
+    hang(1)
+    in_flight
+
+    type DETACH_KEY
+    assert_equal 0, exit_status(pid).exitstatus, @screen
+    assert_equal 2, types(run).count("run.detached")
+    refute_includes types(run), "run.ended"
+    @pids << registry.all.find { |e| e["run"] == run }&.fetch("pid")
+  end
+
+  # Ctrl-C reaches the git calls of a handover too: here one the runner
+  # makes to take the run back.
+  def test_ctrl_c_as_a_refused_run_is_taken_back_ends_it_interrupted
+    workflow(WORKTREE)
+    start_daemon
+    refuse_once { hang(100, file: "hang-list") }
+    pid, run = terminal_run("fix", "turn.started", slow_git)
+    type DETACH_KEY
+    git = in_flight
+    3.times { type CTRL_C }
+
+    assert_equal 130, exit_status(pid).exitstatus, @screen
+    assert_gone(git)
+    refute_match(/Interrupt|\.rb:\d+:in /, @screen)
+    assert_equal %w[run.detached run.started run.ended], types(run).last(3)
+    assert_equal "interrupted", events(run).last.dig("payload", "reason")
+  end
+
+  def test_ctrl_c_during_a_handover_the_daemon_takes_changes_nothing
+    start_daemon
+    spawner = @daemon.children.instance_variable_get(:@spawner)
+    test = self
+    spawner.define_singleton_method(:spawn) do |*args, **opts|
+      3.times { test.type(CTRL_C) }
+      sleep 0.1
+      super(*args, **opts)
+    end
+    pid, run = terminal_run("fix", "turn.started")
+    type DETACH_KEY
+    assert_detached(pid, run, "owner")
+    refute_match(/Interrupt|\.rb:\d+:in /, @screen)
   end
 
   # Which runners trap the key: a terminal runner on a tty only. Not one

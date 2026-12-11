@@ -55,6 +55,7 @@ The owner answered the open questions Q1 to Q8 of the first draft. The slices ca
 
 - `wf detach` sends **SIGUSR1** to the runner's pid, read from the run's lock file as `Daemon::Kill` reads it (`lib/wf/daemon/kill.rb:23`). No request file.
 - **A runner says it can be detached.** A runner from an older wf has no handler, and SIGUSR1 would kill it and leave the run stale. So a runner that traps the signal advertises it: `Store#hold` writes a third field in the lock file, `<pid> <run> detach` (readers today take only the first field). `wf detach` reads the pid and the field together and refuses a runner without the field (Q7's "older wf" line, with the version from the latest `run.started.runner_version`). It never signals a runner that doesn't advertise.
+- **Only a terminal's runner advertises and is signalled (review round).** A daemon child's lock has no `detach` field; it still traps SIGUSR1, to do nothing, since the default action would kill it. `wf detach` signals only the pid its checks passed, and checks again when another process holds the lock by then. A second `wf detach` while the first hands the run over says `wf: r-x left its terminal, but the daemon has not started it yet; check wf show r-x`, or `already in the daemon`.
 - **The trap only sets a flag.** The runner acts on the flag at the safe points that read the stop flag: `Runner#pause_if_stopping!`'s callers (the step boundary in `perform_live`, the owner step's poll loop in `Executors::Human`, and `Executors::Agent#watch_turn`). A stop request wins over a detach.
 - **One signal per route, two routes (owner-decided).** `wf detach` sends SIGUSR1 (`via: "command"`). Ctrl-\ in the run's own terminal is SIGQUIT (`via: "key"`, slice 08). There is no SIGUSR2: the TUI's `D` key, after its confirm, shells out to `wf detach <run>` (slice 10), so a TUI detach is recorded as `via: "command"`. Runners trap SIGUSR1 and SIGQUIT; the `detach` field advertises the SIGUSR1 handler. `by` is always `"owner"`.
 
@@ -62,15 +63,22 @@ The owner answered the open questions Q1 to Q8 of the first draft. The slices ca
 
 The runner records the move (Q3), leaves `Store#hold`, and sends the daemon's existing `resume` op with its own `Daemon::ENV_KEYS` env and the run's root and `run.started.dir`. The daemon's `run.started{cause: resume}` (the op's `ok`) is the agreement; then the runner prints its line and exits 0. Two holders are impossible (flock and `Resume.prepare`'s live check); nobody holds the lock only while the child spawns, and the op writes its registry entry before it spawns. If the daemon refuses or doesn't answer, the runner takes the lock back, carries on, and says `wf: the daemon could not take r-x (<error>); r-x stays in this terminal` (slice 06; owner-approved wording). `Resume.prepare` and the `resume` op are unchanged.
 
+Taking the run back does not depend on `wf resume`'s checks (review round): where they would refuse (the source no longer trusted, the owner's key gone, git failing, the mux down), the runner goes on with what it already has loaded. It can't keep a run that ended meanwhile, that another runner took, or whose log it can't read or write.
+
 ### Q3. The history event and `wf show`
 
 - A new runner event, `run.detached{by, via: "command" | "key", step, waiting: null | "agent" | "owner" | "question"}`, written by the terminal's runner under its lock just before it lets go. The projection lists it as changing no state.
 - `wf show`'s header gets `detached: <when> to the daemon (via wf detach)` or `detached: <when> to the daemon (via Ctrl-\)`, naming the route (owner-approved wording). A TUI detach goes through `wf detach`, so it reads `via wf detach`.
 - A detach is not counted in `resumed: n×`.
+- `run.started` records `holder: "terminal" | "daemon"`, the kind of process that took the run (review round). A `run.started` after a `run.detached` is a move to the daemon unless its holder is a terminal: another `wf resume` that took the run in the handover's window is a resume, and the terminal and `wf detach` say `wf: r-x is now held by another runner`. A log without `holder` reads as before.
 
 ### Q4. The key in the run's own terminal: Ctrl-\
 
 Ctrl-\, by trapping SIGQUIT in a terminal runner. No raw mode and no reader thread; the terminal stays cooked. Ctrl-C keeps its meaning. The terminal sends SIGQUIT to the runner's whole process group, so the herdr and git calls the runner makes ignore it; they stay in the group, so Ctrl-C still reaches them and git can still prompt at the terminal (`lib/wf/subprocess.rb`).
+
+Ctrl-C during a handover finishes the handover first (owner-decided, review round). If the daemon takes the run, it goes on there and the terminal prints its usual detached line. If the daemon refuses or doesn't answer, the runner takes the run back and ends it `interrupted`. Pressing it again changes nothing, except that it cuts the run's cleanup short, as ever.
+
+Where Ctrl-\ isn't trapped (stdin isn't a tty), the start-up and resumed lines leave the key out: `wf detach r-x moves it to the daemon` (owner-approved wording, review round).
 
 ### Q5. The TUI: marker and key
 
@@ -79,7 +87,7 @@ Ctrl-\, by trapping SIGQUIT in a terminal runner. No raw mode and no reader thre
 
 ### Q6. What `wf detach` does while it waits
 
-- Immediate cases (waiting on an agent, on the owner, between steps): `wf detach` waits up to about 30 s for the daemon to take the run, then prints the pitch's two lines.
+- Immediate cases (waiting on an agent, on the owner, between steps): `wf detach` waits up to about 30 s for the daemon to take the run, then prints the pitch's two lines. Out of time before the runner has let go: `wf: r-x's runner did not hand it to the daemon within 30 s; it moves at its next safe point`. Out of time after: `wf: r-x left its terminal, but the daemon has not started it yet; check wf show r-x` (owner-approved wording, review round).
 - A script running: it returns at once, exit 0, with the "moves to the daemon when the script ends" line.
 - When several refusals apply, the run's own state is reported before "the daemon is not running".
 

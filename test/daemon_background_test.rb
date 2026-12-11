@@ -150,7 +150,7 @@ class DaemonBackgroundTest < Minitest::Test
     refute_equal Process.pid, pid
 
     assert store.live?(run)
-    assert_equal "#{pid} #{run} detach", File.read(store.run_lock_path(run)).strip
+    assert_equal "#{pid} #{run}", File.read(store.run_lock_path(run)).strip
 
     status = Wf::Daemon::Client.request(@env, { "op" => "status" })
     held = status["held"].find { |h| h["run"] == run } or flunk("status does not list #{run}")
@@ -293,7 +293,7 @@ class DaemonBackgroundTest < Minitest::Test
     @pids << entry["pid"]
     refute_equal first, entry["pid"]
     assert_equal [run, store.root, @repo], entry.values_at("run", "root", "dir")
-    assert_equal "#{entry["pid"]} #{run} detach", File.read(store.run_lock_path(run)).strip
+    assert_equal "#{entry["pid"]} #{run}", File.read(store.run_lock_path(run)).strip
     assert_equal 2, store.events(run).count { |e| e["type"] == "run.started" }
 
     code, _out, err = wf("resume", run, "--background")
