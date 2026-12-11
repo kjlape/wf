@@ -1,40 +1,41 @@
 # frozen_string_literal: true
 
 require "time"
-require_relative "../store"
-require_relative "../signatures"
-require_relative "../actions/reply"
 require_relative "answers"
+require_relative "kinds"
 require_relative "outcome"
 
 module Wf
   module Hooks
     # The poll phase of a pass (slice 03): one poll call with every open item
     # of the hook, those the adapter says are gone tracked no more; each item's
-    # signals go through Answers, and its answer is recorded with
-    # Actions::Reply as the owner's, signed with the owner key, with via {hook,
-    # author, url} (url: the remote item's). An answer to a run that isn't live
-    # is held on the item as pending until a pass finds the run live and the
-    # question still open (O4). Until then each poll that reads the item
-    # decides it again, so it follows what its author says now, and no one
-    # else's answer replaces it while it stands; a poll that can't read it
-    # leaves it held, and nothing is signed.
+    # signals go through its kind's rules (Kinds::Kind#decide), and its answer
+    # is recorded by its kind, with via {hook, author, url} (url: the remote
+    # item's). One the kind can't record yet (a run that isn't live, O4) is
+    # held on the item as pending until a pass can and the item is still open.
+    # Until then each poll that reads the item decides it again, so it follows
+    # what its author says now, and no one else's answer replaces it while it
+    # stands; a poll that can't read it leaves it held, and nothing is signed.
     class Poll
-      ANSWERED = "the question was already answered"
-      CLOSED = "the question was already closed"
       HELD = "an answer is already held"
       DROPPED = format(Outcome::DROPPED, why: Answers::NOT_WHITELISTED)
+
+      NOTHING_READ = Kinds::Reading.new(signals: [].freeze, posts: nil)
 
       # Answers recorded, and answers newly held, by this run.
       attr_reader :answered, :held
 
-      # failed: told each Failed: the poll's, or an item's it could not read.
-      def initialize(hook, state:, call:, clock:, key:, now:, failed:)
+      # What the rules need of each kind of signal.
+      THUMB = %w[key comment_id by at].freeze
+      FIELDS = { "comment" => %w[key id author text at].freeze, "thumbs_up" => THUMB, "thumbs_down" => THUMB }.freeze
+
+      # kinds: the pass's Kinds::Pass. failed: told each Failed: the poll's, or
+      # an item's it could not read.
+      def initialize(hook, state:, call:, kinds:, now:, failed:)
         @hook = hook
         @state = state
         @call = call
-        @clock = clock
-        @key = key
+        @kinds = kinds
         @now = now
         @failed = failed
         @answered = 0
@@ -44,29 +45,48 @@ module Wf
       # A failed poll is the hook failing, and leaves its items for the next
       # pass.
       def run
-        tracked = @state.tracked
-        signals = tracked.empty? ? {} : poll(tracked)
-        signals.each { |key, list| item_pass(key, tracked[key], first_seen(tracked[key], list)) }
-        @state.items.each { |key, item| gone_pass(key, item) if item["gone_at"] && item["pending"] }
+        tracked = @state.tracked.select { |_, item| @kinds.of(item) }
+        readings = tracked.empty? ? {} : poll(tracked)
+        readings.each { |key, reading| in_turn(tracked[key]) { |kind| item_pass(kind, key, tracked[key], reading) } }
+        @state.items.each do |key, item|
+          in_turn(item) { |kind| gone_pass(kind, key, item) } if item["gone_at"] && item["pending"]
+        end
         self
       end
 
       private
 
-      # The signals by key of every item the poll could read; an item the
+      # Yields the item's kind, in its turn; an item of none is left alone.
+      def in_turn(item)
+        kind = @kinds.of(item) or return
+        @kinds.turn(kind) { yield kind }
+      end
+
+      # The Reading by key of every item the poll could read; an item the
       # adapter says is gone is noted.
       def poll(items)
-        result = @call.call("poll", { items: items.map { |key, item| { key: key, ref: item["ref"] } } })
+        protocol = items.values.map { |item| @kinds.of(item).protocol }.max
+        asked = items.filter_map { |key, item| in_turn(item) { |kind| request(kind, key, item, protocol) } }
+        result = @call.call("poll", { items: asked }, protocol: protocol)
         raise Failed, "poll: no signals" unless result["signals"].is_a?(Array)
 
         unread = unread(result["errors"] || {}, items)
         gone = Array(result["gone"]) & items.keys
         gone.each { |key| @state.gone!(key, at: @now) }
         @state.save
-        by_key(result["signals"], items.keys - gone - unread)
+        posts = result["posts"].is_a?(Hash) ? result["posts"] : {}
+        by_key(result["signals"], asked.map { |a| a[:key] } - gone - unread).to_h do |key, signals|
+          [key, Kinds::Reading.new(signals: first_seen(items[key], signals), posts: posts[key])]
+        end
       rescue Failed => e
         @failed.(e)
         {}
+      end
+
+      # The item as the poll at this protocol asks for it.
+      def request(kind, key, item, protocol)
+        asked = { key: key, ref: item["ref"] }
+        protocol > 1 ? { **asked, kind: kind.name, **kind.poll_fields(key, item) } : asked
       end
 
       # The keys of the items the adapter could not read (errors, key =>
@@ -96,9 +116,8 @@ module Wf
       # the rules can't read is the adapter's fault: the hook is failing,
       # rather than wf guess.
       def checked(signal)
-        fields = { "comment" => %w[key id author text at], "thumbs_up" => %w[key comment_id by at] }
         raise ArgumentError unless signal.is_a?(Hash)
-        return unless (names = fields[signal["kind"]])
+        return unless (names = FIELDS[signal["kind"]])
 
         signal = signal.merge("text" => signal["text"] || "", "author" => signal["author"] || (signal["option"] && ""))
         return if signal["kind"] == "comment" ? signal["author"].nil? : signal["by"].nil?
@@ -110,15 +129,16 @@ module Wf
         raise Failed, "poll: not a signal: #{JSON.generate(signal)[0, 80]}"
       end
 
-      # A 👍 the adapter timed by its poll (at_is_poll_time) keeps the first at
+      # A 👍 or 👎 the adapter timed by its poll (at_is_poll_time) keeps the first at
       # wf saw for it; one no longer reported is forgotten.
       def first_seen(item, signals)
         seen = item["first_seen"] || {}
         kept = {}
         signals = signals.map do |s|
-          next s unless s["kind"] == "thumbs_up" && s["at_is_poll_time"]
+          next s unless s["kind"] != "comment" && s["at_is_poll_time"]
 
           id = "#{s["comment_id"]} #{s["by"].downcase}"
+          id += " down" if s["kind"] == "thumbs_down"
           s.merge("at" => kept[id] = seen[id] || s["at"])
         end
         kept.empty? ? item.delete("first_seen") : item["first_seen"] = kept
@@ -127,26 +147,25 @@ module Wf
 
       # One item's signals: the ignored ones noted, its answer recorded, held
       # or noted; one held before that they no longer give is dropped. A held
-      # answer whose question ended stays held, for the close phase (05).
-      def item_pass(key, item, signals)
-        with_question(key, item) do |store, run, question, open|
-          held = item["pending"]
-          decided = Answers.decide(signals, whitelist: @hook.whitelist, options: question[:options].size,
-                                            held: held && { author: held.dig("via", "author"), since: held["since"] || held["at"] })
-          decided[:ignored].each { |i| note(key, i[:id], i[:author], held && i[:why] == Answers::TAKEN ? HELD : i[:why]) }
-          answer = decided[:answer] or next item.delete("pending")
-          next note_late(key, question, answer) unless open || held
+      # answer whose item ended stays held, for the close phase (05).
+      def item_pass(kind, key, item, reading)
+        target = kind.open(key, item) or return
+        held = item["pending"]
+        decided = kind.decide(reading.signals, target,
+                              held: held && { author: held.dig("via", "author"), since: held["since"] || held["at"] })
+        decided[:ignored].each { |i| note(key, i[:id], i[:author], held && i[:why] == Answers::TAKEN ? HELD : i[:why]) }
+        answer = decided[:answer] or return item.delete("pending")
+        return note_late(kind, key, target, answer) unless target.open || held
 
-          via = { "hook" => @hook.name, "author" => answer[:author], "url" => item["url"] }
-          said = { "text" => answer[:text], "pick" => answer[:pick], "via" => via, "at" => answer[:at],
-                   "since" => decided[:since] }
-          open ? record(store, run, key, item, said, answer[:id]) : hold(item, said)
-        end
+        via = { "hook" => @hook.name, "author" => answer[:author], "url" => item["url"] }
+        said = { "text" => answer[:text], "pick" => answer[:pick], "via" => via, "at" => answer[:at],
+                 "since" => decided[:since] }
+        target.open ? record(kind, key, item, said, reading, answer[:id]) : hold(item, said)
       end
 
       # An answer held on an item since gone, which will have no signals ever
       # again: recorded or held on as it is, if its author still counts.
-      def gone_pass(key, item)
+      def gone_pass(kind, key, item)
         held = item["pending"]
         author = held.dig("via", "author")
         unless @hook.whitelist.any? { |w| w.casecmp?(author) }
@@ -154,58 +173,25 @@ module Wf
           return note(key, "pending", author, DROPPED)
         end
 
-        with_question(key, item) do |store, run, _, open|
-          record(store, run, key, item, held, "pending") if open
-        end
+        record(kind, key, item, held, NOTHING_READ, "pending") if kind.open(key, item)&.open
       end
 
-      # Yields the item's question, with its store and run and whether it can
-      # be answered. Not a question neither open nor the last one closed (its
-      # log is gone, or it ended a while ago): that is left for the close
-      # phase (05).
-      def with_question(key, item)
-        id = key.split("@", 2).first
-        run = id.split(":", 2).first
-        store = Store.new(item["root"], clock: @clock)
-        projected = projected(store, run) or return
-        question = [projected.question, projected.closed_question].compact.find { |q| q[:id] == id } or return
-
-        yield store, run, question, projected.question.equal?(question) && !question[:answer_seq]
-      rescue Store::Error, SystemCallError
-        nil # the run's store can't be read now; the next pass tries again
+      def note_late(kind, key, target, answer)
+        why = kind.late(key, target, answer) and note(key, answer[:id], answer[:author], why)
       end
 
-      # nil when the run's log can't be read now; the next pass tries again.
-      def projected(store, run)
-        Signatures.project(store.events(run))
-      rescue StandardError
-        nil
-      end
-
-      # An answer to a question already answered or closed is noted, unless it
-      # is the one this hook recorded, still reported by the service.
-      def note_late(key, question, answer)
-        via = question[:via] || {}
-        return if [via[:hook], via[:author]] == [@hook.name, answer[:author]]
-
-        note(key, answer[:id], answer[:author], question[:answer_seq] ? ANSWERED : CLOSED)
-      end
-
-      # Records the answer if its run is live, else holds it on the item. A
-      # refusal is noted by its first line, unless the run just stopped.
-      def record(store, run, key, item, held, id)
-        return hold(item, held) unless store.live?(run)
-
-        result = Actions::Reply.call(store: store, run: run, text: held["text"], key: @key, pick: held["pick"],
-                                     via: held["via"], question: key.split("@", 2).first)
-        refused = result.is_a?(Actions::Reply::Rejected)
-        return hold(item, held) if refused && !store.live?(run)
+      # Has the kind record the answer, or holds it on the item. A refusal is
+      # noted.
+      def record(kind, key, item, held, reading, id)
+        result = kind.record(key, item, held, reading)
+        return if result.nil?
+        return hold(item, held) if result == :hold
 
         item.delete("pending")
         @state.save
-        return @answered += 1 unless refused
+        return @answered += 1 if result == :recorded
 
-        note(key, id, held.dig("via", "author"), result.message.lines.first.strip)
+        note(key, id, held.dig("via", "author"), result)
       end
 
       def hold(item, held)

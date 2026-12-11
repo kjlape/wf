@@ -66,12 +66,14 @@ module Wf
       def ok! = @data["error"] = @data["failing_since"] = nil
       def polled!(at) = @data["last_poll"] = at
 
-      # Items (slice 02): key (<run>:<seq>@<project>) => {root, ref, url,
-      # forwarded_at}. root is the project's state root, the run's real home.
+      # Items (slice 02): key (a question's: <run>:<seq>@<project>) => {root,
+      # ref, url, forwarded_at, kind}. root is the project's state root, the
+      # run's real home. kind (Kinds::Kind#name) is left out for a question, as
+      # before there were others.
       def items = @data["items"] ||= {}
 
-      # Not forwarded (02b): key => the adapter's reason, for each open
-      # question the last forward phase to finish could not send. Not the
+      # Not forwarded (02b): key => the adapter's reason, for each item
+      # the last forward phase to finish could not send. Not the
       # hook failing. Absent when empty.
       def not_forwarded = @data["not_forwarded"] || {}
 
@@ -96,8 +98,10 @@ module Wf
       # The items still on their service and not closed, as key => item.
       def tracked = items.reject { |_, item| item["closed_at"] || item["gone_at"] }
 
-      def forwarded!(key, root:, ref:, url:, at:)
+      def forwarded!(key, root:, ref:, url:, at:, kind: Kinds::Question::NAME)
         items[key] = { "root" => root, "ref" => ref, "url" => url, "forwarded_at" => at }
+        items[key]["kind"] = kind unless kind == Kinds::Question::NAME
+        items[key]
       end
 
       # Answers (slice 03). Ignored replies, newest last: [{key, author, why,
