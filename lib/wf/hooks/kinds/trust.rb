@@ -15,7 +15,7 @@ module Wf
       # A request to trust a workflow, for the runs `wf run` refused (Waiting).
       # Its key is <request id>@<project>. A 👍 from the hook's whitelist on its
       # "React here" trusts the code it's about, and starts every run waiting
-      # for that. (A 👎 only keeps a later 👍 from counting: 15 acts on it.)
+      # for that. A 👎 there declines those of them that wait on the request.
       #
       # Besides every item's fields, its item has: digest, the code it's about;
       # runs, the ids of those it shows; posts, what the adapter said of wf's
@@ -34,6 +34,8 @@ module Wf
         STARTED = "%<how>s. Started run %<run>s."
         NOT_STARTED = "%<how>s, but the run didn't start: %<why>s"
         SEVERAL = "%<how>s. Started %<n>d of %<all>d runs."
+        DECLINED = "Declined via %<hook>s (%<author>s). Nothing was trusted or started."
+        DECLINED_VIA_OTHER = "Declined via %<hook>s. Nothing was trusted or started."
         EXPIRED = "Expired after 7 days. Nothing was trusted or started."
         GONE = "Closed: the project isn't where it was any more. Nothing was trusted or started."
 
@@ -46,6 +48,7 @@ module Wf
 
         # Why a held answer is dropped.
         WHY_VIA = "the workflow was approved via %<hook>s"
+        WHY_DECLINED = "the request was declined via %<hook>s"
         WHY_ELSEWHERE = "the workflow was approved on another project's request"
         WHY_TRUSTED = "the workflow was trusted in wf"
         WHY_EXPIRED = "the request expired"
@@ -120,21 +123,21 @@ module Wf
 
         def decide(signals, _target, held:) = Reactions.decide(signals, whitelist: @hook.whitelist, held: held)
 
-        # Trusts the code the item shows, and starts the runs, only if: a
-        # daemon is there to start them (else it's held); all of wf's posts
+        # A 👎 declines the request. A 👍 trusts the code the item shows, and
+        # starts the runs, only if: a daemon is there to start them (else it's held); all of wf's posts
         # still read as sent; a run that waits is still at that code; and wf
         # still has that code. Nil otherwise, which changes nothing.
         def record(key, item, said, reading)
           return format(Outcome::DROPPED, why: WHY_DELETED) if item["gone_at"]
-          return undecided(item) unless said["pick"] == Reactions::APPROVE
+          request = find(key, item) or return undecided(item)
+          return decline(request, said["via"]) || undecided(item) if said["pick"] == Reactions::DECLINE
           return :hold unless daemon?
 
           as_sent = as_sent?(item, reading.posts)
           return if as_sent.nil?
           return undecided(item) unless as_sent
 
-          request = find(key, item)
-          return undecided(item) unless request && current?(request)
+          return undecided(item) unless current?(request)
 
           approve(request, said["via"]) || undecided(item)
         end
@@ -147,6 +150,7 @@ module Wf
           case request["ended"]
           when "trusted" then closing_trusted(request)
           when "expired" then trusted?(request) ? closing_trusted(request) : closing("expired", EXPIRED, WHY_EXPIRED)
+          when "declined" then closing_declined(request)
           when "gone" then closing("gone", GONE, WHY_GONE)
           end
         end
@@ -225,7 +229,7 @@ module Wf
           item["posts"] = { **item["posts"].to_h, **posts } if posts.is_a?(Hash) && posts.any?
         end
 
-        # A 👍 that changes nothing now. What's held isn't held on.
+        # A reaction that changes nothing now. What's held isn't held on.
         def undecided(item)
           item.delete("pending")
           nil
@@ -249,6 +253,9 @@ module Wf
           waiting.startable(request["digest"], [request]).any? { |_, run| starter.ready?(request, run) }
         end
 
+        # Nothing once the code is trusted: its runs start, if they haven't yet.
+        def decline(request, via) = waiting.decline!(request, via) { |r| !trusted?(r) } && :recorded
+
         # What was sent is trusted, never what's there now: the digest the
         # request has, of the code wf kept as it was sent. The request says
         # it's approved before that, so a pass cut short in between can be
@@ -256,7 +263,7 @@ module Wf
         def approve(request, via)
           request = waiting.approve!(request, via) or return
           note = format(NOTE, at: @clock.now.iso8601, hook: via["hook"], author: via["author"], url: via["url"])
-          trust.trust!(request["digest"], note: note.strip) unless trusted?(request)
+          waiting.approved(request) { trusted?(request) || trust.trust!(request["digest"], note: note.strip) } or return
           start(request)
           :recorded
         end
@@ -302,6 +309,11 @@ module Wf
           via = via.transform_keys(&:to_sym)
           how = format(via[:hook] == @hook.name ? APPROVED : APPROVED_VIA_OTHER, via)
           closing("trusted", started(how, request), format(WHY_VIA, via), via)
+        end
+
+        def closing_declined(request)
+          via = request["declined"].transform_keys(&:to_sym)
+          closing("declined", format(via[:hook] == @hook.name ? DECLINED : DECLINED_VIA_OTHER, via), format(WHY_DECLINED, via), via)
         end
 
         # What trusting the workflow started. A run typed by hand meanwhile

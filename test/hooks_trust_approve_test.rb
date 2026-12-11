@@ -114,13 +114,6 @@ class HooksTrustApproveTest < Minitest::Test
     assert_equal 2, state.ignored.size
   end
 
-  def test_an_earlier_thumbs_down_means_no_thumbs_up_counts
-    asked
-    said(down(minute: 1), up(minute: 2))
-    assert_empty one_pass
-    assert_nothing
-  end
-
   def test_it_does_not_count_where_the_hook_no_longer_sends_trust_requests
     asked
     said(up)
@@ -301,7 +294,7 @@ class HooksTrustApproveTest < Minitest::Test
     said(up)
     assert_raises(Interrupt) { one_pass(kinds: kinds(before: -> { raise Interrupt })) }
     assert_nothing
-    said(down)
+    said
     assert_empty one_pass
     assert_nothing
     said(up)
@@ -373,18 +366,6 @@ class HooksTrustApproveTest < Minitest::Test
     one_pass
     @daemon = Daemon.new(@env)
     said
-    assert_empty one_pass
-    assert_nothing
-    assert_nil item["pending"]
-  end
-
-  def test_a_held_one_whose_giver_then_declines_trusts_nothing
-    asked
-    daemon_down
-    said(up)
-    one_pass
-    @daemon = Daemon.new(@env)
-    said(up(minute: 1), down(minute: 2))
     assert_empty one_pass
     assert_nothing
     assert_nil item["pending"]

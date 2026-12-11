@@ -21,7 +21,8 @@ module Wf
   #   refused_at (when a run was last refused that it was open for already),
   #   sent_at (nil until a hook sent it), ended (how, nil while it's open:
   #   "trusted" once trusting it has left no run waiting or starting;
-  #   "expired"; or "gone", its runs' directories) and ended_at, approved (how
+  #   "expired"; "gone", its runs' directories; or "declined") and ended_at,
+  #   declined (through which hook, {hook, author, url, at}), approved (how
   #   a 👍 approved it, {hook, author, url, at}; or {request, at} when that was
   #   on another project's; it's trusted only after that), and runs, each:
   #     id "w-<n>", dir, workflow, request, inputs, branch (or nil), asked_by
@@ -171,6 +172,29 @@ module Wf
         others = startable(ours["digest"], requests).map(&:first).uniq - [ours]
         others.each { |r| r["approved"] ||= { "request" => ours["id"], "at" => now } }
         ours.merge!("approved" => { **via, "at" => now })
+      end
+    end
+
+    # Declines a request through a hook (via: as #approve!'s), and every run
+    # that waits on it, if it's open, none of them is being started, and the
+    # block, given the request under the lock, says it may. The request, or nil.
+    def decline!(request, via)
+      change do |requests|
+        ours = current(requests, request)
+        next unless ours && ours["ended"].nil? && held(ours).none? { |r| r["state"] == "starting" } && yield(ours)
+
+        held(ours).each { |run| run["state"] = "declined" }
+        ours.merge!("declined" => { **via, "at" => now }, "ended" => "declined", "ended_at" => now)
+      end
+    end
+
+    # Calls the block, which is to trust the code, if a request that #approve!
+    # marked is open still: what it does, or nil. Under the lock, so that a
+    # decline comes before it or not at all.
+    def approved(request)
+      change do |requests|
+        ours = current(requests, request)
+        yield if ours && ours["ended"].nil? && ours["approved"]
       end
     end
 
@@ -395,7 +419,7 @@ module Wf
     def request?(r)
       r.is_a?(Hash) && text?(r, "id", "root", "project", "digest", "opened_at") &&
         text_or_nil?(r, "refused_at", "sent_at", "ended", "ended_at") &&
-        (r["approved"].nil? || (r["approved"].is_a?(Hash) && text_or_nil?(r["approved"], "hook", "author", "url", "request"))) &&
+        r.values_at("approved", "declined").compact.all? { |how| how.is_a?(Hash) && text_or_nil?(how, "hook", "author", "url", "request") } &&
         r["id"].match?(ID) && r["digest"].match?(Trust::DIGEST) && r["runs"].is_a?(Array) && r["runs"].all? { |x| run?(x) }
     end
 

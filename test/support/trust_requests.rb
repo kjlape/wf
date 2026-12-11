@@ -73,6 +73,7 @@ module TrustRequests
   def states = waiting.requests.flat_map { |r| r["runs"] }.to_h { |run| [run["request"], run["state"]] }
   def key(project = "acme/storefront") = "#{request(project)["id"]}@#{project}"
   def state(name = "github") = Wf::Hooks::State.read(name, @env)
+  def ended = waiting.requests.map { |r| r["ended"] }
   def item(name = "github") = state(name).items[key]
   def minutes(n) = @clock.sleep(n * 60)
 
@@ -89,12 +90,14 @@ module TrustRequests
   end
 
   # One pass of a hook: what it closed items with, [[key's project, text]].
-  # It raises what made the hook fail.
+  # @sent: the items it sent. It raises what made the hook fail.
   def one_pass(name: "github", sends: %w[trust], kinds: Wf::Hooks::Kinds::ALL, whitelist: %w[octocat])
     closed = []
+    @sent = []
     call = lambda do |_hook, verb, body, **|
       body = JSON.parse(JSON.generate(body))
       closed << [body.dig("item", "key").split("@").last, body["outcome"]["text"]] if verb == "close"
+      @sent << body["item"] if verb == "forward"
       reply = @answers.fetch(verb) { answer(verb, body) }
       raise reply if reply.is_a?(Exception)
 
