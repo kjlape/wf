@@ -59,6 +59,7 @@ class TrustTest < Minitest::Test
     dir = File.join(@tmp, project.tr("/", "-"))
     FileUtils.mkdir_p(dir)
     File.write(File.join(dir, "workflow.rb"), source)
+    origin(dir, project)
     requests.each do |request|
       Wf::Waiting.new(@env, clock: Wf::FakeClock.new)
                  .keep(root: "/roots/#{project}", project: project, dir: dir, workflow: "fix", request: request, inputs: {},

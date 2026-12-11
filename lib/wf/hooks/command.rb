@@ -57,6 +57,9 @@ module Wf
           @out.puts "#{cols.zip(widths).map { |c, w| c.ljust(w) }.join("  ")}  #{health.detail}"
           health.notes.each { |line| @out.puts "  #{line}" }
         end
+        Waiting.new(@env, clock: @clock).damaged.each do |path|
+          @out.puts "wf: #{Config.tilde(path, @env)} is damaged, so the runs it kept wait no more; delete it once you have looked"
+        end
         rows.any? { |*, health| health.failing? } ? 1 : 0
       end
 

@@ -45,6 +45,7 @@ class HooksTrustTest < Minitest::Test
 
   # `wf run` refuses a run.
   def refused(words, project: "acme/storefront", dir: checkout("storefront"), code: @code, workflow: "fix", **over)
+    origin(dir, project) if File.directory?(dir)
     waiting.keep(root: root(project), project: project, dir: dir, workflow: workflow, request: words, inputs: {}, bundle: code, **over)
   end
 
@@ -267,6 +268,42 @@ class HooksTrustTest < Minitest::Test
     assert_equal [1, {}], [sent.size, state.not_forwarded]
   end
 
+  # -- ten a day --
+
+  LIMIT = "10 trust requests were sent for this project in the last day"
+
+  def test_the_eleventh_request_of_a_day_is_not_sent
+    11.times { |n| refused("add a button", root: "/roots/#{n}") }
+    refused("add a page", project: "example/app", dir: checkout("app"))
+    late = waiting.requests[10]
+    %w[one two].each do |name|
+      assert_nil pass(name: name)
+      assert_equal waiting.requests.map { |r| key(r) } - [key(late)], sent.map { |i| i["key"] }
+      assert_equal({ key(late) => LIMIT }, state(name).not_forwarded)
+    end
+    assert_nil waiting.requests[10]["sent_at"]
+    days(1.1)
+    pass(name: "one")
+    assert_equal [key(late)], sent.map { |i| i["key"] }
+  end
+
+  def test_one_the_hook_refuses_is_not_one_of_the_ten
+    refused("add a button")
+    @answers["forward"] = Wf::Hooks::Refused.new("no repo for acme/storefront")
+    pass
+    assert_nil request["sends"]
+    @answers["forward"] = ->(_) { { "too_long" => true } }
+    pass
+    assert_nil request["sends"]
+    # One that may have been posted is.
+    @answers["forward"] = Wf::Hooks::TimedOut.new("no result in 60s")
+    2.times { pass }
+    assert_equal 1, request["sends"].size
+    @answers["forward"] = half_made
+    pass
+    assert_equal 1, request["sends"].size
+  end
+
   # An adapter may have posted some of it, or all: then what it posts next has
   # to be the rest of the same thing.
   def test_what_is_sent_again_after_a_failure_is_what_was_sent_before
@@ -369,11 +406,11 @@ class HooksTrustTest < Minitest::Test
 
   def test_what_its_posts_say_is_kept
     refused("add a button")
-    @answers["forward"] = { "ref" => "ref", "url" => "u", "posts" => { "item" => "a", "react" => "b" } }
+    @answers["forward"] = { "ref" => "ref", "url" => "u", "posts" => { "item" => "a", "react" => "b" }, "parts" => 1 }
     pass
     assert_equal({ "item" => "a", "react" => "b" }, item["posts"])
     refused("rename the menu")
-    @answers["add"] = { "posts" => { "added w-2" => "c" } }
+    @answers["add"] = { "posts" => { "added w-2" => "c" }, "parts" => 1 }
     pass
     assert_equal({ "item" => "a", "react" => "b", "added w-2" => "c" }, item["posts"])
   end
@@ -397,6 +434,30 @@ class HooksTrustTest < Minitest::Test
     started(why: { "add a button" => "wf: no workflow :fix" })
     pass
     assert_equal ["Trusted in wf, but the run didn't start: no workflow :fix"], closed
+  end
+
+  def test_a_run_that_may_have_started_is_said
+    refused("add a button")
+    pass
+    waiting.claim(request, request["runs"][0])
+    started
+    pass
+    assert_equal ["Trusted in wf. The run may have started: wf stopped while it was starting"], closed
+  end
+
+  def test_a_run_of_several_that_may_have_started_is_said
+    refused("add a button")
+    refused("raise the limit")
+    pass
+    waiting.claim(request, request["runs"][0])
+    started
+    pass
+    assert_equal [<<~TEXT.chomp], closed
+      Trusted in wf. Started 1 of 2 runs.
+
+      - may have started: fix, "add a button": wf stopped while it was starting
+      - r-1: fix, "raise the limit"
+    TEXT
   end
 
   def test_a_run_whose_workflow_changed_is_said
@@ -463,7 +524,7 @@ class HooksTrustTest < Minitest::Test
     assert_equal 4, lines.size
     assert_equal '- r-1: fix, "ask <U+0040>octocat in <U+0023>42 <U+003C>!-- <U+0060>x<U+0060> <U+005B>a<U+005D>(https<U+003A>//b) ' \
                  '<U+007E><U+007E>no<U+007E><U+007E> snake_case - r-9: fix<U+202E>"', lines[2]
-    assert_equal "- not started: <U+002A>bold<U+002A>, \"#{"x" * 199}…\": <U+005F>why<U+005F> #{"y" * 193}…", lines[3]
+    assert_equal "- not started: <U+002A>bold<U+002A>, \"#{"x" * 199}…\": its reason stays on the machine, in wf's output", lines[3]
   end
 
   def test_it_expires_after_seven_days_and_its_runs_never_start

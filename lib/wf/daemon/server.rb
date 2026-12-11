@@ -11,7 +11,7 @@ module Wf
     class Server
       OPS = {}
       # Ops refused while a graceful stop is under way (09).
-      REFUSED_WHILE_STOPPING = %w[start resume].freeze
+      REFUSED_WHILE_STOPPING = %w[start start_waiting resume].freeze
       # How long the loop waits for a connection before its per-tick work;
       # a wake (#stop, #request_stop, a child's exit: ChildWake) ends the
       # wait early.

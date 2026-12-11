@@ -68,6 +68,19 @@ module WfTestHelpers
     File.join(dir, ".wf")
   end
 
+  # Makes a directory a checkout of that project, as its origin says: with no
+  # `git init`, which takes time.
+  def origin(dir, project)
+    %w[objects refs].each { |part| FileUtils.mkdir_p(File.join(dir, ".git", part)) }
+    File.write(File.join(dir, ".git", "HEAD"), "ref: refs/heads/main\n")
+    File.write(File.join(dir, ".git", "config"), <<~GIT)
+      [core]
+        repositoryformatversion = 0
+      [remote "origin"]
+        url = https://git.invalid/#{project}.git
+    GIT
+  end
+
   # The views print paused times in local time; UTC keeps expectations fixed.
   def in_utc
     tz = ENV.fetch("TZ", nil)

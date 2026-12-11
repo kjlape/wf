@@ -47,6 +47,7 @@ class WaitingStartTest < Minitest::Test
   end
 
   def keep(request, project: "acme/storefront", dir: checkout("a"), code: @code, **over)
+    origin(dir, project) unless dir.include?("\0")
     waiting.keep(root: File.join(@tmp, "roots", project), project: project, dir: dir, workflow: "fix", request: request,
                  inputs: {}, bundle: code, **over)
   end
@@ -73,7 +74,7 @@ class WaitingStartTest < Minitest::Test
     outcomes = start(run_env: { "PATH" => "/bin" })
     assert_equal [["acme/storefront", "one", :started], ["acme/storefront", "two", :started],
                   ["example/app", "three", :started]], said(outcomes)
-    assert_equal({ "op" => "start", "root" => File.join(@tmp, "roots/acme/storefront"), "dir" => File.join(@tmp, "a"),
+    assert_equal({ "op" => "start_waiting", "waiting" => "#{requests[0]["id"]}/w-1", "root" => File.join(@tmp, "roots/acme/storefront"), "dir" => File.join(@tmp, "a"),
                    "workflow" => "fix", "request" => "one", "inputs" => { "pr" => "42" }, "env" => { "PATH" => "/bin" },
                    "digest" => @code.digest }, asked.first)
     assert_equal %w[started started started], states.values
@@ -130,8 +131,32 @@ class WaitingStartTest < Minitest::Test
     assert_equal %i[failed failed failed], start.map(&:state)
     assert_empty asked
     assert_equal "#{@tmp}/gone is gone", why["dir"]
-    assert_equal "no workflow for nofile", why["file"]
+    assert_equal "no workflow for acme/storefront", why["file"]
     assert_match(/\Aworkflow.rb:1: require_relative "nowhere": /, why["helper"])
+  end
+
+  # Its directory, or what it's in, is a link to somewhere else by now.
+  def test_a_run_whose_directory_is_another_projects_is_not_started
+    %w[x y].each do |name|
+      keep(name, dir: checkout("#{name}/src"))
+      origin(checkout("elsewhere #{name}/src"), "example/app")
+    end
+    FileUtils.rm_r([File.join(@tmp, "x/src"), File.join(@tmp, "y")])
+    File.symlink("../elsewhere x/src", File.join(@tmp, "x/src"))
+    File.symlink("elsewhere y", File.join(@tmp, "y"))
+    request = requests[0]
+    assert_equal [nil, nil], request["runs"].map { |run| Wf::Waiting::Start.new(@env, clock: @clock).code(request, run) }
+    assert_equal %i[outdated outdated], start.map(&:state)
+    assert_empty asked
+  end
+
+  # So one that becomes a link between the look and the start leads nowhere else.
+  def test_it_starts_where_its_directory_really_is
+    keep("x")
+    FileUtils.mv(File.join(@tmp, "a"), File.join(@tmp, "moved"))
+    File.symlink("moved", File.join(@tmp, "a"))
+    start
+    assert_equal [File.join(@tmp, "moved")], asked.map { |r| r["dir"] }
   end
 
   def test_trusting_other_code_starts_nothing
@@ -140,6 +165,42 @@ class WaitingStartTest < Minitest::Test
     assert_empty start(trust: false).select { |o| o.state == :started }, "the other's trust isn't this one's"
     assert_empty asked
     assert_equal({ "x" => "waiting" }, states)
+  end
+
+  # What was kept restored from a backup, say.
+  def test_a_run_its_projects_store_has_already_is_not_started_again
+    keep("one")
+    keep("two")
+    before = File.read(File.join(Wf::Waiting.dir(@env), "requests.json"))
+    ran("r-3f2a", "#{requests[0]["id"]}/w-1")
+    ran("r-91be", "#{requests[0]["id"]}/w-21")
+    start
+    assert_equal ["two"], asked.map { |r| r["request"] }
+    assert_equal({ "one" => "started", "two" => "started" }, states)
+    assert_equal "r-3f2a", runs[0]["run"]
+    File.write(File.join(Wf::Waiting.dir(@env), "requests.json"), before)
+    FileUtils.rm_r(File.join(@tmp, "a"))
+    assert_equal [["one", :started, false], ["two", :failed, true]], start.map { |o| [o.request, o.state, o.mine] },
+                 "wherever its directory went"
+  end
+
+  # A run of the project's, started for a waiting one.
+  def ran(run, waiting, project: "acme/storefront")
+    store = Wf::Store.new(File.join(@tmp, "roots", project), clock: @clock)
+    store.append(run, type: "workflow.bound", author: "runner", payload: { workflow: "fix" })
+    store.append(run, type: "run.started", author: "runner", payload: { cause: "start", waiting: waiting })
+  end
+
+  # One that doesn't know to check the code, and would run what's there.
+  def test_a_daemon_older_than_this_starts_nothing
+    keep("x")
+    @answers["x"] = ->(r) { { "ok" => false, "error" => "unknown op #{r["op"]}" } }
+    outcomes = start
+    assert_equal [:waiting], outcomes.map(&:state)
+    assert_equal ["wf: 1 waiting run starts once the daemon is restarted, as it is an older wf (wf daemon restart)"],
+                 Wf::Waiting::Start.lines(outcomes)
+    @answers["x"] = { "ok" => true, "run" => "r-1" }
+    assert_equal [:started], start.map(&:state)
   end
 
   def test_two_starters_at_once_start_a_run_once
@@ -184,11 +245,30 @@ class WaitingStartTest < Minitest::Test
     assert_equal 9, Process.wait2(pid).last.termsig
     assert_equal({ "x" => "starting" }, states)
 
-    assert_equal [["acme/storefront", "x", :failed]], said(start)
-    assert_equal "wf stopped while it was starting", why["x"]
+    outcomes = start
+    assert_equal [["acme/storefront", "x", :failed]], said(outcomes)
+    assert_equal ["wf: may have started (acme/storefront, fix \"x\"): wf stopped while it was starting"], outcomes.map(&:to_s)
+    assert_equal ["wf stopped while it was starting", true], runs[0].values_at("why", "unsure")
     assert_equal "trusted", requests[0]["ended"]
     assert_empty start
     assert_empty asked
+  end
+
+  def test_a_run_that_started_though_its_starter_died_started
+    %w[one two].each { |r| keep(r) }
+    waiting.change { |requests| requests[0]["runs"].each { |run| run["state"] = "starting" } }
+    ran("r-3f2a", "#{requests[0]["id"]}/w-1")
+    assert_equal [["one", :started, "r-3f2a"], ["two", :failed, nil]], start.map { |o| [o.request, o.state, o.run] }
+    assert_equal "r-3f2a", runs[0]["run"]
+  end
+
+  def test_a_run_that_started_though_the_daemon_did_not_answer_started
+    keep("x")
+    @answers["x"] = lambda do |r|
+      ran("r-3f2a", r["waiting"])
+      raise Wf::Daemon::Client::Down, "wf: the daemon did not answer"
+    end
+    assert_equal [[:started, "r-3f2a"]], start.map { |o| [o.state, o.run] }
   end
 
   def test_a_run_somebody_is_starting_is_left_to_them
@@ -211,6 +291,7 @@ class WaitingStartTest < Minitest::Test
     assert_equal %i[failed failed failed failed started], start.map(&:state)
     assert_equal ["no workflow :fxi in workflow.rb", "workflow.rb is not trusted", "the daemon did not answer within 60 s",
                   "b�d", nil], runs.map { |r| r["why"] }
+    assert_equal [nil, nil, true, true, nil], runs.map { |r| r["unsure"] }
     assert_equal 5, asked.size
     assert_empty start
   end

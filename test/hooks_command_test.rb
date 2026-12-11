@@ -251,6 +251,20 @@ class HooksCommandTest < Minitest::Test
     end
   end
 
+  def test_damaged_waiting_runs_are_said
+    with_env do |env, dir|
+      two_hooks(env, dir)
+      FileUtils.mkdir_p(Wf::Waiting.dir(env), mode: 0o700)
+      File.write(path = File.join(Wf::Waiting.dir(env), "requests.json"), "{")
+      code, out, = wf(env)
+      assert_equal 0, code
+      assert_equal "wf: ~/state/wf/waiting/requests.json is damaged, so the runs it kept wait no more; delete it once you have looked",
+                   out.lines.last.chomp
+      File.write(path, %({"requests": []}))
+      refute_includes wf(env)[1], "damaged"
+    end
+  end
+
   def test_an_unreadable_state_file_is_never_polled
     with_env do |env, dir|
       two_hooks(env, dir)

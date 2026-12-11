@@ -211,11 +211,11 @@ Version 2 is used for steps and trust requests. Questions stay at version 1, unc
 - wf writes every word. The adapter posts them **whole or not at all**: what doesn't fit one post goes on in follow-up comments, marked `wf:part N`, and what would take more than 10 posts is answered `{"too_long": true}`, nothing posted. `…` is never allowed. Titles alone may be cut.
 - `text` is a paragraph; `literal` is shown exactly, as code: no markup, mention, link or hidden character in it may act or disappear. (wf has already made invisible characters visible.)
 - `choices` is a list of `{"label"}`, each a comment `N. label` marked `wf:option N`, as a question's options. `react`, when there, is the last comment, marked `wf:react`. The order is: item, parts, choices, react. A `forward` for a key that has an item completes it, as in version 1, and never posts `react` while a part is missing. It completes only one whose posts so far say what it would post: the item there may be the short form wf sends for one that was `too_long`, and choices under it would be answered unseen. If they don't, it posts nothing and answers `{"error", "ref", "url"}` (the item's).
-- Result: `{"ref", "url"}`, plus `"posts"` (below) for an item with `react`.
+- Result: `{"ref", "url"}`, plus `"posts"` (below) for an item with `react`, and `"parts"`: how many posts its body took, the item itself among them. `posts` names each of those (`item`, `part 2` up to `part <parts>`) and `react`; wf never takes an answer on an item whose result doesn't.
 
 ### `add` at version 2
 
-`add` adds a comment to an open item: `{"item": {"key", "ref"}, "add": {"id": "w-2", "body": [...]}}`, marked `wf:added <id>`, in parts if need be. One already there is not posted again. Result: `{"posts": {...}}`, `{"gone": true}`, or `{"error"}`.
+`add` adds a comment to an open item: `{"item": {"key", "ref"}, "add": {"id": "w-2", "body": [...]}}`, marked `wf:added <id>`, in parts if need be. One already there is not posted again. Result: `{"posts": {...}, "parts": N}`, where `parts` is how many posts the run took and `posts` names each (`added w-2`, `added w-2 part 2` up to `part N`); `{"gone": true}`; or `{"error"}`.
 
 ### `poll` at version 2
 
@@ -223,6 +223,7 @@ Each of `items` also has `"kind"`, and `"react": true` for an item that has that
 - the `wf:react` comment is reported as a `comment` with `"react": true`;
 - `thumbs_down`, shaped as `thumbs_up`, for every 👎 on it;
 - `"posts": {"<key>": {"item": "<fingerprint>", "part 2": "...", "react": "...", "added w-2": "..."}}`: what each of wf's own posts on that item says **now**. A post that was deleted is left out. Where the service records when a post was last edited, that time is part of the fingerprint, so an edit put back still shows. An adapter that can't read them puts the item in `errors`.
+- `"closed": ["<key>"]`: the ones that are closed on the service, or that have wf's closing comment (a trusted `wf:closed`), whatever has happened to them since. wf takes no answer from them: it may have closed one and forgotten that, its state having been restored from a backup. Left out when there are none.
 
 In `posts`, the further parts of an added run are `added w-2 part 2`, and on.
 
@@ -254,6 +255,7 @@ WfHook.run(
 - `WfHook.run(handlers)` reads the request, refuses a `protocol` other than 1 (or those it is given: `protocols: [1, 2]`, after the handlers, for an adapter that speaks version 2 too) and a verb without a handler with `{error}` (exit 0), calls the verb's handler with the request (a Hash with string keys) and writes its Hash result as one JSON line (exit 0). An exception in a handler becomes `{"error": "<its message's first line>"}`, also written to stderr, with exit 1. A `WfHook::Error` whose `item` is set (`{"ref" => ..., "url" => ...}`) gives those with it.
 - `WfHook.sh(*argv, input: nil)` runs a command without a shell, with `input` on its stdin, and returns its stdout. When the command fails it raises `WfHook::Error` with `<command>: exit <n>: <stderr's last line>` (`<command>: not found` when there is no such command), so a failed `gh` or `fizzy` becomes an `{error}` that says what the CLI said.
 - `WfHook.posts(body, chars:, bytes:, max: 10, join: "\n\n") { |block| rendered }` is a version 2 item's `body` as the text of each post it takes, the item itself first, or nil when it takes more than `max`. The block renders one `{"text"}` or `{"literal"}` block for the service; `join` goes between two. `chars` and `bytes` are what one post may hold, less the marker the adapter adds. A long literal is split between its lines, and the posts say `Continues in the next 2 comments.` and `Part 2 of 3`.
+- `WfHook.parts(names)` is a version 2 result's `parts`, of the names in its `posts`.
 - `WfHook.fingerprint(text)` is what a post says, for `posts` in a version 2 result: a sha256 that line ends, and blanks around the whole, don't change.
 
 `test/fixtures/wf-hook-fake`, the adapter wf's own tests script, is a short example of the whole shape.

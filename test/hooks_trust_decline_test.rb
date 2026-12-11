@@ -343,10 +343,10 @@ class HooksTrustDeclineTest < Minitest::Test
     end
     sent = []
     30.times { one_pass && sent.concat(@sent) }
-    assert_equal 10, sent.size
+    assert_equal 9, sent.size, "the first made ten"
     assert_nothing
     noted = state.ignored.last
-    assert_equal ["octocat", "asked again 10 times within a week already"], noted.values_at("author", "why")
+    assert_equal ["octocat", "10 trust requests were sent for this project in the last day"], noted.values_at("author", "why")
     assert_equal 1, state.ignored.size
     # It can be declined still.
     singleton_class.remove_method(:answer)

@@ -33,6 +33,7 @@ module Wf
         APPROVED_ELSEWHERE = "Approved on another project's request"
         STARTED = "%<how>s. Started run %<run>s."
         NOT_STARTED = "%<how>s, but the run didn't start: %<why>s"
+        UNSURE = "%<how>s. The run may have started: %<why>s"
         SEVERAL = "%<how>s. Started %<n>d of %<all>d runs."
         DECLINED = "Declined via %<hook>s (%<author>s). Nothing was trusted or started."
         DECLINED_VIA_OTHER = "Declined via %<hook>s. Nothing was trusted or started."
@@ -47,8 +48,32 @@ module Wf
         # its code was trusted didn't start.
         LINE_STARTED = %(- %<run>s: %<workflow>s, "%<request>s")
         LINE_NOT_STARTED = %(- not started: %<workflow>s, "%<request>s": %<why>s)
+        LINE_UNSURE = %(- may have started: %<workflow>s, "%<request>s": %<why>s)
         LINE_ASKED_ANEW = %(- waiting on a new request: %<workflow>s, "%<request>s": %<why>s)
         RUN_EXPIRED = "it expired after 7 days"
+
+        # What's posted of why a run didn't start: wf's own words, never a path
+        # on the machine or what a child wrote last. The output on the machine
+        # has the rest.
+        WORD = "[A-Za-z0-9_-]{1,64}"
+        POSTED = [
+          [/\A#{Waiting::Start::STOPPED}\z/o, ->(_) { Waiting::Start::STOPPED }],
+          [/ is gone\z/, ->(_) { "its directory is gone" }],
+          [/\Ano workflow for /, ->(_) { "no workflow for its project" }],
+          [/\A(no workflow :#{WORD})(?: in workflow\.rb\b|\z)/o, ->(m) { m[1] }],
+          [/\A(workflow :#{WORD} needs)((?: --input #{WORD}=<value>)+)\z/o, ->(m) { "#{m[1]}#{m[2].gsub("=<value>", "")}" }],
+          [/ changed before this run started\z| is not trusted \(sha256 /, ->(_) { Waiting::Start::CHANGED }],
+          [/\Arun r-\h+ did not start within \d+ s and was stopped/, ->(_) { "it did not start in time" }],
+          [/\Athe daemon (did not answer|closed the connection)/, ->(_) { "the daemon did not answer" }]
+        ].freeze
+        UNSAID = "its reason stays on the machine, in wf's output"
+
+        def self.posted(why)
+          POSTED.each do |form, said|
+            m = form.match(why) and return said.(m)
+          end
+          UNSAID
+        end
 
         # Why a held answer is dropped.
         WHY_VIA = "the workflow was approved via %<hook>s"
@@ -61,8 +86,9 @@ module Wf
         WHY_GONE = "the project isn't where it was any more"
         WHY_DELETED = "its item was deleted"
 
-        # Why a 👍 that would have its runs asked about anew doesn't.
-        OFTEN = "asked again %<n>d times within a week already"
+        # Why a request isn't sent; and why a 👍 that would have its runs asked
+        # about anew doesn't.
+        LIMIT = "#{Waiting::SENT} trust requests were sent for this project in the last day"
 
         # The note kept with the trust.
         NOTE = "trusted %<at>s via %<hook>s (%<author>s) %<url>s"
@@ -70,6 +96,12 @@ module Wf
         # What a service might take for markup in a closing comment: formatting,
         # HTML, mentions, references, links.
         MARKUP = %r{[`*~\[\]<>@\\|&$]|#(?=\w)|(?<!\w)_|_(?!\w)|:(?=//)|(?<=\bwww)\.}i
+
+        def initialize(...)
+          super
+          @counted = [] # the keys of those that this pass has made one more of the day's
+          @unshown = {} # key => the ids of the runs its item doesn't show, as this pass found it
+        end
 
         def name = NAME
         def sends = "trust"
@@ -85,6 +117,8 @@ module Wf
             next if runs.empty? || out?(key, request)
 
             draft = draft(key, request, runs) or next
+            next unless may_send?(key, request)
+
             Outgoing.new(root: request["root"], key: key, body: { item: draft["item"] })
           end
         end
@@ -97,11 +131,16 @@ module Wf
           outgoing.with(body: { item: short }) if result["too_long"] && outgoing.body[:item] != short
         end
 
+        def refused(outgoing)
+          request = find(outgoing.key) if @counted.delete(outgoing.key)
+          waiting.unsent(request) if request
+        end
+
         def forwarded(outgoing, item, result)
           draft = @state.drafts.delete(outgoing.key)
           item.merge!(draft.slice("digest", "runs"))
           item["too_long"] = true if outgoing.body[:item] == draft["short"]
-          keep_posts(item, result)
+          keep_posts(item, result, "item", "react")
         end
 
         # Carries on with what a 👍 approved, should the pass that read it have
@@ -113,9 +152,11 @@ module Wf
           start(request) if request["approved"] && request["ended"].nil? && trusted?(request)
           return [] unless sent_by_hook?
 
-          asking(request).reject { |run| item["runs"].include?(run["id"]) }.map do |run|
+          unshown = asking(request).reject { |run| item["runs"].include?(run["id"]) }
+          @unshown[key] = unshown.map { |run| run["id"] }
+          unshown.map do |run|
             added = { id: run["id"], body: Waiting::Page.added(run, too_long: item["too_long"]) }
-            ["add", { item: { key: key, ref: item["ref"] }, add: added }, ->(result) { added(item, run, result) }]
+            ["add", { item: { key: key, ref: item["ref"] }, add: added }, ->(result) { added(key, item, run, result) }]
           end
         end
 
@@ -133,7 +174,8 @@ module Wf
         def decide(signals, _target, held:) = Reactions.decide(signals, whitelist: @hook.whitelist, held: held)
 
         # A 👎 declines the request. A 👍 trusts the code the item shows, and
-        # starts the runs, only if: a daemon is there to start them (else it's
+        # starts the runs, only if: a daemon is there to start them, and the
+        # item shows every run this pass would have had it show (else it's
         # held); all of wf's posts still read as sent, and a run that waits is
         # still at that code (else the runs are asked about anew); and wf still
         # has that code.
@@ -144,12 +186,14 @@ module Wf
           return decline(request, said["via"]) || undecided(item) if said["pick"] == Reactions::DECLINE
           return :hold unless daemon?
 
-          as_sent = as_sent?(item, reading.posts)
+          as_sent = as_sent?(item, request, reading.posts)
           return if as_sent.nil?
           return resend(item, request, "edited") unless as_sent
 
           now = code(request)
           return resend(item, request, "outdated", now) unless now.values.any? { |code| code&.digest == request["digest"] }
+
+          return :hold if unshown?(key, request)
 
           approve(request, said["via"]) || undecided(item)
         end
@@ -196,11 +240,23 @@ module Wf
         # anew once a run is refused again, and has 7 days again.
         def out?(key, request)
           item = @state.out[key] or return false
-          return true unless item["gone_at"] && request["refused_at"].to_s >= item["gone_at"]
+          !again?(item, request)
+        end
 
-          @state.items.delete(key)
-          waiting.sent(request, @clock.now.utc.iso8601, again: true)
-          false
+        def again?(item, request) = item["gone_at"] && request["refused_at"].to_s >= item["gone_at"]
+
+        # Whether it's one of as many as a project may have sent in a day.
+        def may_send?(key, request)
+          again = (item = @state.out[key]) && again?(item, request)
+          counted = waiting.sending(request, again: again)
+          unless counted
+            @refuse.(key, LIMIT)
+            return false
+          end
+
+          @counted << key if counted == :counted
+          @state.items.delete(key) if again
+          true
         end
 
         # What's sent as the item, the same until it's out: a try that failed
@@ -231,17 +287,23 @@ module Wf
           Project.resolve(cwd: dir, env: @env).name if dir && File.directory?(dir)
         end
 
-        def added(item, run, result)
+        def added(key, item, run, result)
           raise Refused, Hooks::Pass::TOO_LONG if result["too_long"]
 
+          @unshown[key].delete(run["id"])
           item["runs"] << run["id"]
-          keep_posts(item, result)
-          item["unchecked"] = true unless item["posts"].to_h.key?("added #{run["id"]}")
+          keep_posts(item, result, "added #{run["id"]}")
         end
 
-        def keep_posts(item, result)
+        # What the result says of the posts just sent: first and its parts, as
+        # many as it says it took, and the others named. One without them all
+        # can never be approved.
+        def keep_posts(item, result, first, *others)
           posts = result["posts"]
           item["posts"] = { **item["posts"].to_h, **posts } if posts.is_a?(Hash) && posts.any?
+          parts = result["parts"]
+          named = (2..parts).map { |n| first == "item" ? "part #{n}" : "#{first} part #{n}" } if parts.is_a?(Integer) && parts.between?(1, 10)
+          item["unchecked"] = true unless named && [first, *named, *others].all? { |post| item["posts"].to_h.key?(post) }
         end
 
         # A reaction that changes nothing now. What's held isn't held on.
@@ -253,20 +315,39 @@ module Wf
         # Whether there's a daemon to start runs, and it isn't stopping.
         def daemon? = Daemon::Client.running?(@env) && Daemon::StopFlag.new(@env).request.nil?
 
+        # Whether a run that waits isn't on the item, though this pass has tried
+        # to add it: a 👍 would start what nobody could have read. One refused
+        # since is not of those.
+        def unshown?(key, request)
+          request["runs"].any? { |run| run["state"] == "waiting" && @unshown[key]&.include?(run["id"]) }
+        end
+
         # Whether each of wf's posts on the item says now what it said as it
-        # was sent: true, false, or nil when that can't be told.
-        def as_sent?(item, now)
+        # was sent: true, false, or nil when that can't be told, as of a post
+        # wf has no record of.
+        def as_sent?(item, request, now)
           sent = item["posts"]
           return if item["unchecked"] || !sent.is_a?(Hash) || !now.is_a?(Hash)
           return unless POSTS.all? { |post| sent.key?(post) } && sent.values.all?(String)
 
-          sent.all? { |post, says| now[post] == says }
+          return false unless sent.all? { |post, says| now[post] == says }
+
+          true if (now.keys - sent.keys).none? { |post| unknown?(post, request) }
+        end
+
+        # Whether a post that's no known one's may say something of what a 👍
+        # starts. That of a run that no longer waits, its add's result lost,
+        # doesn't.
+        def unknown?(post, request)
+          run = post[/\Aadded (w-\d+)(?: part \d+)?\z/, 1] or return post.start_with?("added ", "part ")
+
+          request["runs"].none? { |r| r["id"] == run && !Waiting.held?(r) }
         end
 
         # The code the directory of each run held has now: its id => a Bundle,
         # or nil when that can't be read.
         def code(request)
-          request["runs"].select { |run| Waiting.held?(run) }.to_h { |run| [run["id"], starter.code(run)] }
+          request["runs"].select { |run| Waiting.held?(run) }.to_h { |run| [run["id"], starter.code(request, run)] }
         end
 
         # Ends the request: as ends, its runs asked about anew at the code they
@@ -277,7 +358,7 @@ module Wf
           anew = now.compact.reject { |_, code| trust.trusted?(code.digest) }
           if anew.any?
             done = waiting.resend(request, anew, ends: ends) { |r| !trusted?(r) }
-            return format(OFTEN, n: Waiting::MAX) if done == :often
+            return LIMIT if done == :often
           elsif now.any? && now.values.all?
             overtake(request)
           end
@@ -323,7 +404,10 @@ module Wf
 
         # Every run waiting for the code, in every project, with the daemon's
         # own environment.
-        def start(request) = starter.call(request["digest"])
+        # Why one didn't start is told in full on the machine alone.
+        def start(request)
+          starter.call(request["digest"]).each { |o| @tell.(o.to_s.delete_prefix("wf: ")) if o.mine && o.state == :failed }
+        end
         def starter = @starter ||= Waiting::Start.new(@env, clock: @clock)
 
         # The request, ended if its time is up or its runs have nowhere to run.
@@ -383,11 +467,17 @@ module Wf
         end
 
         def one_started(how, run)
-          run["state"] == "started" ? format(STARTED, how: how, run: run["run"]) : format(NOT_STARTED, how: how, why: why(run))
+          return format(STARTED, how: how, run: run["run"]) if run["state"] == "started"
+
+          format(run["unsure"] ? UNSURE : NOT_STARTED, how: how, why: why(run))
         end
 
         def line(request, run)
-          form = run["state"] == "started" ? LINE_STARTED : asked_anew?(request, run) ? LINE_ASKED_ANEW : LINE_NOT_STARTED
+          form = if run["state"] == "started" then LINE_STARTED
+                 elsif run["unsure"] then LINE_UNSURE
+                 elsif asked_anew?(request, run) then LINE_ASKED_ANEW
+                 else LINE_NOT_STARTED
+                 end
           format(form, run: run["run"], workflow: plain(run["workflow"]), request: plain(run["request"]), why: why(run))
         end
 
@@ -395,7 +485,7 @@ module Wf
           case run["state"]
           when "outdated" then Waiting::Start::CHANGED
           when "expired" then RUN_EXPIRED
-          else plain(run["why"].to_s)
+          else plain(self.class.posted(run["why"].to_s))
           end
         end
 

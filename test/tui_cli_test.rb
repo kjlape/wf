@@ -5,6 +5,8 @@ require "wf/tui"
 
 # `wf tui`: refuses without an owner key; the loop over a scripted input.
 class TuiCLITest < Minitest::Test
+  include WfTestHelpers
+
   def setup
     @tmp = File.realpath(Dir.mktmpdir("wf-tui"))
     @env = { "WF_STATE_DIR" => File.join(@tmp, ".wf"), "XDG_STATE_HOME" => File.join(@tmp, "state") }
@@ -28,6 +30,7 @@ class TuiCLITest < Minitest::Test
     Wf::OwnerKey.init!(Wf::OwnerKey.dir(@env))
     File.write(path = File.join(@tmp, "workflow.rb"), "# v1\n")
     waiting = Wf::Waiting.new(@env, clock: Wf::Clock.new)
+    origin(@tmp, "example/app")
     waiting.keep(root: @store.root, project: "example/app", dir: @tmp, workflow: "fix", request: "a button", inputs: {},
                  bundle: Wf::Bundle.read(path))
     r, w = IO.pipe

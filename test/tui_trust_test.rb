@@ -197,9 +197,9 @@ class TuiTrustTest < Minitest::Test
 
   # Trust and step hooks 11: the runs that waited for the workflow.
 
-  def outcome(state, run: nil, why: nil)
+  def outcome(state, run: nil, why: nil, **more)
     Wf::Waiting::Start::Outcome.new(project: "acme/storefront", workflow: "fix", request: "a button", state: state,
-                                    run: run, why: why, mine: true)
+                                    run: run, why: why, mine: true, **more)
   end
 
   # What the runs that wait become once the workflow is trusted. outcomes:
@@ -213,6 +213,7 @@ class TuiTrustTest < Minitest::Test
 
   # Keeps runs refused for the workflow.rb in dir.
   def keep(dir, *requests)
+    origin(dir, "acme/storefront")
     requests.each do |request|
       Wf::Waiting.new(env(dir), clock: Wf::FakeClock.new)
                  .keep(root: File.join(dir, ".wf"), project: "acme/storefront", dir: dir, workflow: "fix", request: request,
@@ -268,9 +269,19 @@ class TuiTrustTest < Minitest::Test
                  trusted_with(outcome(:started, run: "r-1"), outcome(:outdated)).last
   end
 
+  def test_trusting_says_a_run_may_have_started
+    assert_equal "trusted; started 0 of 1 runs: one may have started: the daemon did not answer",
+                 trusted_with(outcome(:failed, why: "the daemon did not answer", unsure: true)).last
+  end
+
   def test_trusting_without_a_daemon_says_the_runs_start_once_it_runs
     assert_equal "trusted; 2 runs start once the daemon runs", trusted_with(outcome(:waiting), outcome(:waiting)).last
     assert_equal "trusted; 1 run starts once the daemon runs", trusted_with(outcome(:waiting)).last
+  end
+
+  def test_trusting_with_an_older_daemon_says_the_runs_start_once_it_is_restarted
+    older = outcome(:waiting, why: Wf::Waiting::Start::OLDER)
+    assert_equal "trusted; 2 runs start once the daemon is restarted", trusted_with(older, older).last
   end
 
   def test_a_daemon_that_stops_halfway_says_the_rest_start_once_it_runs

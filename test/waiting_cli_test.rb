@@ -140,6 +140,19 @@ class WaitingCliTest < Minitest::Test
     assert_equal FULL, refused("fix", "x")
   end
 
+  LIMIT = "wf: 10 trust requests were sent for this project in the last day, so this run is not sent. " \
+          "Trust the workflow, then run it again\n"
+
+  def test_the_eleventh_request_of_a_day_says_so
+    refused("fix", "x")
+    waiting.change do |requests|
+      requests[0]["ended"] = "declined"
+      requests[0]["sends"] = ["2026-11-16T22:00:00Z"] * 10
+    end
+    assert_equal LIMIT, refused("fix", "--background", "y")
+    assert_equal 1, runs.size
+  end
+
   def test_a_request_too_long_says_so
     daemon_up
     assert_equal TOO_LONG, refused("fix", "x" * 20_000)
@@ -248,6 +261,19 @@ class WaitingCliTest < Minitest::Test
     Wf::Trust.from_env(@env).trust!(digest)
     assert_equal [1, 1], [wf("run", "nope", "x"), wf("run", "fix", "--background", "x")].map(&:first)
     assert_equal %w[waiting waiting], runs.map { |r| r["state"] }
+  end
+
+  # Off the list once it has started, so one that fails before that is no less waiting.
+  def test_one_that_fails_before_it_has_started_stays_on_it
+    refused("fix", "x")
+    Wf::Trust.from_env(@env).trust!(digest)
+    flag = Wf::Daemon::StopFlag.new(@env)
+    flag.write!(why: "kernel update")
+    code, _, err = wf("run", "fix", "x")
+    assert_equal [1, %w[waiting]], [code, runs.map { |r| r["state"] }], err
+    flag.clear!
+    assert_equal 0, wf("run", "fix", "x").first
+    assert_equal %w[withdrawn], runs.map { |r| r["state"] }
   end
 
   # The run the daemon started because its workflow was trusted is the waiting

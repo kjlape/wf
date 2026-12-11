@@ -37,7 +37,7 @@ module TrustRequests
 
     def serve(sock)
       request = JSON.parse(sock.gets)
-      sock.puts JSON.generate(request["op"] == "start" ? start(request) : { "ok" => true })
+      sock.puts JSON.generate(request["op"] == "start_waiting" ? start(request) : { "ok" => true })
       sock.close
     end
 
@@ -85,6 +85,7 @@ module TrustRequests
   end
 
   def refused(words, project: "acme/storefront", dir: checkout("storefront"), code: @code, **over)
+    origin(dir, project) if File.directory?(dir)
     waiting.keep(root: File.join(@tmp, "roots", project), project: project, dir: dir, workflow: "fix", request: words,
                  inputs: {}, bundle: code, **over)
   end
@@ -112,11 +113,11 @@ module TrustRequests
   # An adapter that does as it should.
   def answer(verb, body)
     case verb
-    when "forward" then { ref: "ref", url: "https://example.invalid/1", posts: @posts[body["item"]["key"]] }
+    when "forward" then { ref: "ref", url: "https://example.invalid/1", posts: @posts[body["item"]["key"]], parts: 1 }
     when "add"
       added = { "added #{body["add"]["id"]}" => "f-added" }
       @posts[body["item"]["key"]].update(added)
-      { posts: added }
+      { posts: added, parts: 1 }
     when "poll" then { signals: @signals, posts: @posts.slice(*body["items"].map { |i| i["key"] }) }
     else {}
     end

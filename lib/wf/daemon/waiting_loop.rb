@@ -74,7 +74,7 @@ module Wf
       def ask(request)
         return { "ok" => false, "error" => @daemon.stopping_error } if halted?
 
-        Server::OPS["start"].call(@daemon, request)
+        Server::OPS["start_waiting"].call(@daemon, request)
       end
 
       # As Recovery's.

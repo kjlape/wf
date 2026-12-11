@@ -38,6 +38,7 @@ module Wf
         end
         @counts = { "forwarded" => 0, "answered" => 0, "held" => 0, "closed" => 0 }
         @refused = {}
+        @told = []
       end
 
       # Raises the pass's first Failed, or any error it did not foresee (which
@@ -53,9 +54,11 @@ module Wf
         self
       end
 
-      # The counts above 0, and the one always said, as "forwarded 1, closed 1".
+      # The counts above 0, and the one always said, as "forwarded 1, closed 1";
+      # then what the kinds told, each after a "; ".
       def did(always: nil)
-        @counts.select { |what, n| n.positive? || what == always }.map { |what, n| "#{what} #{n}" }.join(", ")
+        counts = @counts.select { |what, n| n.positive? || what == always }.map { |what, n| "#{what} #{n}" }.join(", ")
+        [counts, *@told.uniq].reject(&:empty?).join("; ")
       end
 
       # This pass's reasons for not forwarding something, each once.
@@ -65,7 +68,8 @@ module Wf
 
       def phases
         @kinds = Kinds.for_pass(@hook, list: @kind_classes, env: @env, clock: @clock, key: @key, state: @state,
-                                       refuse: ->(key, why) { @refused[key] = why }, failed: method(:failed))
+                                       refuse: ->(key, why) { @refused[key] = why },
+                                       tell: ->(line) { @told << line }, failed: method(:failed))
         @kinds.each { |kind| kind.follow(@state.items.filter { |_, item| Kinds.name_of(item) == kind.name }) }
         forward
         update
@@ -101,6 +105,7 @@ module Wf
             send_out(kind, outgoing) unless kind.sent?(outgoing, @state.out)
           rescue Refused => e
             @refused[outgoing.key] = e.message
+            kind.refused(outgoing) unless e.ref
           rescue Failed => e
             failed(e)
             return if e.is_a?(TimedOut)

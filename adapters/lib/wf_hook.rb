@@ -214,6 +214,10 @@ module WfHook
 
   # What a post says, as a sha256 to compare with another reading of it: the
   # same however the service ends its lines, or blanks around the whole.
+  # How many posts a body took, of the names of those sent (as in posts): the
+  # item and its parts, or an added run and its.
+  def self.parts(names) = names.count { |name| name == "item" || name.match?(/\A(part \d+|added \S+( part \d+)?)\z/) }
+
   def self.fingerprint(text) = Digest::SHA256.hexdigest(utf8(text.to_s).gsub(/\r\n?/, "\n").strip)
 
   # text's bytes read as UTF-8, any that are not replaced.
