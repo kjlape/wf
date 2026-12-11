@@ -13,11 +13,12 @@ module Wf
   # until somebody does (cycle trust-and-step-hooks 08), in
   # $XDG_STATE_HOME/wf/waiting/: requests.json, and each workflow's bytes
   # under code/<digest>. Only this class writes there. It neither trusts nor
-  # starts anything, and evaluates nothing.
+  # starts anything (Waiting::Start does, 09), and evaluates nothing.
   #
   # A request is one project's question whether to trust one workflow:
   #   id "trust-<4 hex>", root (the state root), project, digest, opened_at,
-  #   sent_at (nil until a hook sent it), ended (how, nil while it's open) and
+  #   sent_at (nil until a hook sent it), ended (how, nil while it's open:
+  #   "trusted" once trusting it has left no run waiting or starting) and
   #   ended_at, and runs, each:
   #     id "w-<n>", dir, workflow, request, inputs, branch (or nil), asked_by
   #     ({role, run} as its environment claims, or nil), at, and state:
@@ -26,6 +27,8 @@ module Wf
   # All of them are hashes of strings as read from the file, times ISO 8601.
   class Waiting
     class Error < StandardError; end
+    # A lock that somebody else holds.
+    class Busy < Error; end
 
     MAX = 10 # runs waiting per project
     LONGEST = 20_000 # characters of a run's workflow name, request and inputs
@@ -75,9 +78,8 @@ module Wf
     #   :too_long  not kept
     # Raises, keeping nothing, on text that isn't UTF-8 and on any file trouble.
     def keep(root:, project:, dir:, workflow:, request:, inputs:, bundle:, branch: nil, asked_by: nil)
-      run = { "id" => nil, "dir" => utf8!(dir), "workflow" => utf8!(workflow), "request" => utf8!(request),
-              "inputs" => inputs.to_h { |k, v| [utf8!(k), utf8!(v)] }, "branch" => branch && utf8!(branch),
-              "asked_by" => asker(asked_by), "at" => now, "state" => "waiting" }
+      run = { "id" => nil, **words(dir: dir, workflow: workflow, request: request, inputs: inputs),
+              "branch" => branch && utf8!(branch), "asked_by" => asker(asked_by), "at" => now, "state" => "waiting" }
       return :too_long if [run["workflow"], run["request"], *run["inputs"].flatten].sum(&:length) > LONGEST
 
       of = { "root" => utf8!(root), "project" => utf8!(project), "digest" => bundle.digest }
@@ -112,6 +114,73 @@ module Wf
       nil
     end
 
+    # [request, run] for each run that trusting the code with that digest
+    # starts: waiting, in an open request under 7 days old.
+    def startable(digest, requests = self.requests)
+      requests.select { |r| r["digest"] == digest && r["ended"].nil? && !expired?(r) }.flat_map do |r|
+        r["runs"].filter_map { |run| [r, run] if run["state"] == "waiting" }
+      end
+    end
+
+    # Marks a startable run `starting`: the run, or nil when it no longer is
+    # startable. Whoever gets it alone may start it, inside #starting.
+    def claim(request, run)
+      change do |requests|
+        ours, found = startable(request["digest"], requests).find { |r, x| r["id"] == request["id"] && x["id"] == run["id"] }
+        found && set(ours, found, "state" => "starting")
+      end
+    end
+
+    # Gives a run new fields (state:, run:, why:) if its state is from still:
+    # the run, or nil.
+    def move(request, run, from:, **fields)
+      change do |requests|
+        ours = requests.find { |r| r.values_at("id", "digest") == request.values_at("id", "digest") } or next
+        found = ours["runs"].find { |x| x["id"] == run["id"] && x["state"] == from }
+        found && set(ours, found, fields.transform_keys(&:to_s))
+      end
+    end
+
+    # Around claiming runs and recording what became of them: for as long as
+    # somebody is in here, #abandon knows that a run may yet be started.
+    # Slow work is fine in here; the store's own lock isn't held.
+    def starting
+      prepare!
+      flock("starting", File::LOCK_SH) { yield }
+    end
+
+    # Fails, for the reason why, each run left `starting` by a process that
+    # died: [request, run] each. None while somebody is starting some.
+    def abandon(why)
+      stuck = ->(r) { r["runs"].select { |run| run["state"] == "starting" } }
+      return [] if requests.none? { |r| stuck.(r).any? }
+
+      prepare!
+      flock("starting", File::LOCK_EX, patience: 0) do
+        change do |requests|
+          requests.flat_map { |r| stuck.(r).map { |run| [r, set(r, run, "state" => "failed", "why" => why)] } }
+        end
+      end || []
+    rescue Busy
+      []
+    end
+
+    # Takes a run that somebody typed by hand off the list, when it waits for
+    # this code: it runs now, so it isn't to start by itself as well.
+    def withdraw(dir:, workflow:, request:, inputs:, digest:)
+      return if startable(digest).empty?
+
+      run = begin
+        words(dir: dir, workflow: workflow, request: request, inputs: inputs)
+      rescue Error
+        return # one that isn't UTF-8 was never kept
+      end
+      same = ->(requests) { startable(digest, requests).select { |_, r| same?(r, run) } }
+      return if same.(requests).empty?
+
+      change { |requests| same.(requests).each { |r, found| set(r, found, "state" => "withdrawn") } }
+    end
+
     # Whether trusting a run's workflow starts it, or is starting it.
     def self.held?(run) = HELD.include?(run["state"])
 
@@ -122,7 +191,20 @@ module Wf
     def code(digest) = File.join(code_dir, digest)
     def now = @clock.now.utc.iso8601
     def held(request) = request["runs"].select { |r| self.class.held?(r) }
+    # What makes a run the same run.
+    def words(dir:, workflow:, request:, inputs:)
+      { "dir" => utf8!(dir), "workflow" => utf8!(workflow), "request" => utf8!(request),
+        "inputs" => inputs.to_h { |k, v| [utf8!(k), utf8!(v)] } }
+    end
+
     def same?(a, b) = %w[dir workflow request inputs].all? { |k| a[k] == b[k] }
+
+    # A run's new fields; its request ends with its last held run.
+    def set(request, run, fields)
+      run.merge!(fields)
+      request.merge!("ended" => "trusted", "ended_at" => now) if request["ended"].nil? && held(request).empty?
+      run
+    end
 
     def new_request(of, requests)
       id = "trust-#{SecureRandom.hex(2)}" until id && requests.none? { |r| r["id"] == id }
@@ -161,11 +243,13 @@ module Wf
       FileUtils.mkdir_p(code_dir, mode: 0o700)
     end
 
-    def locked
-      File.open(File.join(@dir, "lock"), File::RDWR | File::CREAT, 0o600) do |lock|
-        deadline = monotonic + @patience
-        until lock.flock(File::LOCK_EX | File::LOCK_NB)
-          raise Error, "wf: #{lock.path} is held by another process" if monotonic > deadline
+    def locked(&) = flock("lock", File::LOCK_EX, &)
+
+    def flock(name, how, patience: @patience)
+      File.open(File.join(@dir, name), File::RDWR | File::CREAT, 0o600) do |lock|
+        deadline = monotonic + patience
+        until lock.flock(how | File::LOCK_NB)
+          raise Busy, "wf: #{lock.path} is held by another process" if monotonic > deadline
 
           Kernel.sleep 0.02
         end
@@ -204,7 +288,7 @@ module Wf
     # One with a run being started is left for whoever is starting it.
     def sweep(requests)
       requests.each do |r|
-        next if r["ended"] || !week_old?(r["sent_at"] || r["opened_at"]) || held(r).empty?
+        next if r["ended"] || !expired?(r) || held(r).empty?
         next if r["runs"].any? { |run| run["state"] == "starting" }
 
         held(r).each { |run| run["state"] = "expired" }
@@ -214,6 +298,9 @@ module Wf
         (r["ended"] || held(r).empty?) && week_old?(r["ended_at"] || r["sent_at"] || r["opened_at"])
       end
     end
+
+    # Whether a request's 7 days are over.
+    def expired?(request) = week_old?(request["sent_at"] || request["opened_at"])
 
     # A time that can't be read is long past.
     def week_old?(time)
@@ -232,12 +319,20 @@ module Wf
       names.each { |name| FileUtils.rm_f(code(name)) }
     end
 
-    # The lock is held, so a .tmp there is a dead process's.
+    # The lock is held, so a .tmp there is a dead process's. On the disk
+    # before it's returned: a run marked `starting` mustn't come back as
+    # `waiting` after the power fails.
     def write(path, bytes)
       tmp = "#{path}.tmp"
       FileUtils.rm_f(tmp)
-      File.open(tmp, File::WRONLY | File::CREAT | File::EXCL | File::BINARY, 0o600) { |f| f.write(bytes) }
+      File.open(tmp, File::WRONLY | File::CREAT | File::EXCL | File::BINARY, 0o600) do |f|
+        f.write(bytes)
+        f.fsync
+      end
       File.rename(tmp, path)
+      File.open(File.dirname(path), &:fsync)
     end
   end
 end
+
+require_relative "waiting/start"

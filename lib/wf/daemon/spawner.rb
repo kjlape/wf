@@ -14,8 +14,12 @@ module Wf
     # on the machine. TMUX and TMUX_PANE no request gives either: a run never
     # takes its tmux server from its caller's (multiplexers D18).
     STARTER_ONLY = %w[WF_ROLE WF_RUN WF_STEP WF_WORKTREE WF_BASE WF_DAEMON_RUN
-                      WF_PROJECT WF_BASE_BRANCH WF_CHECKOUT WF_WORKFLOW_DIR
+                      WF_PROJECT WF_BASE_BRANCH WF_CHECKOUT WF_WORKFLOW_DIR WF_EXPECT_DIGEST
                       HERDR_ENV HERDR_WORKSPACE_ID HERDR_PANE_ID HERDR_TAB_ID TMUX TMUX_PANE].freeze
+
+    # Set for a child that is to run one workflow alone, the one that was
+    # approved: its digest (cycle trust-and-step-hooks 09).
+    EXPECT_DIGEST = "WF_EXPECT_DIGEST"
 
     # Set in every child's env: wf run and wf resume then know they are the
     # daemon's child, not in the owner's terminal (cycle detach 07).

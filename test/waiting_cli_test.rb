@@ -226,4 +226,50 @@ class WaitingCliTest < Minitest::Test
     File.write(Wf::Waiting.dir(@env), "in the way")
     assert_equal "", refused("fix", "x")
   end
+
+  # It runs now, so it isn't to start by itself as well.
+  def test_a_waiting_run_typed_by_hand_comes_off_the_list
+    refused("fix", "--input", "a=1", "añadir")
+    refused("fix", "y")
+    Wf::Trust.from_env(@env).trust!(digest)
+    code, _, err = wf("run", "fix", "--input", "a=1", "añadir".b)
+    assert_equal 0, code, err
+    assert_equal %w[withdrawn waiting], runs.map { |r| r["state"] }
+    # With other inputs it's another run.
+    wf("run", "fix", "--input", "a=1", "y")
+    assert_equal %w[withdrawn waiting], runs.map { |r| r["state"] }
+    wf("run", "fix", "y")
+    assert_equal ["trusted"], waiting.requests.map { |r| r["ended"] }
+  end
+
+  def test_one_that_does_not_get_as_far_as_running_stays_on_it
+    refused("nope", "x")
+    refused("fix", "--background", "x")
+    Wf::Trust.from_env(@env).trust!(digest)
+    assert_equal [1, 1], [wf("run", "nope", "x"), wf("run", "fix", "--background", "x")].map(&:first)
+    assert_equal %w[waiting waiting], runs.map { |r| r["state"] }
+  end
+
+  # The run the daemon started because its workflow was trusted is the waiting
+  # one, not one typed by hand.
+  def test_the_run_that_trusting_starts_takes_nothing_off_the_list
+    refused("fix", "x")
+    Wf::Trust.from_env(@env).trust!(digest)
+    assert_equal 0, wf("run", "fix", "x", env: { "WF_EXPECT_DIGEST" => digest }).first
+    assert_equal %w[waiting], runs.map { |r| r["state"] }
+  end
+
+  # Or it might start twice.
+  def test_one_that_cannot_be_taken_off_is_not_run
+    refused("fix", "x")
+    Wf::Trust.from_env(@env).trust!(digest)
+    path = File.join(Wf::Waiting.dir(@env), "lock")
+    FileUtils.rm(path)
+    FileUtils.mkdir(path)
+    code, _, err = wf("run", "fix", "x")
+    assert_equal 1, code
+    assert_match(/\Awf: Is a directory.*\n\z/, err)
+    refute Dir.exist?(Wf::Project.resolve(cwd: @repo, env: @env).state_root)
+    assert_equal 0, wf("run", "fix", "y").first
+  end
 end

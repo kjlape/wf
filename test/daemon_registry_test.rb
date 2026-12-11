@@ -44,7 +44,8 @@ class DaemonRegistryTest < Minitest::Test
 
   def test_the_child_env_drops_agent_only_variables_and_takes_the_request_subset
     daemon_env = { "PATH" => "/bin", "HOME" => "/h", "WF_ROLE" => "dev", "WF_RUN" => "r-1", "WF_STEP" => "s",
-                   "WF_WORKTREE" => "/w", "WF_BASE" => "abc", "WF_DAEMON_RUN" => "r-old", "KEEP" => "1" }
+                   "WF_WORKTREE" => "/w", "WF_BASE" => "abc", "WF_DAEMON_RUN" => "r-old", "WF_EXPECT_DIGEST" => "d",
+                   "KEEP" => "1" }
     spawner = Wf::Daemon::Spawner.new(env: daemon_env, wf_argv: ["wf"])
     env = spawner.child_env({ "PATH" => "/usr/bin", "HERDR_ENV" => "1" }, root: "/a/.wf")
     assert_equal({ "PATH" => "/usr/bin", "HOME" => "/h", "KEEP" => "1", "HERDR_ENV" => "1", "WF_STATE_DIR" => "/a/.wf" },

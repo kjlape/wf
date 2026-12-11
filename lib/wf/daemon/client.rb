@@ -10,6 +10,8 @@ module Wf
     module Client
       # There is no daemon to answer.
       class Down < StandardError; end
+      # There was none to send the request to.
+      class NotRunning < Down; end
 
       module_function
 
@@ -37,7 +39,7 @@ module Wf
       def connect(path)
         UNIXSocket.new(path)
       rescue SystemCallError, ArgumentError
-        raise Down, "wf: the daemon is not running"
+        raise NotRunning, "wf: the daemon is not running"
       end
     end
   end

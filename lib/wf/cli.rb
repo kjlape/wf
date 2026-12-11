@@ -218,7 +218,7 @@ module Wf
         return 64
       end
 
-      definition = Loader.load_file(project.workflow_path!, trust: trust_store, project: project.info)
+      definition = Loader.load_file(project.workflow_path!, trust: trust_store, project: project.info, expect: expected_digest)
       workflow = definition.workflow(name)
       unless workflow
         @err.puts "wf: no workflow :#{name} in workflow.rb (declared: #{definition.workflows.keys.join(", ")})"
@@ -244,6 +244,7 @@ module Wf
                           owner_key: definition.human? ? OwnerKey.load(OwnerKey.dir(@env)) : nil,
                           stop_check: Daemon::StopFlag.new(@env), detach_check: detach,
                           terminal: terminal?, key: key?)
+      take_off_list(workflow: name, request: request, inputs: inputs, digest: definition.digest)
       # Claimed before the run's first event; the run holds its lock until it
       # ends, or until it is detached (handed over once the lock is let go).
       rc = st.claim_run(run_ids, detach: terminal?) { |id| runner.start(request, run: id, inputs: inputs) }
@@ -255,12 +256,32 @@ module Wf
       @err.puts e.message
       wait_for_trust(e.bundle, workflow: name, request: request, inputs: inputs)
       1
-    rescue Store::Error, DSL::Error, Adapter::Error, Runner::Error, Git::Error, OwnerKey::Error,
+    rescue Store::Error, DSL::Error, Adapter::Error, Runner::Error, Git::Error, OwnerKey::Error, Loader::Changed, Waiting::Error,
            Project::NoWorkflow, Config::Error, NotImplementedError => e
       @err.puts e.message
       1
     ensure
       detach&.restore
+    end
+
+    # The code the daemon was told to start this run with (Waiting::Start), or
+    # nil. Nothing the run starts sees it.
+    def expected_digest
+      ENV.delete(Daemon::EXPECT_DIGEST)
+      digest = @env[Daemon::EXPECT_DIGEST].to_s
+      digest unless digest.empty?
+    end
+
+    # A run that waits for its workflow to be trusted, and was typed by hand
+    # before it started by itself: it isn't to start as well, so when it can't
+    # be taken off the list, it isn't run. The daemon's child started for the
+    # waiting run (Waiting::Start) is that run.
+    def take_off_list(digest:, **run)
+      return if expected_digest
+
+      Waiting.new(@env, clock: @clock).withdraw(dir: @cwd, digest: digest, **run)
+    rescue SystemCallError => e
+      raise Waiting::Error, "wf: #{e.message}"
     end
 
     # What became of a refused run (Waiting#keep), with %s the hooks that
@@ -584,7 +605,29 @@ module Wf
 
       trust_store.trust!(digest, note: "trusted #{@clock.now.iso8601} from #{@cwd}")
       @out.puts "wf: trusted #{digest}"
+      start_waiting(digest)
       0
+    end
+
+    # Starts the runs that waited for this code to be trusted, and says what
+    # became of each. The trust itself worked, whatever goes wrong here.
+    def start_waiting(digest)
+      outcomes = Waiting::Start.new(@env, clock: @clock, run_env: @env.slice(*Daemon::ENV_KEYS)).call(digest)
+      started, rest = outcomes.partition { |o| o.state == :started }
+      waiting, failed = rest.partition { |o| o.state == :waiting }
+      started.each { |o| @out.puts o.to_s }
+      if started.size == 1
+        @out.puts "wf: follow it with: wf show #{started[0].run}#{Stores::SEP}#{started[0].project}, or wf tui"
+      elsif started.any?
+        @out.puts "wf: follow them with: wf tui"
+      end
+      failed.each { |o| @out.puts o.to_s }
+      return if waiting.empty?
+
+      @out.puts "wf: #{waiting.size == 1 ? "1 waiting run starts" : "#{waiting.size} waiting runs start"} " \
+                "once the daemon runs (wf daemon start)"
+    rescue StandardError => e
+      @err.puts e.message
     end
 
     def write_path(args)

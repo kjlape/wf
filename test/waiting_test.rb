@@ -205,6 +205,24 @@ class WaitingTest < Minitest::Test
     assert_equal [nil, nil, nil], each_run.map { |r| r["asked_by"] }
   end
 
+  # Any run anybody types comes by here.
+  def test_taking_a_run_off_the_list_that_is_not_on_it_does_nothing
+    off = ->(request, digest = @code.digest) do
+      waiting.withdraw(dir: "/src/alpha", workflow: "fix", request: request, inputs: {}, digest: digest)
+    end
+    off.("add a button")
+    refute Dir.exist?(dir)
+    keep
+    before = File.read(file)
+    off.("\xFF")
+    off.("another")
+    off.("add a button", "0" * 64)
+    assert_equal before, File.read(file)
+    off.("add a button")
+    assert_equal [%w[withdrawn], "trusted"], [each_run.map { |r| r["state"] }, waiting.requests[0]["ended"]]
+    assert_equal :asked, keep
+  end
+
   def test_an_unreadable_file_reads_empty
     assert_empty waiting.requests
     refute Dir.exist?(dir), "reading writes nothing"

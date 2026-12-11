@@ -14,7 +14,10 @@ module Wf
   class Daemon
     class Error < StandardError; end
 
-    attr_reader :env, :clock, :paths, :pid, :started_at, :wf_argv, :children, :recovery, :hooks
+    # How the answer to a start or a resume begins while stopping.
+    STOPPING = "the daemon is stopping"
+
+    attr_reader :env, :clock, :paths, :pid, :started_at, :wf_argv, :children, :recovery, :hooks, :waiting
 
     # The wf a child runs (D1): the installed shim's directory, else this
     # checkout's exe/ (as CLI#bin_dir).
@@ -118,7 +121,7 @@ module Wf
     # What start and resume answer while stopping.
     def stopping_error
       why = @stop_request && @stop_request["why"]
-      why.to_s.empty? ? "the daemon is stopping" : "the daemon is stopping (#{why})"
+      why.to_s.empty? ? STOPPING : "#{STOPPING} (#{why})"
     end
 
     # Each registered multiplexer as status reports it, {"herdr" => "up",
@@ -152,6 +155,7 @@ module Wf
     ensure
       @recovery&.stop
       @hooks&.stop
+      @waiting&.stop
       ChildWake.remove(@wake_w)
       previous&.each { |sig, handler| Signal.trap(sig, handler || "DEFAULT") }
       socket&.close
@@ -162,12 +166,15 @@ module Wf
     # 08 recovers the runs it held: the registry is swept here, and the wait
     # for each multiplexer with :restore and the resumes run in a thread, so status answers meanwhile.
     # Inbox hooks 10 polls each configured hook, a thread per hook.
+    # Trust and step hooks 09 starts the runs whose workflow was trusted.
     def boot
       health = @mux_health.to_h { |kind, h| [kind, @mux_probes.fetch(kind).observing(h)] }
       @recovery = Recovery.new(self, mux_health: health, poll: @mux_poll, wait: @mux_wait || Recovery::MUX_WAIT, out: @out)
       @recovery.start
       @hooks = HooksLoop.new(self, out: @out)
       @hooks.start
+      @waiting = WaitingLoop.new(self, out: @out)
+      @waiting.start
     end
 
     def write_json
@@ -208,3 +215,4 @@ require_relative "daemon/ops/stop"
 require_relative "daemon/recovery"
 require_relative "daemon/mux_probe"
 require_relative "daemon/hooks_loop"
+require_relative "daemon/waiting_loop"
