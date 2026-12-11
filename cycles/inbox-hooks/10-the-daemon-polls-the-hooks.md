@@ -18,11 +18,12 @@ Pitch decision 8's first half.
 - **`Daemon::HooksLoop.new(daemon, out:, interval: 30, cap: 300, sleeper:)`**: `#start` reads `Config.load(env).hooks` and the owner key once; no hooks: logs nothing and returns; no owner key: logs `wf: hooks: no owner key; run wf owner init` once and returns. Else one thread per hook, each running `Hooks::Pass#run` then sleeping its interval: 30s after success; after a failure 60, 120, 240, then 300s (P8), logging `wf: hooks: github failing: <reason> (next try in 120s)` on each failure and `wf: hooks: github ok again` on recovery. A pass that did something logs one line (`forwarded 1, answered 1, closed 1`); an idle pass logs nothing.
 - **Stopping:** `#stop` wakes and joins the threads (the sleeper is interruptible), called from `hold`'s `ensure` beside `@recovery&.stop` (`lib/wf/daemon.rb:133`). A pass under way is let finish its current adapter call (bounded by P2's 60s timeout).
 - **Config changes** take effect on `wf daemon restart` (README says so). Reloading the config live is not part of this slice.
+- **A question not forwarded is not a failure** (owner decision, 02b): `Hooks::Pass#run` returns normally when the adapter refused a question (`Pass#not_forwarded`), so the next sleep is 30s, there is no `failing` line and no back-off. Only `Hooks::Failed` raised from `run` backs off. Log a refusal at most when the set of reasons changes, not every pass; `wf hooks` shows it (11).
 - The pass holds the hook's state lock (P4), so a manual `wf hooks poll` meanwhile waits rather than forwarding twice.
 
 ## Tests
 
-`test/daemon_hooks_test.rb` (a daemon in-process as `test/daemon_test.rb` does, the fake adapter, an injected sleeper): an open question is forwarded without `wf hooks poll`; a failing adapter's delays go 60, 120, 240, 300, 300 and back to 30 after a success; the log lines; no owner key logs once and starts nothing; `stop` ends the threads.
+`test/daemon_hooks_test.rb` (a daemon in-process as `test/daemon_test.rb` does, the fake adapter, an injected sleeper): an open question is forwarded without `wf hooks poll`; a failing adapter's delays go 60, 120, 240, 300, 300 and back to 30 after a success; an adapter that refuses a question (`{error}` from `forward`) keeps the 30s interval; the log lines; no owner key logs once and starts nothing; `stop` ends the threads.
 
 ## Done when
 

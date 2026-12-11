@@ -20,12 +20,13 @@ Pitch decision 15's CLI half. Both read the hook state files directly, so they w
   fizzy   wf-hook-fizzy   failing since 10:42: fizzy: not authenticated
   ```
   Exit 0 when every hook is ok or never polled, 1 when any is failing.
-- **`wf daemon status`**: after the `herdr` line, `hooks     github ok, fizzy failing since 10:42` (one line; `none` without hooks). Details stay in `wf hooks` and the daemon log.
+- **Not forwarded** (owner decision, 02b): a hook whose state has `not_forwarded` (`{key => reason}`) is still `ok`, and the exit status ignores it; it gets a second line, like ignored replies, `  not forwarded: r-3f2a@acme/storefront (no repo for acme/storefront)`, one per key, the first three, as for ignored replies. Only `error` (set when the hook could not run: adapter missing, crash, timeout, bad output, a refused `poll` or `close`) makes a hook failing.
+- **`wf daemon status`**: after the `herdr` line, `hooks     github ok, fizzy failing since 10:42` (one line; `none` without hooks; a hook with only `not_forwarded` entries is `ok`). Details stay in `wf hooks` and the daemon log.
 - A missing or unreadable state file is `never polled`, not an error.
 
 ## Tests
 
-`test/hooks_command_test.rb` with written state files: ok, failing, never polled, open counts, ignored lines, exit codes. `test/daemon_cli_test.rb`: the `hooks` line, with and without hooks.
+`test/hooks_command_test.rb` with written state files: ok, failing, never polled, open counts, ignored lines, not-forwarded lines on an `ok` hook (exit 0), exit codes. `test/daemon_cli_test.rb`: the `hooks` line, with and without hooks.
 
 ## Done when
 

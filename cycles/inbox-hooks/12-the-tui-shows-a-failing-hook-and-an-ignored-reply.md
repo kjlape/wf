@@ -17,6 +17,7 @@ Pitch decision 15's TUI half.
 - **`tui_machine`** (`lib/wf/cli.rb:564`) also reads every configured hook's state (cheap: small JSON files) into `App::Machine`: `hooks_failing` (names) and `ignored` (the newest entries' `{key, author, why, at}`). A config error leaves both empty; the TUI never fails on hooks.
 - **Header:** while any hook fails, a note `hook fizzy failing: wf hooks` (several: `2 hooks failing: wf hooks`) among the existing notes (`frame.rb:141`), cut the same way on narrow screens.
 - **Notice:** an ignored entry newer than the last one seen while the TUI is open shows once as the TUI's notice line, `ignored: mallory on r-3f2a (not on the whitelist)`; entries already there when the TUI starts are not shown again.
+- A hook whose state has only `not_forwarded` entries (a question the adapter refused, 02b) is not failing: no header note. `hooks_failing` is the hooks whose state has an `error`.
 - Nothing about hooks is shown when none are configured.
 
 ## Tests

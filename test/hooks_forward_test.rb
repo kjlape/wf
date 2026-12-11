@@ -5,7 +5,8 @@ require "test_helper"
 # Inbox hooks 02: `wf hooks poll` forwards every open question on the machine
 # to every configured hook once (Hooks::Pass, forward phase), through the fake
 # adapter (test/fixtures/wf-hook-fake), and keeps the remote item in the
-# hook's state file. A failing adapter makes the hook failing.
+# hook's state file. A failing adapter makes the hook failing; one question
+# the adapter refuses ({error}) is only not forwarded, and tried again.
 class HooksForwardTest < Minitest::Test
   include WfTestHelpers
 
@@ -146,7 +147,6 @@ class HooksForwardTest < Minitest::Test
     failures = {
       { "exit" => 3, "stderr" => "first line\ngh: not authenticated" } => "exit 3: gh: not authenticated",
       { "raw" => "not json" } => "not JSON: not json",
-      { "error" => "no such board" } => "no such board",
       { "raise" => "kaboom" } => "exit 1: kaboom"
     }
     failures.each do |entry, reason|
@@ -159,7 +159,7 @@ class HooksForwardTest < Minitest::Test
 
     script({})
     assert_equal [0, "fake  forwarded 1\n", ""], wf_poll(live: [%w[alpha r-1]])
-    assert_equal [nil, nil, "2026-11-16T22:00:40Z"], [state.error, state.failing_since, state.last_poll]
+    assert_equal [nil, nil, "2026-11-16T22:00:30Z"], [state.error, state.failing_since, state.last_poll]
   end
 
   def test_a_per_question_error_does_not_stop_the_others
@@ -174,16 +174,54 @@ class HooksForwardTest < Minitest::Test
                                        Wf::Hooks::Call.call(h, verb, body, env: @env)
                                      })
     live([%w[alpha r-1], %w[beta r-2]]) { pass.run }
-    assert_equal 1, pass.forwarded
+    assert_equal [1, ["no repo for alpha"]], [pass.forwarded, pass.not_forwarded]
     assert_equal ["r-2:6@beta"], state.items.keys
-    assert_equal ["no repo for alpha", "2026-11-16T22:00:00Z"], [state.error, state.failing_since]
+    assert_equal({ "r-1:6@alpha" => "no repo for alpha" }, state.not_forwarded)
+    assert_equal [nil, nil], [state.error, state.failing_since]
   end
 
-  def test_an_adapter_error_for_one_question_shows_as_failing
+  def test_a_question_the_adapter_refuses_is_not_forwarded_but_the_hook_is_not_failing
     asked("alpha", "r-1")
+    asked("alpha", "r-2")
     script("forward" => { "error" => "no repo for alpha" })
-    assert_equal [1, "fake  failing: no repo for alpha\n", ""], wf_poll(live: [%w[alpha r-1]])
-    assert_equal "2026-11-16T22:00:00Z", state.last_poll, "the pass ran to its end"
+    line = "fake  forwarded 0; not forwarded: no repo for alpha\n"
+    assert_equal [0, line, ""], wf_poll(live: [%w[alpha r-1], %w[alpha r-2]])
+    assert_equal({ "r-1:6@alpha" => "no repo for alpha", "r-2:6@alpha" => "no repo for alpha" }, state.not_forwarded)
+    assert_equal ["2026-11-16T22:00:00Z", nil, nil], [state.last_poll, state.error, state.failing_since]
+
+    # Each pass tries a refused question again; a failing hook it was is ok again.
+    Wf::Hooks::State.with("fake", @env) { |s| s.failed!("exit 1: down", "2026-11-16T21:00:00Z") }
+    assert_equal [0, line, ""], wf_poll(live: [%w[alpha r-1], %w[alpha r-2]])
+    assert_equal 4, logged.size
+    assert_nil state.error
+
+    # Several reasons are joined; a refusal clears once its question forwards or ends.
+    script({})
+    append(store("alpha"), "r-2", "step.entered", { "from" => "build", "to" => "review", "trigger" => "done", "turn" => 1,
+                                                     "script" => false })
+    assert_equal [0, "fake  forwarded 1\n", ""], wf_poll(live: [%w[alpha r-1], %w[alpha r-2]])
+    assert_equal({}, state.not_forwarded)
+    assert_equal ["r-1:6@alpha"], state.items.keys
+  end
+
+  def test_several_refusals_are_joined_once_each
+    adapter = File.join(@tmp, "wf-hook-picky")
+    File.write(adapter, <<~RUBY)
+      #!/usr/bin/env ruby
+      require #{File.expand_path("../adapters/lib/wf_hook", __dir__).inspect}
+      WfHook.run("forward" => lambda { |req|
+        project = req.dig("question", "project")
+        project == "gamma" ? { "ref" => "r", "url" => "u" } : { "error" => "no repo for \#{project}" }
+      })
+    RUBY
+    File.chmod(0o755, adapter)
+    config(%([hooks.picky]\nadapter = "#{adapter}"\nwhitelist = ["octocat"]\n))
+    asked("alpha", "r-1")
+    asked("alpha", "r-2")
+    asked("beta", "r-3")
+    asked("gamma", "r-4")
+    runs = [%w[alpha r-1], %w[alpha r-2], %w[beta r-3], %w[gamma r-4]]
+    assert_equal [0, "picky  forwarded 1; not forwarded: no repo for alpha, no repo for beta\n", ""], wf_poll(live: runs)
   end
 
   def test_the_call_times_out_and_kills_the_adapter

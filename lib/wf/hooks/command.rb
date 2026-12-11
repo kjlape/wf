@@ -9,7 +9,8 @@ module Wf
         wf hooks                                    the inbox hooks in the user config, and where
                                                     each one's adapter is
         wf hooks poll                               one pass of every hook: forward the owner's open
-                                                    questions; exit 1 if any hook failed
+                                                    questions; exit 1 if any hook failed (a question
+                                                    not forwarded is not a failure)
       TEXT
 
       # bundled: where wf's own adapters are (tests pass a temp dir).
@@ -63,8 +64,9 @@ module Wf
         width = config.hooks.map { |h| h.name.length }.max
         ok = config.hooks.map do |h|
           pass = Pass.new(h, env: @env, clock: @clock, key: key, bundled: @bundled).run
-          @out.puts "#{h.name.ljust(width)}  #{pass.error ? "failing: #{pass.error}" : "forwarded #{pass.forwarded}"}"
-          !pass.error
+          refused = "; not forwarded: #{pass.not_forwarded.join(", ")}" if pass.not_forwarded.any?
+          @out.puts "#{h.name.ljust(width)}  forwarded #{pass.forwarded}#{refused}"
+          true
         rescue Failed => e
           @out.puts "#{h.name.ljust(width)}  failing: #{e.message}"
           false

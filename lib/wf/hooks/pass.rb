@@ -9,6 +9,8 @@ module Wf
     # (slice 03) poll, then (slice 05) close. Each phase is its own method or
     # file, so the pass gains one call per phase. A failed call stops the pass
     # and makes the hook failing; a pass that ends with no error clears that.
+    # A question the adapter refuses ({error} for forward) is only not
+    # forwarded: the hook is not failing for it, and the next pass tries again.
     class Pass
       attr_reader :forwarded
 
@@ -21,6 +23,7 @@ module Wf
         @key = key
         @call = ->(verb, body) { call.call(hook, verb, body, env: env, timeout: timeout, bundled: bundled) }
         @forwarded = 0
+        @refused = {}
       end
 
       # Raises Failed after recording it on the hook's state.
@@ -28,10 +31,9 @@ module Wf
         failure = nil
         State.with(@hook.name, @env) do |state|
           @state = state
-          @error = nil
           forward
           state.polled!(now)
-          @error ? state.failed!(@error, now) : state.ok!
+          state.ok!
         rescue Failed => e
           failure = e
           state.failed!(e.message, now)
@@ -41,16 +43,17 @@ module Wf
         self
       end
 
-      # The error a question's {error} left on the hook, though the pass ran on.
-      def error = @state&.error
+      # This pass's reasons for not forwarding a question, each once.
+      def not_forwarded = @refused.values.uniq
 
       private
 
       def now = @clock.now.utc.iso8601
 
       # Every open question of the owner on this machine not yet forwarded
-      # goes out once; the remote item it returns is kept. An {error} for one
-      # question is the hook's error and the pass goes on with the others.
+      # goes out once; the remote item it returns is kept. A question the
+      # adapter refuses is noted in the state's not_forwarded, which this pass
+      # replaces whole, and the pass goes on with the others.
       def forward
         open_questions.each do |root, key, question|
           next if forwarded?(root, key)
@@ -59,8 +62,9 @@ module Wf
           @state.forwarded!(key, root: root, ref: result["ref"], url: result["url"], at: now)
           @forwarded += 1
         rescue Refused => e
-          @error = e.message
+          @refused[key] = e.message
         end
+        @state.not_forwarded = @refused
       end
 
       # A question once forwarded, under its key or (should a duplicate
