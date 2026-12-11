@@ -16,6 +16,9 @@ module Wf
       # tmux prints a tab in -F's output as _, so fields are split on |; the
       # tag is a run id and the pid a number.
       PANE = '#{@wf_run}|#{pane_pid}|#{pane_current_command}' # rubocop:disable Lint/InterpolationCheck
+      # A session's windows: the run each is tagged for, and the run whose
+      # session opened with it.
+      WINDOW = '#{session_name}|#{@wf_run}|#{@wf_first}|#{window_id}|#{pane_id}' # rubocop:disable Lint/InterpolationCheck
       START_WAIT = 60 # seconds send_text waits for the agent to take the foreground
       SETTLE = 1.0 # seconds between the agent taking the foreground and its first prompt
       POLL = 0.2
@@ -24,7 +27,9 @@ module Wf
 
       # Runs one tmux CLI call, without the caller's TMUX and TMUX_PANE, so a
       # plain `tmux` never drifts to the server the caller sits in (D18),
-      # unless env: gives them (the TUI's host, and its switch-client).
+      # unless env: gives them (the TUI's host, and its switch-client), and
+      # without what the daemon tells its children: a server the call starts
+      # keeps its environment for every window, the owner's too.
       # Injectable for tests.
       class Shell
         UNSET = { "TMUX" => nil, "TMUX_PANE" => nil }.freeze
@@ -34,6 +39,7 @@ module Wf
         end
 
         def call(*args, stdin: nil, env: UNSET)
+          env = { Daemon::CHILD_MARK => nil, "WF_DAEMON_RUN" => nil }.merge(env)
           out, err, st = Subprocess.capture3(env, @bin, *args, stdin_data: stdin.to_s)
           [out, err, st.exitstatus]
         rescue Errno::ENOENT
@@ -102,7 +108,8 @@ module Wf
       end
 
       # The run's session, wf-<project>-<run>; returns its id. Its initial
-      # window is kept for the first launch (D21).
+      # window is kept for the first launch (D21), marked in case another
+      # runner makes it: a run can be detached before its first agent.
       def group(path:, repo:, label:) # rubocop:disable Lint/UnusedMethodArgument
         session = session_name(label)
         begin
@@ -117,6 +124,7 @@ module Wf
           tmux("kill-session", "-t", id)
           raise Error, "tmux: opened the session in #{actual} instead of #{path}; the agent was not started"
         end
+        tmux("set-option", "-w", "-t", window, "@wf_first", label)
         @firsts[id] = [window, pane]
         @sessions[id] = id
       end
@@ -343,8 +351,16 @@ module Wf
         @sessions[recorded] = our_session?(recorded, run) ? recorded : group(path: cwd, repo: nil, label: run)
       end
 
+      # Named for the run; whatever the project part, which is $WF_PROJECT
+      # only in some runners' environment. Finds its initial window too, if
+      # no agent has been launched there yet.
       def our_session?(id, run)
-        tmux("list-windows", "-t", id, "-F", '#{session_name}').lines.first&.chomp == session_name(run) # rubocop:disable Lint/InterpolationCheck
+        windows = tmux("list-windows", "-t", id, "-F", WINDOW).lines.map { |l| l.chomp.split("|", 5) }
+        return false unless windows.dig(0, 0).to_s.match?(/\Awf-.*-#{Regexp.escape(run)}\z/)
+
+        first = windows.find { |_, tag, mark| tag.empty? && mark == run }
+        @firsts[id] = first.last(2) if first
+        true
       rescue CommandError => e
         raise unless e.stderr.match?(GONE)
 

@@ -76,6 +76,25 @@ class TmuxAdapterTest < Minitest::Test
     assert_equal "tmux: /nonexistent/tmux not found on PATH", e.message
   end
 
+  # A server keeps the environment of whoever started it, for every window
+  # opened there later: one a daemon's child starts must not tell the owner's
+  # wf run there that it is the daemon's child (cycle detach).
+  def test_a_server_the_daemons_child_starts_learns_nothing_of_the_daemon
+    with_tmp do |dir|
+      bin = File.join(dir, "tmux")
+      File.write(bin, "#!/bin/sh\necho \"CHILD=${WF_DAEMON_CHILD-unset} RUN=${WF_DAEMON_RUN-unset}\"\n")
+      File.chmod(0o755, bin)
+      ENV["WF_DAEMON_CHILD"] = "1"
+      ENV["WF_DAEMON_RUN"] = "r-1"
+      [{}, { env: INSIDE }].each do |opts|
+        assert_equal "CHILD=unset RUN=unset\n", Wf::Adapters::Tmux::Shell.new(bin).call("-V", **opts).first
+      end
+    ensure
+      ENV.delete("WF_DAEMON_CHILD")
+      ENV.delete("WF_DAEMON_RUN")
+    end
+  end
+
   def test_a_failed_command_raises_command_error_with_status_and_stderr
     a = adapter(ScriptedShell.new { ["", "unknown command: nope\n", 1] })
     e = assert_raises(Wf::Adapters::Tmux::CommandError) { a.bind! }
@@ -98,7 +117,8 @@ class TmuxAdapterTest < Minitest::Test
       shell = session_shell(dir)
       assert_equal "$4", adapter(shell).group(path: dir, repo: nil, label: "r-c41a")
       assert_equal ["new-session", "-d", "-s", "wf-acme_storefront-r-c41a", "-c", dir, "-x", "200", "-y", "50",
-                    "-P", "-F", "\#{session_id} \#{window_id} \#{pane_id} \#{pane_current_path}"], shell.calls.last
+                    "-P", "-F", "\#{session_id} \#{window_id} \#{pane_id} \#{pane_current_path}"], shell.calls.first
+      assert_equal %w[set-option -w -t @7 @wf_first r-c41a], shell.calls.last, "marked as the session's initial window"
     end
   end
 
@@ -107,7 +127,7 @@ class TmuxAdapterTest < Minitest::Test
       shell = session_shell(dir)
       a = Wf::Adapters::Tmux.new(env: {}, invocation_dir: File.join(dir, "my.app"), shell: shell)
       a.group(path: dir, repo: nil, label: "r-1")
-      assert_equal "wf-my_app-r-1", shell.calls.last[3]
+      assert_equal "wf-my_app-r-1", shell.calls.first[3]
     end
   end
 
@@ -141,7 +161,7 @@ class TmuxAdapterTest < Minitest::Test
                     ["send-keys", "-t", "%9", "-l",
                      "cd '#{dir}' && export WF_RUN='r-1' && export WF_ROLE='dev' && export WF_DAEMON_RUN='' && " \
                      "export PATH='/wf/exe:/usr/bin' && claude"],
-                    %w[send-keys -t %9 Enter]], shell.calls[1..]
+                    %w[send-keys -t %9 Enter]], shell.calls[2..]
 
       shell.calls.clear
       h = a.launch(command: "pi", env: ENV1.merge("WF_ROLE" => "rev"), cwd: dir, label: "r-1/rev", group: group)
@@ -351,12 +371,16 @@ class TmuxAdapterTest < Minitest::Test
     refute a.alive?(H)
   end
 
-  # list-windows -t <session> answers the session's name; new-session opens
-  # $5 and new-window opens @8 %10 in it.
-  def reopen_shell(dir, name: nil)
+  # list-windows -t <session> answers the session's name with each window
+  # in it (windows: each one's tag and initial-window mark); new-session
+  # opens $5 and new-window opens @8 %10 in it.
+  def reopen_shell(dir, name: nil, windows: ["r-1|r-1"])
     ScriptedShell.new do |args|
       case args.first
-      when "list-windows" then name ? ["#{name}\n", "", 0] : fail_with("can't find session: $4")
+      when "list-windows"
+        next fail_with("can't find session: $4") unless name
+
+        [windows.each_with_index.map { |w, i| "#{name}|#{w}|@#{7 + i}|%#{9 + i}\n" }.join, "", 0]
       when "new-session" then ["$5 @9 %11 #{dir}\n", "", 0]
       when "new-window" then ["#{args[3].chomp(":")} @8 %10 #{dir}\n", "", 0]
       end
@@ -369,11 +393,37 @@ class TmuxAdapterTest < Minitest::Test
       a = adapter(shell)
       h = a.launch(command: "pi", env: ENV1, cwd: dir, label: "r-1/rev", group: "$4")
       assert_equal ["@8", "%10", "r-1"], h.to_a
-      assert_equal ["list-windows", "-t", "$4", "-F", "\#{session_name}"], shell.calls.first
+      assert_equal ["list-windows", "-t", "$4", "-F", "\#{session_name}|\#{@wf_run}|\#{@wf_first}|\#{window_id}|\#{pane_id}"],
+                   shell.calls.first
       assert_equal %w[list-windows new-window set-option send-keys send-keys], shell.cmds
       assert_equal "$4:", shell.calls[1][3]
       a.launch(command: "pi", env: ENV1, cwd: dir, label: "r-1/qa", group: "$4")
       assert_equal 1, shell.cmds.count("list-windows"), "checked once per process"
+    end
+  end
+
+  # A run detached (or resumed) before its first agent: the session's initial
+  # window still waits for it, and no stray shell window is left (D21).
+  def test_the_first_launch_after_a_handover_still_uses_the_sessions_initial_window
+    with_tmp do |dir|
+      shell = reopen_shell(dir, name: "wf-acme_storefront-r-1", windows: ["|", "|r-1"])
+      a = adapter(shell)
+      h = a.launch(command: "claude", env: ENV1, cwd: dir, label: "r-1/dev", group: "$4")
+      assert_equal ["@8", "%10", "r-1"], h.to_a, "not the window the owner opened"
+      assert_equal %w[list-windows rename-window set-option send-keys send-keys], shell.cmds
+      shell.calls.clear
+      a.launch(command: "pi", env: ENV1, cwd: dir, label: "r-1/rev", group: "$4")
+      assert_equal "new-window", shell.cmds.first
+    end
+  end
+
+  # The session is named for $WF_PROJECT when its runner had it; the daemon's
+  # child, which takes the run over, has not.
+  def test_the_runs_session_is_its_own_whatever_project_named_it
+    with_tmp do |dir|
+      shell = reopen_shell(dir, name: "wf-acme_storefront-r-1")
+      adapter(shell, env: {}).launch(command: "pi", env: ENV1, cwd: dir, label: "r-1/rev", group: "$4")
+      assert_equal %w[list-windows new-window set-option send-keys send-keys], shell.cmds
     end
   end
 
@@ -384,7 +434,7 @@ class TmuxAdapterTest < Minitest::Test
       h = a.launch(command: "claude", env: ENV1, cwd: dir, label: "r-1/dev", group: "$4")
       assert_equal ["@9", "%11", "r-1"], h.to_a, "the new session's first window"
       assert_equal "wf-acme_storefront-r-1", shell.calls.find { |c| c.first == "new-session" }[3]
-      assert_equal %w[list-windows new-session rename-window set-option send-keys send-keys], shell.cmds
+      assert_equal %w[list-windows new-session set-option rename-window set-option send-keys send-keys], shell.cmds
 
       shell.calls.clear
       h = a.launch(command: "pi", env: ENV1, cwd: dir, label: "r-1/rev", group: "$4")
