@@ -140,11 +140,13 @@ class TmuxAdapterTest < Minitest::Test
     assert_equal "tmux -V: unknown command: nope", e.message
   end
 
-  def session_shell(dir, first_path: dir)
+  # first: what the initial window @7 says it is (tag|mark).
+  def session_shell(dir, first_path: dir, first: "|r-1")
     ScriptedShell.new do |args|
       case args.first
       when "new-session" then ["$4 @7 %9 #{first_path}\n", "", 0]
       when "new-window" then ["$4 @8 %10 #{dir}\n", "", 0]
+      when "list-panes" then ["#{first}\n", "", 0] if args[2] == "@7"
       end
     end
   end
@@ -185,47 +187,101 @@ class TmuxAdapterTest < Minitest::Test
 
   ENV1 = { "WF_RUN" => "r-1", "WF_ROLE" => "dev", "WF_DAEMON_RUN" => nil, "PATH" => "/wf/exe:/usr/bin" }.freeze
 
-  def test_the_first_launch_reuses_the_sessions_window_and_later_ones_open_windows
+  NEW_WINDOW_F = ["-P", "-F", "\#{session_id} \#{window_id} \#{pane_id} \#{pane_current_path}"].freeze
+
+  # Agent env 04a: the first agent opens a window with -e as later ones do,
+  # and only then is the session's initial window killed, so the session
+  # never runs out of windows.
+  def test_every_launch_opens_a_window_and_the_first_then_kills_the_sessions_initial_window
     with_tmp do |dir|
       shell = session_shell(dir)
       a = adapter(shell)
       group = a.group(path: dir, repo: nil, label: "r-1")
 
       h = a.launch(command: "claude", env: ENV1, cwd: dir, label: "r-1/dev", group: group)
-      assert_equal ["@7", "%9", "r-1"], h.to_a
-      assert_equal [%w[rename-window -t @7 r-1/dev],
-                    %w[set-option -w -t @7 @wf_run r-1],
-                    ["send-keys", "-t", "%9", "-l",
-                     "cd '#{dir}' && export WF_RUN='r-1' && export WF_ROLE='dev' && export WF_DAEMON_RUN='' && " \
-                     "export PATH='/wf/exe:/usr/bin' && claude"],
-                    %w[send-keys -t %9 Enter]], shell.calls[2..]
+      assert_equal ["@8", "%10", "r-1"], h.to_a
+      assert_equal [["new-window", "-d", "-t", "$4:", "-n", "r-1/dev", "-c", dir, "-e", "WF_RUN=r-1",
+                     "-e", "WF_ROLE=dev", "-e", "WF_DAEMON_RUN=", *NEW_WINDOW_F],
+                    %w[set-option -w -t @8 @wf_run r-1],
+                    ["send-keys", "-t", "%10", "-l", "export PATH='/wf/exe:/usr/bin'; claude"],
+                    %w[send-keys -t %10 Enter],
+                    ["list-panes", "-t", "@7", "-F", Wf::Adapters::Tmux::FIRST],
+                    %w[kill-window -t @7]], shell.calls[2..]
 
       shell.calls.clear
       h = a.launch(command: "pi", env: ENV1.merge("WF_ROLE" => "rev"), cwd: dir, label: "r-1/rev", group: group)
       assert_equal ["@8", "%10", "r-1"], h.to_a
       assert_equal [["new-window", "-d", "-t", "$4:", "-n", "r-1/rev", "-c", dir, "-e", "WF_RUN=r-1",
-                     "-e", "WF_ROLE=rev", "-e", "WF_DAEMON_RUN=", "-P", "-F",
-                     "\#{session_id} \#{window_id} \#{pane_id} \#{pane_current_path}"],
+                     "-e", "WF_ROLE=rev", "-e", "WF_DAEMON_RUN=", *NEW_WINDOW_F],
                     %w[set-option -w -t @8 @wf_run r-1],
                     ["send-keys", "-t", "%10", "-l", "export PATH='/wf/exe:/usr/bin'; pi"],
                     %w[send-keys -t %10 Enter]], shell.calls
     end
   end
 
-  # Agent env 02a: a whitelisted value reaches both the first window's typed
-  # exports, quoted for the shell, and a later window's -e, as is.
-  def test_a_whitelisted_value_is_quoted_on_the_typed_line_and_passed_as_is_with_e
+  # Agent env 04a: a whitelisted value goes to every window with -e, as is,
+  # and is never typed, so it lands in no shell history or scrollback.
+  def test_a_whitelisted_value_is_passed_with_e_and_never_typed
     with_tmp do |dir|
       shell = session_shell(dir)
       a = adapter(shell)
       group = a.group(path: dir, repo: nil, label: "r-1")
-      env = { "CLAUDE_CONFIG_DIR" => "/a b/it's $HOME", "WF_RUN" => "r-1" }
+      env = { "CLAUDE_CONFIG_DIR" => "/a b/it's $HOME", "API_TOKEN" => "s3cret", "WF_RUN" => "r-1" }
       a.launch(command: "claude", env: env, cwd: dir, label: "r-1/dev", group: group)
-      assert_includes shell.calls.map(&:last), "cd '#{dir}' && export CLAUDE_CONFIG_DIR='/a b/it'\"'\"'s $HOME' && " \
-                                               "export WF_RUN='r-1' && claude"
-      shell.calls.clear
       a.launch(command: "pi", env: env, cwd: dir, label: "r-1/rev", group: group)
-      assert_includes shell.calls.first, "CLAUDE_CONFIG_DIR=/a b/it's $HOME"
+      new_windows = shell.calls.select { |c| c.first == "new-window" }
+      assert_equal 2, new_windows.size
+      new_windows.each do |c|
+        assert_includes c, "CLAUDE_CONFIG_DIR=/a b/it's $HOME"
+        assert_includes c, "API_TOKEN=s3cret"
+      end
+      typed = shell.calls.select { |c| c.first == "send-keys" }.flatten.join("\n")
+      refute_match(/s3cret|it's|CLAUDE_CONFIG_DIR|API_TOKEN/, typed)
+    end
+  end
+
+  # A window that opens elsewhere is refused and closed. For the first, the
+  # initial window stays (the session would end with it) for the next try.
+  def test_a_refused_first_window_leaves_the_sessions_initial_window
+    with_tmp do |dir|
+      paths = ["/", dir]
+      shell = ScriptedShell.new do |args|
+        case args.first
+        when "new-session" then ["$4 @7 %9 #{dir}\n", "", 0]
+        when "new-window" then ["$4 @8 %10 #{paths.shift}\n", "", 0]
+        when "list-panes" then ["|r-1\n", "", 0]
+        end
+      end
+      a = adapter(shell)
+      group = a.group(path: dir, repo: nil, label: "r-1")
+      e = assert_raises(Wf::Adapter::Error) do
+        a.launch(command: "claude", env: ENV1, cwd: dir, label: "r-1/dev", group: group)
+      end
+      assert_equal "tmux: opened the window in / instead of #{dir}; the agent was not started", e.message
+      assert_equal [%w[new-window kill-window], %w[kill-window -t @8]], [shell.cmds.last(2), shell.calls.last]
+      refute_includes shell.calls, %w[kill-window -t @7]
+      a.launch(command: "claude", env: ENV1, cwd: dir, label: "r-1/dev", group: group)
+      assert_equal %w[kill-window -t @7], shell.calls.last
+    end
+  end
+
+  # The initial window is killed only while it is still the run's untouched
+  # one: ids restart with the server, and a tagged window is an agent's.
+  def test_an_initial_window_that_is_no_longer_the_runs_is_left_alone
+    with_tmp do |dir|
+      ["r-1|r-1", "|r-2", "", nil].each do |first|
+        shell = first ? session_shell(dir, first: first) : ScriptedShell.new do |args|
+          case args.first
+          when "new-session" then ["$4 @7 %9 #{dir}\n", "", 0]
+          when "new-window" then ["$4 @8 %10 #{dir}\n", "", 0]
+          when "list-panes" then fail_with("can't find window: @7")
+          end
+        end
+        a = adapter(shell)
+        group = a.group(path: dir, repo: nil, label: "r-1")
+        a.launch(command: "claude", env: ENV1, cwd: dir, label: "r-1/dev", group: group)
+        refute_includes shell.cmds, "kill-window", first.inspect
+      end
     end
   end
 
@@ -234,27 +290,6 @@ class TmuxAdapterTest < Minitest::Test
       adapter(ScriptedShell.new).launch(command: "claude", env: ENV1, cwd: Dir.pwd, label: "r-1/dev")
     end
     assert_match(/no session/, e.message)
-  end
-
-  def test_a_window_opened_elsewhere_is_closed_and_refused
-    with_tmp do |dir|
-      shell = ScriptedShell.new do |args|
-        case args.first
-        when "new-session" then ["$4 @7 %9 #{dir}\n", "", 0]
-        when "new-window" then ["$4 @8 %10 /\n", "", 0]
-        when "list-panes" then ["r-1\n", "", 0]
-        end
-      end
-      a = adapter(shell)
-      group = a.group(path: dir, repo: nil, label: "r-1")
-      a.launch(command: "claude", env: ENV1, cwd: dir, label: "r-1/dev", group: group)
-      e = assert_raises(Wf::Adapter::Error) do
-        a.launch(command: "pi", env: ENV1, cwd: dir, label: "r-1/rev", group: group)
-      end
-      assert_equal "tmux: opened the window in / instead of #{dir}; the agent was not started", e.message
-      assert_equal %w[kill-window -t @8], shell.calls.last
-      assert_equal %w[new-window kill-window], shell.cmds.last(2)
-    end
   end
 
   # On a busy machine tmux can answer before the pane's shell has its
@@ -527,7 +562,8 @@ class TmuxAdapterTest < Minitest::Test
 
   # list-windows -t <session> answers the session's name with each window
   # in it (windows: each one's tag and initial-window mark); new-session
-  # opens $5 and new-window opens @8 %10 in it.
+  # opens $5 and new-window opens @8 %10 in it; list-panes answers a
+  # window's tag and mark, the new session's @9 as its initial window.
   def reopen_shell(dir, name: nil, windows: ["r-1|r-1"])
     ScriptedShell.new do |args|
       case args.first
@@ -535,6 +571,9 @@ class TmuxAdapterTest < Minitest::Test
         next fail_with("can't find session: $4") unless name
 
         [windows.each_with_index.map { |w, i| "#{name}|#{w}|@#{7 + i}|%#{9 + i}\n" }.join, "", 0]
+      when "list-panes"
+        i = args[2].delete("@").to_i - 7
+        ["#{args[2] == "@9" && !name ? "|r-1" : windows[i]}\n", "", 0]
       when "new-session" then ["$5 @9 %11 #{dir}\n", "", 0]
       when "new-window" then ["#{args[3].chomp(":")} @8 %10 #{dir}\n", "", 0]
       end
@@ -557,17 +596,19 @@ class TmuxAdapterTest < Minitest::Test
   end
 
   # A run detached (or resumed) before its first agent: the session's initial
-  # window still waits for it, and no stray shell window is left (D21).
-  def test_the_first_launch_after_a_handover_still_uses_the_sessions_initial_window
+  # window still waits, and the first launch kills it once the agent's window
+  # is open, so no stray shell window is left (D21, Agent env 04a).
+  def test_the_first_launch_after_a_handover_kills_the_sessions_initial_window
     with_tmp do |dir|
-      shell = reopen_shell(dir, name: "wf-acme_storefront-r-1", windows: ["|", "|r-1"])
+      shell = reopen_shell(dir, name: "wf-acme_storefront-r-1", windows: ["|", "|", "|r-1"])
       a = adapter(shell)
       h = a.launch(command: "claude", env: ENV1, cwd: dir, label: "r-1/dev", group: "$4")
-      assert_equal ["@8", "%10", "r-1"], h.to_a, "not the window the owner opened"
-      assert_equal %w[list-windows rename-window set-option send-keys send-keys], shell.cmds
+      assert_equal ["@8", "%10", "r-1"], h.to_a
+      assert_equal %w[list-windows new-window set-option send-keys send-keys list-panes kill-window], shell.cmds
+      assert_equal %w[kill-window -t @9], shell.calls.last, "the marked window, not the owner's"
       shell.calls.clear
       a.launch(command: "pi", env: ENV1, cwd: dir, label: "r-1/rev", group: "$4")
-      assert_equal "new-window", shell.cmds.first
+      assert_equal %w[new-window set-option send-keys send-keys], shell.cmds
     end
   end
 
@@ -586,9 +627,11 @@ class TmuxAdapterTest < Minitest::Test
       shell = reopen_shell(dir)
       a = adapter(shell)
       h = a.launch(command: "claude", env: ENV1, cwd: dir, label: "r-1/dev", group: "$4")
-      assert_equal ["@9", "%11", "r-1"], h.to_a, "the new session's first window"
+      assert_equal ["@8", "%10", "r-1"], h.to_a
       assert_equal "wf-acme_storefront-r-1", shell.calls.find { |c| c.first == "new-session" }[3]
-      assert_equal %w[list-windows new-session set-option rename-window set-option send-keys send-keys], shell.cmds
+      assert_equal %w[list-windows new-session set-option new-window set-option send-keys send-keys list-panes
+                      kill-window], shell.cmds
+      assert_equal ["$5:", %w[kill-window -t @9]], [shell.calls[3][3], shell.calls.last]
 
       shell.calls.clear
       h = a.launch(command: "pi", env: ENV1, cwd: dir, label: "r-1/rev", group: "$4")

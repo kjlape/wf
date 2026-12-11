@@ -19,6 +19,8 @@ module Wf
       # A session's windows: the run each is tagged for, and the run whose
       # session opened with it.
       WINDOW = '#{session_name}|#{@wf_run}|#{@wf_first}|#{window_id}|#{pane_id}' # rubocop:disable Lint/InterpolationCheck
+      # The initial window's tag and mark, read before it is killed.
+      FIRST = '#{@wf_run}|#{@wf_first}' # rubocop:disable Lint/InterpolationCheck
       START_WAIT = 60 # seconds send_text waits for the agent to take the foreground
       SETTLE = 1.0 # seconds between the agent taking the foreground and its first prompt
       POLL = 0.2
@@ -85,7 +87,7 @@ module Wf
         @tpgid = tpgid
         @sleep = sleep
         @now = now
-        @firsts = {} # session id => the initial window's [window_id, pane_id], until the first launch
+        @firsts = {} # session id => the initial window's [window_id, mark], until the first launch kills it
         @seen_running = {}
         @adopted = {}
         @sessions = {} # a recorded session id => the session launches use, once checked or opened
@@ -115,8 +117,10 @@ module Wf
       end
 
       # The run's session, wf-<project>-<run>; returns its id. Its initial
-      # window is kept for the first launch (D21), marked in case another
-      # runner makes it: a run can be detached before its first agent.
+      # window holds the session open until the first launch has a window of
+      # its own, then is killed (D21, Agent env 04a); it is marked in case
+      # another runner makes that launch: a run can be detached before its
+      # first agent.
       def group(path:, repo:, label:) # rubocop:disable Lint/UnusedMethodArgument
         session = session_name(label)
         begin
@@ -129,34 +133,23 @@ module Wf
         id, window, pane, actual = out.chomp.split(" ", 4)
         check_path("session", actual, path, pane) { kill("kill-session", "-t", id) }
         tmux("set-option", "-w", "-t", window, "@wf_first", label)
-        @firsts[id] = [window, pane]
+        @firsts[id] = [window, label]
         @sessions[id] = id
       end
 
-      # The agent is typed into the window's shell, never given as the
-      # window's command, so the shell stays when it exits (D22). The TUI's
-      # host, given no group, opens its command (`wf run`, `wf
-      # resume`) in a window of the TUI's own session, untagged (cycle
-      # multiplexers 09).
+      # Every agent gets a new window, its env given with -e, so no value is
+      # ever typed into a shell's history or scrollback (Agent env 04a). The
+      # agent is typed into the window's shell, never given as the window's
+      # command, so the shell stays when it exits (D22). The TUI's host,
+      # given no group, opens its command (`wf run`, `wf resume`) in a
+      # window of the TUI's own session, untagged (cycle multiplexers 09).
       def launch(command:, env:, cwd:, label:, group: nil)
         return open_window(tui_session(label), label, cwd, env, command, tag: nil) if @host && !group
         raise Error, "tmux: no session to open #{label} in (the run has no group)" unless group
 
-        run = env["WF_RUN"]
-        group = session_for(group, run, cwd)
-        if (first = @firsts.delete(group))
-          handle = Handle.new(*first, run)
-          tmux("rename-window", "-t", handle.window_id, label)
-          # new-session ran before this agent's env was known; the cd guards
-          # the cwd, as -c's check does for a new window.
-          exports = env.except("PATH").map { |k, v| "export #{k}=#{quote(v)}" }
-          exports << "export PATH=#{quote(env["PATH"])}" if env["PATH"]
-          line = ["cd #{quote(cwd)}", *exports, command].join(" && ")
-          tag(handle)
-          type(handle, line)
-        else
-          handle = open_window(group, label, cwd, env, command, tag: run)
-        end
+        group = session_for(group, env["WF_RUN"], cwd)
+        handle = open_window(group, label, cwd, env, command, tag: env["WF_RUN"])
+        kill_first(group)
         handle
       end
 
@@ -315,6 +308,20 @@ module Wf
         raise unless e.stderr.match?(GONE)
       end
 
+      # Kills the session's initial window once a launch has opened another,
+      # so the session never ends; only while it is still the run's
+      # untouched one (untagged, its mark ours), as ids restart with the
+      # server (D25). Gone, it needs no killing.
+      def kill_first(session)
+        window, mark = @firsts.delete(session)
+        return unless window
+
+        tag, first = tmux("list-panes", "-t", window, "-F", FIRST).lines.first.to_s.chomp.split("|", 2)
+        kill("kill-window", "-t", window) if tag.to_s.empty? && first == mark
+      rescue CommandError => e
+        raise unless e.stderr.match?(GONE)
+      end
+
       def tag(handle)
         tmux("set-option", "-w", "-t", handle.window_id, "@wf_run", handle.run) if handle.run
       end
@@ -388,13 +395,13 @@ module Wf
 
       # Named for the run; whatever the project part, which is $WF_PROJECT
       # only in some runners' environment. Finds its initial window too, if
-      # no agent has been launched there yet.
+      # no agent has been launched there yet, for the next launch to kill.
       def our_session?(id, run)
         windows = tmux("list-windows", "-t", id, "-F", WINDOW).lines.map { |l| l.chomp.split("|", 5) }
         return false unless windows.dig(0, 0).to_s.match?(/\Awf-.*-#{Regexp.escape(run)}\z/)
 
         first = windows.find { |_, tag, mark| tag.empty? && mark == run }
-        @firsts[id] = first.last(2) if first
+        @firsts[id] = [first[3], run] if first
         true
       rescue CommandError => e
         raise unless e.stderr.match?(GONE)

@@ -327,7 +327,7 @@ class DetachKeyTest < Minitest::Test
 
   def assert_detached_during(file)
     workflow(TMUX)
-    daemon_has_the_agents_tab(tab: "@7", pane: "%9")
+    daemon_has_the_agents_tab(tab: "@8", pane: "%10")
     start_daemon
     pid, run = tmux_run
     hang(file: file)
