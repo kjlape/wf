@@ -924,7 +924,7 @@ module Wf
 
       require_relative "tui"
       st = stores
-      Tui.start(store: st, owner_key_id: key.key_id, key: key, stdin: @stdin, out: @out, clock: @clock,
+      Tui.start(store: st, owner_key_id: key.key_id, key: key, stdin: @stdin, out: @out, err: @err, clock: @clock,
                 env: @env, clean: ->(run) { tui_clean(st, run) }, trust: trust_store,
                 workflow: tui_workflow,
                 workflows: -> { Tui::StartRun.workflows(tui_workflow, trust_store, project: project.info) },

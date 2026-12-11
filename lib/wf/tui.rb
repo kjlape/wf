@@ -31,8 +31,9 @@ module Wf
     # and the same command line is exec'd with the same environment.
     # clean: run -> the one line a one-run clean printed (Clean.line).
     # waiting: WaitingRuns. Runs still being started are waited for before
-    # this returns or execs.
-    def start(store:, owner_key_id:, stdin:, out:, clock:, key: nil, stamp: -> { CodeStamp.of },
+    # this returns or execs, and what became of those the TUI didn't get to
+    # tell is printed, to out and err.
+    def start(store:, owner_key_id:, stdin:, out:, clock:, err: $stderr, key: nil, stamp: -> { CodeStamp.of },
               exec: Kernel.method(:exec), argv: own_argv, env: ENV.to_h, clean: nil, trust: nil, workflow: nil,
               workflows: nil, start: nil, adapter: nil, resolver: nil, resume: nil, paused: nil, stop: nil, daemon: nil,
               detach: nil, waiting: nil)
@@ -40,6 +41,7 @@ module Wf
       restart = lambda do
         stdin.cooked! if stdin.tty?
         waiting&.wait
+        waiting&.tell(out, err)
         exec.call(env, *argv)
       end
       go = lambda do
@@ -48,11 +50,16 @@ module Wf
             start: start, adapter: adapter, resolver: resolver, resume: resume, paused: paused, stop: stop,
             daemon: daemon, detach: detach, waiting: waiting)
       end
-      code = stdin.tty? ? stdin.raw { go.call } : go.call
-      waiting&.wait # out of raw mode, so Ctrl-C ends the wait
+      code =
+        begin
+          ended = stdin.tty? ? stdin.raw { go.call } : go.call
+          waiting&.wait # out of raw mode, so Ctrl-C ends the wait
+          ended
+        rescue Interrupt
+          0
+        end
+      waiting&.tell(out, err)
       code
-    rescue Interrupt
-      0
     end
 
     # A blob the App asks for is read here and handed back as App::Loaded.
