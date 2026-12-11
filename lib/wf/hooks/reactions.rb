@@ -18,12 +18,12 @@ module Wf
 
       # signals, whitelist, held and what's returned: as Answers.decide's, the
       # answer's pick being APPROVE or DECLINE. A held one follows its author's
-      # latest choice. Of two at one time the 👎 counts. Names match ignoring
-      # the case of ASCII letters alone: other foldings make two names one.
+      # latest choice. Of two at one time the 👎 counts. Names match as
+      # Hooks.fold has them.
       def decide(signals, whitelist:, held: nil)
-        counts = whitelist.to_set { |name| fold(name) }
+        counts = whitelist.to_set { |name| Hooks.fold(name) }
         given = Answers.timed(signals.select { |s| PICKS.key?(s["kind"]) })
-        ours, others = given.partition { |s| counts.include?(fold(s["by"])) }
+        ours, others = given.partition { |s| counts.include?(Hooks.fold(s["by"])) }
         react = react_comment(signals)
         on, elsewhere = ours.partition { |s| react && s["comment_id"] == react }
         ignored = given.filter_map do |s|
@@ -43,7 +43,7 @@ module Wf
 
       # [the reaction that answers, its hold's since] of those that count.
       def choose(on, held)
-        by = ->(author) { on.select { |s| fold(s["by"]) == fold(author) } }
+        by = ->(author) { on.select { |s| Hooks.same_name?(s["by"], author) } }
         mine = held ? by.(held[:author]) : []
         unless mine.empty?
           newer = mine.select { |s| time(s) > Time.iso8601(held[:since]) }.max_by { |s| [time(s), down?(s) ? 1 : 0] }
@@ -57,8 +57,7 @@ module Wf
       def first(reactions) = reactions.min_by { |s| [time(s), down?(s) ? 0 : 1, id(s)] }
       def time(signal) = Time.iso8601(signal["at"])
       def down?(signal) = PICKS[signal["kind"]] == DECLINE
-      def fold(name) = name.downcase(:ascii)
-      def id(signal) = "#{signal["kind"]}:#{signal["comment_id"]}:#{fold(signal["by"])}"
+      def id(signal) = "#{signal["kind"]}:#{signal["comment_id"]}:#{Hooks.fold(signal["by"])}"
       def note(signal, why) = { id: id(signal), author: signal["by"], why: why }
       def answer(signal) = { text: "", pick: PICKS[signal["kind"]], author: signal["by"], at: signal["at"], id: id(signal) }
     end
