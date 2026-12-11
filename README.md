@@ -333,6 +333,8 @@ wf: hooks: fizzy failing: exit 1: fizzy: not authenticated (next try in 60s)
 wf: hooks: fizzy ok again
 ```
 
+Hooks run by the daemon use the logins `gh` and `fizzy` have stored. The daemon's systemd unit carries no tokens such as `GH_TOKEN` from your shell.
+
 The daemon reads the config and your owner key when it starts, so run `wf daemon restart` after changing either. A `wf hooks poll` run meanwhile takes turns with the daemon's pass of the same hook. A stopping daemon gives a pass under way 5 seconds to finish, then ends its adapter.
 
 ### When a hook fails
