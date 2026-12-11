@@ -330,6 +330,19 @@ wf: or approve it in github, where a request is on its way. Either way, this run
 
 Runs refused for the same code in one project wait together, at most 10 per project, for 7 days. The same run (its workflow, request, inputs and directory) waits once, and one that was declined isn't asked about again for 7 days unless the code changes. A request and inputs over 20,000 characters aren't kept. A refused `wf resume` isn't either, nor a run the TUI's form turns away.
 
+Trusting the workflow starts the runs that wait for it, in every project, in the background:
+
+```
+$ wf trust 4be1…
+wf: trusted 4be1…
+wf: r-3f2a started in the daemon (acme/storefront, fix)
+wf: follow it with: wf show r-3f2a@acme/storefront, or wf tui
+```
+
+Each starts once, with the request and inputs it was asked with, in the directory it was asked from, as that is now. It gets the environment `wf trust` was typed in, as with `wf run --background`. One whose workflow has changed again since it was refused doesn't start: only the code you trusted runs, and wf checks that again as the run starts. `wf trust` says why a run didn't start, and it isn't tried again: run it yourself. Typing a waiting run yourself once its workflow is trusted takes it off the list.
+
+Without a daemon the runs go on waiting. The daemon starts what was trusted meanwhile, when it comes up and about every 30 seconds, with its own environment, and says so in its log. A run wf was starting as it was killed isn't started again, since it may have started: look in `wf tui` before you run it again.
+
 What waits is in `~/.local/state/wf/waiting/` (`$XDG_STATE_HOME`), which only you can read: the requests, with the runs' inputs as you typed them, and the code each was refused for. `rm -r` it to forget them all.
 
 ### GitHub Issues
