@@ -49,6 +49,16 @@ module Wf
       # [out, err, status] of `systemctl --user start wf-daemon.service`.
       def start = systemctl("start", UNIT)
 
+      # Whether the unit is inactive: it was never started, or its process
+      # exited cleanly. Not one that failed, nor one systemd is restarting.
+      # False when systemctl can't say.
+      def inactive?
+        out, _, status = systemctl("show", "--property=ActiveState", "--value", UNIT)
+        status&.success? == true && out.strip == "inactive"
+      rescue SystemCallError
+        false
+      end
+
       # D9's unit, with PATH and each CARRIED variable set (not empty) in env.
       # A word with a space is quoted and % is doubled, as systemd reads them.
       def unit_text(bin_dir:, path:)
