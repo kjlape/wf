@@ -216,6 +216,15 @@ Without `--run`, `wf answer` answers the one live run waiting on you with an own
 
 A detached run doesn't keep its terminal's environment. Script steps and agent tabs that start after the move get only the daemon's, plus the terminal's `PATH`, state and config directories, and herdr and tmux settings. So a script or agent that needs `SSH_AUTH_SOCK` or an API key exported in the terminal may not find it, as with `wf resume --background`.
 
+The variables every agent needs, such as `CLAUDE_CONFIG_DIR`, are a whitelist in `~/.config/wf/config.toml` (`$XDG_CONFIG_HOME`):
+
+```toml
+[agents]
+env = ["CLAUDE_CONFIG_DIR", "EXAMPLE_*"]
+```
+
+Each entry is a variable's name, matched case and all, and may have `*`, which matches any run of characters, none included: `EXAMPLE_*` is every variable that starts `EXAMPLE_`, `*_TOKEN` every one that ends `_TOKEN`. An entry is letters, digits, `_` and `*`, not starting with a digit; one of stars alone (`*`) would pass everything, so wf refuses it, and anything else that is not a name, by line. A variable set to the empty string counts as set. Without `[agents]`, or with `env = []`, no variable is named.
+
 A run started in a terminal says how: `wf: r-c41a started (fix); wf detach r-c41a or Ctrl-\ moves it to the daemon`. A terminal `wf resume` ends its resumed line with the same hint (`wf: run r-c41a resumed: workflow fix, 3 steps from the log; wf detach r-c41a or Ctrl-\ moves it to the daemon`); a run the daemon started has none. `Ctrl-\` in the run's own terminal (SIGQUIT; no raw mode) detaches it as `wf detach` does, at the same safe points, and the terminal prints `wf: r-c41a detached to the daemon; this terminal is free`. Pressed while a script runs, the terminal says `wf: r-c41a is running a script (<step>: <command>); it moves to the daemon when the script ends`. When the daemon is not running or is stopping, the terminal prints `wf detach`'s refusal line and the run goes on there. `wf show` says `(via Ctrl-\)`. Ctrl-C still ends the run (`interrupted`). Pressed while the run is being handed over, the handover finishes first: the terminal says `wf: waiting for the daemon to answer about r-c41a; then r-c41a ends or stays in the daemon`, and if the daemon takes the run, it goes on there; if not, the terminal takes it back and ends it. Only a runner whose stdin is a terminal traps `Ctrl-\`, and for any other the hint leaves the key out (`wf detach r-c41a moves it to the daemon`); a run the daemon started keeps SIGQUIT's default, and the agents and scripts of a daemon run start their own `wf run`s as terminal runs.
 
 Once you have dealt with a blocked run (delivered it by hand, say), `wf dismiss <run> [text]` takes it out of `wf inbox` and the TUI with an owner-signed `run.dismissed`. The log still says why the run blocked; `wf show` adds a `dismissed:` line with the note. It refuses a run that is not `blocked`, one already dismissed, and one with no owner key bound.

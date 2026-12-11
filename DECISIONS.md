@@ -692,6 +692,14 @@ An agent's open question goes out to the services the owner configured as hooks,
 - **Where it shows** (11, 12). Every health string is in `Hooks::Health`. In the TUI new ignored replies are notices one at a time, never over another notice or a form; a config it can't read leaves them unknown rather than empty, so old ones don't come back as new.
 - **Tests reach no service.** Core tests script `test/fixtures/wf-hook-fake`; adapter tests put a stub `gh` or `fizzy` first on PATH, and an unexpected call fails. `rake smoke:hooks` is opt-in. Slice 13's real run found three bugs the stubs had hidden.
 
+## Agent env (agents get the variables they need, named in the config)
+
+An agent got `CLAUDE_CONFIG_DIR` and the like only by inheritance: from the shell that last ran `wf daemon start` or `restart`, or from the tmux server's global environment. A restart from a shell without them left agents logged out, silently. The owner's fix: the config names a whitelist of the variables agents need; the daemon records their values at start, a restart reuses them, and each agent launch passes them explicitly.
+
+- **Config** (01). `[agents]` with `env`, a list; `Config#agent_env`, `[]` without it. Entries are refused by line unless they match `[A-Za-z_*][A-Za-z0-9_*]*` with something besides `*`: a bare `*` would pass the whole environment, secrets and all, which defeats a whitelist.
+- **Globs** (01). `*` is any run of characters, none included; nothing else is special (no `?`, no classes). Names match case and all, as the environment's do.
+- **`Wf::AgentEnv`** (01, pure). `select(env, patterns)` is the matching variables, in name order; a value set empty is kept, since set empty is not unset. `diff(before, now)` names what `changed`, went `unset` and was `added`, by name only, as some values are secrets.
+
 ## Cycle detach: with multiplexers (merged 2026-12-11)
 
 - Every command a runner runs in its own process group goes through `Wf::Subprocess`, which ignores SIGQUIT while the runner traps Ctrl-\: tmux, ps and the project's git too. A tmux server started that way gives its panes SIGQUIT's default back (probed with tmux 3.7b), so nothing in a window is affected. Script steps run in a group of their own, which the terminal's keys don't reach.
