@@ -22,8 +22,10 @@ module Wf
       end
 
       # Everything one poll said about an item. posts: what wf's own posts on
-      # it say now (PROTOCOL.md), or nil.
-      Reading = Data.define(:signals, :posts)
+      # it say now (PROTOCOL.md), or nil; closed: whether it's closed there.
+      Reading = Data.define(:signals, :posts, :closed) do
+        def initialize(closed: false, **rest) = super
+      end
 
       # Built anew for each pass. Keys and items are the state's (State#items).
       # A kind that raises fails the hook and sits the rest of the pass out.

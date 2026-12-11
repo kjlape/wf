@@ -223,6 +223,7 @@ Each of `items` also has `"kind"`, and `"react": true` for an item that has that
 - the `wf:react` comment is reported as a `comment` with `"react": true`;
 - `thumbs_down`, shaped as `thumbs_up`, for every 👎 on it;
 - `"posts": {"<key>": {"item": "<fingerprint>", "part 2": "...", "react": "...", "added w-2": "..."}}`: what each of wf's own posts on that item says **now**. A post that was deleted is left out. Where the service records when a post was last edited, that time is part of the fingerprint, so an edit put back still shows. An adapter that can't read them puts the item in `errors`.
+- `"closed": ["<key>"]`: the ones that are closed on the service, or that have wf's closing comment (a trusted `wf:closed`), whatever has happened to them since. wf takes no answer from them: it may have closed one and forgotten that, its state having been restored from a backup. Left out when there are none.
 
 In `posts`, the further parts of an added run are `added w-2 part 2`, and on.
 

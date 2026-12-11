@@ -15,7 +15,7 @@
 # comment is the one to react to; add comments on one. poll reports every
 # comment on each card but wf's closing one, parts and added runs, every 👍 on
 # those comments, 👎s too on the one to react to, and what wf's own posts on a
-# trust request say, as they are now; close comments with the outcome and closes
+# trust request say, as they are now, and whether it's closed; close comments with the outcome and closes
 # the card. The wording is GitHub Issues'. Fizzy's rich text drops HTML comments,
 # so the markers (wf:key, wf:part N, wf:option N, wf:react, wf:added, wf:closed)
 # are visible, each in its own short code line. Anyone on the board can write
@@ -347,14 +347,20 @@ module WfHookFizzy
     me unless req["items"].to_a.empty? # not logged in, or no fizzy: the whole poll fails
     now = Time.now.utc.iso8601
     posts = {}
+    closed = []
     result = WfHook.collect(req["items"], gone: ->(item) { gone?(req, item["ref"].to_s) }) do |item|
       key, number = item["key"], item["ref"].to_s
       signals = card_signals(key, number, now, req["protocol"], react: item["react"])
       # Read after the 👍s: a change made before one is never missed.
-      posts[key] = fingerprints(wf_posts(key, comments(number), fizzy("card", "show", number))) if item["react"]
+      if item["react"]
+        comments, card = comments(number), fizzy("card", "show", number)
+        posts[key] = fingerprints(wf_posts(key, comments, card))
+        # Wf has said how it ended, or somebody closed it.
+        closed << key if card["closed"] || comments.any? { |c| closing?(c) }
+      end
       signals
     end
-    posts.empty? ? result : { **result, "posts" => posts }
+    { **result, "posts" => posts, "closed" => closed }.reject { |field, all| %w[posts closed].include?(field) && all.empty? }
   end
 
   # react: whether wf posted a comment to react to; a second one would be a copy of it.

@@ -924,6 +924,15 @@ class AdapterFizzyTest < Minitest::Test
     assert_equal trust_posts, trust_posts(card: moved, extra: said, react: react)
   end
 
+  # As one is that a restored backup has wf take for open.
+  def test_a_closed_card_or_one_with_wfs_closing_comment_is_said_to_be_closed
+    closing = "<p>Declined via fizzy.</p><p><code>wf:closed</code></p>"
+    closed = card_of(TRUST_CARD).merge("closed" => true)
+    [{ card: closed }, { extra: [comment_of("x1", closing)] }].each { |change| assert_equal [TRUST_KEY], poll_trust(**change)[1]["closed"], change }
+    [{ card: card_of(TRUST_CARD).merge("closed" => false) }, { extra: [comment_of("x1", closing, by: "mallory@example.com")] },
+     { card: closed, asked: false }].each { |change| assert_nil poll_trust(**change)[1]["closed"], change }
+  end
+
   # Fizzy gives HTML back its own way; what's compared is one reading with another.
   def test_a_reformatted_post_has_a_steady_fingerprint
     card, react = whole(trust_request)

@@ -139,6 +139,36 @@ class HooksTrustApproveTest < Minitest::Test
     assert_nothing("expired")
   end
 
+  # It's closed by wf, whose state was put back to what it was before.
+  def test_it_does_not_count_on_an_item_that_is_closed_on_the_service
+    asked
+    said(up(by: "mallory"), up)
+    @answers["poll"] = { signals: @signals, posts: { key => @posts[key] }, closed: [key] }
+    2.times { assert_empty one_pass }
+    assert_nothing
+    assert_equal [["mallory", "not on the whitelist"], ["octocat", "its item is closed"]], state.ignored.map { |i| i.values_at("author", "why") }
+    said(down)
+    @answers["poll"] = { signals: @signals, closed: [key] }
+    assert_empty one_pass
+    assert_nothing
+    # Somebody opens it again.
+    @answers.clear
+    assert_equal 1, one_pass.size
+    assert_nothing("declined")
+  end
+
+  def test_one_held_is_dropped_as_the_item_is_closed_on_the_service
+    asked
+    daemon_down
+    said(up)
+    one_pass
+    @daemon = Daemon.new(@env)
+    @answers["poll"] = { signals: @signals, posts: { key => @posts[key] }, closed: [key] }
+    one_pass
+    assert_nothing
+    assert_nil item["pending"]
+  end
+
   def test_it_does_not_count_once_no_run_waits
     asked
     waiting.withdraw(dir: checkout("storefront"), workflow: "fix", request: "add a button", inputs: {}, digest: @code.digest)

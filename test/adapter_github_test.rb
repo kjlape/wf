@@ -1072,6 +1072,15 @@ class AdapterGithubTest < Minitest::Test
     assert_equal clean, posts_of(posts: POSTS.transform_values { |post| "#{post.gsub("\n", "\r\n")}\n" }), "its line ends are the service's"
   end
 
+  # As one is that a restored backup has wf take for open.
+  def test_a_closed_issue_or_one_with_wfs_closing_comment_is_said_to_be_closed
+    closing = "Declined via github (octocat).\n\n<!-- wf:closed -->"
+    closed = [{ issue: { state: "CLOSED" } }, { extra: [gql_comment(9, closing)] }, { extra: [gql_comment(9, closing, minimized: true)] }]
+    closed.each { |change| assert_equal [KEY], poll_trust(**change)[1]["closed"], change }
+    open = [{}, { extra: [gql_comment(9, closing, user: "hubot")] }, { issue: { state: "CLOSED" }, react: false }]
+    open.each { |change| assert_nil poll_trust(**change)[1]["closed"], change }
+  end
+
   def test_a_deleted_part_is_missing_from_posts
     gone = { "part 2" => { posts: { part: nil } }, "react" => { posts: { react: nil } }, "added w-2" => { posts: { added: nil } } }
     hidden = { "part 2" => { posts: { part: gql_comment(1, POSTS[:part], minimized: true) } } }
@@ -1085,7 +1094,7 @@ class AdapterGithubTest < Minitest::Test
 
   def test_the_posts_on_every_page_are_read
     page = lambda do |*nodes|
-      { "data" => { "repository" => { "issue" => { "id" => "I_12", "title" => "Trust", "body" => POSTS[:item], "author" => { "login" => "octocat" },
+      { "data" => { "repository" => { "issue" => { "id" => "I_12", "state" => "OPEN", "title" => "Trust", "body" => POSTS[:item], "author" => { "login" => "octocat" },
                                                    "comments" => { "nodes" => nodes } } } } }
     end
     route = { "argv" => %w[api graphql], "stdout" => JSON.generate([page.(gql_comment(1, POSTS[:part])), page.(gql_comment(2, REACT_POST))]) }

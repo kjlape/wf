@@ -19,6 +19,7 @@ module Wf
     # stands; a poll that can't read it leaves it held, and nothing is signed.
     class Poll
       HELD = "an answer is already held"
+      CLOSED = "its item is closed"
       DROPPED = format(Outcome::DROPPED, why: Answers::NOT_WHITELISTED)
 
       NOTHING_READ = Kinds::Reading.new(signals: [].freeze, posts: nil)
@@ -90,8 +91,10 @@ module Wf
         gone.each { |key| @state.gone!(key, at: @now) }
         @state.save
         posts = result["posts"].is_a?(Hash) ? result["posts"] : {}
+        closed = Array(result["closed"])
         by_key(result["signals"], asked.map { |a| a[:key] } - gone - unread).to_h do |key, signals|
-          [key, Kinds::Reading.new(signals: first_seen(items[key], signals), posts: posts[key])]
+          [key, Kinds::Reading.new(signals: first_seen(items[key], signals), posts: posts[key],
+                                   closed: closed.include?(key))]
         end
       end
 
@@ -159,7 +162,9 @@ module Wf
 
       # One item's signals: the ignored ones noted, its answer recorded, held
       # or noted; one held before that they no longer give is dropped. A held
-      # answer whose item ended stays held, for the close phase (05).
+      # answer whose item ended stays held, for the close phase (05). On one
+      # that's closed on the service nothing answers: wf may have closed it, and
+      # have forgotten that as its state was put back.
       def item_pass(kind, key, item, reading)
         target = kind.open(key, item) or return
         held = item["pending"]
@@ -167,6 +172,10 @@ module Wf
                               held: held && { author: held.dig("via", "author"), since: held["since"] || held["at"] })
         decided[:ignored].each { |i| note(key, i[:id], i[:author], held && i[:why] == Answers::TAKEN ? HELD : i[:why]) }
         answer = decided[:answer] or return item.delete("pending")
+        if reading.closed
+          item.delete("pending")
+          return note(key, answer[:id], answer[:author], CLOSED)
+        end
         return note_late(kind, key, target, answer) unless target.open || held
 
         via = { "hook" => @hook.name, "author" => answer[:author], "url" => item["url"] }

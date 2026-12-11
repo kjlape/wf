@@ -37,7 +37,7 @@ flag = ->(call, name) { call[call.index(name) + 1] }
 if (seed = route["thread"])
   calls = File.readlines(log, encoding: "UTF-8").map { |line| JSON.parse(line) }
   made = calls.find { |c| c.first(2) == %w[issue create] }
-  by = { "id" => "I_12", "lastEditedAt" => nil, "renames" => { "totalCount" => 0 }, "author" => { "login" => "octocat" } }
+  by = { "id" => "I_12", "state" => "OPEN", "lastEditedAt" => nil, "renames" => { "totalCount" => 0 }, "author" => { "login" => "octocat" } }
   by.update("title" => flag.(made, "--title"), "body" => flag.(made, "--body")) if made
   posted = calls.select { |c| c.first(2) == %w[issue comment] }.map.with_index do |c, i|
     { "id" => "IC_new#{i}", "body" => flag.(c, "--body"), "lastEditedAt" => nil, "isMinimized" => false, "author" => by["author"] }
