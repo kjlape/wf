@@ -24,6 +24,8 @@ class DaemonInstallTest < Minitest::Test
   end
 
   SHOW_ENV = %w[systemctl --user show-environment].freeze
+  # with_env's shell has no CLAUDE_CONFIG_DIR and no daemon has recorded one.
+  NO_CLAUDE = "wf: the unit leaves CLAUDE_CONFIG_DIR unset; agents will use ~/.claude\n"
 
   # Where the user manager reads units when its environment names no
   # XDG_CONFIG_HOME (the recorder answers show-environment with nothing): its
@@ -113,7 +115,7 @@ class DaemonInstallTest < Minitest::Test
                       %w[loginctl show-user owner --property=Linger],
                       %w[loginctl enable-linger owner]], rec.calls
         assert_equal "wf: the daemon starts at boot and is running (wf #{Wf::VERSION}, pid #{Process.pid})\n", out
-        assert_equal "", err
+        assert_equal NO_CLAUDE, err
       end
     end
   end
@@ -174,7 +176,7 @@ class DaemonInstallTest < Minitest::Test
       recorder(env) do |rec|
         code, _, err = wf(env, "install", run: rec.to_proc)
         assert_equal 0, code, err
-        assert_equal "wf: installed from a checkout (#{Wf::CLI::BIN_DIR}); bin/install puts wf on PATH first\n", err
+        assert_equal "wf: installed from a checkout (#{Wf::CLI::BIN_DIR}); bin/install puts wf on PATH first\n#{NO_CLAUDE}", err
         assert_includes File.read(unit_path(env)), "ExecStart=#{Wf::CLI::BIN_DIR}/wf daemon run\n"
       end
     end
@@ -230,7 +232,7 @@ class DaemonInstallTest < Minitest::Test
       code, out, err = wf(env, "install", run: run, wait: 0.2)
       assert_equal 1, code
       assert_equal "", out
-      assert_equal "wf: the daemon did not answer within 0.2 s; see journalctl --user -u wf-daemon.service\n", err
+      assert_equal "#{NO_CLAUDE}wf: the daemon did not answer within 0.2 s; see journalctl --user -u wf-daemon.service\n", err
     end
   end
 
@@ -352,6 +354,70 @@ class DaemonInstallTest < Minitest::Test
         assert_equal "wf: the unit gives agents CLAUDE_CONFIG_DIR, EXAMPLE_TOKEN from this shell; " \
                      "wf daemon install again updates them\n" \
                      "wf: the daemon starts at boot and is running (wf #{Wf::VERSION}, pid #{Process.pid})\n", out
+      end
+    end
+  end
+
+  def write_record(env, vars)
+    Wf::Daemon::Paths.new(env).prepare!
+    Wf::Daemon::EnvRecord.new(Wf::Daemon::Paths.new(env)).write!(pid: 1, patterns: vars.keys, env: vars)
+  end
+
+  def agents_config(env, text)
+    FileUtils.mkdir_p(File.join(env["XDG_CONFIG_HOME"], "wf"))
+    File.write(File.join(env["XDG_CONFIG_HOME"], "wf", "config.toml"), text)
+  end
+
+  # 04c: a name this shell lacks comes from the last daemon's record, as a
+  # restart restores it, and install says which came from where. The
+  # record's names the whitelist no longer matches are left out.
+  def test_install_takes_what_this_shell_lacks_from_the_last_daemons_record_and_says_so
+    with_env do |env, dir|
+      agents_config(env, "[agents]\nenv = [\"EXAMPLE_*\"]\n")
+      write_record(env, { "CLAUDE_CONFIG_DIR" => "#{dir}/claude", "EXAMPLE_KEY" => "old", "EXAMPLE_TOKEN" => "t0k",
+                          "DROPPED_TOKEN" => "gone" })
+      env["EXAMPLE_KEY"] = "new"
+      recorder(env) do |rec|
+        code, out, err = wf(env, "install", run: rec.to_proc)
+        assert_equal 0, code, err
+        assert_equal "", err
+        unit = File.read(unit_path(env))
+        assert_includes unit, "Environment=CLAUDE_CONFIG_DIR=#{dir}/claude\n"
+        assert_includes unit, "Environment=EXAMPLE_KEY=new\n"
+        assert_includes unit, "Environment=EXAMPLE_TOKEN=t0k\n"
+        refute_includes unit, "DROPPED_TOKEN"
+        assert_equal "wf: the unit gives agents EXAMPLE_KEY from this shell; wf daemon install again updates them\n" \
+                     "wf: the unit gives agents CLAUDE_CONFIG_DIR, EXAMPLE_TOKEN from the last daemon's record, " \
+                     "as this shell has none; wf daemon install --fresh-env leaves them out\n" \
+                     "wf: the daemon starts at boot and is running (wf #{Wf::VERSION}, pid #{Process.pid})\n", out
+        refute_includes out + err, "t0k"
+      end
+    end
+  end
+
+  def test_install_with_fresh_env_takes_only_this_shells_values
+    with_env do |env, dir|
+      write_record(env, { "CLAUDE_CONFIG_DIR" => "#{dir}/claude" })
+      recorder(env) do |rec|
+        code, out, err = wf(env, "install", "--fresh-env", run: rec.to_proc)
+        assert_equal 0, code, err
+        refute_includes File.read(unit_path(env)), "CLAUDE_CONFIG_DIR"
+        refute_includes out, "record"
+        assert_equal "wf: the unit leaves CLAUDE_CONFIG_DIR unset; agents will use ~/.claude\n", err
+      end
+    end
+  end
+
+  # No record and no variable: the unit leaves it unset, which is said on
+  # err, CLAUDE_CONFIG_DIR loudest. A glob that matched nothing is not.
+  def test_install_says_which_whitelisted_names_the_unit_leaves_unset
+    with_env do |env|
+      agents_config(env, "[agents]\nenv = [\"EXAMPLE_KEY\", \"TMUX\", \"EXAMPLE_*\"]\n")
+      recorder(env) do |rec|
+        code, out, err = wf(env, "install", run: rec.to_proc)
+        assert_equal 0, code, err
+        assert_equal "wf: the unit leaves CLAUDE_CONFIG_DIR, EXAMPLE_KEY unset; agents will use ~/.claude\n", err
+        assert_equal "wf: the daemon starts at boot and is running (wf #{Wf::VERSION}, pid #{Process.pid})\n", out
       end
     end
   end
@@ -558,7 +624,7 @@ class DaemonInstallTest < Minitest::Test
   def test_install_and_uninstall_take_no_arguments
     with_env do |env|
       run = ->(*argv) { flunk "ran #{argv}" }
-      assert_equal [64, "", "usage: wf daemon install\n"], wf(env, "install", "x", run: run)
+      assert_equal [64, "", "usage: wf daemon install [--fresh-env]\n"], wf(env, "install", "x", run: run)
       assert_equal [64, "", "usage: wf daemon uninstall\n"], wf(env, "uninstall", "x", run: run)
     end
   end
