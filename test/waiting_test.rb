@@ -306,7 +306,7 @@ class WaitingTest < Minitest::Test
     over.call do
       assert_equal "starting", state.call
       assert_empty waiting.startable(@code.digest)
-      assert_empty waiting.abandon("dead")
+      assert_empty waiting.abandon { { state: "failed", why: "dead" } }
       false
     end
     assert_equal ["waiting", nil], [state.call, waiting.requests[0]["ended"]]

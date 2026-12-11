@@ -30,7 +30,8 @@ module Wf
   #   on another project's; it's trusted only after that), and runs, each:
   #     id "w-<n>", dir, workflow, request, inputs, branch (or nil), asked_by
   #     ({role, run} as its environment claims, or nil), at, and state:
-  #     waiting, starting, started (then run), failed (then why), declined,
+  #     waiting, starting, started (then run), failed (then why, and
+    #     unsure when it may have started all the same), declined,
   #     expired, withdrawn or outdated; and turned_away, when the same run
   #     typed by hand was (Already).
   # All of them are hashes of strings as read from the file, times ISO 8601.
@@ -282,7 +283,7 @@ module Wf
       end
     end
 
-    # Gives a run new fields (state:, run:, why:) if its state is from still:
+    # Gives a run new fields (state:, run:, why:, unsure:) if its state is from still:
     # the run, or nil.
     def move(request, run, from:, **fields)
       change do |requests|
@@ -300,18 +301,21 @@ module Wf
       flock("starting", File::LOCK_SH) { yield }
     end
 
-    # Fails, for the reason why, each run left `starting` by a process that
-    # died: [request, run] each. None while somebody is starting some.
-    def abandon(why)
+    # Gives each run left `starting` by a process that died the fields the
+    # block has for it, given its request and it: [request, run] each. None
+    # while somebody is starting some.
+    def abandon
       stuck = ->(r) { r["runs"].select { |run| run["state"] == "starting" } }
       return [] if requests.none? { |r| stuck.(r).any? }
 
       prepare!
       flock("starting", File::LOCK_EX, patience: 0) do
-        change do |requests|
-          requests.flat_map { |r| stuck.(r).map { |run| [r, set(r, run, "state" => "failed", "why" => why)] } }
+        left = requests.flat_map { |r| stuck.(r).map { |run| [r, run, yield(r, run)] } }
+        left.filter_map do |r, run, fields|
+          moved = move(r, run, from: "starting", **fields)
+          [r, moved] if moved
         end
-      end || []
+      end
     rescue Busy
       []
     end
@@ -557,7 +561,7 @@ module Wf
 
     def run?(r)
       r.is_a?(Hash) && text?(r, "id", "dir", "workflow", "request", "at", "state") &&
-        text_or_nil?(r, "branch", "run", "why") &&
+        text_or_nil?(r, "branch", "run", "why") && [nil, true].include?(r["unsure"]) &&
         r["id"].match?(RUN_ID) && r["inputs"].is_a?(Hash) && text?(r["inputs"], *r["inputs"].keys) &&
         (r["asked_by"].nil? || (r["asked_by"].is_a?(Hash) && text?(r["asked_by"], "role", "run")))
     end

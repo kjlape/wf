@@ -436,6 +436,30 @@ class HooksTrustTest < Minitest::Test
     assert_equal ["Trusted in wf, but the run didn't start: no workflow :fix"], closed
   end
 
+  def test_a_run_that_may_have_started_is_said
+    refused("add a button")
+    pass
+    waiting.claim(request, request["runs"][0])
+    started
+    pass
+    assert_equal ["Trusted in wf. The run may have started: wf stopped while it was starting"], closed
+  end
+
+  def test_a_run_of_several_that_may_have_started_is_said
+    refused("add a button")
+    refused("raise the limit")
+    pass
+    waiting.claim(request, request["runs"][0])
+    started
+    pass
+    assert_equal [<<~TEXT.chomp], closed
+      Trusted in wf. Started 1 of 2 runs.
+
+      - may have started: fix, "add a button": wf stopped while it was starting
+      - r-1: fix, "raise the limit"
+    TEXT
+  end
+
   def test_a_run_whose_workflow_changed_is_said
     refused("add a button", dir: checkout("storefront", OTHER))
     pass

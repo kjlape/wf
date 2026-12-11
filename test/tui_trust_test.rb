@@ -197,9 +197,9 @@ class TuiTrustTest < Minitest::Test
 
   # Trust and step hooks 11: the runs that waited for the workflow.
 
-  def outcome(state, run: nil, why: nil)
+  def outcome(state, run: nil, why: nil, **more)
     Wf::Waiting::Start::Outcome.new(project: "acme/storefront", workflow: "fix", request: "a button", state: state,
-                                    run: run, why: why, mine: true)
+                                    run: run, why: why, mine: true, **more)
   end
 
   # What the runs that wait become once the workflow is trusted. outcomes:
@@ -267,6 +267,11 @@ class TuiTrustTest < Minitest::Test
     assert_equal "trusted; started 1 of 3 runs: no workflow\\u{1B} :fxi", said
     assert_equal "trusted; started 1 of 2 runs: its workflow has changed since",
                  trusted_with(outcome(:started, run: "r-1"), outcome(:outdated)).last
+  end
+
+  def test_trusting_says_a_run_may_have_started
+    assert_equal "trusted; started 0 of 1 runs: one may have started: the daemon did not answer",
+                 trusted_with(outcome(:failed, why: "the daemon did not answer", unsure: true)).last
   end
 
   def test_trusting_without_a_daemon_says_the_runs_start_once_it_runs

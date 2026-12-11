@@ -396,7 +396,7 @@ wf: this run already started when the workflow was trusted: r-3f2a. Run the same
 
 A run's log says which waiting run it was started for, so one that started isn't started again should `~/.local/state/wf` be restored from a backup. A daemon older than your `wf` starts none of them: `wf trust` then says `wf: 1 waiting run starts once the daemon is restarted, as it is an older wf (wf daemon restart)`.
 
-Without a daemon the runs go on waiting. The daemon starts what was trusted meanwhile, when it comes up and about every 30 seconds, with its own environment, and says so in its log. A run wf was starting as it was killed isn't started again, since it may have started: look in `wf tui` before you run it again.
+Without a daemon the runs go on waiting. The daemon starts what was trusted meanwhile, when it comes up and about every 30 seconds, with its own environment, and says so in its log. A run wf was starting as it was killed isn't started again, since it may have started. wf looks for it; if it isn't there, it says `may have started`, as it does when the daemon didn't answer: look in `wf tui` before you run it again.
 
 What waits is in `~/.local/state/wf/waiting/` (`$XDG_STATE_HOME`), which only you can read: the requests, with the runs' inputs as you typed them, and the code each was refused for. `rm -r` it to forget them all.
 

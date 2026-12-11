@@ -245,11 +245,30 @@ class WaitingStartTest < Minitest::Test
     assert_equal 9, Process.wait2(pid).last.termsig
     assert_equal({ "x" => "starting" }, states)
 
-    assert_equal [["acme/storefront", "x", :failed]], said(start)
-    assert_equal "wf stopped while it was starting", why["x"]
+    outcomes = start
+    assert_equal [["acme/storefront", "x", :failed]], said(outcomes)
+    assert_equal ["wf: may have started (acme/storefront, fix \"x\"): wf stopped while it was starting"], outcomes.map(&:to_s)
+    assert_equal ["wf stopped while it was starting", true], runs[0].values_at("why", "unsure")
     assert_equal "trusted", requests[0]["ended"]
     assert_empty start
     assert_empty asked
+  end
+
+  def test_a_run_that_started_though_its_starter_died_started
+    %w[one two].each { |r| keep(r) }
+    waiting.change { |requests| requests[0]["runs"].each { |run| run["state"] = "starting" } }
+    ran("r-3f2a", "#{requests[0]["id"]}/w-1")
+    assert_equal [["one", :started, "r-3f2a"], ["two", :failed, nil]], start.map { |o| [o.request, o.state, o.run] }
+    assert_equal "r-3f2a", runs[0]["run"]
+  end
+
+  def test_a_run_that_started_though_the_daemon_did_not_answer_started
+    keep("x")
+    @answers["x"] = lambda do |r|
+      ran("r-3f2a", r["waiting"])
+      raise Wf::Daemon::Client::Down, "wf: the daemon did not answer"
+    end
+    assert_equal [[:started, "r-3f2a"]], start.map { |o| [o.state, o.run] }
   end
 
   def test_a_run_somebody_is_starting_is_left_to_them
@@ -272,6 +291,7 @@ class WaitingStartTest < Minitest::Test
     assert_equal %i[failed failed failed failed started], start.map(&:state)
     assert_equal ["no workflow :fxi in workflow.rb", "workflow.rb is not trusted", "the daemon did not answer within 60 s",
                   "b�d", nil], runs.map { |r| r["why"] }
+    assert_equal [nil, nil, true, true, nil], runs.map { |r| r["unsure"] }
     assert_equal 5, asked.size
     assert_empty start
   end

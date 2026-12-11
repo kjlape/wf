@@ -17,17 +17,20 @@ module Wf
       OLDER = "the daemon is an older wf" # and doesn't know the op
       LONGEST = 200 # characters of a request or a reason, as shown
 
-      # What became of a run. state: :started (run: its id), :failed (why),
-      # :outdated, or :waiting, for the daemon to run. mine: false when some
-      # other process started it meanwhile.
-      Outcome = Data.define(:project, :workflow, :request, :state, :run, :why, :mine) do
+      # What became of a run. state: :started (run: its id), :failed (why, and
+      # unsure: whether it may have started all the same), :outdated, or
+      # :waiting, for the daemon to run. mine: false when some other process
+      # started it meanwhile.
+      Outcome = Data.define(:project, :workflow, :request, :state, :run, :why, :mine, :unsure) do
+        def initialize(unsure: false, **rest) = super
+
         # The line for the owner; empty for one still waiting.
         def to_s
           case state
           when :started then "wf: #{run} started in the daemon (#{project}, #{shown(workflow)})"
           when :waiting then ""
           else
-            "wf: not started (#{project}, #{shown(workflow)} \"#{shown(request)}\"): #{state == :outdated ? CHANGED : shown(why)}"
+            "wf: #{unsure ? "may have started" : "not started"} (#{project}, #{shown(workflow)} \"#{shown(request)}\"): #{state == :outdated ? CHANGED : shown(why)}"
           end
         end
 
@@ -77,7 +80,7 @@ module Wf
       # Raises Waiting::Error when the store can't be changed, and
       # Config::Error; the runs not yet started go on waiting.
       def call(digest)
-        dead = @waiting.abandon(STOPPED).select { |request, _| request["digest"] == digest }
+        dead = @waiting.abandon { |request, run| unsure(request, run, STOPPED) }.select { |request, _| request["digest"] == digest }
                        .map { |request, run| outcome(request, run) }
         return dead unless @trust.trusted?(digest)
 
@@ -166,8 +169,7 @@ module Wf
         [dir, failed(dir ? e.message : "#{run["dir"]} is gone")]
       end
 
-      # Asks the daemon to start a claimed run: its new state. Whether it
-      # started when the daemon didn't answer can't be known, so it failed.
+      # Asks the daemon to start a claimed run: its new state.
       def ask(request, run, dir)
         answer = @ask.call("op" => "start_waiting", "waiting" => Waiting.id(request, run), "root" => request["root"], "dir" => dir, "workflow" => run["workflow"],
                            "request" => run["request"], "inputs" => run["inputs"], "env" => @run_env,
@@ -183,7 +185,14 @@ module Wf
       rescue Daemon::Client::NotRunning
         { state: "waiting" }
       rescue StandardError => e
-        failed(e.message)
+        unsure(request, run, e.message)
+      end
+
+      # The new state of a run that went wrong as it was being started, such as
+      # when the daemon didn't answer. It may start yet, if it hasn't.
+      def unsure(request, run, why)
+        found = ran(request, run)
+        found ? { state: "started", run: found } : { **failed(why), unsure: true }
       end
 
       def failed(why)
@@ -208,7 +217,7 @@ module Wf
 
       def outcome(request, run, mine: true)
         Outcome.new(project: request["project"], workflow: run["workflow"], request: run["request"],
-                    state: run["state"].to_sym, run: run["run"], why: run["why"], mine: mine)
+                    state: run["state"].to_sym, run: run["run"], why: run["why"], mine: mine, unsure: run["unsure"] == true)
       end
     end
   end

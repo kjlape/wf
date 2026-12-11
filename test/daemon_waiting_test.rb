@@ -233,7 +233,7 @@ class DaemonWaitingTest < Minitest::Test
     @stub.recovery = Struct.new(:done?).new(true)
     assert_equal 30, look_again
     assert_equal ["failed"], runs.map { |r| r["state"] }, "it was tried: the stub starts nothing"
-    assert_match(/\Awf: not started \(notes, fix "x"\): /, lines.join)
+    assert_match(/\Awf: may have started \(notes, fix "x"\): /, lines.join)
   end
 
   def test_a_run_left_starting_by_a_daemon_that_died_is_never_started
@@ -243,7 +243,7 @@ class DaemonWaitingTest < Minitest::Test
     start_daemon
     wait_for { runs.first["state"] == "failed" }
     assert_equal "wf stopped while it was starting", runs.first["why"]
-    assert_equal [%(wf: not started (notes, fix "x"): wf stopped while it was starting)], wait_for { lines if lines.any? }
+    assert_equal [%(wf: may have started (notes, fix "x"): wf stopped while it was starting)], wait_for { lines if lines.any? }
     assert_empty store.runs
   end
 

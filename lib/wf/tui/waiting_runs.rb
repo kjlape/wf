@@ -79,7 +79,11 @@ module Wf
         "#{runs.one? ? "1 run starts" : "#{runs.size} runs start"} once the daemon #{older ? "is restarted" : "runs"}"
       end
 
-      def why(outcome) = outcome.state == :outdated ? Waiting::Start::CHANGED : outcome.shown(outcome.why)
+      def why(outcome)
+        return Waiting::Start::CHANGED if outcome.state == :outdated
+
+        "#{"one may have started: " if outcome.unsure}#{outcome.shown(outcome.why)}"
+      end
 
       # An error's first line, with what would move the cursor spelled out.
       def line(message)

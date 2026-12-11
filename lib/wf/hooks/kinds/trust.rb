@@ -33,6 +33,7 @@ module Wf
         APPROVED_ELSEWHERE = "Approved on another project's request"
         STARTED = "%<how>s. Started run %<run>s."
         NOT_STARTED = "%<how>s, but the run didn't start: %<why>s"
+        UNSURE = "%<how>s. The run may have started: %<why>s"
         SEVERAL = "%<how>s. Started %<n>d of %<all>d runs."
         DECLINED = "Declined via %<hook>s (%<author>s). Nothing was trusted or started."
         DECLINED_VIA_OTHER = "Declined via %<hook>s. Nothing was trusted or started."
@@ -47,6 +48,7 @@ module Wf
         # its code was trusted didn't start.
         LINE_STARTED = %(- %<run>s: %<workflow>s, "%<request>s")
         LINE_NOT_STARTED = %(- not started: %<workflow>s, "%<request>s": %<why>s)
+        LINE_UNSURE = %(- may have started: %<workflow>s, "%<request>s": %<why>s)
         LINE_ASKED_ANEW = %(- waiting on a new request: %<workflow>s, "%<request>s": %<why>s)
         RUN_EXPIRED = "it expired after 7 days"
 
@@ -434,11 +436,17 @@ module Wf
         end
 
         def one_started(how, run)
-          run["state"] == "started" ? format(STARTED, how: how, run: run["run"]) : format(NOT_STARTED, how: how, why: why(run))
+          return format(STARTED, how: how, run: run["run"]) if run["state"] == "started"
+
+          format(run["unsure"] ? UNSURE : NOT_STARTED, how: how, why: why(run))
         end
 
         def line(request, run)
-          form = run["state"] == "started" ? LINE_STARTED : asked_anew?(request, run) ? LINE_ASKED_ANEW : LINE_NOT_STARTED
+          form = if run["state"] == "started" then LINE_STARTED
+                 elsif run["unsure"] then LINE_UNSURE
+                 elsif asked_anew?(request, run) then LINE_ASKED_ANEW
+                 else LINE_NOT_STARTED
+                 end
           format(form, run: run["run"], workflow: plain(run["workflow"]), request: plain(run["request"]), why: why(run))
         end
 
