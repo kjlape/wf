@@ -419,6 +419,8 @@ class DetachKeyTest < Minitest::Test
     assert_equal 130, exit_status(pid).exitstatus, @screen
     assert_gone(git)
     refute_match(/Interrupt|\.rb:\d+:in /, @screen)
+    assert_includes @screen, "wf: the daemon could not take #{run} (refused by the test)\n"
+    refute_includes @screen, "waiting for the daemon", "it has answered"
     assert_equal %w[run.detached run.started run.ended], types(run).last(3)
     assert_equal "interrupted", events(run).last.dig("payload", "reason")
   end

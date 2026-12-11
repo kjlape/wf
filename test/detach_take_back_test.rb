@@ -23,6 +23,7 @@ class DetachTakeBackTest < Minitest::Test
     def clear! = @cleared = true
     def hold_interrupts = nil
     def free_interrupts = nil
+    def interrupts_settled = nil
     def interrupted? = false
     def holding_interrupts? = false
   end

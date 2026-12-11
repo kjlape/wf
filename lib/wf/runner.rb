@@ -228,7 +228,9 @@ module Wf
         append("run.started", host: Socket.gethostname, pid: Process.pid, cause: "resume", runner_version: VERSION,
                               request_ref: store.put_blob(@request), **holder, **(kept ? { daemon_refused: kept } : {}))
         if kept
-          say "the daemon could not take #{run} (#{kept}); #{run} stays in this terminal"
+          # A Ctrl-C meanwhile is about to end it.
+          stays = "; #{run} stays in this terminal" unless @detach_check&.interrupted?
+          say "the daemon could not take #{run} (#{kept})#{stays}"
           interrupt_if_asked!
         else
           say "run #{run} resumed: workflow #{workflow.name}, #{@replay.left} steps from the log" \
@@ -375,8 +377,11 @@ module Wf
       return if request[:via] == "key" && !daemon_takes_it?
 
       # From here on Ctrl-C waits for the handover: one that broke it off
-      # would leave the run with nobody holding it.
-      @detach_check.hold_interrupts
+      # would leave the run with nobody holding it. The first one is
+      # answered at once.
+      @detach_check.hold_interrupts do
+        say "waiting for the daemon to answer about #{run}; then #{run} ends or stays in the daemon"
+      end
       raise Detach.new(request, waiting: waiting)
     end
 
@@ -433,6 +438,7 @@ module Wf
         { "ok" => false, "error" => e.message }
       end
       @detach_check.clear!
+      @detach_check.interrupts_settled
       if answer["ok"]
         say "#{run} detached to the daemon; this terminal is free"
         return nil
