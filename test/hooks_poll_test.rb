@@ -142,9 +142,7 @@ class HooksPollTest < Minitest::Test
     assert_equal({ "text" => "", "pick" => 2, "via" => { "hook" => "fake", "author" => "octocat", "url" => URL },
                    "at" => "2026-12-10T10:03:00Z" }, state.items[KEY]["pending"])
 
-    # Once the run is live, the held answer is recorded even if its signals
-    # are gone, and the hold is cleared.
-    signals
+    # Once the run is live, the held answer is recorded and the hold cleared.
     wf_poll
     assert_equal ["Tabs"], answers.map { |e| e["payload"]["pick"] }
     refute state.items[KEY].key?("pending")
@@ -235,6 +233,133 @@ class HooksPollTest < Minitest::Test
     assert_equal 1, state.items[KEY].dig("pending", "pick")
     assert_equal "fake  forwarded 0, answered 1\n", wf_poll[1]
     assert_equal [1, false], [answers.size, state.items[KEY].key?("pending")]
+  end
+
+  # -- a held answer follows the person's latest choice until it is recorded --
+
+  # An answer held: octocat's 👍 on option 2, and what else is reported then.
+  def held(*more)
+    asked
+    wf_poll
+    signals(*option_comments, up("o2", "octocat", "03:00"), *more)
+    wf_poll(live: false)
+    assert_equal 2, pending["pick"]
+  end
+
+  def pending = state.items[KEY]["pending"]
+  def picks = answers.map { |e| e["payload"]["pick"] }
+
+  def test_moving_the_thumbs_up_changes_a_held_answer
+    held
+    signals(*option_comments, comment("c1", "octocat", "04:00", text: "on reflection"), up("o1", "octocat", "05:00"))
+    assert_equal "fake  forwarded 0\n", wf_poll(live: false)[1]
+    assert_equal [1, "on reflection", "2026-12-10T10:05:00Z"], pending.values_at("pick", "text", "at")
+    wf_poll
+    assert_equal [["Spaces"], []], [picks, state.ignored]
+  end
+
+  # The pass that records it signs what the service says then.
+  def test_a_thumbs_up_moved_as_the_run_comes_back_is_what_is_signed
+    held
+    signals(*option_comments, up("o1", "octocat", "05:00"))
+    wf_poll
+    assert_equal ["Spaces"], picks
+  end
+
+  def test_removing_the_thumbs_up_withdraws_a_held_answer
+    held
+    signals(*option_comments)
+    wf_poll(live: false)
+    assert_nil pending
+    wf_poll
+    assert_equal [[], []], [answers, state.ignored]
+  end
+
+  def test_a_thumbs_up_removed_as_the_run_comes_back_is_not_signed
+    held
+    signals(*option_comments)
+    wf_poll
+    assert_equal [[], nil], [answers, pending]
+  end
+
+  def test_removing_the_thumbs_up_leaves_another_persons
+    config(%w[octocat hubot])
+    held(up("o1", "hubot", "04:00"))
+    signals(*option_comments, up("o1", "hubot", "04:00"))
+    wf_poll
+    assert_equal [["Spaces"], "hubot"], [picks, answers.first.dig("payload", "via", "author")]
+  end
+
+  def test_leaving_the_whitelist_drops_a_held_answer
+    held
+    config(%w[hubot])
+    wf_poll
+    assert_equal [[], nil], [answers, pending]
+    assert_equal [["octocat", "not on the whitelist"]], state.ignored.map { |i| i.values_at("author", "why") }
+  end
+
+  def test_the_first_answer_recorded_stands
+    held
+    wf_poll
+    signals(*option_comments, up("o1", "octocat", "05:00"))
+    2.times { wf_poll }
+    assert_equal ["Tabs"], picks
+  end
+
+  # What the service says now is not known: the answer waits for a poll that
+  # can tell, whether or not its run is live.
+  def test_a_held_answer_is_kept_and_not_recorded_while_its_item_cannot_be_read
+    held
+    bad = up("o1", "octocat", "yesterday")
+    [{ "error" => "gh: HTTP 502" }, { "exit" => 1 }, { "signals" => [], "errors" => { KEY => "gh: HTTP 502" } },
+     { "signals" => [bad] }, { "ok" => true }].each do |poll|
+      answer_with(poll)
+      [true, false].each { |live| assert_equal 1, wf_poll(live: live).first, poll.inspect }
+      assert_equal [[], 2], [answers, pending["pick"]], poll.inspect
+    end
+    signals(*option_comments, up("o2", "octocat", "03:00"))
+    wf_poll
+    assert_equal ["Tabs"], picks
+  end
+
+  # A deleted item has no signals ever again; only the whitelist can change.
+  def test_an_answer_held_on_a_gone_item_is_dropped_once_its_author_leaves_the_whitelist
+    held
+    answer_with("signals" => [], "gone" => [KEY])
+    wf_poll(live: false)
+    assert_equal 2, pending["pick"]
+    config(%w[hubot])
+    wf_poll
+    assert_equal [[], nil], [answers, pending]
+    assert_equal ["octocat", "held answer dropped: not on the whitelist"], state.ignored.last.values_at("author", "why")
+  end
+
+  def test_an_answer_held_on_an_item_found_gone_as_the_run_comes_back_is_recorded
+    held
+    answer_with("signals" => [], "gone" => [KEY])
+    wf_poll
+    assert_equal ["Tabs"], picks
+  end
+
+  # A gone item's answer waits for no poll.
+  def test_an_answer_held_on_a_gone_item_is_recorded_though_the_poll_fails
+    held
+    answer_with("signals" => [], "gone" => [KEY])
+    wf_poll(live: false)
+    Wf::Hooks::State.with("fake", @env) { |s| s.forwarded!("r-2:6@alpha", root: store.root, ref: "x", url: "u", at: "t") }
+    answer_with("error" => "gh: HTTP 502")
+    wf_poll
+    assert_equal ["Tabs"], picks
+  end
+
+  # The question ends while its held answer has been taken back: nothing is
+  # dropped, so nothing is noted.
+  def test_a_held_answer_withdrawn_before_its_question_ended_is_not_noted_as_dropped
+    held
+    append("r-1", "step.entered", { "from" => "build", "to" => "review", "trigger" => "done", "turn" => 1, "script" => false })
+    signals(*option_comments)
+    wf_poll
+    assert_equal [nil, []], [pending, state.ignored]
   end
 
   # -- what a pass says it did --

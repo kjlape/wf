@@ -50,12 +50,12 @@ class HooksCloseTest < Minitest::Test
   end
 
   # An option picked remotely, reported by the next polls.
-  def picked_remotely
+  def picked_remotely(**more)
     at = "2026-12-10T10:0"
-    script("poll" => { "signals" => [
+    script({ **more, "poll" => { "signals" => [
       { "key" => KEY, "kind" => "comment", "id" => "o2", "author" => "bot", "text" => "2. Tabs", "at" => "#{at}0:00Z", "option" => 2 },
       { "key" => KEY, "kind" => "thumbs_up", "comment_id" => "o2", "by" => "octocat", "at" => "#{at}3:00Z" }
-    ] })
+    ] } })
   end
 
   def wf_poll(live: true)
@@ -259,12 +259,12 @@ class HooksCloseTest < Minitest::Test
   def test_a_failing_close_is_the_hook_failing_and_is_retried
     held
     append("step.entered", LEFT)
-    script("close" => { "error" => "example/inbox#12: locked" })
+    picked_remotely("close" => { "error" => "example/inbox#12: locked" })
     assert_equal [1, "fake  failing: example/inbox#12: locked\n"], wf_poll
     assert_equal [2, nil, []], [item["pending"]["pick"], item["closed_at"], state.ignored]
     assert_equal "example/inbox#12: locked", state.error
 
-    script({})
+    picked_remotely
     assert_equal [0, "fake  forwarded 0, closed 1\n"], wf_poll
     assert_nil state.error
     assert_equal 1, dropped.size
@@ -273,7 +273,7 @@ class HooksCloseTest < Minitest::Test
   def test_an_item_gone_by_its_close_is_noted_and_tried_no_more
     held
     append("step.entered", LEFT)
-    script("close" => { "gone" => true })
+    picked_remotely("close" => { "gone" => true })
     assert_equal [0, "fake  forwarded 0\n"], wf_poll
     assert_equal [[KEY, "octocat", "held answer dropped: the step ended"], [KEY, nil, "remote item deleted; no longer tracked"]], dropped
     assert_equal [0, "fake  forwarded 0\n"], wf_poll

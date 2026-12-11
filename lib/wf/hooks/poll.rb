@@ -5,19 +5,24 @@ require_relative "../store"
 require_relative "../signatures"
 require_relative "../actions/reply"
 require_relative "answers"
+require_relative "outcome"
 
 module Wf
   module Hooks
     # The poll phase of a pass (slice 03): one poll call with every open item
-    # of the hook, those the adapter says are gone tracked no more; each item's signals go through Answers, and its answer is
-    # recorded with Actions::Reply as the owner's, signed with the owner key,
-    # with via {hook, author, url} (url: the remote item's). An answer to a
-    # run that isn't live is held on the item as pending and recorded on a
-    # later pass once the run is live and the question still open (O4).
+    # of the hook, those the adapter says are gone tracked no more; each item's
+    # signals go through Answers, and its answer is recorded with
+    # Actions::Reply as the owner's, signed with the owner key, with via {hook,
+    # author, url} (url: the remote item's). An answer to a run that isn't live
+    # is held on the item as pending until a pass finds the run live and the
+    # question still open (O4). Until then each poll that reads the item
+    # decides it again, so it follows what people say now; a poll that can't
+    # read it leaves it held, and nothing is signed.
     class Poll
       ANSWERED = "the question was already answered"
       CLOSED = "the question was already closed"
       HELD = "an answer is already held"
+      DROPPED = format(Outcome::DROPPED, why: Answers::NOT_WHITELISTED)
 
       # Answers recorded, and answers newly held, by this run.
       attr_reader :answered, :held
@@ -41,7 +46,7 @@ module Wf
         tracked = @state.tracked
         signals = tracked.empty? ? {} : poll(tracked)
         signals.each { |key, list| item_pass(key, tracked[key], first_seen(tracked[key], list)) }
-        @state.items.select { |_, item| item["gone_at"] && item["pending"] }.each { |key, item| item_pass(key, item, []) }
+        @state.items.each { |key, item| gone_pass(key, item) if item["gone_at"] && item["pending"] }
         self
       end
 
@@ -120,31 +125,49 @@ module Wf
       end
 
       # One item's signals: the ignored ones noted, its answer recorded, held
-      # or noted. A question neither open nor the last one closed (its log is
-      # gone, or it ended a while ago) is left for the close phase (05).
+      # or noted; one held before that they no longer give is dropped. A held
+      # answer whose question ended stays held, for the close phase (05).
       def item_pass(key, item, signals)
+        with_question(key, item) do |store, run, question, open|
+          decided = Answers.decide(signals, whitelist: @hook.whitelist, options: question[:options].size)
+          held = item["pending"]
+          decided[:ignored].each { |i| note(key, i[:id], i[:author], held && i[:why] == Answers::TAKEN ? HELD : i[:why]) }
+          answer = decided[:answer] or next item.delete("pending")
+          next note_late(key, question, answer) unless open || held
+
+          via = { "hook" => @hook.name, "author" => answer[:author], "url" => item["url"] }
+          said = { "text" => answer[:text], "pick" => answer[:pick], "via" => via, "at" => answer[:at] }
+          open ? record(store, run, key, item, said, answer[:id]) : hold(item, said)
+        end
+      end
+
+      # An answer held on an item since gone, which will have no signals ever
+      # again: recorded or held on as it is, if its author still counts.
+      def gone_pass(key, item)
+        held = item["pending"]
+        author = held.dig("via", "author")
+        unless @hook.whitelist.any? { |w| w.casecmp?(author) }
+          item.delete("pending")
+          return note(key, "pending", author, DROPPED)
+        end
+
+        with_question(key, item) do |store, run, _, open|
+          record(store, run, key, item, held, "pending") if open
+        end
+      end
+
+      # Yields the item's question, with its store and run and whether it can
+      # be answered. Not a question neither open nor the last one closed (its
+      # log is gone, or it ended a while ago): that is left for the close
+      # phase (05).
+      def with_question(key, item)
         id = key.split("@", 2).first
         run = id.split(":", 2).first
         store = Store.new(item["root"], clock: @clock)
         projected = projected(store, run) or return
         question = [projected.question, projected.closed_question].compact.find { |q| q[:id] == id } or return
 
-        decided = Answers.decide(signals, whitelist: @hook.whitelist, options: question[:options].size)
-        answer = decided[:answer]
-        answerable = projected.question.equal?(question) && !question[:answer_seq]
-        held = item["pending"]
-        if held
-          note_held(key, held, decided)
-          record(store, run, key, item, held, "pending") if answerable
-        else
-          decided[:ignored].each { |i| note(key, i[:id], i[:author], i[:why]) }
-          return unless answer
-          return note_late(key, question, answer) unless answerable
-
-          via = { "hook" => @hook.name, "author" => answer[:author], "url" => item["url"] }
-          record(store, run, key, item, { "text" => answer[:text], "pick" => answer[:pick], "via" => via, "at" => answer[:at] },
-                 answer[:id])
-        end
+        yield store, run, question, projected.question.equal?(question) && !question[:answer_seq]
       rescue Store::Error, SystemCallError
         nil # the run's store can't be read now; the next pass tries again
       end
@@ -154,13 +177,6 @@ module Wf
         Signatures.project(store.events(run))
       rescue StandardError
         nil
-      end
-
-      # While an answer is held, any other one is noted.
-      def note_held(key, held, decided)
-        decided[:ignored].each { |i| note(key, i[:id], i[:author], i[:why] == Answers::TAKEN ? HELD : i[:why]) }
-        answer = decided[:answer] or return
-        note(key, answer[:id], answer[:author], HELD) unless [answer[:author], answer[:at]] == [held.dig("via", "author"), held["at"]]
       end
 
       # An answer to a question already answered or closed is noted, unless it
