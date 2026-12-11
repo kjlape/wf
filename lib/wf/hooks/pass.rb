@@ -101,6 +101,7 @@ module Wf
             send_out(kind, outgoing) unless kind.sent?(outgoing, @state.out)
           rescue Refused => e
             @refused[outgoing.key] = e.message
+            kind.refused(outgoing) unless e.ref
           rescue Failed => e
             failed(e)
             return if e.is_a?(TimedOut)

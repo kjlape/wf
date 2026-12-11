@@ -312,6 +312,8 @@ module Wf
       declined: "wf: this run was declined in %s. To run it, trust the workflow, then run it again",
       full: "wf: #{Waiting::MAX} runs are already waiting for this workflow to be trusted, so this one is not added. " \
             "Run it again once it is",
+      limit: "wf: #{Waiting::SENT} trust requests were sent for this project in the last day, so this run is not sent. " \
+             "Trust the workflow, then run it again",
       too_long: "wf: this run's request is too long to show in %s, so it is not waiting there. " \
                 "Trust the workflow, then run it again"
     }.freeze

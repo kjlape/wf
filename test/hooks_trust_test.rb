@@ -267,6 +267,42 @@ class HooksTrustTest < Minitest::Test
     assert_equal [1, {}], [sent.size, state.not_forwarded]
   end
 
+  # -- ten a day --
+
+  LIMIT = "10 trust requests were sent for this project in the last day"
+
+  def test_the_eleventh_request_of_a_day_is_not_sent
+    11.times { |n| refused("add a button", root: "/roots/#{n}") }
+    refused("add a page", project: "example/app", dir: checkout("app"))
+    late = waiting.requests[10]
+    %w[one two].each do |name|
+      assert_nil pass(name: name)
+      assert_equal waiting.requests.map { |r| key(r) } - [key(late)], sent.map { |i| i["key"] }
+      assert_equal({ key(late) => LIMIT }, state(name).not_forwarded)
+    end
+    assert_nil waiting.requests[10]["sent_at"]
+    days(1.1)
+    pass(name: "one")
+    assert_equal [key(late)], sent.map { |i| i["key"] }
+  end
+
+  def test_one_the_hook_refuses_is_not_one_of_the_ten
+    refused("add a button")
+    @answers["forward"] = Wf::Hooks::Refused.new("no repo for acme/storefront")
+    pass
+    assert_nil request["sends"]
+    @answers["forward"] = ->(_) { { "too_long" => true } }
+    pass
+    assert_nil request["sends"]
+    # One that may have been posted is.
+    @answers["forward"] = Wf::Hooks::TimedOut.new("no result in 60s")
+    2.times { pass }
+    assert_equal 1, request["sends"].size
+    @answers["forward"] = half_made
+    pass
+    assert_equal 1, request["sends"].size
+  end
+
   # An adapter may have posted some of it, or all: then what it posts next has
   # to be the rest of the same thing.
   def test_what_is_sent_again_after_a_failure_is_what_was_sent_before

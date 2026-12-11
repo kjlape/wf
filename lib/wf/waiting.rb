@@ -19,7 +19,8 @@ module Wf
   # A request is one project's question whether to trust one workflow:
   #   id "trust-<16 hex>", root (the state root), project, digest, opened_at,
   #   refused_at (when a run was last refused that it was open for already),
-  #   sent_at (nil until a hook sent it), ended (how, nil while it's open:
+  #   sent_at (nil until a hook sent it), sends (when it was sent, or first
+  #   tried to be, and again each time its item was deleted), ended (how, nil while it's open:
   #   "trusted" once trusting it has left no run waiting or starting;
   #   "expired"; "gone", its runs' directories; "declined"; "outdated", their
   #   code changed, or "edited", a post of its item, when runs are asked about
@@ -49,9 +50,9 @@ module Wf
       end
     end
 
-    MAX = 10 # runs waiting per project
-    # How a request ended that others took the place of.
-    RESENT = %w[outdated edited].freeze
+    MAX = 10 # runs waiting per state root
+    SENT = 10 # requests a project may have sent in a day
+    DAY = 24 * 60 * 60
     LONGEST = 20_000 # characters of a run's workflow name, request and inputs
     WEEK = 7 * 24 * 60 * 60
     ID = /\Atrust-\h{4,16}\z/
@@ -97,9 +98,10 @@ module Wf
     #   :added     kept under a request that other runs wait on
     #   :waiting   it waits already
     #   :declined  it was declined less than 7 days ago; not kept
-    #   :full      the project has MAX runs waiting, or had MAX requests sent
-    #              anew within a week and this would be one more; not kept
-    #   :too_long  not kept
+    #   :full      MAX runs wait already; not kept
+    #   :limit     the project had SENT requests sent within a day, and this
+    #              would be one more; not kept
+    #   :too_long  its words, or the code, which then couldn't run; not kept
     # Runs that wait in the same directory, for code that was there before, wait
     # under this one's request from now on.
     # Raises, keeping nothing, on text that isn't UTF-8 and on any file trouble.
@@ -107,21 +109,21 @@ module Wf
       run = { "id" => nil, **words(dir: dir, workflow: workflow, request: request, inputs: inputs),
               "branch" => branch && utf8!(branch), "asked_by" => asker(asked_by), "at" => now, "state" => "waiting" }
       return :too_long if [run["workflow"], run["request"], *run["inputs"].flatten].sum(&:length) > LONGEST
+      return :too_long if bundle.bytes.bytesize > Store::BLOB_CAP
 
       of = { "root" => utf8!(root), "project" => utf8!(project), "digest" => bundle.digest }
       change do |requests|
-        mine = requests.select { |r| r >= of }
         open = open_for(requests, of, bundle)
         open["refused_at"] = now if open
-        already = mine.flat_map { |r| r["runs"] }.select { |r| same?(r, run) }.map { |r| r["state"] }
-        next :declined if already.include?("declined")
-        next :waiting if already.intersect?(HELD)
+        mine = requests.select { |r| r >= of }.flat_map { |r| r["runs"] }
+        next :waiting if mine.any? { |r| same?(r, run) && self.class.held?(r) }
+        next :declined if declined_anywhere?(requests, of, run)
 
         moving = requests.select { |r| r >= of.except("digest") && r["digest"] != bundle.digest && r["ended"].nil? }
                          .flat_map { |r| waiting(r).select { |x| x["dir"] == run["dir"] }.map { |x| [r, x] } }
         others = requests.select { |r| r["root"] == of["root"] }.flat_map { |r| held(r) }.reject { |x| same?(x, run) }
         next :full if others.size >= MAX
-        next :full if open.nil? && moving.any? { |r, _| r["sent_at"] } && often?(requests, of)
+        next :limit if (open.nil? || sends(open).empty?) && sent_out?(requests, of["project"])
 
         outcome = open ? :added : :asked
         ask(requests, of, bundle, run)
@@ -153,12 +155,39 @@ module Wf
       end
     end
 
-    # Notes that a hook sent the request, at that time: the first one's counts,
-    # or the one that sent it again.
-    def sent(request, at, again: false)
+    # Whether a hook may send the request now, and as an item anew that was
+    # deleted on the service (again): nil once its project had SENT sent within
+    # a day, however they ended and wherever they came from. :counted when it's
+    # one more of those from now on; true when it's one already.
+    def sending(request, again: false)
+      return true unless again || sends(request).empty?
+
       change do |requests|
-        ours = current(requests, request)
-        ours["sent_at"] = at if ours && (again || ours["sent_at"].nil?)
+        ours = current(requests, request) or next
+        next true unless again || sends(ours).empty?
+        next if sent_out?(requests, ours["project"])
+
+        ours["sends"] = [*sends(ours), now]
+        ours["sent_at"] = now if again
+        :counted
+      end
+    end
+
+    # One that #sending has just counted has not been sent after all.
+    def unsent(request)
+      change do |requests|
+        ours = current(requests, request) or next
+        sends = sends(ours)[...-1]
+        sends.empty? ? ours.delete("sends") : ours["sends"] = sends
+      end
+    end
+
+    # Notes that a hook sent the request, at that time: the first one's counts.
+    def sent(request, at)
+      change do |requests|
+        ours = current(requests, request) or next
+        ours["sends"] = [at] if sends(ours).empty?
+        ours["sent_at"] ||= at
       end
     end
 
@@ -193,8 +222,9 @@ module Wf
     # by that, if it does; then the others' runs are "outdated" too, and it's
     # only done if the request is as it was seen, as #end! has it. And only if
     # the block, given the request under the lock, says it may.
-    # True; false when nothing was done; or :often, as MAX were sent anew within
-    # a week: whatever makes it happen again and again mustn't flood a tracker.
+    # True; false when nothing was done; or :often, as the project had SENT sent
+    # within a day: whatever makes it happen again and again mustn't flood a
+    # tracker.
     def resend(request, code, ends: nil)
       change do |requests|
         ours = current(requests, request)
@@ -204,7 +234,7 @@ module Wf
         of = ours.slice("root", "project")
         anew = waiting(ours).select { |run| code[run["id"]] && !declined?(requests, of, code[run["id"]], run) }
         next false if anew.empty?
-        next :often if ends && ours["sent_at"] && often?(requests, of)
+        next :often if ends && sent_out?(requests, of["project"])
 
         if ends
           waiting(ours).each { |run| run["state"] = "outdated" unless anew.include?(run) }
@@ -363,11 +393,24 @@ module Wf
       end
     end
 
-    # Whether as many requests as may be were sent anew within a week: those
-    # that are older aren't kept.
-    def often?(requests, of)
-      requests.count { |r| r["root"] == of["root"] && r["sent_at"] && RESENT.include?(r["ended"]) } >= MAX
+    # Whether a 👎 on the project's code has declined a run in any of its
+    # worktrees or clones that's this one but for its directory: what's shown of
+    # the two is the same.
+    def declined_anywhere?(requests, of, run)
+      requests.any? do |r|
+        r >= of.slice("project", "digest") && r["runs"].any? { |x| x["state"] == "declined" && alike?(x, run) }
+      end
     end
+
+    # Whether a project had as many requests sent within a day as it may:
+    # whatever state root, worktree or clone they came from. A request is kept
+    # for longer than that after it was sent.
+    def sent_out?(requests, project)
+      mine = requests.select { |r| r["project"] == project }
+      mine.flat_map { |r| sends(r) }.count { |at| @clock.now - Time.iso8601(at) < DAY } >= SENT
+    end
+
+    def sends(request) = request["sends"] || [request["sent_at"]].compact
 
     # What makes a run the same run.
     def words(dir:, workflow:, request:, inputs:)
@@ -375,7 +418,8 @@ module Wf
         "inputs" => inputs.to_h { |k, v| [utf8!(k), utf8!(v)] } }
     end
 
-    def same?(a, b) = %w[dir workflow request inputs].all? { |k| a[k] == b[k] }
+    def same?(a, b) = a["dir"] == b["dir"] && alike?(a, b)
+    def alike?(a, b) = %w[workflow request inputs].all? { |k| a[k] == b[k] }
 
     # [request, run] for each kept run that's the typed one.
     def same_as(typed, requests)
@@ -501,6 +545,7 @@ module Wf
     def request?(r)
       r.is_a?(Hash) && text?(r, "id", "root", "project", "digest", "opened_at") &&
         text_or_nil?(r, "refused_at", "sent_at", "ended", "ended_at") &&
+        (r["sends"].nil? || times?(r["sends"])) &&
         r.values_at("approved", "declined").compact.all? { |how| how.is_a?(Hash) && text_or_nil?(how, "hook", "author", "url", "request") } &&
         r["id"].match?(ID) && r["digest"].match?(Trust::DIGEST) && r["runs"].is_a?(Array) && r["runs"].all? { |x| run?(x) }
     end
@@ -510,6 +555,12 @@ module Wf
         text_or_nil?(r, "branch", "run", "why") &&
         r["id"].match?(RUN_ID) && r["inputs"].is_a?(Hash) && text?(r["inputs"], *r["inputs"].keys) &&
         (r["asked_by"].nil? || (r["asked_by"].is_a?(Hash) && text?(r["asked_by"], "role", "run")))
+    end
+
+    def times?(list)
+      list.is_a?(Array) && list.all? { |at| at.is_a?(String) && Time.iso8601(at) }
+    rescue ArgumentError
+      false
     end
 
     def text?(hash, *keys) = hash.values_at(*keys).all? { |v| v.is_a?(String) && v.valid_encoding? }
@@ -540,9 +591,9 @@ module Wf
       write(code(bundle.digest), bundle.bytes) unless bundle(bundle.digest)
     end
 
-    # Removes the code that no request is about.
+    # Removes the code that no open request is about.
     def tidy(requests)
-      names = Dir.children(code_dir).grep(/\A\h{64}(\.tmp)?\z/) - requests.map { |r| r["digest"] }
+      names = Dir.children(code_dir).grep(/\A\h{64}(\.tmp)?\z/) - requests.reject { |r| r["ended"] }.map { |r| r["digest"] }
       names.each { |name| FileUtils.rm_f(code(name)) }
     end
 

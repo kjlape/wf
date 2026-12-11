@@ -88,9 +88,10 @@ class WaitingTest < Minitest::Test
   def test_a_request_sent_again_starts_its_seven_days_over
     keep
     request = waiting.requests[0]
-    [["2026-12-11T09:01:00Z", false], ["2026-12-11T09:02:00Z", false]].each { |at, again| waiting.sent(request, at, again: again) }
+    %w[2026-12-11T09:01:00Z 2026-12-11T09:02:00Z].each { |at| waiting.sent(request, at) }
     assert_equal "2026-12-11T09:01:00Z", waiting.requests[0]["sent_at"]
-    waiting.sent(request, "2026-12-11T09:03:00Z", again: true)
+    @clock.sleep(180)
+    waiting.sending(request, again: true)
     assert_equal "2026-12-11T09:03:00Z", waiting.requests[0]["sent_at"]
     waiting.sent({ **request, "id" => "trust-0000" }, "2026-12-11T09:04:00Z")
     assert_equal "2026-12-11T09:03:00Z", waiting.requests[0]["sent_at"]
@@ -188,9 +189,21 @@ class WaitingTest < Minitest::Test
     assert_equal :asked, keep
   end
 
-  def test_an_ended_request_is_kept_seven_days_and_its_code_with_it
+  # The same question, as the item shows it: a worktree made for the next try.
+  def test_a_declined_run_is_declined_in_every_worktree_and_clone_of_its_project
+    keep
+    waiting.decline!(waiting.requests[0], { "hook" => "github" }) { true }
+    assert_equal :declined, keep(dir: "/src/wt", branch: "another")
+    assert_equal :declined, keep(root: "/roots/clone", dir: "/src/clone")
+    assert_equal :asked, keep(root: "/roots/beta", project: "example/app")
+    assert_equal :asked, keep(dir: "/src/wt", inputs: { "pr" => "42" })
+  end
+
+  # An agent may go on editing the workflow and running it.
+  def test_an_ended_request_is_kept_seven_days_and_its_code_is_not
     keep
     waiting.change { |requests| requests[0].merge!("ended" => "declined", "ended_at" => @clock.now.iso8601) }
+    assert_empty Dir.children(File.join(dir, "code"))
     other = Wf::Bundle.new("workflow.rb" => "#{HELLO}# v2")
     days 6
     keep(bundle: other)
@@ -233,6 +246,14 @@ class WaitingTest < Minitest::Test
     assert_equal :too_long, keep("x", workflow: "y" * 20_000)
     refute Dir.exist?(dir)
     assert_equal :asked, keep("é" * 19_997)
+  end
+
+  # Its run could never start: a run's code is kept with it, up to so much.
+  def test_code_too_long_to_run_is_not_kept
+    assert_equal :too_long, keep(bundle: Wf::Bundle.new("workflow.rb" => "#{HELLO}##{"x" * Wf::Store::BLOB_CAP}"))
+    refute Dir.exist?(dir)
+    room = Wf::Store::BLOB_CAP - "#{HELLO}#\n".bytesize
+    assert_equal :asked, keep(bundle: Wf::Bundle.new("workflow.rb" => "#{HELLO}##{"x" * room}\n"))
   end
 
   # What the shell gives under LC_ALL=C is the same bytes, not marked UTF-8.
@@ -431,23 +452,75 @@ class WaitingTest < Minitest::Test
     assert_equal [[nil, %w[elsewhere waiting], %w[one outdated]], [nil, ["elsewhere too", "waiting"], %w[one waiting]]], shape
   end
 
+  # -- ten a day --
+
+  # Sends every request that isn't sent yet; whether each may be.
+  def send_all = waiting.requests.reject { |r| r["sends"] }.map { |r| waiting.sending(r) }
+  def hours(n) = @clock.sleep(n * 60 * 60)
+
   # Somebody (an agent) that goes on editing the workflow and running it.
-  def test_code_that_goes_on_changing_is_asked_about_ten_times_a_week
-    10.times do |n|
-      assert_equal :asked, keep("one", bundle: code(n))
-      sent
+  def test_ten_requests_a_day_are_sent_for_a_project_however_they_come_about
+    4.times { |n| keep("one", bundle: code(n)) && send_all }
+    3.times { |n| keep("one", root: "/roots/clone #{n}", dir: "/src/clone #{n}") && send_all }
+    3.times do |n|
+      keep("one", dir: "/src/wt #{n}", bundle: code("wt #{n}"))
+      send_all
+      waiting.decline!(waiting.requests.last, { "hook" => "github" }) { true }
     end
-    assert_equal :asked, keep("one", bundle: code(10))
-    assert_equal :asked, keep("one", bundle: code(11)), "one never sent isn't counted"
-    sent
-    assert_equal :full, keep("one", bundle: code(12))
-    assert_equal :full, keep("two", bundle: code(12))
+    before = waiting.requests
+    assert_equal 10, before.sum { |r| r["sends"].size }
+    assert_equal :limit, keep("one", bundle: code("newer"))
+    assert_equal :limit, keep("two", root: "/roots/fresh", dir: "/src/fresh")
+    assert_equal before, waiting.requests, "nothing of it is kept"
+    # A run of a request that's out is only added to it.
+    assert_equal :added, keep("two", bundle: code(3))
+    assert_equal :asked, keep("one", root: "/roots/beta", project: "example/app")
+    assert_equal [:counted], send_all
+    hours 25
+    assert_equal :asked, keep("one", bundle: code("newer"))
+    assert_equal [:counted], send_all
+  end
+
+  # Several projects' runs refused before a hook has had its turn.
+  def test_those_kept_and_not_sent_yet_wait_for_their_turn
+    12.times { |n| assert_equal :asked, keep("one", root: "/roots/#{n}") }
+    assert_equal [:counted] * 10 + [nil, nil], send_all
+    assert_equal :limit, keep("two", root: "/roots/11"), "nor are more added to those"
+    hours 23
+    assert_equal [nil, nil], send_all
+    hours 2
+    assert_equal [:counted] * 2, send_all
+  end
+
+  def test_a_request_several_hooks_send_counts_once
+    12.times { |n| keep("one", root: "/roots/#{n}") }
+    request = waiting.requests[0]
+    assert_equal [:counted, true, true], Array.new(3) { waiting.sending(request) }
+    waiting.sent(request, @clock.now.utc.iso8601)
+    assert_equal 1, waiting.requests[0]["sends"].size
+    assert_equal [:counted] * 9 + [nil] * 2, send_all
+    # Sent again, its item being deleted, it's one more.
+    assert_nil waiting.sending(request, again: true)
+    hours 25
+    assert_equal :counted, waiting.sending(request, again: true)
+    assert_equal ["2026-12-11T09:00:00Z", "2026-12-12T10:00:00Z"], waiting.requests[0]["sends"]
+    assert_equal "2026-12-12T10:00:00Z", waiting.requests[0]["sent_at"], "and has 7 days again"
+  end
+
+  def test_one_that_did_not_go_out_after_all_does_not_count
+    keep("one")
+    request = waiting.requests[0]
+    waiting.sending(request)
+    waiting.unsent(request)
+    assert_nil waiting.requests[0]["sends"]
+    assert_equal :counted, waiting.sending(request)
+  end
+
+  # Waiting runs whose code changed stay where they are: to be trusted in wf.
+  def test_past_the_limit_no_waiting_run_moves
+    10.times { |n| keep("one", bundle: code(n)) && send_all }
+    assert_equal :limit, keep("two", bundle: code(10))
     assert_equal %w[one waiting], shape.last.last
-    assert_equal code(11).digest, waiting.requests.last["digest"]
-    assert_equal :asked, keep("one", dir: "/src/beta", bundle: code(12)), "where nothing waits, it's a first request"
-    assert_equal :asked, keep("one", root: "/roots/beta", bundle: code(12))
-    days(8)
-    assert_equal :asked, keep("one", bundle: code(13))
   end
 
   def resend(request, code, ends: nil, may: true) = waiting.resend(request, code, ends: ends) { may }
@@ -493,17 +566,14 @@ class WaitingTest < Minitest::Test
     assert_equal [nil, %w[one outdated], %w[one waiting]], shape[0]
   end
 
-  def test_resending_is_kept_to_ten_a_week
+  def test_resending_is_kept_to_ten_a_day
     keep("one")
-    10.times do
-      sent
-      assert_equal true, resend(waiting.requests.last, { "w-1" => @code }, ends: "edited")
+    10.times do |n|
+      send_all
+      assert_equal(n == 9 ? :often : true, resend(waiting.requests.last, { "w-1" => @code }, ends: "edited"))
     end
-    sent
-    assert_equal :often, resend(waiting.requests.last, { "w-1" => @code }, ends: "edited")
     assert_equal [nil, %w[one waiting]], shape.last
-    days(8)
-    keep("one")
+    hours 25
     assert_equal true, resend(waiting.requests.last, { "w-1" => @code }, ends: "edited")
   end
 

@@ -61,8 +61,9 @@ module Wf
         WHY_GONE = "the project isn't where it was any more"
         WHY_DELETED = "its item was deleted"
 
-        # Why a 👍 that would have its runs asked about anew doesn't.
-        OFTEN = "asked again %<n>d times within a week already"
+        # Why a request isn't sent; and why a 👍 that would have its runs asked
+        # about anew doesn't.
+        LIMIT = "#{Waiting::SENT} trust requests were sent for this project in the last day"
 
         # The note kept with the trust.
         NOTE = "trusted %<at>s via %<hook>s (%<author>s) %<url>s"
@@ -73,6 +74,7 @@ module Wf
 
         def initialize(...)
           super
+          @counted = [] # the keys of those that this pass has made one more of the day's
           @unshown = {} # key => the ids of the runs its item doesn't show, as this pass found it
         end
 
@@ -90,6 +92,8 @@ module Wf
             next if runs.empty? || out?(key, request)
 
             draft = draft(key, request, runs) or next
+            next unless may_send?(key, request)
+
             Outgoing.new(root: request["root"], key: key, body: { item: draft["item"] })
           end
         end
@@ -100,6 +104,11 @@ module Wf
         def instead(outgoing, result)
           short = @state.drafts[outgoing.key]["short"]
           outgoing.with(body: { item: short }) if result["too_long"] && outgoing.body[:item] != short
+        end
+
+        def refused(outgoing)
+          request = find(outgoing.key) if @counted.delete(outgoing.key)
+          waiting.unsent(request) if request
         end
 
         def forwarded(outgoing, item, result)
@@ -206,11 +215,23 @@ module Wf
         # anew once a run is refused again, and has 7 days again.
         def out?(key, request)
           item = @state.out[key] or return false
-          return true unless item["gone_at"] && request["refused_at"].to_s >= item["gone_at"]
+          !again?(item, request)
+        end
 
-          @state.items.delete(key)
-          waiting.sent(request, @clock.now.utc.iso8601, again: true)
-          false
+        def again?(item, request) = item["gone_at"] && request["refused_at"].to_s >= item["gone_at"]
+
+        # Whether it's one of as many as a project may have sent in a day.
+        def may_send?(key, request)
+          again = (item = @state.out[key]) && again?(item, request)
+          counted = waiting.sending(request, again: again)
+          unless counted
+            @refuse.(key, LIMIT)
+            return false
+          end
+
+          @counted << key if counted == :counted
+          @state.items.delete(key) if again
+          true
         end
 
         # What's sent as the item, the same until it's out: a try that failed
@@ -307,7 +328,7 @@ module Wf
           anew = now.compact.reject { |_, code| trust.trusted?(code.digest) }
           if anew.any?
             done = waiting.resend(request, anew, ends: ends) { |r| !trusted?(r) }
-            return format(OFTEN, n: Waiting::MAX) if done == :often
+            return LIMIT if done == :often
           elsif now.any? && now.values.all?
             overtake(request)
           end

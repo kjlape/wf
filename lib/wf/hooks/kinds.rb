@@ -53,6 +53,9 @@ module Wf
         # this result for (such as {too_long}), or nil: it went out.
         def instead(_outgoing, _result) = nil
 
+        # The adapter refused it, leaving nothing on the service.
+        def refused(_outgoing) = nil
+
         # An item has gone out, as outgoing: what more to keep on it.
         def forwarded(_outgoing, _item, _result) = nil
 

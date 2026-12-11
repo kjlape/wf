@@ -342,7 +342,7 @@ wf: workflow.rb is not trusted (sha256 4be1…). Review it, then run: wf trust 4
 wf: or approve it in github, where a request is on its way. Either way, this run then starts by itself in the background
 ```
 
-Runs refused for the same code in one project wait together, at most 10 per project, for 7 days. The same run (its workflow, request, inputs and directory) waits once, and one that was declined isn't asked about again for 7 days unless the code changes. A request and inputs over 20,000 characters aren't kept. A refused `wf resume` isn't either, nor a run the TUI's form turns away.
+Runs refused for the same code in one project wait together, at most 10 per project, for 7 days. The same run (its workflow, request, inputs and directory) waits once, and one that was declined isn't asked about again for 7 days, in any worktree or clone of the project, unless the code changes. A request and inputs over 20,000 characters aren't kept, nor a workflow over 256 KB, which couldn't run. A refused `wf resume` isn't either, nor a run the TUI's form turns away.
 
 The next pass sends each request through every hook with `trust` in its `sends`, as one item: the runs that wait on it, and the workflow in full, or what changed since the version the project last ran that you still trust. A run refused for the same code later is added to the item as a comment. A workflow too long for the service goes out without its code, to be trusted in wf. Trusting the workflow in wf closes the item, saying which runs started; so does the end of its 7 days, or the runs' directories being gone. If you delete the item on the service, it isn't sent again until a run is refused for that code again.
 
@@ -360,7 +360,13 @@ The bundled [GitHub](#github-issues) and [Fizzy](#fizzy) adapters both send them
 
 **When it's no longer what you read.** A 👍 trusts nothing when one of wf's posts on the item was edited or deleted since, or when the workflow in the runs' directories isn't the code shown any more. The item then closes, saying so, and a new one asks about the same runs with the code there is now, for 7 days of its own. (If only some of the directories changed, the runs of the others start.) The same goes for runs waiting in a directory where a run is refused at newer code. Once you trust that newer code in wf, the old item closes, and nothing starts: run it again. An edit to the workflow alone sends nothing and closes nothing.
 
-wf asks again at most 10 times a week per project, so nothing that goes on editing can flood your tracker. After that a run at newer code is turned away as when 10 runs wait already, and a 👍 that would ask again does nothing (the hook's state file notes why under `ignored`): trust the workflow in wf.
+**At most 10 a day.** wf sends at most 10 trust requests for a project in any 24 hours, going by the project's name, however they ended and whichever clone or worktree they came from, so nothing can flood your tracker. After that a refused run isn't kept, unless it joins a request that's out already:
+
+```
+wf: 10 trust requests were sent for this project in the last day, so this run is not sent. Trust the workflow, then run it again
+```
+
+A run kept before that, whose request hadn't gone out yet, waits its turn (`wf hooks` says `not forwarded: ... (10 trust requests were sent for this project in the last day)`), and a 👍 that would ask again does nothing until there's room.
 
 Before you turn it on:
 

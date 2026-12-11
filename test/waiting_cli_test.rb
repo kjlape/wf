@@ -140,6 +140,19 @@ class WaitingCliTest < Minitest::Test
     assert_equal FULL, refused("fix", "x")
   end
 
+  LIMIT = "wf: 10 trust requests were sent for this project in the last day, so this run is not sent. " \
+          "Trust the workflow, then run it again\n"
+
+  def test_the_eleventh_request_of_a_day_says_so
+    refused("fix", "x")
+    waiting.change do |requests|
+      requests[0]["ended"] = "declined"
+      requests[0]["sends"] = ["2026-11-16T22:00:00Z"] * 10
+    end
+    assert_equal LIMIT, refused("fix", "--background", "y")
+    assert_equal 1, runs.size
+  end
+
   def test_a_request_too_long_says_so
     daemon_up
     assert_equal TOO_LONG, refused("fix", "x" * 20_000)
