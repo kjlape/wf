@@ -1,6 +1,6 @@
 # 01: a question is one kind of item
 
-Status: not started.
+Status: done (2026-12-11). Choices made while building are under Decisions, below.
 
 - **Depends on:** none. **Parallel with:** 02, 03 (wave 0). **Lane:** A (core).
 - **Size:** M, est ~130 LOC (bottom-up ~85 × 1.5; mostly moved code). **Axis:** rule (kind separated from pass). A preparatory slice for a developer.
@@ -53,7 +53,14 @@ The toy kind goes through a pass with no edit to `pass.rb`, `poll.rb` or `close.
 
 ## Decisions (made while building)
 
-None yet.
+- **A question's state item has no `kind`.** The existing tests compare whole items, and pass unedited; every other kind's item has one.
+- **The interface has four more calls,** each with a default a question uses, so that 04 and 13 to 15 needn't edit the pass: `instead(outgoing, result)` (the `Outgoing` to forward at once in its place, for `{"too_long": true}`), `forwarded(outgoing, item, result)` (what more to keep on the item, such as `posts`), `poll_fields(key, item)` (its fields in a poll at version 2, such as `react`; `kind` is added for every item there), `sent_by_hook?`.
+- **`Target` has `about`,** whatever the kind wants back in `late`.
+- **`record` may also answer nil:** it can't be told now, and nothing on the item changes. A question's run whose store can't be read did that already.
+- **An update answered `{"gone": true}`** marks the item gone, as a close does, and isn't passed to its callback.
+- **The poll** hands a kind `thumbs_down` and a comment's `react` among `reading.signals`, and the item's `posts` as `reading.posts` (nil when the adapter gave none). An item in `errors` reaches no kind.
+- **A kind that raises** sits out the rest of the pass, its items unpolled and unclosed, as the whole pass did before. The state's `not_forwarded` is then kept from the pass before.
+- **`sends` isn't read from the config here:** a hook that has no `sends`, or nil, sends `["questions"]`, so this doesn't wait for 02.
 
 ## Deployment
 
