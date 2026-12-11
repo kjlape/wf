@@ -2,6 +2,7 @@
 
 require "test_helper"
 require "open3"
+require "pty"
 require "securerandom"
 require "timeout"
 
@@ -311,6 +312,110 @@ class TmuxSmokeTest < Minitest::Test
         File.write(gate, "")
         ended = await_events(dir, "run.ended").first # the killed runner wrote none
         assert_equal({ "cause" => "done", "rc" => 0 }, ended["payload"])
+      end
+    end
+  end
+
+  # Cycle detach: a run on tmux moves to the daemon as one on herdr does. The
+  # runner is in a pty of its own, the daemon in a thread, its children the
+  # real wf; state, config and home are the test's.
+  def with_daemon(dir)
+    env = { "HOME" => dir, "XDG_STATE_HOME" => File.join(dir, "s"), "XDG_CONFIG_HOME" => File.join(dir, "c"),
+            "PATH" => ENV.fetch("PATH"), "TMUX_TMPDIR" => ENV.fetch("TMUX_TMPDIR") }
+    daemon = Wf::Daemon.new(env: env, out: StringIO.new, signals: [], wf_argv: [WF])
+    thread = Thread.new { daemon.run }
+    wait_for("the daemon") { Wf::Daemon::Client.running?(env) }
+    yield env
+  ensure
+    daemon&.stop
+    registry = Wf::Daemon::Registry.new(Wf::Daemon::Paths.new(env).held_dir)
+    registry.all.filter_map { |e| e["pid"] }.each do |pid|
+      Process.kill("KILL", -pid)
+    rescue Errno::ESRCH, Errno::EPERM
+      nil
+    end
+    thread&.join(5)
+  end
+
+  # wf run in a pty, until block is true of its run's events; then Ctrl-\,
+  # and what the terminal showed once it was free.
+  def run_and_press_the_key(dir, env, &ready)
+    source = File.read(File.join(dir, "workflow.rb"))
+    Wf::Trust.from_env(env).trust!(Wf::Loader.digest(source))
+    master, keyboard, pid = PTY.spawn(env, WF, "run", "fix", "smoke test", chdir: dir, unsetenv_others: true)
+    screen = +""
+    reader = Thread.new do
+      loop { screen << master.readpartial(4096).delete("\r") }
+    rescue IOError, Errno::EIO
+      nil
+    end
+    run = wait_for("the run", timeout: 30) do
+      id = store(dir).latest_run
+      id if id && ready.call(store(dir).events(id))
+    end
+    keyboard.write("\x1C")
+    status = wait_for("the terminal\n#{screen}", timeout: 60) { Process.wait2(pid, Process::WNOHANG)&.last }
+    pid = nil
+    assert_equal 0, status.exitstatus, screen
+    run
+  ensure
+    if pid
+      Process.kill("KILL", pid)
+      Process.wait(pid)
+    end
+    reader&.kill
+    [master, keyboard].each { |io| io&.close }
+  end
+
+  def write_workflow(dir, body) = File.write(File.join(dir, "workflow.rb"), %(mux :tmux, socket: "#{@socket}"\n#{body}))
+
+  def test_a_detached_runs_window_is_adopted_by_the_daemon_with_no_new_prompt
+    with_tmp do |dir|
+      gate = File.join(dir, "gate")
+      write_workflow(dir, format(GATED, launch: "#{STUB} #{gate}".inspect))
+      with_daemon(dir) do |env|
+        pasted = nil
+        run = run_and_press_the_key(dir, env) do |events|
+          pasted ||= Time.now if events.any? { |e| e["type"] == "turn.started" }
+          pasted && Time.now - pasted > 2 # past the settle, so the prompt is pasted
+        end
+        detached = store(dir).events(run).find { |e| e["type"] == "run.detached" } or flunk("no run.detached")
+        assert_equal %w[key agent], detached["payload"].values_at("via", "waiting")
+        opened = await_events(dir, "session.opened", 2).map { |e| e["payload"].values_at("window_id", "adopted") }
+        assert_equal [[opened[0][0], false], [opened[0][0], true]], opened
+        File.write(gate, "")
+        assert_equal({ "cause" => "done", "rc" => 0 }, await_events(dir, "run.ended").first["payload"])
+        assert_equal 1, store(dir).events(run).count { |e| e["type"] == "turn.started" }, "no new prompt"
+        assert_equal 1, tmux("list-windows", "-a").lines.size, "no second window"
+      end
+    end
+  end
+
+  # Before its first agent: the daemon's runner takes the session's window.
+  def test_a_run_detached_before_its_first_agent_leaves_no_stray_window
+    with_tmp do |dir|
+      gate = File.join(dir, "gate")
+      write_workflow(dir, <<~RUBY)
+        agent :dev, launch: #{STUB.inspect}
+        script :wait, run: 'until [ -f "#{gate}" ]; do sleep 0.1; done'
+
+        workflow :fix do
+          limits turn_timeout: 60
+          step :wait, by: :wait
+          step :build, by: :dev, prompt: "Build."
+        end
+      RUBY
+      with_daemon(dir) do |env|
+        opener = Thread.new { sleep(0.1) until File.exist?(File.join(dir, "pressed")); sleep 0.5; File.write(gate, "") }
+        run = run_and_press_the_key(dir, env) do |events|
+          started = events.any? { |e| e["type"] == "script.started" }
+          File.write(File.join(dir, "pressed"), "") if started
+          started
+        end
+        opener.join
+        assert_equal({ "cause" => "done", "rc" => 0 }, await_events(dir, "run.ended").first["payload"])
+        assert_includes store(dir).events(run).map { |e| e["type"] }, "run.detached"
+        assert_equal ["#{run}/dev|#{run}"], tmux("list-windows", "-a", "-F", '#{window_name}|#{@wf_run}').lines.map(&:chomp)
       end
     end
   end
