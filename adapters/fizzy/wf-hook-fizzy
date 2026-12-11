@@ -41,7 +41,7 @@ module WfHookFizzy
 
   module_function
 
-  def fizzy(*args) = JSON.parse(WfHook.sh("fizzy", *args, "--quiet"))
+  def fizzy(*args) = WfHook.json(WfHook.sh("fizzy", *args, "--quiet"), "fizzy")
 
   # The ids of the users fizzy's login is, one per Fizzy account, looked up once
   # per call.
@@ -166,14 +166,9 @@ module WfHookFizzy
   # Fizzy's reactions carry no time, so a 👍's at is this poll's time, marked
   # at_is_poll_time: wf keeps the first time it saw that 👍 (slice 09).
   def poll(req)
-    me unless req["items"].to_a.empty?
+    me unless req["items"].to_a.empty? # not logged in, or no fizzy: the whole poll fails
     now = Time.now.utc.iso8601
-    signals = req["items"].to_a.flat_map do |item|
-      card_signals(item["key"], item["ref"].to_s, now)
-    rescue WfHook::Error => e
-      return { "error" => "#{item["ref"]}: #{e.message}" }
-    end
-    { "signals" => signals }
+    WfHook.collect(req["items"], gone: ->(_) { false }) { |item| card_signals(item["key"], item["ref"].to_s, now) }
   end
 
   def card_signals(key, number, now)

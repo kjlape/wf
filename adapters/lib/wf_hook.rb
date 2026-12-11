@@ -86,6 +86,26 @@ module WfHook
     raise Error, "#{argv.first}: not found"
   end
 
+  # What a command printed, parsed: an Error naming the command when it is not JSON.
+  def self.json(text, command)
+    JSON.parse(text)
+  rescue JSON::ParserError
+    raise Error, "#{command}: not JSON: #{clip(text.lines.first.to_s.strip, chars: 80)}"
+  end
+
+  # poll's result: the signals the block returns for each item. An item whose
+  # block raises Error is in errors by its key, the others reported all the
+  # same; or in gone, when the block given as gone says it was deleted.
+  def self.collect(items, gone:)
+    result = { "signals" => [], "gone" => [], "errors" => {} }
+    items.to_a.each do |item|
+      result["signals"].concat(yield(item))
+    rescue Error => e
+      gone.call(item) ? result["gone"] << item["key"] : result["errors"][item["key"]] = "#{item["ref"]}: #{e.message}"
+    end
+    result.reject { |field, value| field != "signals" && value.empty? }
+  end
+
   # text's last non-blank line, stripped. A marker counts only there, where the
   # adapter puts its own: text wf quotes (a question, a label) may hold one.
   def self.last_line(text) = text.to_s.lines.map(&:strip).reject(&:empty?).last.to_s

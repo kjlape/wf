@@ -385,10 +385,39 @@ class AdapterGithubTest < Minitest::Test
     assert_empty calls
   end
 
-  def test_poll_of_an_issue_that_is_gone_is_an_error_naming_it
-    routes = [{ "argv" => ["api", COMMENTS_PATH], "stderr" => "gh: Not Found (HTTP 404)\n", "exit" => 1 }]
+  def test_an_issue_that_cannot_be_read_is_an_error_naming_it_and_the_others_are_reported
+    unread = { "r-1:1@acme/storefront" => "example/inbox#13", "r-2:1@acme/storefront" => "nonsense",
+               "r-3:1@acme/storefront" => "example/inbox#14", "r-4:1@acme/storefront" => "example/inbox#15" }
+    routes = thread_routes + [
+      { "argv" => ["api", "repos/example/inbox/issues/13/comments"], "stderr" => "gh: Not Found (HTTP 404)\n", "exit" => 1 },
+      { "argv" => ["api", "repos/example/inbox/issues/14/comments"],
+        "stdout" => JSON.generate([[gh_comment(3001, "hi", "2026-12-10T12:00:00Z", plus_one: 1)]]) },
+      { "argv" => ["api", "repos/example/inbox/issues/comments/3001/reactions"], "stderr" => "HTTP 502\n", "exit" => 1 },
+      { "argv" => ["api", "repos/example/inbox/issues/15/comments"], "stdout" => "<html>" },
+      { "argv" => ["api", "repos/example/inbox/issues/13"], "stderr" => "gh: Not Found (HTTP 404)\n", "exit" => 1 },
+      { "argv" => ["api", "repos/example/inbox/issues/14"], "stdout" => "{}" },
+      { "argv" => ["api", "repos/example/inbox/issues/15"], "stdout" => "{}" }
+    ]
+    items = unread.map { |key, ref| { "key" => key, "ref" => ref } }
+    status, result, err, = run_adapter(poll_request([items[0], { "key" => KEY, "ref" => "example/inbox#12" }, *items.drop(1)]), routes)
+    assert_equal [0, ""], [status, err]
+    assert_equal [KEY], result["signals"].map { |s| s["key"] }.uniq, "nothing of an item half read"
+    assert_equal({ "r-1:1@acme/storefront" => "example/inbox#13: gh: exit 1: gh: Not Found (HTTP 404)",
+                   "r-2:1@acme/storefront" => %(nonsense: not a GitHub issue ref: "nonsense" (want owner/repo#number)),
+                   "r-3:1@acme/storefront" => "example/inbox#14: gh: exit 1: HTTP 502",
+                   "r-4:1@acme/storefront" => "example/inbox#15: gh: not JSON: <html>" }, result["errors"])
+    refute result.key?("gone")
+  end
+
+  def test_a_poll_without_a_login_or_gh_fails_whole
+    routes = [{ "argv" => %w[api user], "stderr" => "gh: To get started, run gh auth login\n", "exit" => 4 }] + thread_routes
     status, result, = run_adapter(poll_request, routes)
-    assert_equal [0, { "error" => "example/inbox#12: gh: exit 1: gh: Not Found (HTTP 404)" }], [status, result]
+    assert_equal [1, { "error" => "gh: exit 4: gh: To get started, run gh auth login" }], [status, result]
+
+    with_tmp do |dir|
+      out, _, st = Open3.capture3({ "PATH" => dir }, RbConfig.ruby, ADAPTER, stdin_data: JSON.generate(poll_request))
+      assert_equal [1, { "error" => "gh: not found" }], [st.exitstatus, JSON.parse(out)]
+    end
   end
 
   # Anyone may write a marker; only the adapter's own account's counts, and
@@ -478,7 +507,8 @@ class AdapterGithubTest < Minitest::Test
   def test_a_repository_whose_issues_are_turned_off_is_an_error_not_gone
     routes = gone_routes(has_issues: false)
     status, result, = run_adapter(poll_request, routes)
-    assert_equal [0, { "error" => "example/inbox#12: gh: exit 1: gh: This issue was deleted (HTTP 410)" }], [status, result]
+    assert_equal [0, { "signals" => [], "errors" => { KEY => "example/inbox#12: gh: exit 1: gh: This issue was deleted (HTTP 410)" } }],
+                 [status, result]
     status, result, = run_adapter(close_request, routes)
     assert_equal 1, status
     assert_match(/Could not resolve/, result["error"])
@@ -489,12 +519,12 @@ class AdapterGithubTest < Minitest::Test
     ["gh: Not Found (HTTP 404)", "gh: Server Error (HTTP 502)", "dial tcp: lookup api.github.com: no such host"].each do |said|
       routes = gone_routes.map { |r| r["argv"].first == "api" && r["exit"] ? r.merge("stderr" => "#{said}\n") : r }
       _, result, = run_adapter(poll_request, routes)
-      assert_equal({ "error" => "example/inbox#12: gh: exit 1: #{said}" }, result)
+      assert_equal({ "signals" => [], "errors" => { KEY => "example/inbox#12: gh: exit 1: #{said}" } }, result)
       status, result, = run_adapter(close_request, routes)
       assert_equal [1, true], [status, result.key?("error")]
     end
     routes = gone_routes.reject { |r| r["argv"] == ["api", "repos/example/inbox"] }
-    assert_match(/HTTP 410/, run_adapter(poll_request, routes)[1]["error"])
+    assert_match(/HTTP 410/, run_adapter(poll_request, routes)[1]["errors"][KEY])
   end
 
   def test_a_ref_that_is_not_repo_hash_number_is_an_error

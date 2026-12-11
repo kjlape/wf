@@ -16,7 +16,7 @@ The GitHub half of pitch decision 10's inbound side. The rules that turn signals
 ## Behavior
 
 - **`poll`** with `items: [{key, ref}]`: per item, `gh api repos/<o>/<r>/issues/<n>/comments --paginate`. Each comment becomes `{key, kind: "comment", id, author: <login>, text: body, at: created_at, url, option}`, `option` N when it carries `<!-- wf:option N -->` (06), else null; a comment with `<!-- wf:closed -->` is not reported. For every comment, `gh api .../issues/comments/<id>/reactions` (skipped when the comment's `reactions.total_count` is 0) and every `+1` becomes `{key, kind: "thumbs_up", comment_id: id, by: <login>, at: created_at}`. Comments are told apart by marker, never by author: the owner may be the adapter's own `gh` account. Returns `{signals}` across all items.
-- An issue that no longer exists or is inaccessible: `{error}` naming it (the whole hook fails; 02 records it).
+- An issue that no longer exists or is inaccessible: `{error}` naming it (the whole hook fails; 02 records it). *Since the review of 2026-12-10, an entry in `errors`; see Decisions.*
 - **Smoke (optional, manual):** extends 06's smoke test: after forwarding, it prints the issue URL and waits up to `WF_SMOKE_WAIT` seconds (default 0: skipped) for a human 👍, then checks `poll` reports it.
 
 ## Tests
@@ -34,7 +34,7 @@ Given canned comments where `octocat` commented and then 👍'd the second optio
 - **Paging:** `gh api <path> --paginate --slurp`, which prints one array per page, flattened; one call per issue for comments and one per comment for reactions. `--slurp` needs gh 2.48 or later (the owner's is 2.106.1).
 - **Reactions are fetched only for comments whose `reactions["+1"]` count is not 0**, tighter than the slice's `total_count`, so a comment with only a heart costs no call. A comment without a `reactions` rollup is asked anyway. The `+1` filter still applies to what comes back.
 - **The closing comment** (`<!-- wf:closed -->`) is dropped before its reactions are asked for, so a 👍 on it is not reported either (the protocol's 👍s are on reported comments only).
-- **Errors:** any `gh` failure on an item, a 404 included, answers `{error: "<ref>: gh: exit <n>: <stderr's last line>"}` with exit 0 (the protocol's `{error}` for items that cannot be read), and the whole poll fails; a malformed ref is the same `<ref>: not a GitHub issue ref: ...`.
+- **Errors:** an item that cannot be read (any `gh` failure on it, a 404 included, output that is not JSON, or a malformed ref) is in the result's `errors`, `{"<key>": "<ref>: gh: exit <n>: <stderr's last line>"}`, with none of its signals, and the other items are reported (review, 2026-12-10; before, the whole poll failed). `poll` looks up the login before any item, so no `gh`, no login and no network still fail the call.
 - **Signals come in GitHub's order:** per item, each comment followed by its 👍s. The protocol allows any order; wf orders by `at`.
 - **Smoke:** after the second forward it polls the real issue and checks the two option comments come back (numeric string id, `#issuecomment-<id>` URL, author, ISO 8601 time), so the real comment shape is checked without a person. `WF_SMOKE_WAIT=<seconds>` adds the wait for a human 👍 on an option.
 

@@ -394,10 +394,26 @@ class AdapterFizzyTest < Minitest::Test
     assert_equal [1, { "error" => "fizzy: exit 1: Error: Not Found" }], [status, result]
   end
 
-  def test_a_missing_card_is_an_error_naming_it
-    routes = [{ "args" => %w[comment list --card 42], "exit" => 1, "stderr" => "Error: Not Found" }]
+  def test_a_card_that_cannot_be_read_is_an_error_naming_it_and_the_others_are_reported
+    routes = [{ "args" => %w[comment list --card 43], "exit" => 1, "stderr" => "Error: Not Found" },
+              { "args" => %w[comment list --card 44], "stdout" => "<html>" }] + poll_routes
+    items = { "r-1:1@x" => "43", KEY => "42", "r-2:1@x" => "44" }.map { |key, ref| { "key" => key, "ref" => ref } }
+    status, result, err, = run_adapter(poll_request(items), routes)
+    assert_equal [0, ""], [status, err]
+    assert_equal [KEY], result["signals"].map { |s| s["key"] }.uniq
+    assert_equal({ "r-1:1@x" => "43: fizzy: exit 1: Error: Not Found", "r-2:1@x" => "44: fizzy: not JSON: <html>" }, result["errors"])
+    refute result.key?("gone")
+  end
+
+  def test_a_poll_without_a_login_or_fizzy_fails_whole
+    routes = [{ "args" => %w[identity show], "exit" => 3, "stderr" => "Error: not authenticated" }] + poll_routes
     status, result, = run_adapter(poll_request, routes)
-    assert_equal [0, { "error" => "42: fizzy: exit 1: Error: Not Found" }], [status, result]
+    assert_equal [1, { "error" => "fizzy: exit 3: Error: not authenticated" }], [status, result]
+
+    with_tmp do |dir|
+      out, _, st = Open3.capture3({ "PATH" => dir }, RbConfig.ruby, ADAPTER, stdin_data: JSON.generate(poll_request))
+      assert_equal [1, { "error" => "fizzy: not found" }], [st.exitstatus, JSON.parse(out)]
+    end
   end
 
   # As under systemd without LANG: text in and out is UTF-8 all the same.

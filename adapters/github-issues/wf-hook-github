@@ -58,18 +58,10 @@ module WfHookGithub
   # Raw signals only: wf's comments are told apart by a trusted marker, and the
   # whitelist and the 👍 rules are wf's, not the adapter's.
   def poll(req)
-    me unless req["items"].to_a.empty?
-    gone = []
-    signals = req["items"].to_a.flat_map do |item|
-      repo, number = parse_ref(item["ref"])
-      issue_signals(item["key"], repo, number)
-    rescue WfHook::Error => e
-      return { "error" => "#{item["ref"]}: #{e.message}" } unless repo && deleted?(repo, number)
-
-      gone << item["key"]
-      []
+    me unless req["items"].to_a.empty? # not logged in, or no gh: the whole poll fails
+    WfHook.collect(req["items"], gone: method(:deleted_item?)) do |item|
+      issue_signals(item["key"], *parse_ref(item["ref"]))
     end
-    gone.empty? ? { "signals" => signals } : { "signals" => signals, "gone" => gone }
   end
 
   def issue_signals(key, repo, number)
@@ -97,7 +89,7 @@ module WfHookGithub
 
   # Every page of a GitHub REST list, flattened (gh api --paginate --slurp
   # prints one array per page).
-  def api(path) = JSON.parse(gh("api", path, "--paginate", "--slurp")).flatten(1)
+  def api(path) = gh_json("api", path, "--paginate", "--slurp").flatten(1)
 
   def close(req)
     repo, number = parse_ref(req.dig("item", "ref"))
@@ -108,6 +100,12 @@ module WfHookGithub
     raise unless repo && deleted?(repo, number)
 
     { "gone" => true }
+  end
+
+  def deleted_item?(item)
+    deleted?(*parse_ref(item["ref"]))
+  rescue WfHook::Error # no ref at all
+    false
   end
 
   # GitHub answers 410 Gone for a deleted issue, to a login that can read the
@@ -121,14 +119,14 @@ module WfHookGithub
   end
 
   def issues_on?(repo)
-    JSON.parse(gh("api", "repos/#{repo}"))["has_issues"] == true
+    gh_json("api", "repos/#{repo}")["has_issues"] == true
   rescue WfHook::Error
     false
   end
 
   # The login gh runs as, looked up once per call.
   def me
-    @me ||= JSON.parse(gh("api", "user"))["login"] or raise WfHook::Error, "gh api user: no login"
+    @me ||= gh_json("api", "user")["login"] or raise WfHook::Error, "gh api user: no login"
   end
 
   # The marker line of an issue or comment, or "" when it has none or
@@ -144,8 +142,8 @@ module WfHookGithub
   # The issue already carrying the key's marker, open or closed. The search is
   # GitHub's and loose; the marker decides.
   def existing(repo, key)
-    found = JSON.parse(gh("issue", "list", "--repo", repo, "--label", "wf", "--state", "all",
-                          "--search", %("wf:key #{key}" in:body), "--json", "number,url,body,author"))
+    found = gh_json("issue", "list", "--repo", repo, "--label", "wf", "--state", "all",
+                    "--search", %("wf:key #{key}" in:body), "--json", "number,url,body,author")
     found.find { |i| marker(i) == key_marker(key) }
   end
 
@@ -176,8 +174,8 @@ module WfHookGithub
   end
 
   def ensure_labels(repo, labels, project)
-    have = JSON.parse(gh("label", "list", "--repo", repo, "--search", "wf", "--json", "name", "--limit", "1000"))
-               .map { |l| l["name"] }
+    have = gh_json("label", "list", "--repo", repo, "--search", "wf", "--json", "name", "--limit", "1000")
+           .map { |l| l["name"] }
     (labels - have).each do |label|
       color, description = label == "wf" ? [LABEL_COLOR, "A question from a wf agent"] : [PROJECT_LABEL_COLOR, "wf questions from #{project}"]
       gh("label", "create", label, "--repo", repo, "--color", color, "--description", WfHook.clip(description, chars: LABEL_DESCRIPTION_MAX), "--force")
@@ -227,6 +225,8 @@ module WfHookGithub
   end
 
   def gh(*argv) = WfHook.sh("gh", *argv.map(&:to_s))
+
+  def gh_json(*argv) = WfHook.json(gh(*argv), "gh")
 end
 
 if $PROGRAM_NAME == __FILE__
