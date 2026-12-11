@@ -1,9 +1,9 @@
 # frozen_string_literal: true
 
 require "digest"
-require "open3"
 require_relative "config"
 require_relative "git"
+require_relative "subprocess"
 require_relative "definition"
 
 module Wf
@@ -164,7 +164,7 @@ module Wf
     def checkout_tag = Digest::SHA256.hexdigest(File.realpath(@checkout))[0, 8]
 
     def git(*args)
-      out, _err, st = Open3.capture3("git", "-C", @toplevel, *args)
+      out, _err, st = Subprocess.capture3("git", "-C", @toplevel, *args)
       st.success? ? out : nil
     end
 

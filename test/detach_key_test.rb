@@ -54,6 +54,8 @@ class DetachKeyTest < Minitest::Test
     end
   RUBY
 
+  TMUX = "mux :tmux\n#{AGENT}".freeze
+
   WORKTREE = <<~RUBY
     worktree
     human :owner
@@ -155,22 +157,29 @@ class DetachKeyTest < Minitest::Test
 
   def type(key) = @keyboard.write(key)
 
-  # The terminal's herdr and git: real processes that can hang (#hang).
+  # The terminal's herdr, git, tmux and ps: real processes that can hang (#hang).
   def slow_herdr = { "WF_TEST_HERDR" => "1", "HERDR_BIN_PATH" => fixture("slow-herdr"), "HERDR_ENV" => "1",
                      "HERDR_WORKSPACE_ID" => "w1" }
 
   def slow_git
-    bin = File.join(@tmp, "bin")
-    FileUtils.mkdir_p(bin)
-    File.symlink(fixture("slow-git"), File.join(bin, "git"))
     real = ENV.fetch("PATH").split(":").map { |d| File.join(d, "git") }.find { |f| File.executable?(f) }
     File.symlink(real, File.join(@tmp, "real-git"))
+    first_on_path("git" => "slow-git")
+  end
+
+  # And its tmux and ps. WF_TEST_HERDR: the workflow's own mux, not the fake.
+  def slow_tmux = first_on_path("tmux" => "slow-tmux", "ps" => "slow-tmux").merge("WF_TEST_HERDR" => "1")
+
+  def first_on_path(commands)
+    bin = File.join(@tmp, "bin")
+    FileUtils.mkdir_p(bin)
+    commands.each { |name, file| File.symlink(fixture(file), File.join(bin, name)) }
     { "PATH" => "#{bin}:#{ENV.fetch("PATH")}" }
   end
 
   def fixture(name) = File.expand_path("fixtures/#{name}", __dir__)
 
-  # The next herdr or git call hangs for seconds (file: which, slow-git).
+  # The next such call hangs for seconds (file: which, slow-git, slow-tmux).
   def hang(seconds, file: "hang") = File.write(File.join(@tmp, file), seconds.to_s)
 
   # The pid of the call that hangs, once it does.
@@ -188,10 +197,10 @@ class DetachKeyTest < Minitest::Test
   end
 
   # Where the daemon's child finds the agent's tab: at work in it still.
-  def daemon_has_the_agents_tab
+  def daemon_has_the_agents_tab(tab: "fake-tab-1", pane: "fake-pane-1")
     @env["WF_TEST_FAKE_SCRIPT"] = File.join(@tmp, "daemon.yml")
     File.write(@env["WF_TEST_FAKE_SCRIPT"],
-               { "open_tabs" => [{ "tab" => "fake-tab-1", "pane" => "fake-pane-1", "status" => "busy" }] }.to_yaml)
+               { "open_tabs" => [{ "tab" => tab, "pane" => pane, "status" => "busy" }] }.to_yaml)
   end
 
   def assert_detached(pid, run, waiting)
@@ -280,7 +289,7 @@ class DetachKeyTest < Minitest::Test
     assert_interrupted(pid, run)
   end
 
-  # The terminal signals the runner's herdr and git calls with it. Neither
+  # The terminal signals the runner's herdr, tmux and git calls with it. Neither
   # key's signal may end the run another way because one was under way.
   def test_the_key_spares_a_herdr_call_under_way
     workflow(AGENT)
@@ -293,6 +302,29 @@ class DetachKeyTest < Minitest::Test
 
     type DETACH_KEY
     assert_detached(pid, run, "agent")
+  end
+
+  # On tmux the runner calls tmux and ps instead.
+  def test_the_key_spares_a_tmux_call_under_way = assert_detached_during("hang-tmux")
+  def test_the_key_spares_a_ps_call_under_way = assert_detached_during("hang-ps")
+
+  def assert_detached_during(file)
+    workflow(TMUX)
+    daemon_has_the_agents_tab(tab: "@7", pane: "%9")
+    start_daemon
+    pid, run = tmux_run
+    hang(1, file: file)
+    in_flight
+
+    type DETACH_KEY
+    assert_detached(pid, run, "agent")
+  end
+
+  # A terminal run on tmux, its agent prompted.
+  def tmux_run
+    pid, run = terminal_run("build", "turn.started", slow_tmux)
+    wait_for { File.read(File.join(@tmp, "tmux-calls")).include?("paste-buffer") }
+    [pid, run]
   end
 
   def test_the_key_spares_a_git_call_under_way
@@ -316,6 +348,17 @@ class DetachKeyTest < Minitest::Test
     type CTRL_C
     assert_interrupted(pid, run)
     assert_gone(herdr)
+  end
+
+  def test_ctrl_c_ends_the_run_and_a_tmux_call_under_way
+    workflow(TMUX)
+    pid, run = tmux_run
+    hang(100, file: "hang-tmux")
+    tmux = in_flight
+
+    type CTRL_C
+    assert_interrupted(pid, run)
+    assert_gone(tmux)
   end
 
   def test_ctrl_c_ends_the_run_and_a_git_call_under_way

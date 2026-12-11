@@ -1,8 +1,8 @@
 # frozen_string_literal: true
 
-require "open3"
 require "shellwords"
 require_relative "../adapter"
+require_relative "../subprocess"
 
 module Wf
   module Adapters
@@ -34,7 +34,7 @@ module Wf
         end
 
         def call(*args, stdin: nil, env: UNSET)
-          out, err, st = Open3.capture3(env, @bin, *args, stdin_data: stdin.to_s)
+          out, err, st = Subprocess.capture3(env, @bin, *args, stdin_data: stdin.to_s)
           [out, err, st.exitstatus]
         rescue Errno::ENOENT
           raise Adapter::Missing, "tmux: #{@bin} not found on PATH"
@@ -54,7 +54,7 @@ module Wf
       # The tty's foreground process group, from the pane's shell pid; nil
       # when the process is gone.
       TPGID = lambda do |pid|
-        out, = Open3.capture2("ps", "-o", "tpgid=", "-p", pid.to_s)
+        out, = Subprocess.capture3("ps", "-o", "tpgid=", "-p", pid.to_s)
         out.strip.empty? ? nil : out.to_i
       end
 
