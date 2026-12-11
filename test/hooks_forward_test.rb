@@ -119,6 +119,59 @@ class HooksForwardTest < Minitest::Test
                    "forwarded_at" => "2026-11-16T22:00:00Z" }, state.items["r-1:6@beta"])
   end
 
+  # alpha's root noted again at another path, as when a container mounts the
+  # state directory twice (a symlink stands in), under a name that sorts
+  # first and a project name of its own.
+  def note_mount(target = store("alpha").root)
+    mount = File.join(@tmp, "a-mount", File.basename(target))
+    FileUtils.mkdir_p(File.dirname(mount))
+    File.symlink(target, mount)
+    Wf::Projects.new(@env).note(Struct.new(:name, :state_root, :checkout).new("mounted", mount, @tmp))
+    mount
+  end
+
+  def test_a_root_at_two_paths_forwards_its_question_once_whichever_path_is_listed
+    asked("alpha", "r-1")
+    assert_equal [0, "fake  forwarded 1\n", ""], wf_poll(live: [%w[alpha r-1]])
+    mount = note_mount
+    assert_equal [mount], Wf::Stores.machine(env: @env, clock: @clock).roots.map { |r| r.store.root }
+    assert_equal [0, "fake  forwarded 0\n", ""], wf_poll(live: [%w[alpha r-1]])
+    assert_equal({ "r-1:6@alpha" => store("alpha").root }, state.items.transform_values { |i| i["root"] })
+  end
+
+  # The path an item went out under is gone (the mount is not there now):
+  # its item follows the root to the path it is listed under.
+  def test_an_item_whose_roots_path_is_gone_follows_it_to_its_other_path
+    asked("alpha", "r-1")
+    wf_poll(live: [%w[alpha r-1]])
+    old = store("alpha").root
+    moved = File.join(@tmp, "elsewhere", "alpha")
+    FileUtils.mkdir_p(File.dirname(moved))
+    File.rename(old, moved)
+    mount = note_mount(moved)
+    @stores["alpha"] = Wf::Store.new(moved, clock: @clock)
+    assert_equal [0, "fake  forwarded 0\n", ""], wf_poll(live: [%w[alpha r-1]])
+    assert_equal({ "r-1:6@alpha" => mount }, state.items.transform_values { |i| i["root"] })
+
+    at = "2026-12-10T10:00:00Z"
+    script("poll" => { "signals" => [{ "key" => "r-1:6@alpha", "kind" => "comment", "id" => "c1", "author" => "octocat",
+                                       "text" => "Tabs", "at" => at, "option" => nil },
+                                     { "key" => "r-1:6@alpha", "kind" => "thumbs_up", "comment_id" => "c1",
+                                       "by" => "octocat", "at" => at }] })
+    assert_equal [0, "fake  forwarded 0, answered 1, closed 1\n", ""], wf_poll(live: [%w[alpha r-1]])
+  end
+
+  # Another project's run of the same id is not taken for it.
+  def test_an_item_whose_run_is_gone_is_not_moved_to_another_project
+    asked("alpha", "r-1")
+    wf_poll(live: [%w[alpha r-1]])
+    asked("beta", "r-1")
+    FileUtils.rm_rf(store("alpha").root)
+    wf_poll(live: [%w[beta r-1]])
+    assert_equal %w[r-1:6@alpha r-1:6@beta], state.items.keys
+    assert_equal store("alpha").root, state.items["r-1:6@alpha"]["root"]
+  end
+
   def test_no_question_that_is_answered_dead_or_bound_to_another_key_is_forwarded
     asked("alpha", "r-1")
     asked("alpha", "r-2")

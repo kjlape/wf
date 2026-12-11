@@ -56,6 +56,7 @@ module Wf
       private
 
       def phases
+        follow_roots
         forward
         polled = Poll.new(@hook, state: @state, call: @call, clock: @clock, key: @key, now: now, failed: method(:failed)).run
         @counts.update("answered" => polled.answered, "held" => polled.held)
@@ -75,6 +76,33 @@ module Wf
       end
 
       def now = @clock.now.utc.iso8601
+
+      # An item keeps the path its project's root was listed under when it
+      # went out. A root can have two (a state directory mounted twice,
+      # Projects.same_root?), and that one may be gone: an item whose run has
+      # no log there takes the path of the one listed root, its directory of
+      # the same name, whose run asked that question. Without it the question
+      # could go out again under the other path, and its answer be lost.
+      def follow_roots
+        roots = nil
+        @state.items.each do |key, item|
+          id = key.split("@", 2).first
+          next if item["closed_at"] || File.exist?(Store.new(item["root"], clock: @clock).events_path(id.split(":", 2).first))
+
+          roots ||= Stores.machine(env: @env, clock: @clock).roots
+          found = roots.select do |r|
+            File.basename(r.store.root) == File.basename(item["root"]) && asked_in?(r.store, id)
+          end
+          item["root"] = found.first.store.root if found.one?
+        end
+      end
+
+      # Whether the question is in its run's log in store.
+      def asked_in?(store, id)
+        store.events(id.split(":", 2).first).any? { |e| e["id"] == id && e["type"] == "question.asked" }
+      rescue StandardError
+        false # can't be read now; the next pass tries again
+      end
 
       # Every open question of the owner on this machine not yet forwarded
       # goes out once; the remote item it returns is kept. A question the
@@ -99,10 +127,13 @@ module Wf
       end
 
       # A question once forwarded, under its key or (should a duplicate
-      # project name renumber its label) its root and <run>:<seq>.
+      # project name renumber its label, or the root be listed by another of
+      # its paths) its root and <run>:<seq>.
       def forwarded?(root, key)
         local = key.split("@", 2).first
-        @state.items.key?(key) || @state.items.any? { |k, v| v["root"] == root && k.split("@", 2).first == local }
+        @state.items.key?(key) || @state.items.any? do |k, v|
+          k.split("@", 2).first == local && Projects.same_root?(v["root"], root)
+        end
       end
 
       # [root, key, question] for every live run's open question bound to the

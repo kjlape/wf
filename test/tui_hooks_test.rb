@@ -165,6 +165,22 @@ class TuiHooksTest < Minitest::Test
     end
   end
 
+  # An item that went out under the state root's other path (a mount) is
+  # still this project's.
+  def test_an_ignored_replys_run_is_found_by_its_roots_other_path
+    with_hooks("github") do |env|
+      here = File.join(env["HOME"], "here")
+      FileUtils.mkdir_p(here)
+      home = Wf::Project.resolve(cwd: here, env: env)
+      note(env, home.name, home.state_root)
+      mount = File.join(env["HOME"], "a-mount")
+      File.symlink(home.state_root, mount)
+      state(env, "github", "items" => { "r-3f2a:4@here" => { "root" => mount } },
+                           "ignored" => [entry.merge("key" => "r-3f2a:4@here")])
+      assert_equal ["r-3f2a"], read(env, cwd: here).ignored.map { |i| i["run"] }
+    end
+  end
+
   def test_a_deleted_remote_item_is_a_notice_without_an_author
     gone = entry.merge("author" => nil, "why" => "remote item deleted; no longer tracked")
     assert_equal "r-3f2a: remote item deleted; no longer tracked", poll(app(machine), machine(ignored: [gone])).notice
