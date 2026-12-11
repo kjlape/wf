@@ -193,13 +193,108 @@ class HooksTrustApproveTest < Minitest::Test
     assert_nothing
   end
 
-  # One whose add got no result, say.
-  def test_a_post_wf_does_not_know_of_is_no_edit
+  # Somebody's, or one whose result was lost: nobody can tell what it said.
+  def test_a_post_wf_does_not_know_of_stops_it
     asked
     said(up)
-    @posts[key]["added w-9"] = "f"
+    ["added w-9", "added w-9 part 2", "part 2"].each do |post|
+      @posts[key][post] = "f"
+      assert_empty one_pass
+      assert_nothing
+      @posts[key].delete(post)
+    end
+  end
+
+  def test_an_added_runs_post_whose_result_was_lost_is_known_by_the_next_pass
+    asked
+    refused("rename the menu")
+    @posts[key]["added w-2"] = "f-added"
+    said(up)
+    @answers["add"] = Wf::Hooks::TimedOut.new("no result in 60s")
+    assert_raises(Wf::Hooks::TimedOut) { one_pass }
+    assert_nothing
+    @answers.clear
+    assert_equal 1, one_pass.size
+    assert_equal({ "add a button" => "started", "rename the menu" => "started" }, states)
+  end
+
+  # And then its run was typed by hand, say, so it's never added again.
+  def test_nor_does_the_post_of_a_run_that_no_longer_waits_stop_it
+    asked
+    refused("rename the menu")
+    @posts[key]["added w-2"] = "f-added"
+    @answers["add"] = Wf::Hooks::TimedOut.new("no result in 60s")
+    assert_raises(Wf::Hooks::TimedOut) { one_pass }
+    waiting.change { |requests| requests[0]["runs"][1]["state"] = "withdrawn" }
+    said(up)
     assert_equal 1, one_pass.size
     assert trusted?
+  end
+
+  # -- a run the item doesn't show --
+
+  def test_it_waits_for_a_run_that_could_not_be_added
+    asked
+    refused("rename the menu")
+    refused("drop the API")
+    said(up)
+    [Wf::Hooks::Failed.new("exit 1"), Wf::Hooks::Refused.new("says something else"), { too_long: true }].each do |reply|
+      @answers["add"] = reply
+      assert_raises(Wf::Hooks::Failed) { one_pass }
+      assert_nothing
+      assert_nothing("waiting", "rename the menu")
+      assert_nil request["approved"]
+      assert_equal "octocat", item["pending"]["via"]["author"]
+    end
+    @answers.clear
+    assert_equal ["Approved via github (octocat). Started 3 of 3 runs."], one_pass.map { |_, text| text.lines[0].chomp }
+  end
+
+  def test_the_owner_can_trust_it_in_wf_meanwhile
+    asked
+    refused("rename the menu")
+    said(up)
+    @answers["add"] = { too_long: true }
+    assert_raises(Wf::Hooks::Failed) { one_pass }
+    trust.trust!(@code.digest)
+    Wf::Waiting::Start.new(@env, clock: @clock).call(@code.digest)
+    assert_equal ["Trusted in wf. Started 2 of 2 runs."], one_pass.map { |_, text| text.lines[0].chomp }
+  end
+
+  def test_a_run_that_could_not_be_added_holds_up_no_decline
+    asked
+    refused("rename the menu")
+    said(down)
+    @answers["add"] = Wf::Hooks::Failed.new("exit 1")
+    assert_raises(Wf::Hooks::Failed) { one_pass }
+    assert_nothing("declined")
+    assert_nothing("declined", "rename the menu")
+  end
+
+  def test_nor_does_one_that_no_longer_waits
+    asked
+    refused("rename the menu")
+    said(up)
+    @answers["add"] = Wf::Hooks::Failed.new("exit 1")
+    withdraw = lambda do
+      waiting.change { |requests| requests[0]["runs"][1]["state"] = "withdrawn" }
+      { signals: @signals, posts: @posts }
+    end
+    define_singleton_method(:answer) { |verb, body| verb == "poll" ? withdraw.call : super(verb, body) }
+    assert_raises(Wf::Hooks::Failed) { one_pass }
+    assert trusted?
+  end
+
+  # One may be refused between the 👍 and the pass that reads it, or as it does.
+  def test_a_run_refused_once_the_pass_has_added_the_others_starts_too
+    asked
+    said(up)
+    define_singleton_method(:answer) do |verb, body|
+      refused("rename the menu") if verb == "poll"
+      super(verb, body)
+    end
+    assert_equal 1, one_pass.size
+    assert_equal({ "add a button" => "started", "rename the menu" => "started" }, states)
   end
 
   def test_a_react_comment_of_another_accounts_is_a_comment

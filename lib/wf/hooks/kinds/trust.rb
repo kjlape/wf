@@ -71,6 +71,11 @@ module Wf
         # HTML, mentions, references, links.
         MARKUP = %r{[`*~\[\]<>@\\|&$]|#(?=\w)|(?<!\w)_|_(?!\w)|:(?=//)|(?<=\bwww)\.}i
 
+        def initialize(...)
+          super
+          @unshown = {} # key => the ids of the runs its item doesn't show, as this pass found it
+        end
+
         def name = NAME
         def sends = "trust"
         def protocol = 2
@@ -113,9 +118,11 @@ module Wf
           start(request) if request["approved"] && request["ended"].nil? && trusted?(request)
           return [] unless sent_by_hook?
 
-          asking(request).reject { |run| item["runs"].include?(run["id"]) }.map do |run|
+          unshown = asking(request).reject { |run| item["runs"].include?(run["id"]) }
+          @unshown[key] = unshown.map { |run| run["id"] }
+          unshown.map do |run|
             added = { id: run["id"], body: Waiting::Page.added(run, too_long: item["too_long"]) }
-            ["add", { item: { key: key, ref: item["ref"] }, add: added }, ->(result) { added(item, run, result) }]
+            ["add", { item: { key: key, ref: item["ref"] }, add: added }, ->(result) { added(key, item, run, result) }]
           end
         end
 
@@ -133,7 +140,8 @@ module Wf
         def decide(signals, _target, held:) = Reactions.decide(signals, whitelist: @hook.whitelist, held: held)
 
         # A 👎 declines the request. A 👍 trusts the code the item shows, and
-        # starts the runs, only if: a daemon is there to start them (else it's
+        # starts the runs, only if: a daemon is there to start them, and the
+        # item shows every run this pass would have had it show (else it's
         # held); all of wf's posts still read as sent, and a run that waits is
         # still at that code (else the runs are asked about anew); and wf still
         # has that code.
@@ -144,12 +152,14 @@ module Wf
           return decline(request, said["via"]) || undecided(item) if said["pick"] == Reactions::DECLINE
           return :hold unless daemon?
 
-          as_sent = as_sent?(item, reading.posts)
+          as_sent = as_sent?(item, request, reading.posts)
           return if as_sent.nil?
           return resend(item, request, "edited") unless as_sent
 
           now = code(request)
           return resend(item, request, "outdated", now) unless now.values.any? { |code| code&.digest == request["digest"] }
+
+          return :hold if unshown?(key, request)
 
           approve(request, said["via"]) || undecided(item)
         end
@@ -231,9 +241,10 @@ module Wf
           Project.resolve(cwd: dir, env: @env).name if dir && File.directory?(dir)
         end
 
-        def added(item, run, result)
+        def added(key, item, run, result)
           raise Refused, Hooks::Pass::TOO_LONG if result["too_long"]
 
+          @unshown[key].delete(run["id"])
           item["runs"] << run["id"]
           keep_posts(item, result)
           item["unchecked"] = true unless item["posts"].to_h.key?("added #{run["id"]}")
@@ -253,14 +264,33 @@ module Wf
         # Whether there's a daemon to start runs, and it isn't stopping.
         def daemon? = Daemon::Client.running?(@env) && Daemon::StopFlag.new(@env).request.nil?
 
+        # Whether a run that waits isn't on the item, though this pass has tried
+        # to add it: a 👍 would start what nobody could have read. One refused
+        # since is not of those.
+        def unshown?(key, request)
+          request["runs"].any? { |run| run["state"] == "waiting" && @unshown[key]&.include?(run["id"]) }
+        end
+
         # Whether each of wf's posts on the item says now what it said as it
-        # was sent: true, false, or nil when that can't be told.
-        def as_sent?(item, now)
+        # was sent: true, false, or nil when that can't be told, as of a post
+        # wf has no record of.
+        def as_sent?(item, request, now)
           sent = item["posts"]
           return if item["unchecked"] || !sent.is_a?(Hash) || !now.is_a?(Hash)
           return unless POSTS.all? { |post| sent.key?(post) } && sent.values.all?(String)
 
-          sent.all? { |post, says| now[post] == says }
+          return false unless sent.all? { |post, says| now[post] == says }
+
+          true if (now.keys - sent.keys).none? { |post| unknown?(post, request) }
+        end
+
+        # Whether a post that's no known one's may say something of what a 👍
+        # starts. That of a run that no longer waits, its add's result lost,
+        # doesn't.
+        def unknown?(post, request)
+          run = post[/\Aadded (w-\d+)(?: part \d+)?\z/, 1] or return post.start_with?("added ", "part ")
+
+          request["runs"].none? { |r| r["id"] == run && !Waiting.held?(r) }
         end
 
         # The code the directory of each run held has now: its id => a Bundle,
