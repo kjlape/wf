@@ -19,8 +19,10 @@
 # found by its marker gets only the comments it lacks). A trust request's last
 # comment is the one to react to, and it isn't sent to a public repository
 # unless public_trust says so;
-# poll reports every comment on each issue but wf's parts and closing one, and
-# every 👍 on those comments, as they are now; close comments with the outcome
+# poll reports every comment on each issue but wf's parts, added runs and
+# closing one, every 👍 on those comments and 👎 on the one to react to, and what
+# wf's own posts on a trust request say, as they are now; add comments on a
+# trust request; close comments with the outcome
 # and closes the issue; both say when the issue was deleted (gone). A ref is "<owner>/<repo>#<number>".
 #
 # Anyone can write a marker in a public repository, so one counts only as the
@@ -41,12 +43,14 @@ module WfHookGithub
   HOW_WITHOUT_OPTIONS = "Comment to answer."
   OPTION_MARKER = /\A<!-- wf:option (\d+) -->\z/
   PART_MARKER = /<!-- wf:part \d+ -->/
+  ADDED_MARKER = /<!-- wf:added .+ -->/
   # The line that opens a code block in Markdown: its indent, fence and language.
   FENCE = /\A( {0,3})(`{3,}(?=[^`]*$)|~{3,})[ \t]*([\w+#.-]*)/
   # The < of an HTML tag or comment, and not of a link (<https://...>).
   HTML = %r{<(?=[a-z/!?])(?!(?:https?|mailto):)}i
   CLOSED_MARKER = "<!-- wf:closed -->"
   REACT_MARKER = "<!-- wf:react -->"
+  THUMBS = { "+1" => "thumbs_up", "-1" => "thumbs_down" }.freeze
   # The marker of a comment of wf's whose words are checked before anything is
   # trusted: in it, what posts calls it.
   POST_MARKER = /\A<!-- wf:(part \d+|react|added .+) -->\z/
@@ -190,8 +194,8 @@ module WfHookGithub
     owner, name = repo.split("/", 2)
     pages = gh_json("api", "graphql", "--paginate", "--slurp", "-f", "owner=#{owner}", "-f", "name=#{name}",
                     "-F", "number=#{number}", "-f", "query=#{THREAD}")
-    issues = pages.map { |page| page.dig("data", "repository", "issue") or raise WfHook::Error, "gh api graphql: no issue" }
-    raise WfHook::Error, "gh api graphql: no issue" if issues.empty?
+    issues = pages.map { |page| page.dig("data", "repository", "issue") }
+    raise WfHook::Error, "gh api graphql: no issue" if issues.empty? || !issues.all? { |issue| issue&.dig("comments", "nodes") }
 
     comments = issues.flat_map { |issue| issue["comments"]["nodes"] }.reject { |c| c["isMinimized"] }
     [issues.first, *comments].group_by { |post| post_name(marker(post), key) }.reject { |post, _| post.nil? }
@@ -225,32 +229,40 @@ module WfHookGithub
   # whitelist and the 👍 rules are wf's, not the adapter's.
   def poll(req)
     me unless req["items"].to_a.empty? # not logged in, or no gh: the whole poll fails
-    silent = req["protocol"] == 2 ? [CLOSED_MARKER, PART_MARKER] : [CLOSED_MARKER]
-    WfHook.collect(req["items"], gone: method(:deleted_item?)) do |item|
-      issue_signals(item["key"], *parse_ref(item["ref"]), silent: Regexp.union(silent))
+    silent = req["protocol"] == 2 ? [CLOSED_MARKER, PART_MARKER, ADDED_MARKER] : [CLOSED_MARKER]
+    posts = {}
+    result = WfHook.collect(req["items"], gone: method(:deleted_item?)) do |item|
+      key, issue = item["key"], parse_ref(item["ref"])
+      signals = issue_signals(key, *issue, silent: Regexp.union(silent), react: item["react"])
+      # Read after the 👍s: a change made before one is never missed.
+      posts[key] = fingerprints(thread_posts(*issue, key)) if item["react"]
+      signals
     end
+    posts.empty? ? result : { **result, "posts" => posts }
   end
 
-  # silent: the markers of the comments that say nothing to wf.
-  def issue_signals(key, repo, number, silent:)
+  # silent: the markers of the comments that say nothing to wf. react: whether
+  # wf posted a comment to react to; a second one would be a copy of it.
+  def issue_signals(key, repo, number, silent:, react: false)
     comments = api("repos/#{repo}/issues/#{number}/comments").reject { |c| marker(c).match?(/\A(?:#{silent})\z/) }
+    to_react = comments.find { |c| marker(c) == REACT_MARKER } if react
     comments.flat_map do |c|
       id = c["id"].to_s
       comment = { "key" => key, "kind" => "comment", "id" => id, "author" => c.dig("user", "login"),
                   "text" => c["body"], "at" => c["created_at"], "url" => c["html_url"],
                   "option" => option_of(c) }
-      [comment, *thumbs_up(key, repo, c)]
+      c.equal?(to_react) ? [{ **comment, "react" => true }, *thumbs(key, repo, c, THUMBS)] : [comment, *thumbs(key, repo, c, THUMBS.slice("+1"))]
     end
   end
 
-  # The comment's +1 reactions. GitHub's per-comment counts spare a call for
-  # each comment without a +1.
-  def thumbs_up(key, repo, comment)
+  # The comment's reactions that kinds names, each with the kind of signal it
+  # is. GitHub's per-comment counts spare a call for each comment without one.
+  def thumbs(key, repo, comment, kinds)
     counts = comment["reactions"]
-    return [] if counts && counts["+1"].to_i.zero?
+    return [] if counts && kinds.keys.all? { |content| counts[content].to_i.zero? }
 
-    api("repos/#{repo}/issues/comments/#{comment["id"]}/reactions").select { |r| r["content"] == "+1" }.map do |r|
-      { "key" => key, "kind" => "thumbs_up", "comment_id" => comment["id"].to_s, "by" => r.dig("user", "login"),
+    api("repos/#{repo}/issues/comments/#{comment["id"]}/reactions").select { |r| kinds.key?(r["content"]) }.map do |r|
+      { "key" => key, "kind" => kinds[r["content"]], "comment_id" => comment["id"].to_s, "by" => r.dig("user", "login"),
         "at" => r["created_at"] }
     end
   end

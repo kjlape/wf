@@ -986,6 +986,140 @@ class AdapterGithubTest < Minitest::Test
     assert_equal [1, { "error" => "gh: exit 1: HTTP 502" }], [status, result]
   end
 
+  POSTS = { item: "Trust?\n\n<!-- wf:key #{KEY} -->", part: "Part 2 of 2\n\n<!-- wf:part 2 -->", react: REACT_POST, added: ADDED }.freeze
+
+  # A trust request as polled: its comments to REST, and what its posts say to
+  # GraphQL, as they are but for the changes.
+  def poll_trust(comments = [], posts: {}, issue: {}, extra: [], routes: [], react: true)
+    now = POSTS.merge(posts)
+    nodes = now.except(:item).map.with_index(1) { |(_, post), n| post.is_a?(Hash) ? post : post && gql_comment(n, post) }.compact + extra
+    item = { "key" => KEY, "ref" => "example/inbox#12", "kind" => "trust", **(react ? { "react" => true } : {}) }
+    run_adapter(poll_request([item]).merge("protocol" => 2),
+                [*routes, { "argv" => ["api", COMMENTS_PATH], "stdout" => JSON.generate([comments]) },
+                 reading(nodes, title: "Trust", body: now[:item], **issue)])
+  end
+
+  def posts_of(...) = poll_trust(...)[1]["posts"]&.fetch(KEY)
+
+  def test_reactions_on_the_react_comment_are_reported_with_their_times
+    react = gh_comment(2003, REACT_POST, "2026-12-11T10:41:11Z", plus_one: 1, total: 3)
+    react["reactions"]["-1"] = 1
+    comments = [gh_comment(2001, POSTS[:part], "2026-12-11T10:41:10Z", plus_one: 1), react,
+                gh_comment(2004, ADDED, "2026-12-11T10:41:12Z", plus_one: 1),
+                gh_comment(2005, "why?", "2026-12-11T10:41:13Z", user: HUBOT).tap { |c| c["reactions"]["-1"] = 1 }]
+    reactions = [gh_reaction(91, "+1", "2026-12-11T11:00:00Z"), gh_reaction(92, "-1", "2026-12-11T11:01:00Z", user: HUBOT),
+                 gh_reaction(93, "heart", "2026-12-11T11:02:00Z")]
+    routes = [{ "argv" => ["api", "repos/example/inbox/issues/comments/2003/reactions"], "stdout" => JSON.generate([reactions]) }]
+    status, result, err, calls = poll_trust(comments, routes: routes)
+    assert_equal [0, ""], [status, err]
+    assert_equal [
+      { "key" => KEY, "kind" => "comment", "id" => "2003", "author" => "octocat", "text" => REACT_POST, "at" => "2026-12-11T10:41:11Z",
+        "url" => "#{URL}#issuecomment-2003", "option" => nil, "react" => true },
+      { "key" => KEY, "kind" => "thumbs_up", "comment_id" => "2003", "by" => "octocat", "at" => "2026-12-11T11:00:00Z" },
+      { "key" => KEY, "kind" => "thumbs_down", "comment_id" => "2003", "by" => "hubot", "at" => "2026-12-11T11:01:00Z" },
+      { "key" => KEY, "kind" => "comment", "id" => "2005", "author" => "hubot", "text" => "why?", "at" => "2026-12-11T10:41:13Z",
+        "url" => "#{URL}#issuecomment-2005", "option" => nil }
+    ], result["signals"]
+    assert_equal ["item", "part 2", "react", "added w-2"], result["posts"][KEY].keys
+    assert_equal %w[api graphql], calls.last.first(2), "read after the 👍s, so no change before one is missed"
+    assert_equal 1, calls_of(calls, "api", "graphql").size
+  end
+
+  def test_a_thumbs_down_alone_is_reported
+    react = gh_comment(2003, REACT_POST, "2026-12-11T10:41:11Z").tap { |c| c["reactions"]["-1"] = 1 }
+    routes = [{ "argv" => ["api", "repos/example/inbox/issues/comments/2003/reactions"],
+                "stdout" => JSON.generate([[gh_reaction(92, "-1", "2026-12-11T11:01:00Z")]]) }]
+    assert_equal %w[comment thumbs_down], poll_trust([react], routes: routes)[1]["signals"].map { |s| s["kind"] }
+  end
+
+  def test_somebody_elses_react_marker_is_nothing
+    forged = gh_comment(2001, REACT_POST, "2026-12-11T10:41:10Z", user: HUBOT).tap { |c| c["reactions"]["-1"] = 1 }
+    added = gh_comment(2002, ADDED, "2026-12-11T10:41:10Z", user: HUBOT)
+    quoted = gh_comment(2003, "#{REACT_POST}\n\nsays who?", "2026-12-11T10:41:11Z")
+    real = gh_comment(2004, REACT_POST, "2026-12-11T10:41:12Z")
+    copy = gh_comment(2005, REACT_POST, "2026-12-11T10:41:13Z")
+    status, result, = poll_trust([forged, added, quoted, real, copy])
+    assert_equal 0, status
+    assert_equal [["2001", nil], ["2002", nil], ["2003", nil], ["2004", true], ["2005", nil]],
+                 result["signals"].map { |s| s.values_at("id", "react") }
+
+    clean = posts_of
+    assert_equal clean, posts_of(extra: [gql_comment(9, REACT_POST, user: "hubot"), gql_comment(8, REACT_POST, user: nil)])
+    refute_equal clean["react"], posts_of(extra: [gql_comment(9, REACT_POST)])["react"], "a second one of wf's own is a change"
+  end
+
+  def test_an_item_without_a_react_comment_has_none
+    _, result, _, calls = poll_trust([gh_comment(2003, REACT_POST, "2026-12-11T10:41:11Z")], react: false)
+    assert_equal [nil, nil], [result["signals"].first["react"], result["posts"]]
+    assert_empty calls_of(calls, "api", "graphql")
+  end
+
+  def test_an_edited_body_title_part_or_added_comment_changes_its_fingerprint
+    clean = posts_of
+    edited = "2026-12-11T11:00:00Z"
+    { "item" => [{ posts: { item: POSTS[:item].sub("?", "!") } }, { issue: { title: "Other" } }, { issue: { lastEditedAt: edited } },
+                 { issue: { renames: { "totalCount" => 2 } } }, { issue: { id: "I_13" } }],
+      "part 2" => [{ posts: { part: POSTS[:part].sub("Part", "part") } }, { posts: { part: gql_comment(1, POSTS[:part], edited: edited) } },
+                   { posts: { part: gql_comment(7, POSTS[:part]) } }],
+      "react" => [{ posts: { react: gql_comment(2, REACT_POST, edited: edited) } }],
+      "added w-2" => [{ posts: { added: ADDED.sub("fix", "fxi") } }, { posts: { added: gql_comment(3, ADDED, edited: edited) } }] }.each do |name, changes|
+      changes.each do |change|
+        now = posts_of(**change)
+        assert_equal clean.except(name), now.except(name), change
+        refute_equal clean[name], now.fetch(name), change
+      end
+    end
+    assert_equal clean, posts_of(posts: POSTS.transform_values { |post| "#{post.gsub("\n", "\r\n")}\n" }), "its line ends are the service's"
+  end
+
+  def test_a_deleted_part_is_missing_from_posts
+    gone = { "part 2" => { posts: { part: nil } }, "react" => { posts: { react: nil } }, "added w-2" => { posts: { added: nil } } }
+    hidden = { "part 2" => { posts: { part: gql_comment(1, POSTS[:part], minimized: true) } } }
+    not_wfs = { "part 2" => { posts: { part: gql_comment(1, POSTS[:part], user: "hubot") } }, "item" => { issue: { author: { "login" => "hubot" } } } }
+    unmarked = { "item" => { posts: { item: "Trust?" } }, "react" => { posts: { react: REACT } } }
+    clean = posts_of
+    [gone, hidden, not_wfs, unmarked].each do |lot|
+      lot.each { |name, change| assert_equal clean.except(name), posts_of(**change), [name, change] }
+    end
+  end
+
+  def test_the_posts_on_every_page_are_read
+    page = lambda do |*nodes|
+      { "data" => { "repository" => { "issue" => { "id" => "I_12", "title" => "Trust", "body" => POSTS[:item], "author" => { "login" => "octocat" },
+                                                   "comments" => { "nodes" => nodes } } } } }
+    end
+    route = { "argv" => %w[api graphql], "stdout" => JSON.generate([page.(gql_comment(1, POSTS[:part])), page.(gql_comment(2, REACT_POST))]) }
+    _, result, _, calls = poll_trust(routes: [route])
+    assert_equal ["item", "part 2", "react"], result["posts"][KEY].keys
+    call = calls_of(calls, "api", "graphql").first
+    assert_equal [true, true, "number=12"], [call.include?("--paginate"), call.include?("--slurp"), flag(call, "-F")]
+    assert_equal ["owner=example", "name=inbox"], flags(call, "-f").first(2)
+  end
+
+  def test_an_issue_that_cannot_be_read_is_an_error_not_fewer_posts
+    comments = [gh_comment(2003, REACT_POST, "2026-12-11T10:41:11Z", plus_one: 1)]
+    thumb = { "argv" => ["api", "repos/example/inbox/issues/comments/2003/reactions"],
+              "stdout" => JSON.generate([[gh_reaction(91, "+1", "2026-12-11T11:00:00Z")]]) }
+    issue = { "argv" => ["api", ISSUE_PATH], "stdout" => "{}" }
+    { { "stderr" => "HTTP 502\n", "exit" => 1 } => "gh: exit 1: HTTP 502", { "stdout" => "[]" } => "gh api graphql: no issue",
+      { "stdout" => JSON.generate([{ "data" => { "repository" => { "issue" => nil } } }]) } => "gh api graphql: no issue",
+      { "stdout" => JSON.generate([{ "data" => nil }]) } => "gh api graphql: no issue",
+      { "stdout" => JSON.generate([{ "data" => { "repository" => { "issue" => { "id" => "I_12" } } } }]) } => "gh api graphql: no issue",
+      { "stdout" => "<html>" } => "gh: not JSON: <html>" }.each do |said, why|
+      status, result, = poll_trust(comments, routes: [{ "argv" => %w[api graphql], **said }, thumb, issue])
+      assert_equal [0, { "signals" => [], "errors" => { KEY => "example/inbox#12: #{why}" } }], [status, result]
+    end
+  end
+
+  def test_a_trust_request_is_closed_as_a_question_is
+    text = "Approved via github (octocat). Started run r-3f2a."
+    %w[trusted approved declined outdated edited expired gone].each do |kind|
+      request = close_request.merge("protocol" => 2, "outcome" => { "kind" => kind, "text" => text })
+      status, result, _, calls = run_adapter(request, fresh_routes)
+      assert_equal [0, {}, ["#{text}\n\n<!-- wf:closed -->"]], [status, result, posted(calls)]
+    end
+  end
+
   def test_a_question_is_forwarded_as_before
     _, result, _, calls = run_adapter(forward_request(text: "See:\n```\n<b>x", options: OPTIONS), fresh_routes)
     assert_equal({ "ref" => "example/inbox#12", "url" => URL }, result)
