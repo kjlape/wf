@@ -38,19 +38,48 @@ module Wf
           nil
         end
 
+        # Starts the unit: true, or false after saying on err why not.
+        def start_unit
+          _, error, st = systemd.start
+          return true if st.success?
+
+          err.puts "wf: systemctl --user start #{Systemd::UNIT} failed: #{error.strip}"
+          false
+        end
+
         # Polls status for up to `wait` seconds: the answer, or nil after
-        # saying on err where to look.
+        # saying on err where to look. A unit found inactive meanwhile is
+        # started again, once: a stopping daemon frees its lock before its
+        # process exits, and a systemctl start in between succeeds and does
+        # nothing.
         def await_status
+          stop = StopFlag.new(env).request
+          unit = systemd # one, so where its file goes is asked once
+          restarted = false
           deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + wait
           until (answer = status)
             if Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
-              log = systemd.installed? ? "journalctl --user -u #{Systemd::UNIT}" : paths.log
+              log = unit.installed? ? "journalctl --user -u #{Systemd::UNIT}" : paths.log
               err.puts "wf: the daemon did not answer within #{wait} s; see #{log}"
               return nil
+            end
+            if !restarted && down?(unit, stop)
+              restarted = true
+              return nil unless start_unit
             end
             sleep 0.1
           end
           answer
+        end
+
+        private
+
+        # Whether the installed unit is inactive with nothing else to blame:
+        # no daemon outside it has the lock, and no stop was asked for since
+        # stop, the request (or nil) there was before.
+        def down?(unit, stop)
+          unit.installed? && unit.inactive? && !Daemon.lock_held?(paths.lock) &&
+            !Stopping.waiting?(env) && StopFlag.new(env).request == stop
         end
       end
 

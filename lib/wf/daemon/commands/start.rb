@@ -33,13 +33,8 @@ module Wf
             return 0
           end
 
-          systemd = @ctx.systemd
-          if systemd.installed?
-            _, err, st = systemd.start
-            unless st.success?
-              @ctx.err.puts "wf: systemctl --user start #{Systemd::UNIT} failed: #{err.strip}"
-              return 1
-            end
+          if @ctx.systemd.installed?
+            return 1 unless @ctx.start_unit
           else
             detach
           end
