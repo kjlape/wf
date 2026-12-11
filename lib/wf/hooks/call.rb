@@ -39,23 +39,29 @@ module Wf
 
       # One deadline for the whole exchange: writing the request, waiting and
       # reading the output, which a child the adapter left behind can hold
-      # open after it.
+      # open after it. The calling thread may be killed at any point (the
+      # daemon's stop): a kill waits until the adapter is spawned and the
+      # ensure that ends it is in place, and until that ensure is done.
       def self.run(env, path, input, timeout)
         deadline = monotonic + timeout
-        Open3.popen3(env, path, pgroup: true, unsetenv_others: true) do |i, o, e, t|
-          pipes = []
-          pipes << Thread.new { write(i, input) }
-          pipes << (out = Thread.new { o.read })
-          pipes << (err = Thread.new { e.read })
-          ended = [*pipes, t].all? { |th| th.join([deadline - monotonic, 0].max) }
-          raise TimedOut, "no result in #{timeout}s" unless ended
+        Thread.handle_interrupt(Object => :never) do
+          Open3.popen3(env, path, pgroup: true, unsetenv_others: true) do |i, o, e, t|
+            pipes = []
+            ended = false
+            Thread.handle_interrupt(Object => :immediate) do
+              pipes << Thread.new { write(i, input) }
+              pipes << (out = Thread.new { o.read })
+              pipes << (err = Thread.new { e.read })
+              ended = [*pipes, t].all? { |th| th.join([deadline - monotonic, 0].max) }
+              raise TimedOut, "no result in #{timeout}s" unless ended
 
-          [utf8(out.value), utf8(err.value), t.value]
-        ensure
-          # Also when the calling thread is killed (the daemon's stop): popen3
-          # would wait the adapter out.
-          kill_group(t) unless ended
-          pipes&.each(&:kill)&.each(&:join)
+              [utf8(out.value), utf8(err.value), t.value]
+            end
+          ensure
+            # popen3 would wait the adapter out.
+            kill_group(t) unless ended
+            pipes&.each(&:kill)&.each(&:join)
+          end
         end
       end
 

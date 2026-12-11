@@ -81,6 +81,24 @@ class HooksCallTest < Minitest::Test
     assert_ended("pid")
   end
 
+  # Killed as the adapter is spawned, before anything has been read of it.
+  # Open3 calls Process.detach once the process exists.
+  def test_killing_the_calling_thread_as_the_adapter_starts_ends_it_too
+    detach = Process.method(:detach)
+    adapter = nil
+    Process.define_singleton_method(:detach) do |pid|
+      adapter = pid
+      Thread.new(Thread.current, &:kill).join
+      detach.call(pid)
+    end
+    thread = Thread.new { call("exec sleep 20", timeout: 20) }
+    assert thread.join(5), "the thread ended"
+    File.write(File.join(@tmp, "pid"), adapter.to_s)
+    assert_ended("pid")
+  ensure
+    Process.define_singleton_method(:detach, detach)
+  end
+
   def test_a_call_at_protocol_2_says_so
     echo = "printf '{\"got\":'; cat; echo '}'"
     assert_equal 1, call(echo, timeout: 20).dig("got", "protocol")
