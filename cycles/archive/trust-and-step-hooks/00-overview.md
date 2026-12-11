@@ -1,6 +1,6 @@
 # Cycle: trust and step hooks
 
-Status: not started (19 slices: 16 to build, a security review, two owner's tries). Written 2026-12-11. Pitch: `pitches/trust-and-step-hooks.md`, approved by the owner 2026-12-11 (one large cycle, steps first). Drafted with the `draft-slices` skill; see "Departures" at the end.
+Status: done (19 slices, all done 2026-12-11: 16 built, the security review, and the owner's two tries, 07 and 19, both passed on real GitHub and Fizzy, their run ids in their Status lines; shipped: approval steps in 0.9.0, trust requests in 0.10.0; archived). Written 2026-12-11. Pitch: `pitches/trust-and-step-hooks.md`, approved by the owner 2026-12-11 (one large cycle, steps first). Drafted with the `draft-slices` skill; see "Departures" at the end.
 
 ## Goal
 
@@ -180,7 +180,7 @@ Trust's lanes don't wait for the owner's try of steps; only their merge into `re
 
 ## Departures from the draft-slices procedure
 
-- **Layout and lanes** as this repository's cycles: `cycles/`, `Status:` lines, parallel lanes, at the owner's request.
+- **Layout and lanes** as this repository's cycles: `cycles/` (now `cycles/archive/trust-and-step-hooks/`), `Status:` lines, parallel lanes, at the owner's request.
 - **01 is preparatory** and shows the owner nothing: asked for, so steps and trust don't collide. Its check is a test.
 - **No stress-test review** (`pitches/.reviews/`): the owner approved the pitch outright. Recorded as an exception, not a passed review.
 - **07, 18 and 19** are checkpoints kept as slices, so `bin/cycle` stops at them.

@@ -1,10 +1,10 @@
 ---
-status: in_progress
+status: complete
 pitched: 2026-12-11
 started: 2026-12-11
-completed: ~
+completed: 2026-12-11
 audited: ~
-slices: cycles/trust-and-step-hooks/
+slices: cycles/archive/trust-and-step-hooks/
 approved: 2026-12-11 (the owner: the pitch and its wording)
 ---
 
