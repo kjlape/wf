@@ -65,6 +65,10 @@ The runner records the move (Q3), leaves `Store#hold`, and sends the daemon's ex
 
 Taking the run back does not depend on `wf resume`'s checks (review round): where they would refuse (the source no longer trusted, the owner's key gone, git failing, the mux down), the runner goes on with what it already has loaded. It can't keep a run that ended meanwhile, that another runner took, or whose log it can't read or write.
 
+A daemon still running from an older wf needs no restart (owner-decided 2026-12-10). It doesn't mark its children as its own (`WF_DAEMON_CHILD`), so `wf run` and `wf resume` also take themselves for the daemon's child when their parent process is the running daemon. What a run starts (a script's or an agent's `wf run`) is still a terminal's run.
+
+A detached run doesn't keep its terminal's environment (owner-decided 2026-12-10: documented, not changed). What starts after the move gets only the daemon's, plus the terminal's `Daemon::ENV_KEYS`, so `SSH_AUTH_SOCK` or an exported API key may be missing, as with `wf resume --background`. The README says so.
+
 ### Q3. The history event and `wf show`
 
 - A new runner event, `run.detached{by, via: "command" | "key", step, waiting: null | "agent" | "owner" | "question"}`, written by the terminal's runner under its lock just before it lets go. The projection lists it as changing no state.
@@ -92,6 +96,7 @@ Where Ctrl-\ isn't trapped (stdin isn't a tty), the start-up and resumed lines l
 
 - Immediate cases (waiting on an agent, on the owner, between steps): `wf detach` waits up to about 30 s for the daemon to take the run, then prints the pitch's two lines. Out of time before the runner has let go: `wf: r-x's runner did not hand it to the daemon within 30 s; it moves at its next safe point`. Out of time after: `wf: r-x left its terminal, but the daemon has not started it yet; check wf show r-x` (owner-approved wording, review round).
 - A script running: it returns at once, exit 0, with the "moves to the daemon when the script ends" line.
+- Ctrl-C while it waits stops only the waiting (owner-decided 2026-12-10): it prints `wf: stopped waiting; r-x still moves to the daemon when it can` to stderr and exits 130. Before the runner has been asked, it exits 130 and prints nothing.
 - When several refusals apply, the run's own state is reported before "the daemon is not running".
 
 ### Q7. Refusal wording (approved)
