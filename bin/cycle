@@ -77,7 +77,7 @@ module CycleHelper
   end
 
   def current
-    name = File.read(state_file).strip
+    name = read(state_file).strip
     name.empty? ? nil : name
   rescue Errno::ENOENT
     nil
@@ -104,9 +104,14 @@ module CycleHelper
       index = File.basename(path)[0, 2].to_i
       next if index.zero? # 00-overview.md
 
-      Iteration.new(index, File.basename(path), status_line(File.read(path)))
+      Iteration.new(index, File.basename(path), status_line(read(path)))
     end
   end
+
+  # Slices are UTF-8 whatever the locale: under LC_ALL=C Ruby would read
+  # them as US-ASCII, and a Status: line with an emoji would not compare.
+  def read(path) = File.read(path, encoding: Encoding::UTF_8)
+  def utf8(text) = text.to_s.dup.force_encoding(Encoding::UTF_8)
 
   def status_line(text)
     text.each_line.find { |l| l.start_with?("Status:") }&.delete_prefix("Status:")&.strip&.chomp(".")
@@ -116,7 +121,7 @@ module CycleHelper
   # repository, no master, no such file there).
   def master_status(cycle, iteration)
     text, st = Open3.capture2e("git", "-C", root, "show", "master:cycles/#{cycle}/#{iteration.file}")
-    status_line(text) if st.success?
+    status_line(utf8(text)) if st.success?
   rescue SystemCallError
     nil
   end
@@ -148,7 +153,7 @@ module CycleHelper
 
   def pick(stdin, out)
     input = begin
-      JSON.parse(stdin.read.to_s)
+      JSON.parse(utf8(stdin.read))
     rescue JSON::ParserError
       nil
     end
@@ -176,7 +181,7 @@ module CycleHelper
 
   def mark(stdin, out)
     input = begin
-      JSON.parse(stdin.read.to_s)
+      JSON.parse(utf8(stdin.read))
     rescue JSON::ParserError
       nil
     end
@@ -190,7 +195,7 @@ module CycleHelper
     full = File.join(root, path)
     raise Error, "#{path} does not exist" unless File.file?(full)
 
-    text = File.read(full)
+    text = read(full)
     it = Iteration.new(file[0, 2].to_i, file, status_line(text))
     raise Error, "#{path} has no Status: line" if it.status.nil?
     raise Error, "#{path} is already #{it.status}" if it.done?
@@ -220,7 +225,7 @@ module CycleHelper
   # line, a blank line, the slice's Goal paragraph, and, when it has a
   # "## The run" section, that section's first fenced block.
   def checkpoint(cycle, iteration)
-    text = File.read(File.join(cycles_dir, cycle, iteration.file))
+    text = read(File.join(cycles_dir, cycle, iteration.file))
     title = text[/^# \d+: *(.+)$/, 1]&.strip || iteration.file.delete_suffix(".md")[3..]
     lines = [format("Slice %02d %s waits on you: %s", iteration.index, title, iteration.status), ""]
     goal = section(text, "Goal")&.split(/\n\s*\n/)&.first

@@ -210,6 +210,26 @@ class CycleBinTest < Minitest::Test
     end
   end
 
+  # Under the C locale Ruby reads files as US-ASCII; Status lines and goals
+  # with emoji still show, pick and checkpoint, in the worktree and on master.
+  def test_reads_non_ascii_slices_under_the_c_locale
+    fixture do
+      write("cycles/alpha/01-first.md", "# 01\n\nStatus: done (passed \u{1F44D} on GitHub).\n")
+      write("cycles/alpha/02-second.md", "# 02: the second \u2014 slice\n\nStatus: not started \u{1F6A7}. " \
+                                         "Run by hand by the owner.\n\n## Goal\n\nA \u{1F44D} goes out.\n")
+      commit_fixture("master")
+      c = { "CYCLE_ROOT" => @root, "LC_ALL" => "C", "LANG" => "C", "RUBYOPT" => nil }
+      cycle("use", "alpha")
+      out, err, st = Open3.capture3(c, SCRIPT)
+      assert st.success?, err
+      assert_includes out.force_encoding("UTF-8"), "done (passed \u{1F44D} on GitHub)"
+      out, err, st = Open3.capture3(c, SCRIPT, "pick", stdin_data: JSON.generate({ "run" => "r-1", "request" => "alpha" }))
+      assert_equal 2, st.exitstatus, err
+      assert_includes out.force_encoding("UTF-8"), "Slice 02 the second \u2014 slice waits on you: not started \u{1F6A7}"
+      assert_includes out, "A \u{1F44D} goes out."
+    end
+  end
+
   GIT_ENV = { "GIT_AUTHOR_NAME" => "t", "GIT_AUTHOR_EMAIL" => "t@t", "GIT_COMMITTER_NAME" => "t",
               "GIT_COMMITTER_EMAIL" => "t@t", "GIT_CONFIG_GLOBAL" => File::NULL, "GIT_CONFIG_NOSYSTEM" => "1" }.freeze
 
