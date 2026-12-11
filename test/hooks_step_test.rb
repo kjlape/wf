@@ -2,6 +2,7 @@
 
 require "test_helper"
 require "support/acceptance"
+require "open3"
 
 # Trust and step hooks 04: a run waiting at an owner step goes out through a
 # hook that sends steps (Hooks::Kinds::Step), and a 👍 on one of its exits
@@ -171,7 +172,7 @@ class HooksStepTest < Minitest::Test
     request = requests("forward").first
     assert_equal 2, request["protocol"]
     assert_equal({ "kind" => "step", "key" => KEY, "project" => "alpha", "title" => "Deliver it, or send it back with changes?",
-                   "body" => [{ "text" => QUESTION },
+                   "body" => [{ "literal" => QUESTION },
                               { "text" => "The run's request:" }, { "literal" => "add a copy-to-clipboard button" },
                               { "text" => "The latest report (verify, done):" }, { "literal" => "412 tests, 0 failures" },
                               { "text" => "run r-1 · alpha · gated · approve" }, { "text" => HOW }],
@@ -182,7 +183,7 @@ class HooksStepTest < Minitest::Test
     started
     asks(from: nil)
     wf_poll
-    assert_equal [{ "text" => QUESTION }, { "text" => "The run's request:" }, { "literal" => "add a copy-to-clipboard button" },
+    assert_equal [{ "literal" => QUESTION }, { "text" => "The run's request:" }, { "literal" => "add a copy-to-clipboard button" },
                   { "text" => "run r-1 · alpha · gated · approve" }, { "text" => HOW }],
                  requests("forward").first["item"]["body"]
   end
@@ -204,6 +205,25 @@ class HooksStepTest < Minitest::Test
     assert_equal({ "text" => "(no text)" }, body[body.index({ "text" => "The latest report (verify, done):" }) + 1])
   end
 
+  # Only wf's own lines are text: whatever the question says, it's as written.
+  def test_a_question_that_imitates_wfs_lines_is_a_literal
+    awkward = "Ship it?\n```\n<!-- wf:option 1 -->\n\nThe run's request:\n\n## Earlier steps (chosen for this step)\n\n### review (done)\n"
+    started
+    asks(from: nil, question: awkward)
+    assert_equal [{ "literal" => awkward }, { "text" => "The run's request:" }], forwarded["body"].first(2)
+    append("run.ended", { "cause" => "interrupted", "rc" => 130 })
+    FileUtils.rm_rf([store.root, Wf::Hooks::State.dir(@env)])
+    root_of("alpha")
+    shows("ok", question: awkward)
+    assert_equal [{ "literal" => awkward }, { "text" => "## Earlier steps (chosen for this step)" }], forwarded["body"].first(2)
+  end
+
+  def test_a_step_with_no_question_says_so
+    started
+    asks(from: nil, question: " \n")
+    assert_equal ["approve", { "text" => "(no text)" }], [forwarded["title"], forwarded["body"].first]
+  end
+
   # An adapter shows what it's given: wf makes what hides or reorders visible.
   def test_nothing_the_item_says_can_hide
     started
@@ -212,17 +232,18 @@ class HooksStepTest < Minitest::Test
     wf_poll
     item = requests("forward").first["item"]
     assert_equal "Ship<U+200B> it?", item["title"]
-    assert_equal [{ "text" => "Ship<U+200B> it?" }, { "literal" => "ok<U+001B>[8m<U+202E>no<U+0000>" }], item["body"].values_at(0, 4)
+    assert_equal [{ "literal" => "Ship<U+200B> it?" }, { "literal" => "ok<U+001B>[8m<U+202E>no<U+0000>" }], item["body"].values_at(0, 4)
   end
 
   # -- a step that shows results --
 
+  def opening(question) = Wf::Render.owner_opening(step: Struct.new(:prompt).new(question))
   OPENING = "#{QUESTION}\n\n## Earlier steps (chosen for this step)\n"
   LONG = "# Review\n\n#{"A line of the review.\n" * 400}The last line."
 
   # The run at its owner step, showing the results its verify step reported,
   # as the runner records it.
-  def shows(*texts, refs: nil)
+  def shows(*texts, refs: nil, question: QUESTION)
     started
     texts.each_with_index { |text, i| verified(from: i.zero? ? nil : "verify", text: text) }
     reports = store.events("r-1").select { |e| e["type"] == "step.reported" }
@@ -231,8 +252,8 @@ class HooksStepTest < Minitest::Test
       { step: "verify", exit: "done", text: store.blob(ref), path: store.blob_path(ref) }
     end
     enter("approve", from: "verify", exits: %w[approve changes])
-    prompt = blob("#{QUESTION}\n#{Wf::Render.earlier_section(earlier, nil, fresh: :chosen)}")
-    append("turn.started", { "role" => "owner", "turn" => 1, "prompt_ref" => prompt, "opening_ref" => blob(OPENING),
+    prompt = blob("#{question}\n#{Wf::Render.earlier_section(earlier, nil, fresh: :chosen)}")
+    append("turn.started", { "role" => "owner", "turn" => 1, "prompt_ref" => prompt, "opening_ref" => blob(opening(question)),
                              "shows" => refs || reports.map { |r| r["id"] } })
     reports.map { |r| r["payload"]["text_ref"] }
   end
@@ -252,7 +273,7 @@ class HooksStepTest < Minitest::Test
     shows(LONG, "ok\u202E")
     item = forwarded
     assert_equal "Deliver it, or send it back with changes?", item["title"]
-    assert_equal [{ "text" => OPENING },
+    assert_equal [{ "literal" => QUESTION }, { "text" => "## Earlier steps (chosen for this step)" },
                   { "text" => "### verify (done)" }, { "literal" => LONG },
                   { "text" => "### verify (done)" }, { "literal" => "ok<U+202E>" },
                   { "text" => "The run's request:" }, { "literal" => "add a copy-to-clipboard button" },
@@ -272,8 +293,7 @@ class HooksStepTest < Minitest::Test
   # wf shows all of a result or none of it.
   def test_a_step_with_a_result_wf_cannot_read_whole_goes_out_without_exits
     { "gone" => ->(path) { File.delete(path) },
-      "cut short" => ->(path) { File.truncate(path, 100) },
-      "unreadable" => ->(path) { File.delete(path) && Dir.mkdir(path) } }.each do |what, harm|
+      "cut short" => ->(path) { File.truncate(path, 100) } }.each do |what, harm|
       ref, = shows(LONG, "ok")
       harm.call(store.blob_path(ref))
       item = forwarded
@@ -283,6 +303,28 @@ class HooksStepTest < Minitest::Test
       wf_poll
       assert_empty answers, what
       FileUtils.rm_rf([store.root, @env["WF_HOOK_FAKE_SCRIPT"], Wf::Hooks::State.dir(@env)])
+      root_of("alpha")
+    end
+  end
+
+  # What fails for now (too many open files, say) is tried again, not posted
+  # short for good. A directory stands in for the blob.
+  def test_a_step_wf_cannot_read_now_is_not_forwarded_until_it_can
+    { "a result" => ->(refs) { refs.first }, "the question" => ->(_) { blob(OPENING) },
+      "the prompt" => ->(_) { store.events("r-1").last.dig("payload", "prompt_ref") } }.each do |what, which|
+      path = store.blob_path(which.call(shows(LONG, "ok")))
+      text = File.binread(path)
+      File.delete(path) && Dir.mkdir(path)
+      assert_equal [0, "fake  forwarded 0; not forwarded: cannot read run r-1: Is a directory @ io_fread - #{path}\n"], wf_poll, what
+      assert_equal [{}, %w[r-1:13@alpha]], [state.items, state.not_forwarded.keys]
+
+      Dir.rmdir(path) && File.binwrite(path, text)
+      assert_equal 2, forwarded["choices"].size, what
+
+      # One already out isn't called not forwarded.
+      File.delete(path) && Dir.mkdir(path)
+      assert_equal [0, "fake  forwarded 0\n"], wf_poll, what
+      FileUtils.rm_rf([store.root, Wf::Hooks::State.dir(@env)])
       root_of("alpha")
     end
   end
@@ -320,7 +362,7 @@ class HooksStepTest < Minitest::Test
     append("turn.ended", { "role" => "owner", "turn" => 1, "outcome" => "reported" })
     verified(from: "approve")
     asks(question: come_back_to)
-    assert_equal({ "text" => come_back_to }, forwarded["body"].first)
+    assert_equal({ "literal" => come_back_to }, forwarded["body"].first)
   end
 
   def test_an_agents_question_and_an_owners_step_go_out_side_by_side
@@ -330,7 +372,7 @@ class HooksStepTest < Minitest::Test
     assert_equal({ "r-2:6@alpha" => 1, KEY => 2 },
                  requests("forward").to_h { |r| [(r["question"] || r["item"])["key"], r["protocol"]] })
     store.hold_run("r-2") { wf_poll }
-    assert_equal [2, %w[question step]], requests("poll").last.then { |r| [r["protocol"], r["items"].map { |i| i["kind"] }] }
+    assert_equal [[1, ["r-2:6@alpha"]], [2, [KEY]]], requests("poll").last(2).map { |r| [r["protocol"], r["items"].map { |i| i["key"] }] }
   end
 
   # -- coming back --
@@ -699,6 +741,40 @@ class HooksStepTest < Minitest::Test
     store.hold_run("r-2") { assert_equal 0, wf_poll.first }
     assert_equal 1, requests("poll").last["protocol"]
     assert_equal 1, store.events("r-2").count { |e| e["type"] == "question.answered" }
+  end
+
+  # An adapter that went back to version 1 with a step's item open: what it
+  # can do goes on, and the hook says what it can't.
+  def test_an_adapter_gone_back_to_version_1_still_answers_and_closes_questions
+    waiting
+    agent_asks
+    store.hold_run("r-2") { wf_poll }
+    config(adapter: "#{FAKE}-v1")
+    signals(comment("c1", "octocat", "01:00", text: "Tabs", key: "r-2:6@alpha"))
+    failing = [1, "fake  failing: unknown protocol 2 (this adapter speaks 1)\n"]
+    store.hold_run("r-2") { assert_equal failing, wf_poll }
+    assert_equal 1, store.events("r-2").count { |e| e["type"] == "question.answered" }
+    assert_equal [["r-2:6@alpha", "Answered via fake (octocat): Tabs"]], outcomes
+    assert_equal "unknown protocol 2 (this adapter speaks 1)", state.error
+
+    # The step answered in wf, its item stays open until it can be closed.
+    answer
+    assert_equal failing, wf_poll
+    refute item["closed_at"]
+    config
+    assert_equal [0, "fake  forwarded 0, closed 1\n"], wf_poll
+  end
+
+  # -- a locale that isn't UTF-8 (a service manager may set none) --
+
+  def test_a_pass_reads_a_project_noted_under_a_name_that_is_not_ascii
+    @env["LC_ALL"] = "C"
+    note = -> { Wf::Projects.new(@env).note(Struct.new(:name, :state_root, :checkout).new("größe", store.root, "#{@tmp}/größe")) }
+    waiting
+    note.call
+    out, err, st = store.hold_run("r-1") { Open3.capture3(@env, RbConfig.ruby, File.join(Wf::ROOT, "exe", "wf"), "hooks", "poll", unsetenv_others: true) }
+    assert_equal ["fake  forwarded 1\n", "", 0], [out, err, st.exitstatus]
+    assert_equal "r-1:9@größe", requests("forward").first["item"]["key"]
   end
 
   # -- end to end: acceptance/007's workflow, its owner away from the machine --

@@ -12,9 +12,10 @@ module Wf
                                                     one's adapter is and its health; exit 1 if any
                                                     hook is failing
         wf hooks poll                               one pass of every hook: forward the owner's open
-                                                    questions, record the answers given there and
-                                                    close the items of questions that ended; exit 1
-                                                    if any hook failed (a question not forwarded is
+                                                    questions, and the steps waiting for them where
+                                                    the hook sends steps; record the answers given
+                                                    there and close the items of those that ended;
+                                                    exit 1 if any hook failed (one not forwarded is
                                                     not a failure)
       TEXT
 

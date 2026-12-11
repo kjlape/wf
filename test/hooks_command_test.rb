@@ -91,6 +91,12 @@ class HooksCommandTest < Minitest::Test
     end
   end
 
+  def test_the_usage_says_a_pass_sends_questions_and_steps
+    poll = Wf::Hooks::Command::USAGE.split("wf hooks poll").last
+    assert_match(/questions/, poll)
+    assert_match(/steps/, poll)
+  end
+
   def test_an_unknown_subcommand_is_a_usage_error
     with_env do |env, _|
       code, _, err = wf(env, "frob")

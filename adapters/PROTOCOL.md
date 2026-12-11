@@ -101,6 +101,7 @@ Result:
 - `ref`: a string, the adapter's own handle for the item. wf stores it and gives it back, untouched, in `poll` and `close`. Make it enough to find the item with no other state.
 - `url`: a string, the item's web address, for people. wf records it with an answer that came through it.
 - `{"error": "..."}` when this question cannot be forwarded (for example `no repo for acme/storefront` when the settings map no repository to its project). wf shows the error on the hook, goes on with its other questions, and offers this one again on a later pass.
+- A `forward` that fails after it made the item may say which, with the error, in either form it can take (below): `{"error": "HTTP 502", "ref": "example/inbox#12", "url": "https://github.com/example/inbox/issues/12"}`. wf then closes that item if the question ends before a later `forward` completes it, and takes no answers from it until one does. Without `ref` such an item is left open.
 
 ### `poll`: report what people said
 
@@ -118,7 +119,7 @@ Request:
 }
 ```
 
-- `items` is every open item of this hook, in one call, so a poll costs one process and as few service calls as the adapter can manage. It can be empty; then the result is `{"signals": []}`.
+- `items` is every open item of this hook at this version, in one call, so a poll costs one process and as few service calls as the adapter can manage. It can be empty; then the result is `{"signals": []}`.
 
 Result:
 
@@ -192,7 +193,7 @@ Result: `{}`; `{"gone": true}` when the item was deleted on the service, told as
 
 ## Version 2
 
-Version 2 is used for steps and trust requests. Questions stay at version 1, unchanged. **An adapter that speaks 1 refuses 2, so it can never post half of one.** wf asks for `poll` at version 2 when any open item is of a version 2 kind; its result covers the questions as in version 1.
+Version 2 is used for steps and trust requests. Questions stay at version 1, unchanged. **An adapter that speaks 1 refuses 2, so it can never post half of one.** wf polls the open items of each version in a call of their own, questions at 1 and the rest at 2, so an adapter that goes back to speaking 1 keeps its questions.
 
 ### `forward` at version 2
 
@@ -209,7 +210,7 @@ Version 2 is used for steps and trust requests. Questions stay at version 1, unc
 
 - wf writes every word. The adapter posts them **whole or not at all**: what doesn't fit one post goes on in follow-up comments, marked `wf:part N`, and what would take more than 10 posts is answered `{"too_long": true}`, nothing posted. `…` is never allowed. Titles alone may be cut.
 - `text` is a paragraph; `literal` is shown exactly, as code: no markup, mention, link or hidden character in it may act or disappear. (wf has already made invisible characters visible.)
-- `choices` is a list of `{"label"}`, each a comment `N. label` marked `wf:option N`, as a question's options. `react`, when there, is the last comment, marked `wf:react`. The order is: item, parts, choices, react. A `forward` for a key that has an item completes it, as in version 1, and never posts `react` while a part is missing.
+- `choices` is a list of `{"label"}`, each a comment `N. label` marked `wf:option N`, as a question's options. `react`, when there, is the last comment, marked `wf:react`. The order is: item, parts, choices, react. A `forward` for a key that has an item completes it, as in version 1, and never posts `react` while a part is missing. It completes only one whose posts so far say what it would post: the item there may be the short form wf sends for one that was `too_long`, and choices under it would be answered unseen. If they don't, it posts nothing and answers `{"error", "ref", "url"}` (the item's).
 - Result: `{"ref", "url"}`, plus `"posts"` (below) for an item with `react`.
 
 ### `add` at version 2
@@ -230,6 +231,7 @@ wf's own comments that are parts or added runs are never reported as comments. `
 - **A result** is one JSON object on stdout, on one line, with exit status 0. Results may gain fields; wf ignores those it does not know.
 - **`{"error": "<one line>"}`, exit 0**: the adapter ran but could not do this call. The text is shown to the owner as is, so make it say what is wrong (`no repo for acme/storefront`, `fizzy: not authenticated`). For `forward` it is about that one question; for `poll` and `close`, about the call.
 - **Anything else is the hook failing**: a non-zero exit, stdout that is not one JSON object, or no result within **60 seconds** (wf kills the adapter's process group). The 60 seconds cover the whole call: reading the request, exiting, and closing stdout and stderr, so an adapter must not leave a child running that holds them open. The error wf shows is stderr's last non-empty line. One failed call does not stop wf's pass: it goes on to its other questions, the poll and the other items' closes (after a timeout, to no more calls of that verb), and the hook is failing with the first failure. A failing hook is retried on later passes, backing off up to five minutes.
+- A failed `forward` may say with its `error`, on stdout, what item it left (`ref`, `url`: see [`forward`](#forward-put-a-question-on-the-service)), whether it exits 0 or not.
 - An adapter that hits an unexpected error says so on stderr and exits non-zero, rather than guess. The shared helper does this for any exception: `{"error": "<message>"}` on stdout, the message on stderr, exit 1.
 
 ## The helper for Ruby adapters
@@ -247,7 +249,7 @@ WfHook.run(
 )
 ```
 
-- `WfHook.run(handlers)` reads the request, refuses a `protocol` other than 1 (or those it is given: `protocols: [1, 2]`, after the handlers, for an adapter that speaks version 2 too) and a verb without a handler with `{error}` (exit 0), calls the verb's handler with the request (a Hash with string keys) and writes its Hash result as one JSON line (exit 0). An exception in a handler becomes `{"error": "<its message's first line>"}`, also written to stderr, with exit 1.
+- `WfHook.run(handlers)` reads the request, refuses a `protocol` other than 1 (or those it is given: `protocols: [1, 2]`, after the handlers, for an adapter that speaks version 2 too) and a verb without a handler with `{error}` (exit 0), calls the verb's handler with the request (a Hash with string keys) and writes its Hash result as one JSON line (exit 0). An exception in a handler becomes `{"error": "<its message's first line>"}`, also written to stderr, with exit 1. A `WfHook::Error` whose `item` is set (`{"ref" => ..., "url" => ...}`) gives those with it.
 - `WfHook.sh(*argv, input: nil)` runs a command without a shell, with `input` on its stdin, and returns its stdout. When the command fails it raises `WfHook::Error` with `<command>: exit <n>: <stderr's last line>` (`<command>: not found` when there is no such command), so a failed `gh` or `fizzy` becomes an `{error}` that says what the CLI said.
 - `WfHook.posts(body, chars:, bytes:, max: 10, join: "\n\n") { |block| rendered }` is a version 2 item's `body` as the text of each post it takes, the item itself first, or nil when it takes more than `max`. The block renders one `{"text"}` or `{"literal"}` block for the service; `join` goes between two. `chars` and `bytes` are what one post may hold, less the marker the adapter adds. A long literal is split between its lines, and the posts say `Continues in the next 2 comments.` and `Part 2 of 3`.
 - `WfHook.fingerprint(text)` is what a post says, for `posts` in a version 2 result: a sha256 that line ends, and blanks around the whole, don't change.

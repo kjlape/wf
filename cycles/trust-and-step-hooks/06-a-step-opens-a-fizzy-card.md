@@ -44,6 +44,7 @@ The stub shows the item, its parts and its exits in order; a version 1 question 
 - A carriage return is a line end. A NUL, which no argument can hold, is shown as `␀`. Other control characters reach Fizzy unseen: making them visible is wf's (PROTOCOL.md).
 - A `text` isn't cut by `paragraph`, which a version 1 question's is: cutting would hide from `WfHook.posts` that it doesn't fit.
 - `question` and `step` each say what a card is to hold, and `put` finds or makes it. A question's calls and their order are unchanged.
+- **A card found by its key must say what's being sent**, as on GitHub (05): `card 41 is already there for this, but says something else`. Fizzy's plain text is compared with the HTML's, but for spaces and line ends, which it makes its own.
 - Version 1's `poll` still reports a comment that says `wf:part N`.
 
 For 17: a comment's `updated_at` changes on an edit **and on a reaction**, so it can't tell that a post was edited. A card has only `last_active_at`.

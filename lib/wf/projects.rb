@@ -22,7 +22,7 @@ module Wf
       FileUtils.mkdir_p(@dir)
       path = File.join(@dir, "#{Digest::SHA256.hexdigest(project.state_root)[0, 16]}.json")
       body = JSON.generate("name" => project.name, "root" => project.state_root, "checkout" => project.checkout)
-      File.write(path, "#{body}\n") unless File.exist?(path) && File.read(path) == "#{body}\n"
+      File.write(path, "#{body}\n") unless File.exist?(path) && read(path) == "#{body}\n"
     rescue SystemCallError
       nil # the inbox misses this project until the next note; the run goes on
     end
@@ -44,11 +44,14 @@ module Wf
 
     private
 
+    # UTF-8, whatever the locale: a project's name or path may not be ASCII.
+    def read(path) = File.read(path, encoding: "UTF-8")
+
     def noted
       return [] unless Dir.exist?(@dir)
 
       Dir.glob(File.join(@dir, "*.json")).filter_map do |f|
-        h = JSON.parse(File.read(f))
+        h = JSON.parse(read(f))
         Noted.new(name: h["name"], root: h["root"], checkout: h["checkout"]) if Dir.exist?(File.join(h["root"], "runs"))
       rescue JSON::ParserError, SystemCallError
         nil
