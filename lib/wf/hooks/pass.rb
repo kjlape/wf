@@ -6,7 +6,7 @@ require_relative "../views/support"
 module Wf
   module Hooks
     # One pass of one hook (P5), under the hook's state lock: forward, then
-    # (slice 03) poll, then (slice 05) close. Each phase is its own method or
+    # poll (Poll), then (slice 05) close. Each phase is its own method or
     # file, so the pass gains one call per phase. A failed call stops the pass
     # and makes the hook failing; a pass that ends with no error clears that.
     # A question the adapter refuses ({error} for forward) is only not
@@ -32,6 +32,7 @@ module Wf
         State.with(@hook.name, @env) do |state|
           @state = state
           forward
+          Poll.new(@hook, state: state, call: @call, clock: @clock, key: @key, now: now).run
           state.polled!(now)
           state.ok!
         rescue Failed => e

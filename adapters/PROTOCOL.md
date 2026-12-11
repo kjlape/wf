@@ -142,7 +142,8 @@ Two kinds of signal, for all the items together, in any order:
   - `key`: the item's key.
   - `comment_id`: the `id` of the comment it is on.
   - `by`: a string, who gave it, in the same form as `author`.
-  - `at`: a string, when it was given, ISO 8601 with a zone, from the service. wf orders comments and 👍s by `at`, so it is required. For a service that does not say, the adapter reports its best stand-in (such as the time of the poll) and documents that.
+  - `at`: a string, when it was given, ISO 8601 with a zone, from the service. wf orders comments and 👍s by `at`, so it is required. For a service that does not say, the adapter reports the time of the poll, with `at_is_poll_time`, and documents that.
+  - `at_is_poll_time`: optional, `true` when `at` is the time of this poll because the service does not say when the 👍 was given. wf then orders the 👍 by the first `at` it saw for that `comment_id` and `by`, however often it is reported again. Leave it out when `at` is the service's own.
 
 The adapter **reports everything and decides nothing**:
 

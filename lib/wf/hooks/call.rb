@@ -48,7 +48,7 @@ module Wf
             kill_group(t)
             raise Failed, "no result in #{timeout}s"
           end
-          [out.value, err.value, t.value]
+          [out.value.force_encoding("UTF-8"), err.value, t.value]
         ensure
           # The calling thread was killed (the daemon's stop): popen3 would
           # wait the adapter out.

@@ -30,7 +30,7 @@ module Wf
 
       # The state as last written, without the lock: for showing, not changing.
       def self.read(name, env)
-        new(JSON.parse(File.read(path(name, env))))
+        new(JSON.parse(File.read(path(name, env), encoding: "UTF-8")))
       rescue Errno::ENOENT, JSON::ParserError
         new({})
       end
@@ -74,6 +74,22 @@ module Wf
 
       def forwarded!(key, root:, ref:, url:, at:)
         items[key] = { "root" => root, "ref" => ref, "url" => url, "forwarded_at" => at }
+      end
+
+      # Answers (slice 03). Ignored replies, newest last: [{key, author, why,
+      # at}], at when wf noted it; the last IGNORED_KEPT. Each signal is
+      # noted once: its id goes in its item's "noted". An item may also hold
+      # "pending", an answer kept while its run isn't live ({text, pick, via,
+      # at}, O4), and "first_seen", the first at wf saw for each 👍 whose
+      # adapter timed it by the poll ("<comment_id> <by>" => at).
+      IGNORED_KEPT = 20
+
+      def ignored = @data["ignored"] || []
+      def noted?(key, id) = items.dig(key, "noted")&.include?(id)
+
+      def ignore!(key, id, author:, why:, at:)
+        (items[key]["noted"] ||= []) << id
+        @data["ignored"] = [*ignored, { "key" => key, "author" => author, "why" => why, "at" => at }].last(IGNORED_KEPT)
       end
     end
   end

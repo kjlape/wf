@@ -91,6 +91,9 @@ class DaemonHooksTest < Minitest::Test
     File.exist?(path) ? File.readlines(path).map { |l| JSON.parse(l) } : []
   end
 
+  # A pass polls as well (slice 03); these are its forward calls.
+  def forwards = logged.select { |r| r["verb"] == "forward" }
+
   def daemon_stub = Struct.new(:env, :clock).new(@env, @clock)
 
   def start_loop(**opts)
@@ -122,13 +125,13 @@ class DaemonHooksTest < Minitest::Test
     live("alpha", "r-1") do
       start_loop
       assert_equal 30, @sleeper.next_delay
-      assert_equal ["r-1:6@alpha"], logged.map { |r| r.dig("question", "key") }
+      assert_equal ["r-1:6@alpha"], forwards.map { |r| r.dig("question", "key") }
       assert_equal ["wf: hooks: fake forwarded 1"], lines
 
       # An idle pass logs nothing.
       @sleeper.go
       assert_equal 30, @sleeper.next_delay
-      assert_equal 1, logged.size
+      assert_equal 1, forwards.size
       assert_equal ["wf: hooks: fake forwarded 1"], lines
     end
   end
@@ -279,7 +282,7 @@ class DaemonHooksTest < Minitest::Test
       end
       assert_equal 30, @sleeper.next_delay
     end
-    assert_equal [[], []], [logged, lines]
+    assert_equal [[], []], [forwards, lines]
   end
 
   def test_stop_does_not_wait_for_the_hooks_lock
@@ -318,7 +321,7 @@ class DaemonHooksTest < Minitest::Test
       @daemon = Wf::Daemon.new(env: @env, clock: @clock, out: @out, signals: [])
       @thread = Thread.new { @daemon.run }
       wait_for { lines.include?("wf: hooks: fake forwarded 1") }
-      assert_equal ["r-1:6@alpha"], logged.map { |r| r.dig("question", "key") }
+      assert_equal ["r-1:6@alpha"], forwards.map { |r| r.dig("question", "key") }
     end
     Wf::Daemon::Client.request(@env, { "op" => "stop", "id" => "s-1", "why" => "test" })
     assert @thread.join(5), "the daemon stops"

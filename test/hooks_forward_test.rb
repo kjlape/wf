@@ -74,9 +74,11 @@ class HooksForwardTest < Minitest::Test
     [code, out.string, err.string]
   end
 
+  # The forward requests (a pass polls too, hooks_poll_test.rb).
   def logged
     path = @env["WF_HOOK_FAKE_LOG"]
-    File.exist?(path) ? File.readlines(path).map { |l| JSON.parse(l) } : []
+    requests = File.exist?(path) ? File.readlines(path).map { |l| JSON.parse(l) } : []
+    requests.select { |r| r["verb"] == "forward" }
   end
 
   def state = Wf::Hooks::State.read("fake", @env)
@@ -167,7 +169,7 @@ class HooksForwardTest < Minitest::Test
     asked("beta", "r-2")
     pass = Wf::Hooks::Pass.new(hook, env: @env, clock: @clock, key: @key,
                                      call: lambda { |h, verb, body, **|
-                                       if body[:question][:project] == "alpha"
+                                       if body.dig(:question, :project) == "alpha"
                                          raise Wf::Hooks::Refused, "no repo for alpha"
                                        end
 
@@ -212,7 +214,7 @@ class HooksForwardTest < Minitest::Test
       WfHook.run("forward" => lambda { |req|
         project = req.dig("question", "project")
         project == "gamma" ? { "ref" => "r", "url" => "u" } : { "error" => "no repo for \#{project}" }
-      })
+      }, "poll" => ->(_) { { "signals" => [] } })
     RUBY
     File.chmod(0o755, adapter)
     config(%([hooks.picky]\nadapter = "#{adapter}"\nwhitelist = ["octocat"]\n))

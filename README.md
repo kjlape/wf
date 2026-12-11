@@ -290,6 +290,16 @@ Which question went to which remote item is kept per hook in `~/.local/state/wf/
 
 ### Answering from the service
 
+The same pass then polls each hook for what people said on the forwarded questions (`poll`). Only the identities on the hook's `whitelist` count, compared ignoring case. The 👍 is the send button:
+
+- **Pick an option:** 👍 its comment. To add a note, comment first, then 👍 the option; a comment made after the 👍 is not part of the answer.
+- **Answer in your own words:** comment, then 👍 your own comment. On a question with options, the agent hears that you chose none of them.
+- **A question without options:** a comment answers by itself. (With options, a comment answers nothing until you 👍.)
+
+The first completed answer wins. wf records it as if you had typed `wf reply`, signed with your owner key, with the hook, the remote author and the item's URL (`via github (octocat)` in `wf show`). An answer to a run that is stale or paused is held, and recorded by the first pass after the run is live again if its question is still open.
+
+Replies that do not count (from someone not on the whitelist, or after an answer) are noted in the hook's state file, under `ignored`, the last 20 with the reason.
+
 ### Closing the remote item
 
 ### GitHub Issues
