@@ -13,6 +13,7 @@ require_relative "tui/painter"
 require_relative "tui/input"
 require_relative "tui/code_stamp"
 require_relative "tui/workflow_trust"
+require_relative "tui/waiting_runs"
 require_relative "tui/start_run"
 
 module Wf
@@ -29,22 +30,27 @@ module Wf
     # code on disk is newer) the loop closes the painter, raw mode is left,
     # and the same command line is exec'd with the same environment.
     # clean: run -> the one line a one-run clean printed (Clean.line).
+    # waiting: WaitingRuns. Runs still being started are waited for before
+    # this returns or execs.
     def start(store:, owner_key_id:, stdin:, out:, clock:, key: nil, stamp: -> { CodeStamp.of },
               exec: Kernel.method(:exec), argv: own_argv, env: ENV.to_h, clean: nil, trust: nil, workflow: nil,
               workflows: nil, start: nil, adapter: nil, resolver: nil, resume: nil, paused: nil, stop: nil, daemon: nil,
-              detach: nil)
+              detach: nil, waiting: nil)
       painter = Painter.new(out)
       restart = lambda do
         stdin.cooked! if stdin.tty?
+        waiting&.wait
         exec.call(env, *argv)
       end
       go = lambda do
         run(store: store, owner_key_id: owner_key_id, key: key, input: Input.new(stdin), painter: painter, clock: clock,
             stamp: stamp, restart: restart, clean: clean, trust: trust, workflow: workflow, workflows: workflows,
             start: start, adapter: adapter, resolver: resolver, resume: resume, paused: paused, stop: stop,
-            daemon: daemon, detach: detach)
+            daemon: daemon, detach: detach, waiting: waiting)
       end
-      stdin.tty? ? stdin.raw { go.call } : go.call
+      code = stdin.tty? ? stdin.raw { go.call } : go.call
+      waiting&.wait # out of raw mode, so Ctrl-C ends the wait
+      code
     rescue Interrupt
       0
     end
@@ -62,6 +68,8 @@ module Wf
     # workflow: the workflow.rb `wf run` would read here, checked against the
     # trust store on every poll; a review and a trust the App asks for go
     # through WorkflowTrust.
+    # waiting: WaitingRuns: what the review counts, and a trust starts in the
+    # background, its notice coming back as App::WaitingStarted.
     # workflows: -> App::Workflows, for n; start: (workflow, request) ->
     # StartRun::Ok or Rejected, for its ctrl-s (StartRun.via_daemon while the
     # daemon runs, else StartRun.call, in a tab of the TUI's host mux).
@@ -78,7 +86,7 @@ module Wf
     # ({kind:, socket:}, Muxes.of_run).
     def run(store:, owner_key_id:, input:, painter:, clock:, interval: 1, key: nil, stamp: nil, restart: nil,
             clean: nil, trust: nil, workflow: nil, workflows: nil, start: nil, adapter: nil, resolver: nil, resume: nil,
-            paused: nil, stop: nil, daemon: nil, detach: nil)
+            paused: nil, stop: nil, daemon: nil, detach: nil, waiting: nil)
       app = App.new(owner_key_id: owner_key_id, state_dir: store.root)
       painter.open
       closed = false
@@ -94,6 +102,9 @@ module Wf
                                                                       behind: behind, machine: daemon&.call))
           notifier.poll(app.entries) unless app.error
           polled = clock.now
+        end
+        if app.wants_started? && (said = waiting&.take)
+          app = app.update(App::WaitingStarted.new(text: said))
         end
         height, width = painter.size
         app = app.update(App::Resize.new(height: height, width: width)) if [height, width] != [app.height, app.width]
@@ -112,8 +123,8 @@ module Wf
           app = app.update(workflows ? workflows.call : App::Workflows.new(names: [], error: "wf: cannot start runs here"))
         end
         app = app.update(App::Focused.new(text: focus(resolver, store, app.focus))) if app.focus
-        app = app.update(reviewed(workflow, app.review.digest)) if app.review
-        app = app.update(trust_it(workflow, trust, app.trust)) if app.trust
+        app = app.update(reviewed(workflow, app.review.digest, waiting: waiting)) if app.review
+        app = app.update(trust_it(workflow, trust, app.trust, waiting: waiting)) if app.trust
         if app.clean
           run = app.clean.run
           app = app.update(App::Cleaned.new(text: clean ? clean.call(run) : "#{run}: wf clean is not available here"))
@@ -196,19 +207,23 @@ module Wf
       end
     end
 
-    def reviewed(workflow, digest, notice: nil)
-      text, note = WorkflowTrust.review(workflow, digest)
+    def reviewed(workflow, digest, notice: nil, waiting: nil)
+      text, note = WorkflowTrust.review(workflow, digest, waiting: waiting ? waiting.count(digest) : 0)
       App::Reviewed.new(digest: digest, text: text, note: note, notice: notice)
     end
 
-    # Trusted, or the new version's review when workflow.rb changed.
-    def trust_it(workflow, trust, it)
-      return App::Trusted.new(digest: it.digest) if WorkflowTrust.trust(workflow, it.digest, trust, it.note) == :trusted
+    # Trusted, its waiting runs being started, or the new version's review
+    # when workflow.rb changed.
+    def trust_it(workflow, trust, it, waiting: nil)
+      if WorkflowTrust.trust(workflow, it.digest, trust, it.note) == :trusted
+        waiting&.start(it.digest)
+        return App::Trusted.new(digest: it.digest)
+      end
 
       fresh = WorkflowTrust.digest_of(workflow)
       return App::Trusted.new(digest: it.digest, refused: "workflow.rb is gone; nothing was trusted") unless fresh
 
-      reviewed(workflow, fresh, notice: "workflow.rb changed while you read it; t again")
+      reviewed(workflow, fresh, notice: "workflow.rb changed while you read it; t again", waiting: waiting)
     end
 
     def newer?(stamp, started)

@@ -23,6 +23,25 @@ class TuiCLITest < Minitest::Test
     assert_equal "", out.string
   end
 
+  # Trust and step hooks 11: what `wf tui` hands the TUI.
+  def test_the_workflow_review_counts_the_runs_that_wait_for_it
+    Wf::OwnerKey.init!(Wf::OwnerKey.dir(@env))
+    File.write(path = File.join(@tmp, "workflow.rb"), "# v1\n")
+    waiting = Wf::Waiting.new(@env, clock: Wf::Clock.new)
+    waiting.keep(root: @store.root, project: "example/app", dir: @tmp, workflow: "fix", request: "a button", inputs: {},
+                 bundle: Wf::Bundle.read(path))
+    r, w = IO.pipe
+    w.write("ttq")
+    out = StringIO.new
+    assert_equal 0, Wf::CLI.start(["tui"], env: @env, cwd: @tmp, stdin: r, out: out, err: StringIO.new)
+    assert_includes out.string, "trusting this starts 1 waiting run"
+    assert Wf::Trust.from_env(@env).trusted?(Wf::Trust.digest("# v1\n"))
+    assert_equal "waiting", waiting.requests[0]["runs"][0]["state"] # no daemon runs
+  ensure
+    r&.close
+    w&.close
+  end
+
   def blocked(run)
     @store.append(run, type: "workflow.bound", author: "runner", payload: { "workflow" => "fix", "digest" => "d" })
     @store.append(run, type: "run.started", author: "runner", payload: { "cause" => "start" })

@@ -88,6 +88,12 @@ module Wf
       def runs_index = runs&.index { |r| r.run == runs_selected }
       def wants_poll? = (mode == :run && view.nil?) || (mode == :runs && runs.nil?)
 
+      # Whether the bottom line can show what became of the waiting runs: it
+      # is free, or still says the workflow was trusted.
+      def wants_started?
+        !(mode == :form || confirm || shown_error || (notice && !notice.start_with?(App::TRUSTED)))
+      end
+
       def update(event)
         case event
         when App::Poll then poll(event).note_ignored(event.machine&.ignored)
@@ -101,8 +107,9 @@ module Wf
         when App::Detached then with(detach: nil, notice: event.text)
         when App::Stopped then with(stop: nil, notice: event.text)
         when App::Trusted
-          said = event.refused || "trusted workflow.rb (#{event.digest[0, 12]})"
+          said = event.refused || "#{App::TRUSTED} (#{event.digest[0, 12]})"
           with(trust: nil, untrusted: event.refused ? untrusted : nil, mode: :inbox, pager: nil, notice: said)
+        when App::WaitingStarted then with(notice: event.text)
         when App::Resize then with(height: event.height, width: event.width, pager: pager&.clamp(event.height, event.width))
         when :quit then with(quit: true)
         when :ack then with(notice: nil, hushed: error)
@@ -471,6 +478,8 @@ module Wf
       end
     end
 
+    App::TRUSTED = "trusted workflow.rb"
+
     # What the store returned. entries nil: the poll failed (error says why).
     # view and runs are polled only when the App shows them; nil keeps what
     # it has.
@@ -636,5 +645,8 @@ module Wf
     App::Trusted = Data.define(:digest, :refused) do
       def initialize(digest:, refused: nil) = super
     end
+    # The notice of which waiting runs trusting started (WaitingRuns), once
+    # the loop has one and the App wants_started?.
+    App::WaitingStarted = Data.define(:text)
   end
 end
