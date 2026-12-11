@@ -27,6 +27,8 @@ module Wf
       RUN_STALE_HELP = Buttons.text(Buttons::RUN_STALE)
       PAGER_HELP = Buttons.text(Buttons::PAGER)
       OUTDATED = "wf changed on disk; R restarts"
+      # On a live run's row whose runner is a terminal's, not the daemon's.
+      TERMINAL = "[in a terminal]"
       UNTRUSTED = "workflow.rb not trusted; t reviews"
       TRUST_HELP = Buttons.text(Buttons::TRUST)
       FORM_BARS = { answer: Buttons::FORM, reply: Buttons::REPLY, dismiss: Buttons::DISMISS,
@@ -99,11 +101,11 @@ module Wf
         end
       end
 
-      # The footer's rows: an error (until a tap hides it) or a notice alone, the resume question
+      # The footer's rows: an error (until a tap hides it) or a notice alone, the resume or detach question
       # over its buttons, else the mode's bar (wrapped to the width).
       def footer(app, width)
         return [Buttons::Row.new(text: "error: #{app.shown_error}", hits: [[0, width, ACK]])] if app.shown_error
-        return [plain(confirm_line(app.confirm)), *Buttons.rows(Buttons::CONFIRM, width)] if app.confirm
+        return [plain(confirm_line(app.confirm)), *Buttons.rows(confirm_bar(app.confirm), width)] if app.confirm
         return Buttons.rows(form_bar(app.form), width) if app.mode == :form
         return [Buttons::Row.new(text: app.notice, hits: [[0, width, ACK]])] if app.notice
 
@@ -114,7 +116,10 @@ module Wf
         if app.mode == :inbox && app.selected_entry&.kind == :blocked then Buttons::BLOCKED
         elsif app.mode == :inbox && app.selected_entry&.kind == :stale then Buttons::STALE
         elsif app.mode == :inbox && app.selected_entry&.kind == :paused then Buttons::PAUSED
+        elsif app.mode == :inbox && app.selected_entry&.terminal then Buttons::INBOX_TERMINAL
         elsif app.mode == :run && app.view&.header&.state == :stale then Buttons::RUN_STALE
+        elsif app.mode == :run && app.view&.header&.terminal then Buttons::RUN_TERMINAL
+        elsif app.mode == :runs && app.runs&.find { |r| r.run == app.runs_selected }&.terminal then Buttons::RUNS_TERMINAL
         elsif app.mode == :pager && app.pager&.trust then Buttons::TRUST
         else BARS.fetch(app.mode)
         end
@@ -125,7 +130,10 @@ module Wf
 
       def plain(text) = Buttons::Row.new(text: text, hits: [])
 
+      def confirm_bar(c) = c.is_a?(App::ConfirmDetach) ? Buttons::CONFIRM_DETACH : Buttons::CONFIRM
+
       def confirm_line(c)
+        return "detach #{c.run} to the daemon? (y/n)" if c.is_a?(App::ConfirmDetach)
         return "resume #{c.run}? (#{c.step}, last event #{Views.age(c.age)} ago)" unless c.paused?
 
         stamp = Time.iso8601(c.paused_at).getlocal.strftime("%Y-%m-%d %H:%M")
@@ -179,7 +187,7 @@ module Wf
         return Body.new(lines: ["runs", "  loading…"].first(room), owners: []) if app.runs.nil?
         return Body.new(lines: ["runs", "  no runs yet"].first(room), owners: []) if list.empty?
 
-        cells = list.map { |r| [r.run, r.workflow, r.state, r.step, "#{Views.age(r.age)} ago"] }
+        cells = list.map { |r| [r.run, r.workflow, r.state, r.step, "#{Views.age(r.age)} ago", (TERMINAL if r.terminal)] }
         lines = if narrow?(width)
                   cells.each_with_index.map do |c, i|
                     ["#{i == app.runs_index ? '> ' : '  '}#{c.first(2).join('  ')}", "    #{c.drop(2).compact.join('  ')}"]
@@ -329,10 +337,11 @@ module Wf
         end
       end
 
-      # The entry's text, then who decided its latest fallback: step, if any.
+      # The terminal tag on a run a terminal holds, the entry's text, then who
+      # decided its latest fallback: step, if any.
       def detail(e, now)
-        text = detail_text(e, now).to_s
-        e.decided ? [text, "[#{e.decided}]"].reject(&:empty?).join("  ") : text
+        [(TERMINAL if e.terminal), detail_text(e, now).to_s, ("[#{e.decided}]" if e.decided)]
+          .compact.reject(&:empty?).join("  ")
       end
 
       def detail_text(e, now)

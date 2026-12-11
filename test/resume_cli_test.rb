@@ -49,7 +49,8 @@ class ResumeCLITest < Minitest::Test
   def resume(at, env, cwd, *args)
     out = StringIO.new
     err = StringIO.new
-    code = Wf::CLI.start(["resume", *args], env: env, cwd: cwd, out: out, err: err, clock: at.clock, adapter: at.adapter)
+    code = Wf::CLI.start(["resume", *args], env: env, cwd: cwd, stdin: StringIO.new, out: out, err: err,
+                                                 clock: at.clock, adapter: at.adapter)
     [code, out.string, err.string]
   end
 
@@ -58,10 +59,20 @@ class ResumeCLITest < Minitest::Test
       before = at.events.size
       code, _out, err = resume(at, env, work, AcceptanceRun::RUN)
       assert_equal 0, code, err
-      assert_match(/run r-0001 resumed: workflow fix, 0 steps from the log/, err)
+      assert_match(/run r-0001 resumed: workflow fix, 0 steps from the log; wf detach r-0001 moves it to the daemon\n/, err)
       assert_equal "done", Wf::Signatures.project(at.events).state.to_s
       assert_equal "resume", at.events[before]["payload"]["cause"]
       assert_equal 1, at.events.count { |e| e["type"] == "turn.started" && e["payload"]["role"] == "dev" }
+    end
+  end
+
+  # A daemon child's resume (the resume op, recovery) says nothing of detach.
+  def test_a_daemon_childs_resume_says_nothing_of_detach
+    stale do |at, env, work|
+      code, _out, err = resume(at, env.merge(Wf::Daemon::CHILD_MARK => "1"), work, AcceptanceRun::RUN)
+      assert_equal 0, code, err
+      assert_match(/run r-0001 resumed: workflow fix/, err)
+      refute_includes err, "wf detach"
     end
   end
 

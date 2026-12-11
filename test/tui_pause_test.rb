@@ -210,4 +210,31 @@ class TuiPauseTest < Minitest::Test
   def test_without_a_paused_resume_the_loop_says_it_cannot
     assert_equal "wf: cannot resume runs here", Wf::Tui.resume_notice(nil, "r-1")
   end
+
+  # Detach cycle 09: the daemon's held runs, from the same poll, mark the
+  # runs a terminal holds.
+  def runs_list_holding(held)
+    with_tmp do |dir|
+      clock = Wf::FakeClock.new
+      store = Wf::Store.new(File.join(dir, ".wf"), clock: clock)
+      store.append("r-1", type: "workflow.bound", author: "runner", payload: { "workflow" => "fix" })
+      store.append("r-1", type: "run.started", author: "runner", payload: {})
+      store.append("r-1", type: "step.entered", author: "runner", payload: { "to" => "build", "trigger" => "start" })
+      r, w = IO.pipe
+      w.write("r")
+      w.close
+      painter = Recorder.new
+      store.hold_run("r-1") do
+        Wf::Tui.run(store: store, owner_key_id: "k", input: Wf::Tui::Input.new(r), painter: painter, clock: clock,
+                    daemon: -> { machine(held: held.call(store)) })
+      end
+      r.close
+      painter.frames.last.find { |l| l.start_with?("> r-1") }
+    end
+  end
+
+  def test_the_loop_marks_a_live_run_the_daemon_does_not_hold
+    assert_match(/  \[in a terminal\]\z/, runs_list_holding(->(_) { Set.new }))
+    refute_includes runs_list_holding(->(store) { Set[[store.root, "r-1"]] }), "[in a terminal]"
+  end
 end

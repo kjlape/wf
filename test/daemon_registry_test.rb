@@ -88,6 +88,19 @@ class DaemonRegistryTest < Minitest::Test
     end
   end
 
+  # How wf run and wf resume tell they are the daemon's child, not in the
+  # owner's terminal (cycle detach 07).
+  def test_a_spawned_child_is_marked_as_the_daemons
+    with_tmp do |tmp|
+      log = File.join(tmp, "k.log")
+      spawner = Wf::Daemon::Spawner.new(env: { "PATH" => ENV.fetch("PATH"), Wf::Daemon::CHILD_MARK => "0" },
+                                        wf_argv: ["sh", "-c", "echo \"$#{Wf::Daemon::CHILD_MARK}\""])
+      pid = spawner.spawn([], dir: tmp, env: {}, root: "/a/.wf", log: log)
+      Process.wait2(pid)
+      assert_equal "1\n", File.read(log)
+    end
+  end
+
   # A daemon stand-in for Children: its paths, env, child command and clock.
   FakeDaemon = Struct.new(:paths, :env, :wf_argv, :clock)
 
@@ -311,6 +324,32 @@ class DaemonRegistryTest < Minitest::Test
     end
   rescue Errno::ENOENT, Errno::ESRCH
     true
+  end
+
+  # A run.started from another process (a wf resume in a terminal that took
+  # the run first) is not the launch's: only its own child's pid is.
+  def test_a_run_started_by_another_process_is_not_the_launchs
+    with_tmp do |tmp|
+      root = File.join(tmp, ".wf")
+      go = File.join(tmp, "go")
+      script = "until [ -f #{go} ]; do sleep 0.02; done; echo 'run r-0001 is live: its runner is still running'; exit 1"
+      daemon = FakeDaemon.new(Wf::Daemon::Paths.new({ "XDG_STATE_HOME" => File.join(tmp, "s") }),
+                              { "PATH" => ENV.fetch("PATH") }, ["sh", "-c", script, "sh"], Wf::Clock.new)
+      children = Wf::Daemon::Children.new(daemon)
+      Wf::Store.new(root, clock: Wf::Clock.new)
+               .append("r-0001", type: "run.started", author: "runner", payload: { "pid" => Process.pid })
+      e = children.entry(run: "r-0001", root: root, dir: tmp, workflow: "fix", env: {})
+      store = children.store(root)
+      children.define_singleton_method(:sleep) do |seconds|
+        unless File.exist?(go)
+          store.append("r-0001", type: "run.started", author: "runner", payload: { "cause" => "resume", "pid" => Process.pid })
+          File.write(go, "")
+        end
+        super(seconds)
+      end
+      answer = children.launch(e, ["resume", "r-0001"], env: {}, keep_previous: true)
+      assert_equal [false, "run r-0001 is live: its runner is still running"], answer.values_at("ok", "error")
+    end
   end
 
   # A launch with no run.started in time stops its child's whole group

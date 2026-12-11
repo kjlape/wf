@@ -98,4 +98,24 @@ class TuiRunFrameTest < Minitest::Test
            .update(App::Poll.new(entries: [], now: NOW, runs: []))
     assert_includes frame(a).map(&:rstrip), "  no runs yet"
   end
+
+  def test_the_runs_list_tags_a_run_held_by_a_terminal_wide_and_narrow
+    rows = [Wf::Views::Runs::Row.new(run: "r-2", workflow: "fix", state: :running, step: "build", age: 120, terminal: true),
+            Wf::Views::Runs::Row.new(run: "r-1", workflow: "gated", state: :running, step: "approve", age: 7200,
+                                     terminal: false)]
+    a = App.new(owner_key_id: "k", state_dir: "/s").update(App::Poll.new(entries: [], now: NOW)).update("r")
+           .update(App::Poll.new(entries: [], now: NOW, runs: rows))
+    lines = frame(a).map(&:rstrip)
+    assert_includes lines, "> r-2  fix    running  build    2m ago  [in a terminal]"
+    assert_includes lines, "  r-1  gated  running  approve  2h ago"
+    narrow = frame(a, width: 50).map(&:rstrip)
+    assert_equal ["runs", "> r-2  fix", "    running  build  2m ago  [in a terminal]", "",
+                  "  r-1  gated", "    running  approve  2h ago"], narrow[2, 6]
+  end
+
+  def test_the_run_header_tags_a_run_held_by_a_terminal
+    v = view
+    v.header.terminal = true
+    assert_includes frame(app(v)).map(&:rstrip), "state:    running  [in a terminal]"
+  end
 end

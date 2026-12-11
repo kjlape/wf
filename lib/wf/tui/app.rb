@@ -40,6 +40,9 @@ module Wf
     # Enter on a stale or a paused entry asks first (confirm), y resumes it:
     # a stale run as `wf resume` (a tab, or the daemon while it runs), a
     # paused one in the daemon only.
+    # D on a run a terminal holds ([in a terminal]: an inbox entry, a runs
+    # list row or the run screen) asks first too (ConfirmDetach), and y asks
+    # the loop to run `wf detach <run>` (detach).
     # machine: the last poll's App::Machine (a stop under way, the daemon's
     # wf, failing inbox hooks), for the top line.
     # ignored_seen: every ignored hook reply a poll has brought, nil until one
@@ -67,13 +70,13 @@ module Wf
                       :form, :submit, :notice, :viewing, :view, :row, :run_from, :runs, :runs_selected, :load,
                       :pager, :height, :width, :live, :outdated, :restart, :clean, :untrusted,
                       :review, :trust, :workflows, :focus, :confirm, :resume, :hushed, :behind, :machine, :stop,
-                      :ignored_seen, :ignored_new) do
+                      :detach, :ignored_seen, :ignored_new) do
       def initialize(owner_key_id:, state_dir:, entries: [], selected_run: nil, now: nil, mode: :inbox, text: "",
                      quit: false, error: nil, form: nil, submit: nil, notice: nil, viewing: nil, view: nil, row: 0,
                      run_from: :inbox, runs: nil, runs_selected: nil, load: nil, pager: nil, height: 24, width: 80,
                      live: 0, outdated: false, restart: false, clean: nil, untrusted: nil, review: nil,
                      trust: nil, workflows: false, focus: nil, confirm: nil, resume: nil, hushed: nil, behind: nil,
-                     machine: nil, stop: nil, ignored_seen: nil, ignored_new: [])
+                     machine: nil, stop: nil, detach: nil, ignored_seen: nil, ignored_new: [])
         super
       end
 
@@ -95,6 +98,7 @@ module Wf
         when App::Workflows then start_form(event)
         when App::Focused then with(focus: nil, notice: event.text)
         when App::Resumed then with(resume: nil, notice: event.text)
+        when App::Detached then with(detach: nil, notice: event.text)
         when App::Stopped then with(stop: nil, notice: event.text)
         when App::Trusted
           said = event.refused || "trusted workflow.rb (#{event.digest[0, 12]})"
@@ -131,6 +135,7 @@ module Wf
         when "t" then untrusted ? with(review: App::Review.new(digest: untrusted)) : self
         when "n" then with(workflows: true)
         when "S" then stop_form
+        when "D" then selected_entry&.terminal ? confirm_detach(selected_run) : self
         else self
         end
       end
@@ -155,6 +160,7 @@ module Wf
         when "v" then runs_selected ? view_run(runs_selected, from: :runs) : self
         when "c" then runs_selected ? with(clean: App::Clean.new(run: runs_selected)) : self
         when "n" then with(workflows: true)
+        when "D" then runs&.find { |r| r.run == runs_selected }&.terminal ? confirm_detach(runs_selected) : self
         when :escape then with(mode: :inbox, runs: nil)
         else self
         end
@@ -178,6 +184,7 @@ module Wf
         when "d" then dismiss_form(entries.find { |x| x.run == viewing }, from: :run)
         when "c" then with(clean: App::Clean.new(run: viewing))
         when "g" then focus_tab
+        when "D" then view&.header&.terminal ? confirm_detach(viewing) : self
         when :escape then with(mode: run_from, viewing: nil, view: nil, row: 0, runs: run_from == :runs ? runs : nil)
         else self
         end
@@ -241,9 +248,15 @@ module Wf
         with(confirm: App::ConfirmResume.new(run: run, step: step, age: age))
       end
 
+      # D on a run a terminal holds asks first (y/n); y asks the loop to detach it.
+      def confirm_detach(run) = with(confirm: App::ConfirmDetach.new(run: run))
+
       def confirm_key(event)
         case event
-        when "y" then with(resume: App::Resume.new(run: confirm.run, paused: confirm.paused?), confirm: nil)
+        when "y"
+          return with(detach: App::Detach.new(run: confirm.run), confirm: nil) if confirm.is_a?(App::ConfirmDetach)
+
+          with(resume: App::Resume.new(run: confirm.run, paused: confirm.paused?), confirm: nil)
         when "n", :escape then with(confirm: nil)
         else self
         end
@@ -475,12 +488,16 @@ module Wf
     # The machine's daemon, for the top line (cycle daemon 13). stopping: a
     # stop request is set (why: its why, or nil); to_pause: the live runs on
     # the machine still to pause; version: the daemon's wf when it is not
-    # this one's, else nil. hooks_failing: the names of the inbox hooks that
-    # are failing; ignored: the replies the hooks' states say wf ignored
-    # ([{key, author, why, at, run}], string keys; run: as the inbox names
-    # it), oldest first, nil when the config could not be read.
-    App::Machine = Data.define(:stopping, :why, :to_pause, :version, :hooks_failing, :ignored) do
-      def initialize(stopping: false, why: nil, to_pause: 0, version: nil, hooks_failing: [], ignored: []) = super
+    # this one's, else nil; held: the [root, run] pairs the daemon holds
+    # (empty when it is not running), which tell the views which live runs a
+    # terminal holds (Views.in_terminal?), or nil when not asked or not
+    # answered. hooks_failing: the names of the inbox hooks that are failing;
+    # ignored: the replies the hooks' states say wf ignored ([{key, author,
+    # why, at, run}], string keys; run: as the inbox names it), oldest first,
+    # nil when the config could not be read.
+    App::Machine = Data.define(:stopping, :why, :to_pause, :version, :held, :hooks_failing, :ignored) do
+      def initialize(stopping: false, why: nil, to_pause: 0, version: nil, held: nil, hooks_failing: [], ignored: []) =
+        super
     end
 
     # The reply picker's last choice: an answer outside the options.
@@ -600,6 +617,12 @@ module Wf
       def initialize(run:, paused: false) = super
     end
     App::Resumed = Data.define(:text)
+    # D on a run a terminal holds asks to detach it (y/n). y sets App::Detach;
+    # the loop runs `wf detach <run>` and answers Detached with its line (the
+    # run moved, it moves after a script, or why not).
+    App::ConfirmDetach = Data.define(:run)
+    App::Detach = Data.define(:run)
+    App::Detached = Data.define(:text)
     # S's form submitted asks the loop to Stop every run (no wait, no kill);
     # the loop answers Stopped with the notice.
     App::Stop = Data.define(:why)

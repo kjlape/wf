@@ -2,6 +2,7 @@
 
 require "json"
 require "fileutils"
+require_relative "detach"
 
 module Wf
   # `wf <command>`. Each command returns a process exit code.
@@ -18,6 +19,7 @@ module Wf
                                                     to a later one (from: its wf_version; to: this wf),
                                                     as a skill for a coding agent
         wf resume <run> [--background]              carry on a run whose runner died (stale)
+        wf detach <run>                             move a run a terminal holds into the daemon
         wf trust <digest>                           trust a workflow.rb digest
         wf done [text]                              (agent) report success for the current step
         wf blocked [text]                           (agent) report the step cannot proceed
@@ -72,6 +74,7 @@ module Wf
       when "skill" then skill(args)
       when "migrate" then migrate(args)
       when "resume" then resume(args)
+      when "detach" then detach(args)
       when "trust" then trust(args)
       when "done", "blocked" then write_path(["step.reported", "exit=#{cmd}", *args])
       when "post" then write_path(args)
@@ -234,13 +237,17 @@ module Wf
 
       st = store
       Projects.new(@env).note(project)
+      detach = detach_signal.install
       runner = Runner.new(store: st, definition: definition, workflow: workflow,
                           adapter: @adapter || adapter_for(definition.mux),
                           clock: @clock, invocation_dir: @cwd, wf_bin_dir: bin_dir, env: @env, log: @err,
                           owner_key: definition.human? ? OwnerKey.load(OwnerKey.dir(@env)) : nil,
-                          stop_check: Daemon::StopFlag.new(@env))
-      # Claimed before the run's first event; the run holds its lock until it ends.
-      st.claim_run(run_ids) { |id| runner.start(request, run: id, inputs: inputs) }
+                          stop_check: Daemon::StopFlag.new(@env), detach_check: detach,
+                          terminal: terminal?, key: key?)
+      # Claimed before the run's first event; the run holds its lock until it
+      # ends, or until it is detached (handed over once the lock is let go).
+      rc = st.claim_run(run_ids, detach: terminal?) { |id| runner.start(request, run: id, inputs: inputs) }
+      handed_over(st, runner, rc, detach)
     rescue RunInputs::Error => e
       @err.puts "#{e.message}\nusage: wf run <workflow> [--input name=value]... <request>"
       64
@@ -248,7 +255,24 @@ module Wf
            Project::NoWorkflow, Config::Error, NotImplementedError => e
       @err.puts e.message
       1
+    ensure
+      detach&.restore
     end
+
+    # wf run or wf resume in the owner's terminal, not as the daemon's child.
+    # Asked once: the daemon may exit before the run does.
+    def terminal?
+      @terminal = !Daemon.child?(@env) if @terminal.nil?
+      @terminal
+    end
+
+    # Ctrl-\ (SIGQUIT) detaches the run (cycle detach 08): a terminal runner
+    # on a tty only, so a daemon child keeps SIGQUIT's default.
+    def key? = terminal? && @stdin.respond_to?(:tty?) && @stdin.tty?
+
+    # The runner's detach request: a daemon child's is deaf, and its lock
+    # doesn't advertise detach (wf detach signals no such runner).
+    def detach_signal = DetachSignal.new(DetachSignal.signals(key: key?), deaf: !terminal?)
 
     # [--background given?, the rest]: the flag may come anywhere among the
     # leading --input flags, before the request's words.
@@ -333,11 +357,10 @@ module Wf
       Projects.new(@env).note(project)
       plan = Resume.prepare(store: st, run: run, trust: trust_store, cwd: @cwd, project: project.info,
                             load_key: -> { OwnerKey.load(OwnerKey.dir(@env)) })
-      runner = Runner.new(store: st, definition: plan.definition, workflow: plan.workflow,
-                          adapter: @adapter || adapter_for(plan.definition.mux), clock: @clock, invocation_dir: @cwd,
-                          wf_bin_dir: bin_dir, env: @env, log: @err, owner_key: plan.owner_key,
-                          stop_check: Daemon::StopFlag.new(@env))
-      st.hold_run(run) { runner.resume(run: run, recover: recover) }
+      detach = detach_signal.install
+      runner = resume_runner(st, plan, detach)
+      rc = st.hold_run(run, detach: terminal?) { runner.resume(run: run, recover: recover) }
+      handed_over(st, runner, rc, detach)
     rescue Resume::Refused, Store::Error, Loader::Untrusted, DSL::Error, Adapter::Error, Runner::Error, Git::Error,
            OwnerKey::Error, NotImplementedError => e
       # While a stop is requested the refusal may be the stop's (the
@@ -346,6 +369,67 @@ module Wf
       Daemon::Recovery.not_resumed!(st, run, e.message) if recover && st && Daemon::StopFlag.new(@env).request.nil?
       @err.puts e.message
       1
+    ensure
+      detach&.restore
+    end
+
+    def resume_runner(st, plan, detach, adapter: @adapter || adapter_for(plan.definition.mux))
+      Runner.new(store: st, definition: plan.definition, workflow: plan.workflow, adapter: adapter, clock: @clock, invocation_dir: @cwd,
+                 wf_bin_dir: bin_dir, env: @env, log: @err, owner_key: plan.owner_key,
+                 stop_check: Daemon::StopFlag.new(@env), detach_check: detach, terminal: terminal?, key: key?)
+    end
+
+    # rc, unless the runner detached the run: then the daemon takes it, or
+    # (slice 06) this process takes it back and carries it on as wf resume
+    # does, until it ends, pauses or a later detach is taken. A run another
+    # runner took meanwhile is left to it. One that can't be kept (it ended
+    # meanwhile, or its log can't be read or written) says why, and, when it
+    # is left with nobody holding it, how to go on.
+    def handed_over(st, runner, rc, detach)
+      while runner.detached?
+        kept = runner.hand_over or return 0
+        run = runner.run
+        return held_by_another(run) if st.live?(run)
+
+        before = runner
+        runner = resume_runner(st, take_back(st, before), detach, adapter: before.adapter)
+        rc = st.hold_run(run, detach: terminal?) { runner.resume(run: run, kept: kept, after: before) }
+      end
+      rc
+    rescue Store::Locked
+      held_by_another(run)
+    rescue StandardError => e
+      return held_by_another(run) if run && st.live?(run)
+
+      @err.puts e.message
+      @err.puts Detach.gone_line(run) if run && !ended?(st, run)
+      1
+    end
+
+    # How this process carries on a run the daemon could not take: as wf
+    # resume would, with the workflow's source loaded afresh; where wf resume
+    # would refuse (the source no longer trusted, the owner's key gone, git
+    # failing), with what the runner that let it go still has loaded, as it
+    # was driving the run a moment ago. Raises for a run that has ended.
+    def take_back(st, runner)
+      Resume.prepare(store: st, run: runner.run, trust: trust_store, cwd: @cwd, project: project.info,
+                     load_key: -> { OwnerKey.load(OwnerKey.dir(@env)) })
+    rescue StandardError, ScriptError
+      raise if ended?(st, runner.run) || st.live?(runner.run)
+
+      Resume::Plan.new(definition: runner.definition, workflow: runner.workflow, owner_key: runner.owner_key)
+    end
+
+    # Whether the run's log says it is over; an unreadable log does not.
+    def ended?(st, run)
+      ![:running, :paused].include?(Signatures.project(st.events(run)).state)
+    rescue Store::Error, SystemCallError
+      false
+    end
+
+    def held_by_another(run)
+      @err.puts "wf: #{run} is now held by another runner"
+      0
     end
 
     # Another project's run: `wf resume <run>` as if run in that project, from
@@ -378,6 +462,30 @@ module Wf
            Project::NoWorkflow, Config::Error => e
       @err.puts e.message
       1
+    end
+
+    # `wf detach <run>`: Detach's refusals, each one line and exit 1; else
+    # the runner is asked, and the move waited for (Detach.move). Ctrl-C
+    # exits 130, and says the run still moves once the runner was asked.
+    def detach(args)
+      unless args.size == 1 && !args.first.to_s.empty?
+        @err.puts "usage: wf detach <run>"
+        return 64
+      end
+      qrun = args.first
+      st, run = Detach.locate(store: -> { store }, stores: -> { stores }, qrun: qrun)
+      pid = Detach.check!(store: st, run: run, shown: qrun, env: @env)
+      lines = Detach.move(store: st, run: run, shown: qrun, env: @env, pid: pid)
+      lines.each { |l| @out.puts l }
+      0
+    rescue Detach::Refused, Resume::Refused, Store::Error => e
+      @err.puts e.message
+      1
+    rescue Detach::StoppedWaiting => e
+      @err.puts e.message
+      130
+    rescue Interrupt
+      130
     end
 
     def adapter_for(mux)
@@ -548,6 +656,20 @@ module Wf
       Tui::StartRun::Rejected.new(message: e.message)
     end
 
+    # The TUI's y on D (cycle detach 10): `wf detach <run>` from bin_dir, as
+    # the owner would type it here, so it is recorded as via: command. Its
+    # first line is the notice: the run moved, it moves after a script, or
+    # why not. It may wait up to about 30 s (Detach::WAIT).
+    def tui_detach(qrun)
+      require "open3"
+      out, err, st = Open3.capture3(@env, File.join(bin_dir, "wf"), "detach", qrun, chdir: @cwd, in: File::NULL,
+                                                                                    unsetenv_others: true)
+      lines = (st.success? ? out : err + out).lines.map(&:strip).reject(&:empty?)
+      lines.first || "wf: wf detach #{qrun} failed (exit #{st.exitstatus})"
+    rescue SystemCallError => e
+      "wf: cannot run wf detach: #{e.message}"
+    end
+
     # The TUI's S: starts a stop of every run on the machine (cycle daemon
     # 09's first half) and returns at once; kills stay in the shell.
     def tui_stop(why)
@@ -562,16 +684,26 @@ module Wf
 
     # The TUI's top line, asked on every poll: the stop under way (the
     # daemon's, else the request's) with the machine's live runs still to
-    # pause, the daemon's wf when it is not this one, and what the inbox
+    # pause, the daemon's wf when it is not this one, the runs it holds
+    # (#daemon_held), so the rest are marked in a terminal, and what the inbox
     # hooks' states say.
     def tui_machine
       status = Daemon::Stopping.daemon_status(@env)
       stop = status&.dig("stopping") || Daemon::StopFlag.new(@env).request&.transform_keys(&:to_s)
       Tui::App::Machine.new(stopping: !stop.nil?, why: stop&.dig("why"),
                             to_pause: stop ? Stores.machine(env: @env, clock: @clock).live_runs.size : 0,
-                            version: tui_daemon_version(status), **tui_hooks)
+                            version: tui_daemon_version(status), held: daemon_held(status), **tui_hooks)
     rescue Store::Error
       nil
+    end
+
+    # The [root, run] pairs the daemon holds, from its status answer, as
+    # Views.in_terminal? takes them: none when it is not running (status
+    # nil), and nil when it is but did not answer, so nothing is marked.
+    def daemon_held(status)
+      return status.fetch("held", []).to_set { |h| [h["root"], h["run"]] } if status
+
+      Set.new unless Daemon.lock_held?(Daemon::Paths.new(@env).lock)
     end
 
     # The failing hooks' names and every hook's ignored replies, oldest first,
@@ -680,7 +812,8 @@ module Wf
 
     def inbox
       key_id = OwnerKey.load(OwnerKey.dir(@env))&.key_id
-      entries = Views::Inbox.build(stores, owner_key_id: key_id, now: @clock.now)
+      held = daemon_held(Daemon::Stopping.daemon_status(@env))
+      entries = Views::Inbox.build(stores, owner_key_id: key_id, now: @clock.now, held: held)
       @out.print Views::Inbox.render(entries, owner_key_id: key_id, now: @clock.now)
       entries.empty? ? 0 : 1
     rescue Store::Error, OwnerKey::Error => e
@@ -706,7 +839,7 @@ module Wf
                 start: ->(workflow, request) { tui_start(workflow, request) },
                 adapter: tui_adapter, resolver: mux_resolver, resume: ->(run) { tui_resume(st, run) },
                 paused: ->(run) { tui_resume_paused(st, run) }, stop: ->(why) { tui_stop(why) },
-                daemon: -> { tui_machine })
+                daemon: -> { tui_machine }, detach: ->(run) { tui_detach(run) })
     rescue OwnerKey::Error => e
       @err.puts e.message
       1

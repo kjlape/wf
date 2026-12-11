@@ -17,6 +17,24 @@ module Wf
                       WF_PROJECT WF_BASE_BRANCH WF_CHECKOUT WF_WORKFLOW_DIR
                       HERDR_ENV HERDR_WORKSPACE_ID HERDR_PANE_ID HERDR_TAB_ID TMUX TMUX_PANE].freeze
 
+    # Set in every child's env: wf run and wf resume then know they are the
+    # daemon's child, not in the owner's terminal (cycle detach 07).
+    CHILD_MARK = "WF_DAEMON_CHILD"
+
+    # Whether this process, with this env, is the daemon's child: it has the
+    # mark, or a daemon from before the mark (wf upgraded under it) spawned
+    # it: such a daemon runs, is its parent, and gave it WF_STATE_DIR. What a
+    # run starts is neither: its parent is the runner, or the agent's tab.
+    def self.child?(env)
+      return true unless env[CHILD_MARK].to_s.empty?
+      return false if env["WF_STATE_DIR"].to_s.empty?
+
+      lock = Paths.new(env).lock
+      lock_held?(lock) && File.read(lock).to_i == Process.ppid
+    rescue SystemCallError
+      false
+    end
+
     # A request's env cut to ENV_KEYS, or nil when it is not an object of
     # strings (Process.spawn would raise on anything else).
     def self.request_env(request)
@@ -46,7 +64,7 @@ module Wf
       # Returns the child's pid. The caller waits for it.
       def spawn(argv_tail, dir:, env:, root:, log:)
         FileUtils.mkdir_p(File.dirname(log), mode: 0o700)
-        Process.spawn(child_env(env, root: root), *@wf_argv, *argv_tail,
+        Process.spawn(child_env(env, root: root).merge(CHILD_MARK => "1"), *@wf_argv, *argv_tail,
                       chdir: dir, pgroup: true, unsetenv_others: true,
                       in: File::NULL, out: [log, "a", 0o600], err: [:child, :out])
       end

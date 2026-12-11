@@ -111,4 +111,20 @@ class TuiFrameTest < Minitest::Test
                       "> paused   r-5be1  review  2026-12-04 08:58 by the owner (maintenance); not resumed: the workflow changed"
     end
   end
+
+  def test_a_waiting_entry_held_by_a_terminal_is_tagged_on_a_wide_and_a_narrow_row
+    entry = waiting("r-1", read_only: true).tap { |e| e.terminal = true }
+    lines = frame(app([entry]), width: 120).map(&:rstrip)
+    assert_includes lines,
+                    "> waiting  r-1  approve  (4m)  [read-only]  [in a terminal]  Merge it, or send it back with changes?"
+    narrow = frame(app([entry]), width: 50).map(&:rstrip)
+    assert_equal "> waiting  r-1  approve  (4m)  [read-only]", narrow[2]
+    assert narrow[3].start_with?("    [in a terminal]  Merge it,"), narrow[3]
+  end
+
+  def test_an_asked_entry_held_by_a_terminal_is_tagged
+    entry = E.new(kind: :asked, run: "r-1", step: "build", role: "dev", question: "Tabs?\n", waiting: 60,
+                  bound_key_id: "k", read_only: false, terminal: true)
+    assert_includes frame(app([entry])).map(&:rstrip), "> asked    r-1  build  dev (1m)  [in a terminal]  Tabs?"
+  end
 end

@@ -47,6 +47,21 @@ class InboxCLITest < Minitest::Test
     assert_equal [0, "nothing needs you\n", ""], inbox(live: false)
   end
 
+  # The daemon runs (it holds its lock) but does not answer, so nobody
+  # knows which runs are its own: none is tagged.
+  def test_a_daemon_that_does_not_answer_tags_no_run_as_in_a_terminal
+    owner_turn("r-1")
+    lock = Wf::Daemon::Paths.new(@env).lock
+    FileUtils.mkdir_p(File.dirname(lock))
+    File.open(lock, File::RDWR | File::CREAT) do |f|
+      f.flock(File::LOCK_EX)
+      _, out, = inbox
+      assert_includes out, "waiting  r-1  approve"
+      refute_includes out, "in a terminal"
+    end
+    assert_includes inbox[1], "[in a terminal]", "with no daemon running, every live run is a terminal's"
+  end
+
   def test_waiting_and_blocked_entries_exit_1
     blocked("r-777e")
     @clock.sleep(60)
@@ -55,7 +70,7 @@ class InboxCLITest < Minitest::Test
     code, out, = inbox(live: "r-3f2a")
     assert_equal 1, code
     assert_equal <<~TEXT, out
-      waiting  r-3f2a  approve  (4m)  Merge it, or send it back with changes?
+      waiting  r-3f2a  approve  (4m)  [in a terminal]  Merge it, or send it back with changes?
                answer: wf answer --run r-3f2a approve|changes "<text>"
       blocked  r-777e  deliver  exit_escalate
                not delivered: the gate: bin/test
@@ -66,7 +81,7 @@ class InboxCLITest < Minitest::Test
     owner_turn("r-1", key_id: "someone-else")
     _, out, = inbox
     assert_equal <<~TEXT, out
-      waiting  r-1  approve  (0s)  Merge it, or send it back with changes?
+      waiting  r-1  approve  (0s)  [in a terminal]  Merge it, or send it back with changes?
                read-only: bound to owner key someone-else, not yours (#{@key.key_id})
     TEXT
   end
@@ -90,7 +105,7 @@ class InboxCLITest < Minitest::Test
 
   def test_a_multi_line_question_is_cut_to_its_first_line
     owner_turn("r-1", question: "Deliver it?\nThe diff is below.\n")
-    assert_match(/^waiting  r-1  approve  \(0s\)  Deliver it\?…\n/, inbox[1])
+    assert_match(/^waiting  r-1  approve  \(0s\)  \[in a terminal\]  Deliver it\?…\n/, inbox[1])
   end
 
   def test_works_without_an_owner_key
@@ -98,5 +113,12 @@ class InboxCLITest < Minitest::Test
     code, out, = inbox(env: @env.merge("XDG_STATE_HOME" => File.join(@tmp, "nobody")))
     assert_equal 1, code
     assert_match(/read-only: bound to owner key #{@key.key_id}; you have no owner key \(wf owner init\)/, out)
+  end
+
+  # Detach cycle 09: with no daemon running, every live run's runner is a
+  # terminal's, and wf inbox says so where the TUI does.
+  def test_without_a_daemon_a_waiting_run_is_in_a_terminal
+    owner_turn("r-1")
+    assert_match(/^waiting  r-1  approve  \(0s\)  \[in a terminal\]  Merge it/, inbox[1])
   end
 end

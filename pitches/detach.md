@@ -1,10 +1,10 @@
 ---
-status: pitched
+status: complete
 pitched: 2026-12-08
-started: ~
-completed: ~
+started: 2026-12-10
+completed: 2026-12-11
 audited: ~
-slices: ~
+slices: cycles/archive/detach/
 ---
 
 # wf detach: hand a running run to the daemon

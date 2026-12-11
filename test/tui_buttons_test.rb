@@ -123,6 +123,28 @@ class TuiButtonsTest < Minitest::Test
     def paint(lines) = @frames << lines
   end
 
+  # Cycle detach 10: the bars of a run a terminal holds name D, and the
+  # detach question's bar is y detach, n cancel.
+  def test_the_detach_bars
+    assert_equal "[up] [down] [enter view] [D detach] [c clean] [n new run] [esc back] [q quit]",
+                 Wf::Tui::Buttons.text(Wf::Tui::Buttons::RUNS_TERMINAL)
+    assert_equal "[up] [down] [enter result] [a answer] [D detach] [g tab] [c clean] [esc back] [q quit]",
+                 Wf::Tui::Buttons.text(Wf::Tui::Buttons::RUN_TERMINAL)
+    assert_equal "[y detach] [n cancel]", Wf::Tui::Buttons.text(Wf::Tui::Buttons::CONFIRM_DETACH)
+  end
+
+  def test_tapping_d_detach_sends_d
+    entry = Wf::Views::Inbox::Entry.new(kind: :waiting, run: "r-1", step: "approve", question: "Ship?", exits: %w[done],
+                                        waiting: 60, bound_key_id: "k", read_only: false, terminal: true)
+    a = app([entry])
+    lines = F.build(a, width: 80, height: 10)
+    row = lines.index { |l| l.include?("[D detach]") }
+    assert_equal "D", tap(a, row, col_of(lines[row], "D detach"))
+    asked = a.update("D")
+    footer = F.build(asked, width: 80, height: 10).last
+    assert_equal "y", tap(asked, 9, col_of(footer, "y detach"))
+  end
+
   def test_the_loop_turns_a_tap_into_its_key
     Dir.mktmpdir do |dir|
       clock = Wf::FakeClock.new
