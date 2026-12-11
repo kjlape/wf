@@ -11,9 +11,10 @@
 #     { "argv": ["issue", "comment"], "stderr": "HTTP 502", "exit": 1 } ]
 #
 # The first route whose argv is a prefix of the call's answers it: stdout and
-# stderr printed as they are, then exit with "exit" (default 0). A call that
-# no route matches says so on stderr and exits 99, so a test sees any call it
-# did not expect.
+# stderr printed as they are, then exit with "exit" (default 0). One with a
+# "thread" prints an issue's GraphQL reading: the issue and the comments there,
+# after them those the calls so far posted. A call that no route matches says so
+# on stderr and exits 99, so a test sees any call it did not expect.
 require "json"
 
 # The real CLI speaks UTF-8 whatever the locale.
@@ -29,6 +30,21 @@ route = routes.find { |r| ARGV.first(r["argv"].size) == r["argv"] }
 unless route
   warn "gh-stub: no route for gh #{ARGV.join(" ")}"
   exit 99
+end
+
+# What a call gave a flag.
+flag = ->(call, name) { call[call.index(name) + 1] }
+if (seed = route["thread"])
+  calls = File.readlines(log, encoding: "UTF-8").map { |line| JSON.parse(line) }
+  made = calls.find { |c| c.first(2) == %w[issue create] }
+  by = { "id" => "I_12", "lastEditedAt" => nil, "renames" => { "totalCount" => 0 }, "author" => { "login" => "octocat" } }
+  by.update("title" => flag.(made, "--title"), "body" => flag.(made, "--body")) if made
+  posted = calls.select { |c| c.first(2) == %w[issue comment] }.map.with_index do |c, i|
+    { "id" => "IC_new#{i}", "body" => flag.(c, "--body"), "lastEditedAt" => nil, "isMinimized" => false, "author" => by["author"] }
+  end
+  nodes = [*seed["comments"], *posted]
+  issue = { **by, **seed, "comments" => { "nodes" => nodes, "pageInfo" => { "hasNextPage" => false, "endCursor" => nil } } }
+  $stdout.print JSON.generate([{ "data" => { "repository" => { "issue" => issue } } }])
 end
 
 $stdout.print route["stdout"].to_s
