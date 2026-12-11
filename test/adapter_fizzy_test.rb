@@ -57,18 +57,18 @@ class AdapterFizzyTest < Minitest::Test
 
   # Runs the adapter on req with the stub answering from routes; yields
   # [status, result (parsed), stderr, calls (each stub argv)].
-  def run_adapter(req, routes = default_routes)
+  def run_adapter(req, routes = default_routes, locale: {})
     with_tmp do |dir|
       bin = File.join(dir, "bin")
       Dir.mkdir(bin)
       File.symlink(STUB, File.join(bin, "fizzy"))
       File.write(File.join(dir, "routes.json"), JSON.generate(routes))
       env = { "PATH" => "#{bin}:#{ENV.fetch("PATH")}", "FIZZY_STUB_LOG" => File.join(dir, "log"),
-              "FIZZY_STUB_ROUTES" => File.join(dir, "routes.json") }
+              "FIZZY_STUB_ROUTES" => File.join(dir, "routes.json") }.merge(locale)
       out, err, st = Open3.capture3(env, ADAPTER, stdin_data: JSON.generate(req))
       log = File.join(dir, "log")
-      calls = File.exist?(log) ? File.readlines(log).map { |l| JSON.parse(l) } : []
-      return [st.exitstatus, JSON.parse(out), err, calls]
+      calls = File.exist?(log) ? File.readlines(log, encoding: "UTF-8").map { |l| JSON.parse(l) } : []
+      return [st.exitstatus, JSON.parse(out.force_encoding("UTF-8")), err.force_encoding("UTF-8"), calls]
     end
   end
 
@@ -323,5 +323,41 @@ class AdapterFizzyTest < Minitest::Test
     routes = [{ "args" => %w[comment list --card 42], "exit" => 1, "stderr" => "Error: Not Found" }]
     status, result, = run_adapter(poll_request, routes)
     assert_equal [0, { "error" => "42: fizzy: exit 1: Error: Not Found" }], [status, result]
+  end
+
+  # As under systemd without LANG: text in and out is UTF-8 all the same.
+  C_LOCALE = { "LC_ALL" => "C", "LANG" => nil }.freeze
+
+  def test_every_verb_speaks_utf_8_without_a_utf_8_locale
+    text = "Größe — 👍 or 日本?"
+    question = QUESTION.merge("text" => text, "options" => [{ "label" => "Ja 👍", "description" => "größer" }])
+    settings = { "board" => "Fragen 📥", "column" => "Für mich" }
+    places = [{ "args" => %w[board list], "stdout" => [{ "id" => "b-1", "name" => "Fragen 📥" }] },
+              { "args" => %w[column list], "stdout" => [{ "id" => "c-1", "name" => "Für mich" }] }]
+    status, result, err, calls = run_adapter(forward(settings: settings, question: question), places + default_routes, locale: C_LOCALE)
+    assert_equal [0, "", "42"], [status, err, result["ref"]]
+    create = sole(calls_of(calls, "card", "create"))
+    assert_equal ["b-1", text], [flag(create, "--board"), flag(create, "--title")]
+    assert_includes flag(create, "--description"), text
+    assert_equal "<p>1. Ja 👍 — größer</p><p><code>wf:option 1</code></p>", flag(sole(calls_of(calls, "comment", "create")), "--body")
+
+    found = [{ "args" => %w[comment list], "stdout" => [comment("o1", "1. Ja 👍 — größer\nwf:option 1")] }] + places +
+            default_routes(cards: [CARD.merge("description" => "#{text} wf:key #{KEY}")])
+    status, result, _, calls = run_adapter(forward(settings: settings, question: question), found, locale: C_LOCALE)
+    assert_equal [0, "42", []], [status, result["ref"], calls_of(calls, "comment", "create")]
+
+    routes = poll_routes({ "n1" => [reaction("👍🏽"), reaction("🎉")] }, comments: [comment("n1", "schön 👍")])
+    status, result, = run_adapter(poll_request, routes, locale: C_LOCALE)
+    assert_equal [0, ["schön 👍", nil]], [status, result["signals"].map { |s| s["text"] }]
+
+    close = close_request.merge("outcome" => { "kind" => "answered_remote", "text" => "Answered: 👍 größer." })
+    status, result, _, calls = run_adapter(close, locale: C_LOCALE)
+    assert_equal [0, {}], [status, result]
+    assert_includes flag(sole(calls_of(calls, "comment", "create")), "--body"), "Answered: 👍 größer."
+  end
+
+  def test_fizzy_failing_in_utf_8_is_the_error_without_a_utf_8_locale
+    status, result, err, = run_adapter(forward, [{ "args" => [], "stderr" => "✗ größer", "exit" => 1 }], locale: C_LOCALE)
+    assert_equal [1, { "error" => "fizzy: exit 1: ✗ größer" }, "fizzy: exit 1: ✗ größer\n"], [status, result, err]
   end
 end

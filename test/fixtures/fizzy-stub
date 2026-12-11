@@ -14,8 +14,12 @@
 # status (default 0). With no route, it exits 1 saying so on stderr.
 require "json"
 
+# The real CLI speaks UTF-8 whatever the locale.
+Encoding.default_external = Encoding::UTF_8
+argv = ARGV.map { |a| a.dup.force_encoding("UTF-8") }
+
 log = ENV.fetch("FIZZY_STUB_LOG", "")
-File.open(log, "a") { |f| f.puts JSON.generate(ARGV) } unless log.empty?
+File.open(log, "a") { |f| f.puts JSON.generate(argv) } unless log.empty?
 
 path = ENV.fetch("FIZZY_STUB_ROUTES", "")
 routes = !path.empty? && File.file?(path) ? JSON.parse(File.read(path)) : []

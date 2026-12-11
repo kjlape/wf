@@ -107,6 +107,23 @@ class WfHookHelperTest < Minitest::Test
     assert_equal %({"error":"poll returned Array, not a JSON object"}\n), out.string
   end
 
+  # Bytes that are no UTF-8 at all are still answered as JSON.
+  def test_sh_and_errors_are_utf_8_whatever_the_bytes_and_the_locale
+    was = Encoding.default_external
+    verbose, $VERBOSE = $VERBOSE, nil
+    Encoding.default_external = Encoding::US_ASCII
+    assert_equal "👍\n", WfHook.sh("printf", "👍\\n")
+    err = assert_raises(WfHook::Error) { WfHook.sh("sh", "-c", %q(printf '👍 \\377\\n' >&2; exit 4)) }
+    assert_equal "sh: exit 4: 👍 \uFFFD", err.message
+
+    out = StringIO.new
+    status = WfHook.call({ "poll" => ->(_req) { raise "a\xFFb" } }, StringIO.new(JSON.generate(REQUEST.merge("verb" => "poll"))), out, StringIO.new)
+    assert_equal [1, %({"error":"a\uFFFDb"}\n)], [status, out.string]
+  ensure
+    Encoding.default_external = was if was
+    $VERBOSE = verbose
+  end
+
   def test_sh_returns_stdout_or_raises_with_stderr
     assert_equal "hi\n", WfHook.sh("echo", "hi")
     assert_equal "piped", WfHook.sh("cat", input: "piped")
