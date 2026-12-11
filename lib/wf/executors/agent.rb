@@ -154,8 +154,8 @@ module Wf
       #
       # A detach request (cycle detach 03) lets the run go at any poll the
       # turn did not end at, busy or idle: the agent keeps working in its tab
-      # and an unanswered question stays open, both for the daemon's runner
-      # to adopt. Only here: a prompt recorded before this loop is always
+      # and a question stays open, or its answer undelivered, all for the
+      # daemon's runner to adopt. Only here: a prompt recorded before this loop is always
       # typed in first. Not while the agent has yet to start on it, for up to
       # PROMPT_GRACE: the daemon's runner would take the idle agent for one
       # that finished, and remind it.
@@ -179,9 +179,11 @@ module Wf
             if question[:answer_ref] && %i[idle unknown].include?(status)
               deliver(session, step, question)
               started_at = @r.clock.now
+            elsif question[:answer_ref] # the daemon's runner delivers it then
+              @r.detach_if_asked!(waiting: "agent")
             elsif edge == :idle && (report = accepted_report(step, turn))
               return [:reported, report]
-            elsif !question[:answer_ref]
+            else
               @r.pause_if_stopping!(waiting: "question") if %i[idle unknown].include?(status)
               @r.detach_if_asked!(waiting: "question")
             end
