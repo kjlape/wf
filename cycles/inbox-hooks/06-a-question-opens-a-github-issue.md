@@ -1,6 +1,6 @@
 # 06: a question opens a GitHub issue
 
-Status: done (2026-12-10). `rake test`: 1282 runs, 0 failures (1269 before). The user-facing text is a draft for the owner's review; it and the other choices made while building are under "Decisions (made while building)" below.
+Status: done (2026-12-10). `rake test`: 1282 runs, 0 failures (1269 before). The user-facing text, approved by the owner, and the other choices made while building are under "Decisions (made while building)" below.
 
 - **Depends on:** 01 (the protocol spec, the helper, the fake request shapes). **Parallel with:** 02, 08 (wave 1), then everything in wave 2 but 07. **Lane:** C (GitHub).
 - **Size:** S, est ~115 LOC (bottom-up ~75 × 1.5: `forward` ~55 with the repository mapping, the marker and option comments, `close` ~15, `main` ~5; analogue: none (greenfield adapter); `lib/wf/adapters/herdr.rb`'s CLI wrapping is the nearest pattern). **Axis:** operation (forward and close; poll is 07).
@@ -32,7 +32,7 @@ The GitHub adapter, given a `forward` request for a question with two options in
 ## Decisions (made while building)
 
 - **Size:** the adapter is ~120 lines with comments (~90 of code), against ~115 estimated.
-- **User-facing text, a draft for the owner's review:**
+- **User-facing text, approved by the owner:**
   - Title: the question's first non-empty line, stripped; over 80 characters, its first 79 then `…`.
   - Body, four paragraphs: the question in full; `run <run> · <project> · <step> · <role>`; with options `👍 the option you pick. To add a note, comment first, then 👍 the option. To answer in your own words, comment and 👍 your own comment.`, without `Comment to answer.`; `<!-- wf:key <key> -->`.
   - Option comment: `N. <label> — <description>` (`N. <label>` when the description is null or empty), a blank line, `<!-- wf:option N -->`.
