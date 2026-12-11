@@ -288,7 +288,9 @@ class TuiDaemonTest < Minitest::Test
     assert_equal "kernel update", m.why
     assert_includes [0, 1], m.to_pause # 1 until the run pauses
     wait_for { state(r.run).state == :paused }
-    wait_for { !Wf::Daemon::Client.running?(@env) } # the daemon exits once childless
+    # The daemon exits once childless. Its socket closes before its lock is
+    # let go of, and in between which runs it holds is unknown (held: nil).
+    wait_for { !Wf::Daemon.lock_held?(Wf::Daemon::Paths.new(@env).lock) }
     assert_equal Wf::Tui::App::Machine.new(stopping: true, why: "kernel update", to_pause: 0, held: Set.new), machine
   end
 
