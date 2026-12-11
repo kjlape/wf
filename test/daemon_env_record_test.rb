@@ -379,24 +379,45 @@ class DaemonEnvRecordTest < Minitest::Test
   # Under the user unit the daemon gets the unit's environment, which
   # neither restart nor this shell changes: what changed is said, and how
   # to change it.
+  def under_unit(env, *args)
+    unit = File.join(env["HOME"], ".config", "systemd", "user", "wf-daemon.service")
+    FileUtils.mkdir_p(File.dirname(unit))
+    File.write(unit, "[Service]\n")
+    run = lambda do |*argv|
+      start_daemon(env) if argv.include?("start")
+      ["", "", Status.new(true)]
+    end
+    err = StringIO.new
+    code = Wf::Daemon::Command.new(env: env, cwd: env["HOME"], out: StringIO.new, err: err, clock: fast_clock,
+                                   bin_dir: Wf::CLI::BIN_DIR, run: run, spawn: ->(*) { flunk("spawned") },
+                                   wait: 5).call(args)
+    assert_equal 0, code, err.string
+    err.string
+  end
+
+  UNIT_SETS = "wf: the daemon's unit sets its agent variables; wf daemon install --fresh-env sets them from this shell\n"
+
   def test_under_the_unit_restart_says_what_changed_and_that_install_sets_them
     with_env do |env|
-      unit = File.join(env["HOME"], ".config", "systemd", "user", "wf-daemon.service")
-      FileUtils.mkdir_p(File.dirname(unit))
-      File.write(unit, "[Service]\n")
       last_daemon(env, { "CLAUDE_CONFIG_DIR" => "/cfg" })
-      run = lambda do |*argv|
-        start_daemon(env) if argv.include?("start")
-        ["", "", Status.new(true)]
-      end
-      err = StringIO.new
-      code = Wf::Daemon::Command.new(env: env, cwd: env["HOME"], out: StringIO.new, err: err, clock: fast_clock,
-                                     bin_dir: Wf::CLI::BIN_DIR, run: run, spawn: ->(*) { flunk("spawned") },
-                                     wait: 5).call(["restart"])
-      assert_equal 0, code, err.string
-      assert_equal "wf: the new daemon's CLAUDE_CONFIG_DIR is unset (was set); agents will use ~/.claude\n" \
-                   "wf: the daemon's unit sets its agent variables; wf daemon install sets them from this shell\n",
-                   err.string
+      assert_equal "wf: the new daemon's CLAUDE_CONFIG_DIR is unset (was set); agents will use ~/.claude\n#{UNIT_SETS}",
+                   under_unit(env, "restart")
+    end
+  end
+
+  # 05: under the unit --fresh-env changes nothing, which is said once.
+  UNIT_FRESH = "wf: --fresh-env changes nothing under the daemon's unit; " \
+               "wf daemon install --fresh-env gives it this shell's agent variables\n"
+
+  def test_under_the_unit_start_and_restart_fresh_env_point_to_install
+    with_env do |env|
+      env = env.merge("CLAUDE_CONFIG_DIR" => "/cfg")
+      last_daemon(env, { "CLAUDE_CONFIG_DIR" => "/cfg" })
+      assert_equal UNIT_FRESH, under_unit(env, "restart", "--fresh-env")
+      daemon, thread = @started.pop
+      daemon.stop
+      thread.join(5)
+      assert_equal UNIT_FRESH, under_unit(env, "start", "--fresh-env")
     end
   end
 

@@ -15,20 +15,26 @@ module Wf
       # is done waiting on runs (Stopping.waiting?).
       # A daemon it starts records its agent variables (EnvRecord); each one
       # that differs from the last daemon's record is named on err. Under the
-      # unit the daemon has the unit's, so that is said too. A detached one
-      # gets the last daemon's recorded values over this shell's (04b,
-      # owner), each kept over another of the shell's named; --fresh-env
-      # gives it the shell's.
+      # unit the daemon has the unit's, so that is said too, as is a
+      # --fresh-env there, which changes nothing. A detached one gets the
+      # last daemon's recorded values over this shell's (04b, owner), each
+      # kept over another of the shell's named; --fresh-env gives it the
+      # shell's.
       class Start
         USAGE = "usage: wf daemon start [--fresh-env]"
-        UNIT_SETS = "wf: the daemon's unit sets its agent variables; wf daemon install sets them from this shell"
+        UNIT_SETS = "wf: the daemon's unit sets its agent variables; " \
+                    "wf daemon install --fresh-env sets them from this shell"
+        UNIT_FRESH = "wf: --fresh-env changes nothing under the daemon's unit; " \
+                     "wf daemon install --fresh-env gives it this shell's agent variables"
 
         # [env, lines]: what a detached daemon starts with, and what is said
         # as it does; lines is nil when there is no record to restore. The
         # caller's env when fresh or under the unit, which fixes the
-        # daemon's environment.
+        # daemon's environment: there --fresh-env changes nothing, which is
+        # said (05).
         def self.launch(ctx, fresh:)
-          return [ctx.env, []] if fresh || ctx.systemd.installed?
+          return [ctx.env, fresh ? [UNIT_FRESH] : []] if ctx.systemd.installed?
+          return [ctx.env, []] if fresh
 
           last = EnvRecord.new(ctx.paths).read or return [ctx.env, nil]
           EnvRecord.restore(ctx.env, last, EnvRecord.patterns(ctx.env))
@@ -57,11 +63,11 @@ module Wf
 
           last = record.read
           unit = @ctx.systemd.installed?
+          env, lines = @launch || Start.launch(@ctx, fresh: !args.empty?)
+          (lines || []).each { |line| @ctx.err.puts line }
           if unit
             return 1 unless @ctx.start_unit
           else
-            env, lines = @launch || Start.launch(@ctx, fresh: !args.empty?)
-            (lines || []).each { |line| @ctx.err.puts line }
             detach(env)
           end
           return 1 unless (answer = @ctx.await_status)
