@@ -23,26 +23,25 @@ Inbox hooks took agents' questions to a GitHub issue or a Fizzy card and brought
 
 ## Appetite
 
-One cycle, a large M: about 12 to 14 slices, against 13 for inbox hooks. Steps reuse most of what inbox hooks built, at about 4 slices. Trust requests are the rest: wf has no place to keep a refused run, no record of previously trusted code, and no way to post something too long for one post. The order is steps first, released alone if trust runs over.
+One cycle, a large M, decided by the owner: steps first, released early, then trust requests. About 13 to 15 slices, against 13 for inbox hooks. Steps reuse most of what inbox hooks built, at about 4 slices. Trust requests are the rest: wf has no place to keep a refused run, no record of previously trusted code, and no way to post something too long for one post.
 
-What to cut if it's too big, in this order:
-1. Trust requests on Fizzy. Steps still go to both services; a trust request goes only to GitHub Issues.
-2. The "latest report" on a step's item, which then shows only its question.
-3. Follow-up comments: what doesn't fit one post can only be approved in wf. This changes the owner's decision 6, so it's the owner's cut to make.
+If it runs over, cut in this order:
+1. Trust requests on Fizzy (the owner's choice). Steps still go to both services; a trust request goes only to GitHub Issues.
+2. Follow-up comments: what doesn't fit one post can only be approved in wf. This changes decision 6, so it's the owner's cut to make.
 
 ## Where this sits on the roadmap
 
 - **It continues inbox hooks** (complete, 0.7.0) and reverses three of its No Gos; see below.
 - **Not Next #10 (peer to peer), #1 or #2 (signed runner events, principals).** The owner's machine still signs for a whitelisted remote person. This makes that bridge carry more weight, so it makes #2 more pressing.
-- **Not starting runs remotely.** The only run a remote person can start is one somebody already tried to start on the machine. Starting new ones is the next pitch in this line, and Next #6 (intake) is its neighbor.
-- **Sequencing: `detach`.** The branch that moves a live run into the daemon is about to merge. It changes how runs start, how the log is written, the inbox and the TUI, which this work touches too. Start after it's on master. A detached run's open step must count as the same visit to that step; test that early.
+- **Not starting runs remotely.** The only runs a remote person can start are ones somebody already tried to start on the machine. Starting new ones is the next pitch in this line, and Next #6 (intake) is its neighbor.
+- **Sequencing: `detach`.** It moves a live run into the daemon, and is now on master. It changed how runs start, how the log is written, the inbox and the TUI, which this work touches too, so start from a master that has it. A detached run's open step must count as the same visit to that step; test that early.
 
 ## What this reverses from inbox hooks
 
 | Inbox hooks said | Now |
 |---|---|
 | Doesn't forward owner steps (`waiting`), and doesn't accept remote answers to them | It does both, for a hook that opts in. `blocked`, `stale` and `paused` entries still stay local |
-| A remote identity can't do anything but answer an open question. It can't start runs | It can also answer an owner step, and trust a workflow and start the one run refused for it. It still can't dismiss, resume, stop, or start any other run |
+| A remote identity can't do anything but answer an open question. It can't start runs | It can also answer an owner step, and trust a workflow and start the runs refused for it. It still can't dismiss, resume, stop, or start any other run |
 | The only change to an event is `question.answered`'s optional `via` | An owner step's answer gains the same signed `via` |
 
 Everything else there stands: polling only, a hook covers every project, the 👍 is the send button, the event log is the only truth.
@@ -52,25 +51,37 @@ Everything else there stands: polling only, a hook covers every project, the �
 ### Decided by the owner (2026-12-11)
 
 1. **Scope: trust requests and owner steps.** Owner steps are the inbox's `waiting` entries, such as an approve or merge gate. Starting runs remotely comes later.
-2. **The whitelist is the only safeguard**, as for questions. The owner chose this, knowing the risk below, over a separate login for wf, a one-time code, or a local approval. The cycle adds no other protection.
+2. **The whitelist is the only safeguard**, as for questions. The owner chose this, knowing the risk below, over a separate login for wf, a one-time code, or a local approval. The cycle adds no other protection against it.
 3. **A trust request goes out when `wf run` is refused** because the workflow isn't trusted, with or without `--background`. Editing the file sends nothing.
-4. **One 👍 approves both.** It trusts exactly the code shown, and wf starts the refused run in the background with its original request and inputs. So the request shows what will run.
+4. **One 👍 approves both.** It trusts exactly the code shown, and wf starts the refused run (or runs, 12) in the background with its original request and inputs. So the request shows what will run.
 5. **Opt-in per hook.** A hook's `sends` setting lists what it sends. Without it, a hook sends only questions, so upgrading changes nothing.
 6. **What a trust request shows.** The workflow in full the first time, and after that what changed since the version last trusted. What doesn't fit one post continues in follow-up comments. If it's still too long, the request says so and can only be approved in wf. A request that isn't shown in full can never be approved remotely.
 7. **Out of date.** A 👍 on a request whose workflow has changed since does nothing. wf closes it as out of date and sends a new request with the current code. What's approved is always what runs.
 8. **Every owner step goes out** through a hook that sends steps, with one comment per exit. No workflow has to change.
 
+### Decided by the owner, on the draft's questions (2026-12-11)
+
+9. **Public repositories are blocked, unless a setting says otherwise.** A trust request isn't sent to a public GitHub repository unless the hook has `public_trust = "yes"`. Questions and steps aren't affected.
+10. **wf checks its own posts before trusting.** If any post of the request was edited or deleted since wf sent it, a 👍 does nothing; wf closes the request and sends it again.
+11. **👍 trusts and runs, 👎 declines**, both on one comment, posted after everything else so nothing can be approved until all of it is shown. The same whitelist applies, and the earliest completed signal wins. A decline covers every run waiting on that request, and those runs aren't asked about again until the code changes. On questions and steps a 👎 means nothing.
+12. **One request, however many runs.** Different runs refused for the same code wait on one request, and one 👍 starts them all. A later one is added to the open item as a comment of its own. The owner accepts that a run can be added after they've read the request.
+13. **Trusting the code in wf starts the waiting runs too**, right away, in the background. This goes for anything that trusts that code, even when the request couldn't be approved remotely. `wf trust` and the TUI say which runs started.
+14. **A step's item shows the run's request and the latest step's report** with its question.
+15. **A request expires after 7 days.**
+16. **One cycle**, steps first and releasable early; Fizzy trust requests are the first thing cut.
+
 ### The risk, plainly
 
 A 👍 from a whitelisted login now runs code on the owner's machine, as the owner.
 
-- **An agent can approve itself.** An agent running as the same user, with a whitelisted service login within reach (the same `gh` login, say), can ask wf to run a workflow it just edited and 👍 its own request. It can pass its own merge gate the same way. On the machine itself this is little new: an agent running unconfined as the owner can already run `wf trust`, which refuses nobody.
+- **An agent can approve itself.** An agent running as the same user, with a whitelisted service login within reach (the same `gh` login, say), can ask wf to run a workflow it just edited and 👍 its own request. It can pass its own merge gate the same way. On the machine itself this is little new: an agent running unconfined as the owner can already run `wf trust`, which refuses nobody, and then start the run itself.
 - **What's new is the reach.** Anyone holding a whitelisted login, from anywhere, can get code onto the machine: a stolen token, a lost phone, an agent in a sandbox that has the login but not the machine, or whoever runs the service.
+- **A 👍 can start more than its giver read.** A run added a moment before or after the 👍 starts with the others, and so do runs waiting on the same code in another project.
 - **Trust doesn't expire and isn't per project.** Approved code is trusted for every project from then on, and wf has no command to take it back. The scripts and prompt files a workflow uses aren't covered, so the request says so.
 
 The README says this where it explains the setting. The cycle records it in LEAKS:
 
-> **A whitelisted remote login can run code here.** With a hook that sends `trust`, a 👍 from a login on its whitelist trusts a workflow and starts a run; with `steps`, it passes an owner gate. wf checks only the login the service reports. An agent running as the same user with such a login can approve its own request. The owner chose the whitelist alone over a separate login, a one-time code or a local approval (2026-12-11). **Cost later:** high if the login leaks; principals (Next #2) should replace it with the remote person's own signature.
+> **A whitelisted remote login can run code here.** With a hook that sends `trust`, a 👍 from a login on its whitelist trusts a workflow and starts every run waiting for it, including any added after they read the request; with `steps`, it passes an owner gate. wf checks only the login the service reports. An agent running as the same user with such a login can approve its own request. The owner chose the whitelist alone over a separate login, a one-time code or a local approval (2026-12-11). **Cost later:** high if the login leaks; principals (Next #2) should replace it with the remote person's own signature.
 
 ### Turning it on
 
@@ -82,7 +93,7 @@ sends = ["questions", "steps", "trust"]
 default_repo = "example/inbox"
 ```
 
-A hook can leave questions out, for example `sends = ["trust"]`. An unknown word is a config error.
+A hook can leave questions out, for example `sends = ["trust"]`. An unknown word is a config error. Trust requests go to a public repository only with one more line, `public_trust = "yes"`; without it the request isn't sent and `wf hooks` says why.
 
 ### An owner step
 
@@ -120,7 +131,7 @@ A 👍 on an exit answers the step as `wf answer` would, with the same person's 
 ```
 $ wf run fix "add a copy-to-clipboard button"
 wf: workflow.rb is not trusted (sha256 4be1…). Review it, then run: wf trust 4be1…
-wf: or approve it in github: a request is on its way there, and an approved run starts by itself in the background
+wf: or approve it in github, where a request is on its way. Either way, this run then starts by itself in the background
 ```
 
 The command doesn't wait. It exits 1 as it does today, so scripts and agents that start runs see the same refusal. The request goes out on the next pass of the hooks:
@@ -144,42 +155,87 @@ What changed since the version you trusted on 2026-12-03:
 Trusting it lets this code run on your machine, as you, in any
 project, from now on. Scripts and other files it uses are not shown.
 
-👍 one of the two comments below. Other comments do nothing.
+To answer, react to the comment below headed "React here".
+Nothing else here counts.
 ```
 
-```
-1. Trust and run
-```
+Then any follow-up comments, and last:
 
 ```
-2. Decline
+React here
+
+👍 trust this workflow and start every run waiting here
+👎 decline
 ```
 
-The two comments come last, after any follow-ups, so there's nothing to approve until everything is on the page. The same request refused again doesn't send another. Somebody who trusts the workflow in wf before the pass sends nothing at all.
+If a different run is refused for the same code while that's open, it's added:
 
-On a 👍, wf checks that the workflow is still the code shown, trusts it, starts the run, and closes the item saying which run started. From then on that run's questions and steps come through the same hooks.
+```
+Also waiting:
 
-If the workflow name is mistyped or an input is missing, wf can only find that out after trust, because checking means running the file. The code is then trusted, no run starts, and the closing comment says why.
+  workflow   fix
+  request    rename the export menu
+  branch     main
+
+A 👍 above now starts this run too, and a 👎 declines it.
+```
+
+The same run refused again adds nothing.
+
+**On a 👍**, wf checks that its posts still say what it wrote and that the workflow is still the code shown. It then trusts the code, starts every waiting run, and closes the item saying which started. From then on those runs' questions and steps come through the same hooks.
+
+**On a 👎**, nothing is trusted and no waiting run starts. A declined run can still be run by trusting the code in wf and typing it again.
+
+**Trusting the code in wf** starts the waiting runs the same way, whether or not the request had gone out yet:
+
+```
+$ wf trust 4be1…
+wf: trusted 4be1…
+wf: r-3f2a started in the daemon (acme/storefront, fix)
+wf: follow it with: wf show r-3f2a@acme/storefront, or wf tui
+```
+
+If a workflow name is mistyped or an input is missing, wf can only find that out after trust, because checking means running the file. The code is then trusted, that run doesn't start, and the closing comment (or `wf trust`) says why.
 
 ### What will be posted
 
-Anyone who can read the issue tracker or board can read what's posted there: a workflow's whole source with its prompts, the run's request and its inputs, secrets included. It also goes out in notification emails, which can't be taken back. wf doesn't redact, since a request with something hidden can't be approved. A hook covers every project on the machine, so one client's code can reach another's board if the hook's settings map it there. The README says so beside the setting.
+Anyone who can read the issue tracker or board can read what's posted there: a workflow's whole source with its prompts, each run's request and inputs, secrets included, and steps' reports. It also goes out in notification emails, which can't be taken back. wf doesn't redact, since a request with something hidden can't be approved. A hook covers every project on the machine, so one client's code can reach another's board if the hook's settings map it there. The README says so beside the setting.
 
 ### Wording, for the owner's approval
 
-**Refusal, after today's line.** With a daemon running:
-- New: `wf: or approve it in github: a request is on its way there, and an approved run starts by itself in the background`
-- Already asked: `wf: or approve it in github: this run is already waiting there, and starts by itself in the background once approved`
-- Declined before: `wf: this was declined in github; to run it, trust it here`
-- Too many waiting: `wf: not sent to github: 5 requests from this project are already waiting`
+**Refusal, after today's line:**
+- New: `wf: or approve it in github, where a request is on its way. Either way, this run then starts by itself in the background`
+- Added to an open request: `wf: or approve it in github, where this run is being added to the waiting request. Either way, it then starts by itself in the background`
+- The same run again: `wf: this run is already waiting for that; it starts by itself in the background once the workflow is trusted, here or in github`
+- Declined before: `wf: this run was declined in github. To run it, trust the workflow, then run it again`
+- Too many waiting: `wf: 10 runs are already waiting for this workflow to be trusted, so this one is not added. Run it again once it is`
+- Too long: `wf: this run's request is too long to show in github, so it is not waiting there. Trust the workflow, then run it again`
+- No daemon, as one more line: `wf: the daemon is not running, and nothing is sent or started until it is: wf daemon start`
 
-Two hooks read `github or fizzy`. With no daemon, the first line ends instead: `...: a request goes there once the daemon runs (wf daemon start)`.
+Two hooks read `github or fizzy`.
 
-**The trust item.** Title: `Trust and run fix? (acme/storefront)`. Body as above, with these variants:
+**The trust item.** Title: `Trust and run fix? (acme/storefront)`. Body, added-run comment and "React here" comment as above, with these variants:
 - First time: `The workflow, in full:`
+- More than one run from the start: `These 2 runs were refused because their workflow isn't trusted yet:`
 - Started by an agent in a run: a line `asked by   dev, in run r-77c0`
 - Continued: `Continues in the next 2 comments.` and, on each, `Part 2 of 3`
-- Too long: `It's too long to show here, so it can't be approved here. Review it in wf, then run: wf trust <digest>`, and no comments to 👍.
+- Too long: `It's too long to show here, so it can't be approved here. Review it in wf, then run: wf trust <digest>. The run then starts by itself.`, with no "React here" comment; runs added later end with `It starts once the workflow is trusted in wf.`
+
+**A public repository**, in `wf hooks`: `not forwarded: example/inbox is public; trust requests go there only with public_trust = "yes"`
+
+**`wf trust`, after `wf: trusted <digest>`:**
+- Each run started: `wf: r-3f2a started in the daemon (acme/storefront, fix)`, then once `wf: follow it with: wf show r-3f2a@acme/storefront, or wf tui`; after several, `wf: follow them with: wf tui`
+- One that couldn't start: `wf: not started (acme/storefront, fix "rename the export menu"): <wf's reason>`
+- Code changed since: `wf: not started (acme/storefront, fix "rename the export menu"): its workflow has changed since`
+- No daemon: `wf: 2 waiting runs start once the daemon runs (wf daemon start)`
+
+It exits 0 in every case, since the trust itself worked.
+
+**The TUI.** The review screen, when runs are waiting: `trusting this starts 2 waiting runs`. The notice after `t`:
+- `trusted; started r-3f2a`
+- `trusted; started 2 runs`
+- `trusted; started 1 of 2 runs: <the first reason>`
+- `trusted; 2 runs start once the daemon runs`
 
 **The step item.** Title: the question's first line, as for questions. Body as above. Too long: `This is too long to show here, so it can't be answered here. Answer it in wf: wf answer --run <run> <exits>`.
 
@@ -189,88 +245,83 @@ Two hooks read `github or fizzy`. With no daemon, the first line ends instead: `
 - `Answered in wf.`
 - `Closed: the run ended (interrupted) before an answer.`
 
-**Closing a trust item**, new:
+**Closing a trust item.** One run:
 - `Approved via github (octocat). Started run r-3f2a.`
 - `Approved via fizzy. Started run r-3f2a.` (through another hook)
 - `Approved via github (octocat), but the run didn't start: <wf's reason>`
+- `Approved on another project's request. Started run r-3f2a.` (the same code, 👍ed there)
+- `Trusted in wf. Started run r-3f2a.`
+- `Trusted in wf, but the run didn't start: <wf's reason>`
+
+Several runs: the same openings, then a count and a line for each:
+
+```
+Approved via github (octocat). Started 2 of 3 runs.
+
+- r-3f2a: fix, "add a copy-to-clipboard button"
+- r-91be: fix, "rename the export menu"
+- not started: fxi, "raise the upload limit": no workflow :fxi
+- waiting on a new request: gated, "drop the old API": its workflow has changed since
+```
+
+The last line's kind appears only when some of the runs' checkouts have newer code. Nothing trusted:
 - `Declined via github (octocat). Nothing was trusted or started.`
-- `Trusted in wf. This run wasn't started; run it again there.`
+- `Declined via fizzy. Nothing was trusted or started.` (through another hook)
 - `Out of date: the workflow changed after this was sent. Nothing was trusted or started. A new request follows.`
 - `Out of date: the workflow changed after this was sent, to a version you already trust. Nothing was started; run it again in wf.`
+- `Edited: a post here was changed or deleted after wf sent it. Nothing was trusted or started. A new request follows.`
 - `Expired after 7 days. Nothing was trusted or started.`
 - `Closed: the project isn't where it was any more. Nothing was trusted or started.`
+
+### One question left for the owner
+
+**You type the run again after trusting it, out of habit. What happens?** Today everybody types `wf trust …`, then the run again, and scripts chain the two. Now trusting has already started it, so the second command starts a duplicate: two sets of agents building the same thing.
+- **A. The first repeat is turned away (recommended).** `wf: this run already started when the workflow was trusted: r-3f2a. Run the same command once more to start another`. It catches the habit and costs one more Enter when you mean it. It applies only while that run is live.
+- B. It starts a second run. Nothing new to learn, and the duplicate is yours to stop.
+- C. It shows the run that started and exits 0, however often it's typed. No duplicates, but the same run can't be started twice on purpose until the first ends.
 
 ### Decided while shaping
 
 Engineering choices, the owner's to overrule:
 
-- **What a request is.** A refused run's workflow name, request, inputs, project directory and exact code. The same five again is the same request; the copy of the code is kept with it.
-- **Where it waits.** With wf's own state for the user, not in a run log: it isn't a run and has no run id until it starts. `wf hooks` lists the requests waiting. `wf inbox` and the TUI don't.
-- **What's trusted is what was sent, never what's there now.** wf trusts the code it kept, and only if the project's workflow is still that code. If it changes again before the run starts, that run is refused, which makes a new request.
-- **An edit alone closes nothing.** An outdated request is replaced when somebody 👍s it or the run is refused again, so editing a workflow doesn't fill the tracker (decision 3).
-- **The run starts as if typed at the moment of approval**: same directory, the checkout as it is then, whatever its branch or uncommitted changes. The request names the branch it was asked on.
-- **One approval starts one run**, even when two hooks report a 👍 at once or wf is killed halfway. The first completed answer on any hook wins and the other items close.
-- **Starting needs the daemon.** Without one, `wf hooks poll` holds an approval, trusting nothing, until the daemon runs.
+- **One request per project and code.** Different runs of one project refused for the same code share it. A run is the same run when its workflow name, request, inputs and directory match.
+- **The same code in two projects makes two requests**, so one client's request never appears in another's tracker. Each shows what changed since the version its own project last trusted. Trust itself covers every project (decision 13), so approving either starts both projects' runs and closes both items. A decline covers only its own project's runs.
+- **Where runs wait.** With wf's own state for the user, not in a run log: a refused run has no id until it starts. They're kept only when some hook sends trust requests, so without one `wf run` and `wf trust` do exactly what they do now. `wf hooks` lists the runs waiting; `wf inbox` doesn't.
+- **Which runs a 👍 starts.** All that are waiting when wf reads it, including one refused after the 👍 was given but before the next pass. A run already declined or expired never starts.
+- **👍 and 👎 both there**: the earlier one counts, whoever gave it, and one taken back before wf reads it doesn't count. With no daemon an approval is held, and follows its author's latest choice as held answers do.
+- **What's trusted is what was sent, never what's there now.** wf trusts the code it kept. Each run is checked against its own directory, as checkouts of one project can differ: those still at that code start, the others move to a new request. If none is at that code, nothing is trusted.
+- **Trust starts a run only at the code the run was refused for.** Trusting an older or newer version in wf starts nothing. If the newer one is now in place and trusted, the old request closes as out of date.
+- **The post check** covers the item itself and every comment wf made on it, added runs included. It happens when a 👍 is read; a 👎 counts regardless. If the posts can't be read, nothing is trusted in that pass. An edit undone before wf looks can go unseen where the service keeps no edit time.
+- **An edit to the workflow alone closes nothing.** An outdated request is replaced when somebody 👍s it or a run is refused at the new code, and its waiting runs move to the new one. So editing doesn't fill the tracker (decision 3).
+- **7 days from when the request went out**, for all its runs; a resent request starts over. A run refused again after expiring is asked again. If someone deletes the item on the service, its runs go on waiting in wf until then, and another refusal sends it again.
+- **Runs start as if typed at the moment of approval**: same directory, the checkout as it is then, whatever its branch or uncommitted changes, and all at once. Runs of a workflow without worktrees share a checkout, as they would if typed together.
+- **Each waiting run starts once**, even when two hooks report a 👍 at once, wf is killed halfway, or somebody trusts the code in wf at the same moment. One that can't start isn't tried again, and doesn't hold up the others.
+- **Starting needs the daemon.** Code trusted in wf with no daemon is trusted at once, and its waiting runs start when the daemon does, if they haven't expired and the code is unchanged. A remote approval read without a daemon is held, trusting nothing.
 - **"Last trusted"** is the version this project last ran or trusted. wf keeps a copy of trusted code from now on; the first request after the upgrade falls back on the project's last run, else shows the workflow in full.
 - **Where a trust came from** is kept with it: the hook, the person and the item. It's a note, not a signature, as trust has neither today.
-- **At most 5 requests wait per project**, so an agent retrying with a new request each time can't flood the tracker.
+- **At most 10 runs wait per project**, so an agent retrying with a new request each time can't flood the tracker.
 - **Code is shown as code.** Everything that came from the workflow, the request or the inputs is displayed literally, with invisible characters made visible. Otherwise a comment could hide code from the reader, mention strangers, or pass for wf's own words.
-- **Old adapters refuse rather than cut.** Steps and trust requests use version 2 of the protocol, which says an adapter posts the text whole or refuses. An adapter that only knows version 1 already refuses version 2, and `wf hooks` shows why. Questions stay at version 1, so every existing adapter keeps working.
+- **Old adapters refuse rather than cut.** Steps and trust requests use version 2 of the protocol, which has an adapter post the text whole or refuse, report 👎s beside 👍s, add a comment to an open item, and say whether its posts still read as sent. An adapter that only knows version 1 already refuses version 2, and `wf hooks` shows why. Questions stay at version 1, so every existing adapter keeps working.
 - **A step's item follows the trust rule on length**: follow-up comments, and if it's still too long, answer it in wf. A gate often carries a diff, and half a diff shouldn't be approvable.
-- **Expiry, declining and the other open questions** below are written into the wording as recommended, and change with the answers.
+- **Only GitHub's public repositories are checked** for decision 9, each time something is posted, so one made public later is caught too. `public_trust` is the GitHub adapter's own setting.
 
 ## Rabbit Holes
 
 - **Hardening the approval.** It's tempting to detect that an agent gave the 👍, add a code, or make `wf trust` refuse agents. The owner settled on the whitelist alone. An agent running as the owner can get around anything on the machine anyway; principals are the real fix.
 - **Showing everything a workflow will run.** Scripts, prompts and the programs they call can't be listed completely. Trust covers the workflow's own Ruby today and the request says so. Widening trust is its own pitch.
 - **A richer gate page.** Pulling in diffs, test logs or screenshots to make each gate decidable leads to building a review tool. A workflow that wants more on the page says it in its step's prompt, as it can now.
-- **Queueing and scheduling refused runs.** Ordering them, or replaying them against a newer checkout, is remote run starting by another name. An approval starts one run, now.
+- **Queueing and scheduling refused runs.** Ordering them, or replaying them against a newer checkout, is remote run starting by another name. An approval starts what's waiting, now.
 - **Smart diffs.** Comparing against whichever old version gives the smallest change, or explaining the change in words, invites showing the wrong baseline. One baseline, one plain diff.
-- **A chat with the gate.** Reading "looks good, ship it" as an approval is the same trap questions avoided. Only a 👍 on an exit counts.
+- **A chat with the gate.** Reading "looks good, ship it" as an approval is the same trap questions avoided. Only a 👍 on an exit counts, or a reaction to "React here".
 
 ## No Gos
 
-- Doesn't start any run remotely but the one refused, and doesn't let a remote person change its request or inputs.
+- Doesn't start any run remotely but those refused, doesn't let a remote person change their requests or inputs, and doesn't let them approve some and not others.
 - Doesn't send `blocked`, `stale` or `paused` entries, and doesn't dismiss, resume or stop runs remotely.
 - Doesn't send anything when a workflow is edited, or when the TUI's new-run form turns an untrusted workflow away.
 - Doesn't make `wf run` wait for an approval.
-- Doesn't add any safeguard beyond the whitelist.
+- Doesn't add any safeguard against a whitelisted login being misused.
 - Doesn't take trust back, limit it to a project, or extend it to scripts.
 - Doesn't choose hooks per project or per workflow.
-- Doesn't report on the started run in its trust item.
+- Doesn't report on the started runs in their trust item.
 - Doesn't receive webhooks, and doesn't ship an adapter for any other service.
-
-## Open questions for the owner
-
-Most important first; the recommended option is marked.
-
-1. **Should a trust request ever go to a public GitHub repository?** The whole workflow, the run's request and its inputs would be readable by anyone.
-   - **A. No (recommended).** The GitHub adapter refuses a public repository for trust requests, and `wf hooks` says why. Posting private code to the world can't be undone, and the mistake is one wrong line of config.
-   - B. Yes, but only with an explicit setting in the hook.
-   - C. Yes. The README warns.
-2. **Someone who isn't on the whitelist, but can edit issues in the repository, could edit wf's post to hide the dangerous part before you read it. What then?**
-   - **A. wf checks at approval that its posts still say what it posted (recommended).** If not, the request closes as out of date and goes out again. It follows from "never approvable when not fully shown", and without it the whitelist isn't really the gate.
-   - B. Accept it, and state it as a risk. No extra work; reasonable if only you can write to the repository.
-3. **How do you say no?**
-   - **A. A second comment, "2. Decline" (recommended).** It closes the request, and that exact run isn't asked again until the code changes. One tap, the same rule as everything else, and it stops an agent that keeps retrying.
-   - B. Closing the issue or card yourself counts as no. Natural, but wf today reads nothing from an item but comments and 👍s.
-   - C. No way to say no; ignore it and it expires.
-4. **Two different runs are refused for the same untrusted code. What goes out?**
-   - **A. One request each (recommended).** Each 👍 starts the run it shows; the first also trusts the code, and the others then only start theirs. Simple and nothing is lost, though the code is posted twice.
-   - B. One request, and a 👍 starts all of them. Fewer posts, but a run can be added after you've read it.
-   - C. Only the first is asked; the second is told to try again later. Fewest posts, and the second run is forgotten again.
-5. **You trust the workflow in wf while its request is waiting. Does the refused run start?**
-   - **A. No (recommended).** The request closes. You're at the machine and about to type the run again, as everyone does now; starting it too would run it twice.
-   - B. Yes, at once.
-   - C. The request stays open, and a 👍 still starts the run.
-6. **What does a step's item show besides its question?** "Deliver it, or send it back?" can't be decided on its own.
-   - **A. The run's request and the latest step's report (recommended).** Usually enough for a yes or no, with no workflow changes.
-   - B. Only the question. The least gets posted, and workflows add what's needed to their prompts.
-   - C. Every step's latest report. The most complete, and long.
-7. **How long can a refused run wait for its 👍?**
-   - **A. 7 days, then it closes as expired (recommended).** A 👍 on a forgotten issue shouldn't start something typed a month ago.
-   - B. 1 day.
-   - C. Until it's answered.
-8. **One cycle, or two?**
-   - **A. One large cycle, steps first (recommended).** Steps can be released after about 4 slices; if trust runs over, cut from the list under Appetite.
-   - B. Two cycles: steps now, trust requests pitched again after. Safer, but a workflow edit still brings you to the machine.
