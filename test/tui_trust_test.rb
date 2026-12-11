@@ -279,8 +279,8 @@ class TuiTrustTest < Minitest::Test
   end
 
   def test_an_error_while_starting_is_a_notice
-    said = trusted_with { raise Wf::Waiting::Busy, "wf: the lock is held\e by another process\nand more" }.last
-    assert_equal "trusted; the lock is held\\u{1B} by another process", said
+    said = trusted_with { raise Wf::Waiting::Busy, "wf: the lock is held\e by another process \xFF\nand more" }.last
+    assert_equal "trusted; the lock is held\\u{1B} by another process \uFFFD", said
   end
 
   def test_trusting_with_nothing_waiting_says_what_it_always_did

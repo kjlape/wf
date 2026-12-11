@@ -63,6 +63,7 @@ module Wf
 
       # An error's first line, with what would move the cursor spelled out.
       def line(message)
+        message = message.dup.force_encoding(Encoding::UTF_8).scrub
         message.lines.first.to_s.chomp.delete_prefix("wf: ").gsub(/[\p{Cc}\p{Cf}]/) { |c| format("\\u{%X}", c.ord) }
       end
     end
