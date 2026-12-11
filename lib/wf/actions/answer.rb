@@ -3,6 +3,7 @@
 require_relative "../store"
 require_relative "../signatures"
 require_relative "../write_path"
+require_relative "via"
 require_relative "../views/support"
 require_relative "../views/inbox"
 
@@ -14,19 +15,21 @@ module Wf
     # with `key`, and appends. Returns Ok(event) or Rejected(code, message);
     # an expected rejection never raises and records nothing. Callers render
     # the message unchanged. The store carries the clock for the event's ts.
+    #
+    # via: {hook, author, url} of an answer given through a hook.
     module Answer
       Ok = Data.define(:event)
       Rejected = Data.define(:code, :message)
 
       module_function
 
-      def call(store:, run:, exit:, text:, key:)
-        Ok.new(answer(store, run, exit, text.to_s, key))
+      def call(store:, run:, exit:, text:, key:, via: nil)
+        Ok.new(answer(store, run, exit, text.to_s, key, via))
       rescue WritePath::Rejected => e
         Rejected.new(e.code, e.message)
       end
 
-      def answer(store, run, exit_name, text, key)
+      def answer(store, run, exit_name, text, key, via = nil)
         reject WritePath::ENV_MISSING, "usage: wf answer [--run <id>] <exit> [text]" if exit_name.to_s.empty?
         reject WritePath::ENV_MISSING, "wf: there is no owner key. Run: wf owner init" unless key
 
@@ -62,6 +65,7 @@ module Wf
         if (why = Projection.report_rejection(state, { "author" => Projection::OWNER, "payload" => payload }))
           reject WritePath::BAD_STATE, "wf: #{why}."
         end
+        payload["via"] = Via.payload(via) unless via.nil?
 
         begin
           store.append(run, type: "step.reported", author: Projection::OWNER,
