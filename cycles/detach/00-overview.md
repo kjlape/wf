@@ -70,7 +70,7 @@ The runner records the move (Q3), leaves `Store#hold`, and sends the daemon's ex
 
 ### Q4. The key in the run's own terminal: Ctrl-\
 
-Ctrl-\, by trapping SIGQUIT in a terminal runner. No raw mode and no reader thread; the terminal stays cooked. Ctrl-C keeps its meaning.
+Ctrl-\, by trapping SIGQUIT in a terminal runner. No raw mode and no reader thread; the terminal stays cooked. Ctrl-C keeps its meaning. The terminal sends SIGQUIT to the runner's whole process group, so the herdr and git calls the runner makes ignore it; they stay in the group, so Ctrl-C still reaches them and git can still prompt at the terminal (`lib/wf/subprocess.rb`).
 
 ### Q5. The TUI: marker and key
 

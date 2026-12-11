@@ -42,5 +42,6 @@ clock.define_singleton_method(:sleep) do |seconds|
   super(0.01) while !listed.empty? && File.exist?(ENV.fetch("STOP_FILE")) && !File.exist?(listed)
   ticks.each(&:call)
 end
-adapter = Wf::Adapters::Fake.new(script, clock: clock, post: ->(*) { 0 })
+# $WF_TEST_HERDR: the real herdr adapter, over the herdr $HERDR_BIN_PATH names.
+adapter = Wf::Adapters::Fake.new(script, clock: clock, post: ->(*) { 0 }) unless ENV.key?("WF_TEST_HERDR")
 exit Wf::CLI.start(args, env: ENV.to_h, cwd: dir, out: $stdout, err: $stderr, clock: clock, adapter: adapter)

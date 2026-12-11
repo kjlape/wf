@@ -1,0 +1,13 @@
+#!/bin/sh
+# A git for tests of a run's own terminal, first on its PATH as `git`: once
+# $HOME/hang holds a number of seconds, the next `worktree add` hangs that
+# long first, its pid in $HOME/in-flight. $HOME/real-git does the work.
+case " $* " in
+*" worktree add "*)
+  if mv "$HOME/hang" "$HOME/hung" 2>/dev/null; then
+    echo $$ > "$HOME/in-flight.tmp" && mv "$HOME/in-flight.tmp" "$HOME/in-flight"
+    sleep "$(cat "$HOME/hung")" || exit
+  fi
+  ;;
+esac
+exec "$HOME/real-git" "$@"
