@@ -268,7 +268,7 @@ default_repo = "example/inbox"  # everything else is the adapter's own settings
 "acme/storefront" = "example/inbox"
 ```
 
-`adapter` and a non-empty `whitelist` are required. `sends` lists what the hook sends: `questions` (agents' questions) and `steps` (owner steps). Every other key, and each sub-table (one level, whose keys may be quoted), goes to the adapter as it is. A hook covers every project on the machine. wf refuses a malformed table, naming its line, as it does anything else in the file it does not read.
+`adapter` and a non-empty `whitelist` are required. `sends` lists what the hook sends: `questions` (agents' questions), `steps` (owner steps) and `trust` (see [Trust requests](#trust-requests)). Every other key, and each sub-table (one level, whose keys may be quoted), goes to the adapter as it is. A hook covers every project on the machine. wf refuses a malformed table, naming its line, as it does anything else in the file it does not read.
 
 `wf hooks` lists each hook, its adapter, where the adapter was found (an absolute path, the first on `PATH`, or wf's bundled `adapters/`; your own copy on `PATH` wins) and how the hook is doing (see [When a hook fails](#when-a-hook-fails)):
 
@@ -317,6 +317,20 @@ Last, the pass closes the item of each question that has ended, with a comment s
 A stale or paused run's question has not ended: its item stays open, and an answer held for it waits. If the question ends first, the item is closed as above, and the held answer is dropped and noted under `ignored`. An item that cannot be closed makes the hook failing, and the next pass tries it again.
 
 If you delete an item on the service and the adapter can tell, wf stops tracking it: the hook's other questions carry on, the question stays open in wf and is not forwarded again, and `wf hooks` and the TUI note it once (`r-3f2a@acme/storefront: remote item deleted; no longer tracked`). An answer already held on it is still recorded. The GitHub adapter can tell (from an issue's 410 Gone, in a repository whose issues are on). The Fizzy adapter takes a card that isn't found for deleted while your login can still see the hook's board, as Fizzy says the same of a deleted card and of one your login can't see.
+
+### Trust requests
+
+With `trust` in a hook's `sends`, and an owner key, a run that `wf run` refuses because its workflow isn't trusted isn't forgotten: wf keeps it, with its request and inputs, until the workflow is trusted. The command still exits 1, and says so:
+
+```
+$ wf run fix "add a copy-to-clipboard button"
+wf: workflow.rb is not trusted (sha256 4be1…). Review it, then run: wf trust 4be1…
+wf: or approve it in github, where a request is on its way. Either way, this run then starts by itself in the background
+```
+
+Runs refused for the same code in one project wait together, at most 10 per project, for 7 days. The same run (its workflow, request, inputs and directory) waits once, and one that was declined isn't asked about again for 7 days unless the code changes. A request and inputs over 20,000 characters aren't kept. A refused `wf resume` isn't either, nor a run the TUI's form turns away.
+
+What waits is in `~/.local/state/wf/waiting/` (`$XDG_STATE_HOME`), which only you can read: the requests, with the runs' inputs as you typed them, and the code each was refused for. `rm -r` it to forget them all.
 
 ### GitHub Issues
 
