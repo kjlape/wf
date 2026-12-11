@@ -29,6 +29,10 @@ module Wf
       env.select { |name, value| !value.nil? && name.match?(re) }.sort.to_h
     end
 
+    # What a launch passes explicitly: select, less wf's own WF_* variables,
+    # which wf sets (or leaves unset) itself, whatever the whitelist says.
+    def self.launch(env, patterns) = select(env, patterns).reject { |name, _| name.start_with?("WF_") }
+
     def self.diff(before, now)
       Diff.new(changed: (before.keys & now.keys).reject { |k| before[k] == now[k] }.sort,
                unset: (before.keys - now.keys).sort, added: (now.keys - before.keys).sort)

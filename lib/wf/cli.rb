@@ -743,7 +743,8 @@ module Wf
         return Tui::StartRun.resume_via_daemon(run: t.run, root: t.store.root, cwd: t.dir, env: @env)
       end
 
-      Tui::StartRun.resume(run: t.run, cwd: t.dir, env: env, adapter: tui_adapter, bin: bin_dir)
+      Tui::StartRun.resume(run: t.run, cwd: t.dir, env: env, adapter: tui_adapter, bin: bin_dir,
+                           agent_env: project.config.agent_env)
     rescue Resume::Refused, Store::Error, Loader::Untrusted, DSL::Error, Git::Error, OwnerKey::Error => e
       Tui::StartRun::Rejected.new(message: e.message)
     end
@@ -863,7 +864,8 @@ module Wf
                                         root: project.state_root)
       end
 
-      Tui::StartRun.call(workflow: workflow, request: request, cwd: @cwd, env: @env, adapter: tui_adapter, bin: bin_dir)
+      Tui::StartRun.call(workflow: workflow, request: request, cwd: @cwd, env: @env, adapter: tui_adapter, bin: bin_dir,
+                         agent_env: project.config.agent_env)
     end
 
     # The workflow file `wf run` would load here (a path that does not exist

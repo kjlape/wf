@@ -38,6 +38,12 @@ class AgentEnvTest < Minitest::Test
     assert_equal({}, Wf::AgentEnv.select(ENV_NOW, []))
   end
 
+  # 02a: a launch never takes wf's own WF_* from the whitelist.
+  def test_a_launch_passes_the_pick_less_wfs_own_variables
+    env = { "WF_BASE" => "outer", "WF_RUN" => "r", "CLAUDE_CONFIG_DIR" => "/cfg" }
+    assert_equal({ "CLAUDE_CONFIG_DIR" => "/cfg" }, Wf::AgentEnv.launch(env, %w[WF_* CLAUDE_CONFIG_DIR]))
+  end
+
   def test_a_pattern_is_a_variable_name_with_stars
     %w[CLAUDE_CONFIG_DIR EXAMPLE_* *_TOKEN _X a1 A*B*].each { |p| assert Wf::AgentEnv.pattern?(p), p }
     ["*", "**", "", "1ABC", "A-B", "A B", "A=B", "A?", "A[B]", "A.B", "Ä"].each { |p| refute Wf::AgentEnv.pattern?(p), p.inspect }

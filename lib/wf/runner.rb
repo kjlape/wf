@@ -130,8 +130,8 @@ module Wf
       @wf_bin_dir = wf_bin_dir
       @env = env
       # The whitelisted variables (Config#agent_env) every agent gets from
-      # this environment, picked once; wf's own WF_* are never taken from it.
-      @agent_vars = AgentEnv.select(env, agent_env).reject { |k, _| k.start_with?("WF_") }
+      # this environment, picked once.
+      @agent_vars = AgentEnv.launch(env, agent_env)
       @log = log
       @poll_interval = poll_interval
       @sessions = {}
