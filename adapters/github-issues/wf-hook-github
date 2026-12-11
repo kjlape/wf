@@ -174,8 +174,9 @@ module WfHookGithub
   end
 
   def ensure_labels(repo, labels, project)
-    have = gh_json("label", "list", "--repo", repo, "--search", "wf", "--json", "name", "--limit", "1000")
-           .map { |l| l["name"] }
+    listed = gh("label", "list", "--repo", repo, "--search", "wf", "--json", "name", "--limit", "1000")
+    # gh prints nothing, not [], when no label matches.
+    have = listed.strip.empty? ? [] : WfHook.json(listed, "gh").map { |l| l["name"] }
     (labels - have).each do |label|
       color, description = label == "wf" ? [LABEL_COLOR, "A question from a wf agent"] : [PROJECT_LABEL_COLOR, "wf questions from #{project}"]
       gh("label", "create", label, "--repo", repo, "--color", color, "--description", WfHook.clip(description, chars: LABEL_DESCRIPTION_MAX), "--force")

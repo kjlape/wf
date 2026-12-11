@@ -162,6 +162,14 @@ class AdapterGithubTest < Minitest::Test
     assert_empty calls_of(calls, "label", "create")
   end
 
+  # gh prints nothing at all, not [], when no label matches --search.
+  def test_a_repository_with_no_wf_label_yet_gets_both
+    routes = [{ "argv" => %w[label list], "stdout" => "" }] + fresh_routes
+    status, result, err, calls = run_adapter(forward_request, routes)
+    assert_equal [0, URL, ""], [status, result["url"], err]
+    assert_equal ["wf", "wf:acme/storefront"], calls_of(calls, "label", "create").map { |c| c[2] }
+  end
+
   def test_a_question_without_options_posts_no_option_comments
     status, result, _, calls = run_adapter(forward_request(options: []), fresh_routes)
     assert_equal [0, { "ref" => "example/inbox#12", "url" => URL }], [status, result]
