@@ -24,7 +24,10 @@ module Wf
     # The answer is then appended only to the very log that was checked.
     module Answer
       Ok = Data.define(:event)
-      Rejected = Data.define(:code, :message)
+      # stale: what it was for is over (WritePath::Stale).
+      Rejected = Data.define(:code, :message, :stale) do
+        def initialize(code:, message:, stale: false) = super
+      end
 
       module_function
 
@@ -33,7 +36,7 @@ module Wf
       rescue Store::Moved # the log grew meanwhile: check it again
         retry
       rescue WritePath::Rejected => e
-        Rejected.new(e.code, e.message)
+        Rejected.new(e.code, e.message, e.is_a?(WritePath::Stale))
       end
 
       def answer(store, run, exit_name, text, key, via = nil, turn = nil)
@@ -50,11 +53,11 @@ module Wf
 
         state = Signatures.project(events)
         unless turn.nil? || open_visit?(events, state, turn)
-          reject WritePath::BAD_STATE, "wf: step #{visited(events, turn) || state.step} is no longer waiting for that answer in run #{run}."
+          reject_stale "wf: step #{visited(events, turn) || state.step} is no longer waiting for that answer in run #{run}."
         end
         bound = state.principals[Projection::OWNER]
         unless state.running? && state.turn_open && state.turn_role == Projection::OWNER && bound && !state.report
-          reject WritePath::BAD_STATE, "wf: no owner step is waiting for an answer in run #{run}#{" (it is #{state.state})" unless state.running?}."
+          reject_stale "wf: no owner step is waiting for an answer in run #{run}#{" (it is #{state.state})" unless state.running?}."
         end
         unless key.key_id == bound
           reject WritePath::NOT_ALLOWED, "wf: your owner key #{key.key_id} is not the key bound to run #{run} (#{bound})."
@@ -120,10 +123,12 @@ module Wf
                "wf: nothing was recorded."
       end
 
-      def reject(code, *lines)
+      def reject(code, *lines, as: WritePath::Rejected)
         lines << "wf: nothing was recorded." if lines.size == 1
-        raise WritePath::Rejected.new(code, lines.join("\n"))
+        raise as.new(code, lines.join("\n"))
       end
+
+      def reject_stale(*lines) = reject(WritePath::BAD_STATE, *lines, as: WritePath::Stale)
     end
   end
 end

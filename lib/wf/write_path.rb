@@ -35,6 +35,9 @@ module Wf
         super(message)
       end
     end
+    # What an answer or a reply was for is over: the owner's step, or the
+    # question, waits for it no longer.
+    Stale = Class.new(Rejected)
 
     def initialize(env:, clock: Clock.new)
       @env = env
