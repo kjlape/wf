@@ -25,6 +25,10 @@ module Wf
       dirs.map { |d| File.join(d, adapter) }.find { |path| runnable?(path) }
     end
 
+    # An error as a hook's reason for failing: its message's first line, in
+    # UTF-8 as the state file takes it.
+    def self.reason(error) = error.message.dup.force_encoding("UTF-8").scrub.lines.first.to_s.strip
+
     def self.runnable?(path) = File.file?(path) && File.executable?(path)
   end
 end

@@ -74,8 +74,8 @@ module Wf
           refused = "; not forwarded: #{pass.not_forwarded.join(", ")}" if pass.not_forwarded.any?
           @out.puts "#{h.name.ljust(width)}  forwarded #{pass.forwarded}#{refused}"
           true
-        rescue Failed => e
-          @out.puts "#{h.name.ljust(width)}  failing: #{e.message}"
+        rescue StandardError => e # one the pass did not foresee does not stop the next hook
+          @out.puts "#{h.name.ljust(width)}  failing: #{Hooks.reason(e)}"
           false
         end
         ok.all? ? 0 : 1

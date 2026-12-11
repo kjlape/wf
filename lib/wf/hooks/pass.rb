@@ -26,7 +26,8 @@ module Wf
         @refused = {}
       end
 
-      # Raises Failed after recording it on the hook's state.
+      # Raises Failed, or any error the pass did not foresee, after recording it
+      # on the hook's state.
       def run
         failure = nil
         State.with(@hook.name, @env) do |state|
@@ -35,9 +36,9 @@ module Wf
           Poll.new(@hook, state: state, call: @call, clock: @clock, key: @key, now: now).run
           state.polled!(now)
           state.ok!
-        rescue Failed => e
+        rescue StandardError => e
           failure = e
-          state.failed!(e.message, now)
+          state.failed!(Hooks.reason(e), now)
         end
         raise failure if failure
 

@@ -97,7 +97,7 @@ module Wf
         @interval
       rescue StandardError => e
         delay = [@interval * (2**(@failures[hook.name] += 1)), @cap].min
-        say "#{hook.name} failing: #{e.message.lines.first.to_s.strip} (next try in #{delay}s)"
+        say "#{hook.name} failing: #{Hooks.reason(e)} (next try in #{delay}s)"
         delay
       end
 
