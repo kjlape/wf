@@ -573,7 +573,7 @@ module Wf
     # or to Actions::Reply when kind is :reply.
     # pick: the option a reply picked (its label), nil for a plain reply or
     # other.
-    # opened_by: the form's (the visit the answer is for).
+    # opened_by: the form's (the visit or the question the answer is for).
     App::Submit = Data.define(:run, :exit, :text, :kind, :pick, :opened_by) do
       def initialize(run:, exit:, text:, kind: :answer, pick: nil, opened_by: nil) = super
     end
