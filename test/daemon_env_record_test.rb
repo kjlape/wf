@@ -69,6 +69,41 @@ class DaemonEnvRecordTest < Minitest::Test
     end
   end
 
+  # 04b: a record whose env is not names to strings, or whose patterns are
+  # not strings, is no record: restart would otherwise spawn with it, and
+  # fail, after it had stopped the old daemon.
+  def test_a_record_with_values_or_names_that_are_not_strings_is_no_record
+    with_env do |env|
+      paths = Wf::Daemon::Paths.new(env).prepare!
+      [{ "env" => { "X" => 1 }, "patterns" => [] }, { "env" => { "X" => nil }, "patterns" => [] },
+       { "env" => { "X" => ["a"] }, "patterns" => [] }, { "env" => {}, "patterns" => [1] },
+       { "env" => [], "patterns" => [] }, []].each do |h|
+        File.write(paths.agent_env, JSON.generate(h.is_a?(Hash) ? h.merge("pid" => 1) : h))
+        assert_nil record(env).read, h.inspect
+      end
+    end
+  end
+
+  # 04b: wf's own and the mux's variables are dropped from a record as it is
+  # read, so a restore never gives them back.
+  def test_a_records_reserved_variables_are_dropped_as_it_is_read
+    with_env do |env|
+      Wf::Daemon::Paths.new(env).prepare!
+      record(env).write!(pid: 42, patterns: %w[CLAUDE_CONFIG_DIR],
+                         env: { "CLAUDE_CONFIG_DIR" => "/cfg", "WF_RUN" => "r", "PATH" => "/bin", "XDG_STATE_HOME" => "/s" })
+      assert_equal({ "CLAUDE_CONFIG_DIR" => "/cfg" }, record(env).read["env"])
+    end
+  end
+
+  def test_a_failed_write_leaves_no_temp_file
+    with_env do |env|
+      paths = Wf::Daemon::Paths.new(env).prepare!
+      FileUtils.mkdir_p(paths.agent_env) # the rename onto a directory fails
+      assert_raises(SystemCallError) { record(env).write!(pid: 1, patterns: [], env: {}) }
+      assert_equal ["agent-env.json"], Dir.children(paths.dir).grep(/agent-env/)
+    end
+  end
+
   # 03: a record written before mux variables were reserved never gives
   # them back to a restart, start's comparison or status.
   def test_a_records_mux_variables_are_dropped_as_it_is_read
@@ -128,15 +163,66 @@ class DaemonEnvRecordTest < Minitest::Test
     record(env).write!(pid: 1, patterns: ["CLAUDE_CONFIG_DIR"], env: vars)
   end
 
-  def test_start_names_what_changed_from_the_last_daemons_record
+  KEPT = "wf: kept the last daemon's CLAUDE_CONFIG_DIR (this shell's differs; --fresh-env takes it)\n"
+
+  def test_start_fresh_env_names_what_changed_from_the_last_daemons_record
     with_env do |env|
       last_daemon(env, { "CLAUDE_CONFIG_DIR" => "/cfg" })
-      code, out, err = daemon(env, "start")
+      code, out, err = daemon(env, "start", "--fresh-env")
       assert_equal 0, code, err
       assert_equal "wf: the daemon is running (wf #{Wf::VERSION}, pid #{Process.pid})\n", out
       assert_equal "wf: the new daemon's CLAUDE_CONFIG_DIR is unset (was set); agents will use ~/.claude\n", err
-      refute @spawned.key?("CLAUDE_CONFIG_DIR"), "start uses the caller's environment"
+      refute @spawned.key?("CLAUDE_CONFIG_DIR"), "--fresh-env uses the caller's environment"
       assert_equal({}, record(env).read["env"])
+    end
+  end
+
+  # 04b (owner): start restores as restart does. A shell that lacks a
+  # recorded variable is the case restoring is for, so nothing is said.
+  def test_start_restores_the_last_daemons_values_into_a_shell_that_lacks_them
+    with_env do |env|
+      last_daemon(env, { "CLAUDE_CONFIG_DIR" => "/cfg" })
+      code, _, err = daemon(env, "start")
+      assert_equal 0, code, err
+      assert_equal "", err
+      assert_equal "/cfg", @spawned["CLAUDE_CONFIG_DIR"]
+      assert_equal({ "CLAUDE_CONFIG_DIR" => "/cfg" }, record(env).read["env"])
+    end
+  end
+
+  # 04b (owner): a recorded value kept over the shell's is named, never its
+  # value; one the shell has the same says nothing.
+  def test_start_names_each_recorded_value_it_keeps_over_the_shells
+    with_env do |env|
+      config(env, %([agents]\nenv = ["EXAMPLE_*"]\n))
+      last_daemon(env, { "CLAUDE_CONFIG_DIR" => "/cfg", "EXAMPLE_USER" => "u" })
+      code, _, err = daemon(env.merge("CLAUDE_CONFIG_DIR" => "/secret-elsewhere", "EXAMPLE_USER" => "u"), "start")
+      assert_equal 0, code, err
+      assert_equal KEPT, err
+      assert_equal "/cfg", @spawned["CLAUDE_CONFIG_DIR"]
+    end
+  end
+
+  # 04b (owner): a recorded variable the config's whitelist no longer
+  # matches is not restored.
+  def test_a_recorded_variable_no_longer_whitelisted_is_not_restored
+    with_env do |env|
+      Wf::Daemon::Paths.new(env).prepare!
+      record(env).write!(pid: 1, patterns: %w[CLAUDE_CONFIG_DIR EXAMPLE_*],
+                         env: { "CLAUDE_CONFIG_DIR" => "/cfg", "EXAMPLE_TOKEN" => "t" })
+      code, _, err = daemon(env, "start")
+      assert_equal 0, code, err
+      refute @spawned.key?("EXAMPLE_TOKEN")
+      assert_equal "/cfg", @spawned["CLAUDE_CONFIG_DIR"]
+      assert_equal "wf: the new daemon's EXAMPLE_TOKEN is unset (was set)\n", err
+    end
+  end
+
+  def test_start_usage_names_fresh_env
+    with_env do |env|
+      code, _, err = daemon(env, "start", "--bogus")
+      assert_equal 64, code
+      assert_equal "usage: wf daemon start [--fresh-env]\n", err
     end
   end
 
@@ -153,12 +239,25 @@ class DaemonEnvRecordTest < Minitest::Test
     end
   end
 
+  # The repro: a restart from a shell without CLAUDE_CONFIG_DIR left agents
+  # logged out.
+  def test_restart_from_a_shell_that_lacks_a_recorded_variable_gives_the_new_daemon_its_value
+    with_env do |env|
+      last_daemon(env, { "CLAUDE_CONFIG_DIR" => "/cfg" })
+      code, _, err = daemon(env, "restart")
+      assert_equal 0, code, err
+      assert_equal "", err
+      assert_equal "/cfg", @spawned["CLAUDE_CONFIG_DIR"]
+      assert_equal({ "CLAUDE_CONFIG_DIR" => "/cfg" }, record(env).read["env"])
+    end
+  end
+
   def test_restart_starts_the_new_daemon_with_the_recorded_values
     with_env do |env|
       last_daemon(env, { "CLAUDE_CONFIG_DIR" => "/cfg" })
       code, out, err = daemon(env.merge("CLAUDE_CONFIG_DIR" => "/elsewhere"), "restart")
       assert_equal 0, code, err
-      assert_equal "", err
+      assert_equal KEPT, err
       assert_match(/^wf: the daemon is on wf /, out)
       assert_equal "/cfg", @spawned["CLAUDE_CONFIG_DIR"]
       assert_equal({ "CLAUDE_CONFIG_DIR" => "/cfg" }, record(env).read["env"])
@@ -177,6 +276,19 @@ class DaemonEnvRecordTest < Minitest::Test
 
   def test_restart_without_a_record_uses_the_callers_and_says_so
     with_env do |env|
+      code, _, err = daemon(env.merge("CLAUDE_CONFIG_DIR" => "/cfg"), "restart")
+      assert_equal 0, code, err
+      assert_equal "wf: no record of the last daemon's agent variables; the new daemon gets this shell's\n", err
+      assert_equal "/cfg", @spawned["CLAUDE_CONFIG_DIR"]
+    end
+  end
+
+  # 04b: a corrupt record is read (and refused) before the stop, so the
+  # new daemon still starts, with this shell's.
+  def test_restart_with_a_corrupt_record_starts_the_new_daemon_with_the_callers
+    with_env do |env|
+      Wf::Daemon::Paths.new(env).prepare!
+      File.write(Wf::Daemon::Paths.new(env).agent_env, %({"pid":1,"patterns":[],"env":{"CLAUDE_CONFIG_DIR":1}}\n))
       code, _, err = daemon(env.merge("CLAUDE_CONFIG_DIR" => "/cfg"), "restart")
       assert_equal 0, code, err
       assert_equal "wf: no record of the last daemon's agent variables; the new daemon gets this shell's\n", err

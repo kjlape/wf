@@ -15,20 +15,34 @@ module Wf
       # is done waiting on runs (Stopping.waiting?).
       # A daemon it starts records its agent variables (EnvRecord); each one
       # that differs from the last daemon's record is named on err. Under the
-      # unit the daemon has the unit's, so that is said too.
+      # unit the daemon has the unit's, so that is said too. A detached one
+      # gets the last daemon's recorded values over this shell's (04b,
+      # owner), each kept over another of the shell's named; --fresh-env
+      # gives it the shell's.
       class Start
+        USAGE = "usage: wf daemon start [--fresh-env]"
         UNIT_SETS = "wf: the daemon's unit sets its agent variables; wf daemon install sets them from this shell"
 
-        # env: what a detached daemon is started with, the caller's unless
-        # restart restores the last daemon's agent variables.
-        def initialize(ctx, env: ctx.env)
+        # [env, lines]: what a detached daemon starts with, and what is said
+        # as it does; lines is nil when there is no record to restore. The
+        # caller's env when fresh or under the unit, which fixes the
+        # daemon's environment.
+        def self.launch(ctx, fresh:)
+          return [ctx.env, []] if fresh || ctx.systemd.installed?
+
+          last = EnvRecord.new(ctx.paths).read or return [ctx.env, nil]
+          EnvRecord.restore(ctx.env, last, EnvRecord.patterns(ctx.env))
+        end
+
+        # launch: restart's Start.launch, worked out before its stop.
+        def initialize(ctx, launch: nil)
           @ctx = ctx
-          @env = env
+          @launch = launch
         end
 
         def call(args)
-          unless args.empty?
-            @ctx.err.puts "usage: wf daemon start"
+          unless args.empty? || args == ["--fresh-env"]
+            @ctx.err.puts USAGE
             return 64
           end
           answer = @ctx.status
@@ -46,7 +60,9 @@ module Wf
           if unit
             return 1 unless @ctx.start_unit
           else
-            detach
+            env, lines = @launch || Start.launch(@ctx, fresh: !args.empty?)
+            (lines || []).each { |line| @ctx.err.puts line }
+            detach(env)
           end
           return 1 unless (answer = @ctx.await_status)
 
@@ -89,10 +105,10 @@ module Wf
         end
 
         # `wf daemon run` in its own process group, its output to daemon.log.
-        def detach
+        def detach(env)
           paths = @ctx.paths.prepare!
           File.open(paths.log, "a") do |log|
-            @ctx.spawn.call(@env, *@ctx.wf_argv, "daemon", "run", pgroup: true, chdir: paths.dir,
+            @ctx.spawn.call(env, *@ctx.wf_argv, "daemon", "run", pgroup: true, chdir: paths.dir,
                                                                   in: File::NULL, out: log, err: log)
           end
         end

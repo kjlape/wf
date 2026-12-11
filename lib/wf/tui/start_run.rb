@@ -31,7 +31,7 @@ module Wf
       # The run's tab env: ENV_KEYS over the whitelisted variables
       # (Config#agent_env), so the run's agents get the TUI's, not whatever
       # the mux keeps (agent env 02a).
-      def tab_env(env, agent_env) = AgentEnv.launch(env, agent_env).merge(env.slice(*ENV_KEYS))
+      def tab_env(env, agent_env) = AgentEnv.select(env, agent_env).merge(env.slice(*ENV_KEYS))
 
       # App::Workflows from loading workflow.rb as `wf run` does: its
       # workflows in file order and the inputs each declares, untrusted, or

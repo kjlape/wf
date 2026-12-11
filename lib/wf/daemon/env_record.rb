@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "fileutils"
 require "json"
 require "securerandom"
 require_relative "../agent_env"
@@ -21,6 +22,17 @@ module Wf
         Config.load(env).agent_env
       rescue Config::Error
         AgentEnv::ALWAYS
+      end
+
+      # What a detached daemon starts with when it restores (04b, owner):
+      # env with the record's values over it, those the whitelist
+      # (patterns, the config's now) still matches; and a line for each it
+      # keeps over another value of env's, by name. A name env lacks is
+      # what restoring is for, so is not said.
+      def self.restore(env, record, patterns)
+        kept = AgentEnv.select(record["env"], patterns)
+        over = kept.select { |name, value| env.key?(name) && env[name] != value }.keys
+        [env.merge(kept), over.map { |n| "wf: kept the last daemon's #{n} (this shell's differs; --fresh-env takes it)" }]
       end
 
       # One line per variable that differs between two records' env, in
@@ -53,11 +65,14 @@ module Wf
         @paths = paths
       end
 
-      # The record, or nil when there is none or it can't be read. Its env
-      # never has a RESERVED variable, which one written before 03 might.
+      # The record, or nil when there is none or it can't be read: its env
+      # must be names to strings and its patterns strings, as a restart
+      # spawns with them once the old daemon is stopped. Its env never has a
+      # RESERVED variable, which one written before 03 or 04b might.
       def read
         h = JSON.parse(File.read(@paths.agent_env))
-        return unless h.is_a?(Hash) && h["env"].is_a?(Hash) && h["patterns"].is_a?(Array)
+        return unless h.is_a?(Hash) && strings?(h["env"]) && h["patterns"].is_a?(Array) &&
+                      h["patterns"].all?(String)
 
         h.merge("env" => AgentEnv.unreserved(h["env"]))
       rescue SystemCallError, JSON::ParserError
@@ -70,6 +85,8 @@ module Wf
           f.write("#{JSON.generate("pid" => pid, "patterns" => patterns, "env" => env)}\n")
         end
         File.rename(tmp, @paths.agent_env)
+      ensure
+        FileUtils.rm_f(tmp) if tmp
       end
 
       # What a daemon started with env records.
@@ -77,6 +94,10 @@ module Wf
         patterns = EnvRecord.patterns(env)
         write!(pid: pid, patterns: patterns, env: AgentEnv.select(env, patterns))
       end
+
+      private
+
+      def strings?(env) = env.is_a?(Hash) && env.all? { |k, v| k.is_a?(String) && v.is_a?(String) }
     end
   end
 end
