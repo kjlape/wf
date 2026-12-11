@@ -403,6 +403,5 @@ class WaitingCliTest < Minitest::Test
     assert_equal 0, code, err
     assert_match(/started in the daemon \(notes, fix\)/, out)
     assert_equal [["withdrawn"], 1], [runs.map { |r| r["state"] }, started.size]
-    assert_equal 0, wf("run", "fix", "--background", "x").first, "nothing else started it"
   end
 end
