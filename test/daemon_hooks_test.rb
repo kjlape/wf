@@ -136,6 +136,26 @@ class DaemonHooksTest < Minitest::Test
     end
   end
 
+  def test_answers_held_and_closed_are_logged_in_wf_hooks_polls_words
+    asked("alpha", "r-1")
+    at = "2026-12-10T10:0"
+    signals = [{ "key" => "r-1:6@alpha", "kind" => "comment", "id" => "c1", "author" => "octocat", "text" => "Tabs",
+                 "at" => "#{at}0:00Z", "option" => nil }]
+    live("alpha", "r-1") do
+      start_loop
+      assert_equal 30, @sleeper.next_delay
+    end
+    script("poll" => { "signals" => signals })
+    @sleeper.go
+    assert_equal 30, @sleeper.next_delay
+    assert_equal "wf: hooks: fake held 1", lines.last
+    live("alpha", "r-1") do
+      @sleeper.go
+      assert_equal 30, @sleeper.next_delay
+    end
+    assert_equal ["wf: hooks: fake forwarded 1", "wf: hooks: fake held 1", "wf: hooks: fake answered 1, closed 1"], lines
+  end
+
   def test_a_failing_adapter_backs_off_to_300s_and_a_success_returns_to_30s
     asked("alpha", "r-1")
     script("forward" => { "exit" => 3, "stderr" => "gh: not authenticated" })

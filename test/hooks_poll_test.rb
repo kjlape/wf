@@ -88,7 +88,7 @@ class HooksPollTest < Minitest::Test
     asked
     wf_poll # forwards; nothing to poll yet
     signals(*option_comments, comment("c1", "octocat", "02:00", text: "and fix .editorconfig"), up("o1", "octocat", "03:00"))
-    assert_equal [0, "fake  forwarded 0, closed 1\n", ""], wf_poll
+    assert_equal [0, "fake  forwarded 0, answered 1, closed 1\n", ""], wf_poll
 
     assert_equal [{ "key" => KEY, "ref" => "fake:#{KEY}" }], polls.last["items"]
     answer, = answers
@@ -137,7 +137,7 @@ class HooksPollTest < Minitest::Test
     wf_poll
     signals(*option_comments, up("o2", "octocat", "03:00"))
     @clock.sleep(60)
-    assert_equal [0, "fake  forwarded 0\n", ""], wf_poll(live: false)
+    assert_equal [0, "fake  forwarded 0, held 1\n", ""], wf_poll(live: false)
     assert_empty answers
     assert_equal({ "text" => "", "pick" => 2, "via" => { "hook" => "fake", "author" => "octocat", "url" => URL },
                    "at" => "2026-12-10T10:03:00Z" }, state.items[KEY]["pending"])
@@ -192,6 +192,34 @@ class HooksPollTest < Minitest::Test
     signals(*option_comments, *(1..25).map { |n| up("o1", "mallory#{n}", format("03:%02d", n)) })
     wf_poll
     assert_equal (6..25).map { |n| "mallory#{n}" }, state.ignored.map { |i| i["author"] }
+  end
+
+  # -- what a pass says it did --
+
+  def test_an_answer_recorded_in_this_pass_is_counted
+    asked
+    wf_poll
+    signals(*option_comments, up("o1", "octocat", "03:00"))
+    assert_equal [0, "fake  forwarded 0, answered 1, closed 1\n", ""], wf_poll
+    assert_equal [0, "fake  forwarded 0\n", ""], wf_poll
+  end
+
+  def test_an_answer_newly_held_is_counted_once_and_as_answered_when_recorded
+    asked
+    wf_poll
+    signals(*option_comments, up("o1", "octocat", "03:00"))
+    assert_equal "fake  forwarded 0, held 1\n", wf_poll(live: false)[1]
+    assert_equal "fake  forwarded 0\n", wf_poll(live: false)[1]
+    assert_equal "fake  forwarded 0, answered 1, closed 1\n", wf_poll[1]
+  end
+
+  def test_the_counts_come_in_order_and_those_above_0_only
+    hook = Wf::Hooks::Hook.new(name: "fake", adapter: FAKE, whitelist: %w[octocat], settings: {})
+    pass = Wf::Hooks::Pass.new(hook, env: @env, clock: @clock, key: @key)
+    assert_equal ["forwarded 0", ""], [pass.did(always: "forwarded"), pass.did]
+    pass.counts.update("closed" => 1, "held" => 1, "answered" => 2)
+    assert_equal "forwarded 0, answered 2, held 1, closed 1", pass.did(always: "forwarded")
+    assert_equal "answered 2, held 1, closed 1", pass.did
   end
 
   # Fizzy's 👍 has no time: its at is the poll's, flagged at_is_poll_time, and

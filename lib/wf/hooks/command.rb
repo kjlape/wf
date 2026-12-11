@@ -11,8 +11,10 @@ module Wf
                                                     one's adapter is and its health; exit 1 if any
                                                     hook is failing
         wf hooks poll                               one pass of every hook: forward the owner's open
-                                                    questions; exit 1 if any hook failed (a question
-                                                    not forwarded is not a failure)
+                                                    questions, record the answers given there and
+                                                    close the items of questions that ended; exit 1
+                                                    if any hook failed (a question not forwarded is
+                                                    not a failure)
       TEXT
 
       # bundled: where wf's own adapters are (tests pass a temp dir).
@@ -72,8 +74,7 @@ module Wf
         ok = config.hooks.map do |h|
           pass = Pass.new(h, env: @env, clock: @clock, key: key, bundled: @bundled).run
           refused = "; not forwarded: #{pass.not_forwarded.join(", ")}" if pass.not_forwarded.any?
-          closed = ", closed #{pass.closed}" if pass.closed.positive?
-          @out.puts "#{h.name.ljust(width)}  forwarded #{pass.forwarded}#{closed}#{refused}"
+          @out.puts "#{h.name.ljust(width)}  #{pass.did(always: "forwarded")}#{refused}"
           true
         rescue StandardError => e # one the pass did not foresee does not stop the next hook
           @out.puts "#{h.name.ljust(width)}  failing: #{Hooks.reason(e)}"

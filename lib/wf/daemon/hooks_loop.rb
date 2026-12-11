@@ -93,16 +93,13 @@ module Wf
         say "#{hook.name} ok again" if @failures[hook.name].positive?
         @failures[hook.name] = 0
         refused(hook, pass.not_forwarded.sort)
-        say "#{hook.name} #{did(pass)}" unless did(pass).empty?
+        say "#{hook.name} #{pass.did}" unless pass.did.empty? # nothing for an idle pass
         @interval
       rescue StandardError => e
         delay = [@interval * (2**(@failures[hook.name] += 1)), @cap].min
         say "#{hook.name} failing: #{Hooks.reason(e)} (next try in #{delay}s)"
         delay
       end
-
-      # What a pass did, as "forwarded 1"; empty for an idle pass.
-      def did(pass) = { "forwarded" => pass.forwarded }.select { |_, n| n.positive? }.map { |what, n| "#{what} #{n}" }.join(", ")
 
       # Logs the reasons questions were not forwarded when they differ from
       # the last pass's.

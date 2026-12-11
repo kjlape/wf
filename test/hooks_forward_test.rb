@@ -231,7 +231,7 @@ class HooksForwardTest < Minitest::Test
                                        Wf::Hooks::Call.call(h, verb, body, env: @env)
                                      })
     live([%w[alpha r-1], %w[beta r-2]]) { pass.run }
-    assert_equal [1, ["no repo for alpha"]], [pass.forwarded, pass.not_forwarded]
+    assert_equal [1, ["no repo for alpha"]], [pass.counts["forwarded"], pass.not_forwarded]
     assert_equal ["r-2:6@beta"], state.items.keys
     assert_equal({ "r-1:6@alpha" => "no repo for alpha" }, state.not_forwarded)
     assert_equal [nil, nil], [state.error, state.failing_since]

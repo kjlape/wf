@@ -12,7 +12,9 @@ module Wf
     # A question the adapter refuses ({error} for forward) is only not
     # forwarded: the hook is not failing for it, and the next pass tries again.
     class Pass
-      attr_reader :forwarded, :closed
+      # What the pass did: {"forwarded" => n, ...}, in the order #did says it.
+      # answered: answers recorded in this pass; held: those newly held in it.
+      attr_reader :counts
 
       # key: the owner key; only questions of runs bound to it go out.
       # call: Call.call by default (tests pass a stand-in).
@@ -22,8 +24,7 @@ module Wf
         @clock = clock
         @key = key
         @call = ->(verb, body) { call.call(hook, verb, body, env: env, timeout: timeout, bundled: bundled) }
-        @forwarded = 0
-        @closed = 0
+        @counts = { "forwarded" => 0, "answered" => 0, "held" => 0, "closed" => 0 }
         @refused = {}
       end
 
@@ -34,8 +35,9 @@ module Wf
         State.with(@hook.name, @env) do |state|
           @state = state
           forward
-          Poll.new(@hook, state: state, call: @call, clock: @clock, key: @key, now: now).run
-          @closed = Close.new(@hook, state: state, call: @call, clock: @clock, now: now).run.closed
+          polled = Poll.new(@hook, state: state, call: @call, clock: @clock, key: @key, now: now).run
+          @counts.update("answered" => polled.answered, "held" => polled.held)
+          @counts["closed"] = Close.new(@hook, state: state, call: @call, clock: @clock, now: now).run.closed
           state.polled!(now)
           state.ok!
         rescue StandardError => e
@@ -45,6 +47,11 @@ module Wf
         raise failure if failure
 
         self
+      end
+
+      # The counts above 0, and the one always said, as "forwarded 1, closed 1".
+      def did(always: nil)
+        @counts.select { |what, n| n.positive? || what == always }.map { |what, n| "#{what} #{n}" }.join(", ")
       end
 
       # This pass's reasons for not forwarding a question, each once.
@@ -64,7 +71,7 @@ module Wf
 
           result = @call.call("forward", { question: question })
           @state.forwarded!(key, root: root, ref: result["ref"], url: result["url"], at: now)
-          @forwarded += 1
+          @counts["forwarded"] += 1
         rescue Refused => e
           @refused[key] = e.message
         end

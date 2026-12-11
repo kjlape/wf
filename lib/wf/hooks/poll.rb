@@ -19,6 +19,9 @@ module Wf
       CLOSED = "the question was already closed"
       HELD = "an answer is already held"
 
+      # Answers recorded, and answers newly held, by this run.
+      attr_reader :answered, :held
+
       def initialize(hook, state:, call:, clock:, key:, now:)
         @hook = hook
         @state = state
@@ -26,16 +29,19 @@ module Wf
         @clock = clock
         @key = key
         @now = now
+        @answered = 0
+        @held = 0
       end
 
       # A refused poll ({error}) is the hook failing: Refused propagates.
       def run
         open = @state.items.reject { |_, item| item["closed_at"] }
-        return if open.empty?
+        return self if open.empty?
 
         result = @call.call("poll", { items: open.map { |key, item| { key: key, ref: item["ref"] } } })
         signals = Array(result["signals"]).filter_map { |s| checked(s) }.group_by { |s| s["key"] }
         open.each { |key, item| item_pass(key, item, first_seen(item, signals.fetch(key, []))) }
+        self
       end
 
       private
@@ -123,15 +129,22 @@ module Wf
       # Records the answer if its run is live, else holds it on the item. A
       # refusal is noted by its first line, unless the run just stopped.
       def record(store, run, key, item, held, id)
-        return item["pending"] = held unless store.live?(run)
+        return hold(item, held) unless store.live?(run)
 
         result = Actions::Reply.call(store: store, run: run, text: held["text"], key: @key, pick: held["pick"],
                                      via: held["via"])
         refused = result.is_a?(Actions::Reply::Rejected)
-        return item["pending"] = held if refused && !store.live?(run)
+        return hold(item, held) if refused && !store.live?(run)
 
         item.delete("pending")
-        note(key, id, held.dig("via", "author"), result.message.lines.first.strip) if refused
+        return @answered += 1 unless refused
+
+        note(key, id, held.dig("via", "author"), result.message.lines.first.strip)
+      end
+
+      def hold(item, held)
+        @held += 1 unless item["pending"]
+        item["pending"] = held
       end
 
       def note(key, id, author, why) = @state.noted?(key, id) || @state.ignore!(key, id, author: author, why: why, at: @now)
