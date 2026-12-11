@@ -2,6 +2,7 @@
 
 require "test_helper"
 require "open3"
+require "pty"
 
 # Cycle detach 07: wf run in a terminal says how to move the run to the
 # daemon; the same command as a daemon child (WF_DAEMON_CHILD) does not.
@@ -18,7 +19,8 @@ class DetachHintTest < Minitest::Test
     end
   RUBY
 
-  def wf_run(extra_env = {})
+  # stdin: what wf run reads its terminal from; no tty unless a test says so.
+  def wf_run(extra_env = {}, stdin: StringIO.new)
     with_tmp do |tmp|
       env = { "XDG_STATE_HOME" => File.join(tmp, "s"), "XDG_CONFIG_HOME" => File.join(tmp, "c"), "HOME" => tmp,
               "PATH" => ENV.fetch("PATH"), **GIT_ENV }
@@ -32,21 +34,34 @@ class DetachHintTest < Minitest::Test
       Wf::Trust.from_env(env).trust!(Wf::Loader.digest(WORKFLOW))
       err = StringIO.new
       clock = Wf::FakeClock.new
-      code = Wf::CLI.start(%w[run fix x], env: env.merge(extra_env), cwd: repo, out: StringIO.new, err: err, clock: clock,
-                                          adapter: Wf::Adapters::Fake.new({}, clock: clock, post: ->(*) { 0 }))
+      code = Wf::CLI.start(%w[run fix x], env: env.merge(extra_env), cwd: repo, stdin: stdin, out: StringIO.new,
+                                          err: err, clock: clock, adapter: Wf::Adapters::Fake.new({}, clock: clock, post: ->(*) { 0 }))
       yield code, err.string, err.string[/\br-\h+/]
     end
   end
 
   def test_wf_run_in_a_terminal_starts_with_the_detach_hint
-    wf_run do |code, err, run|
+    master, slave = PTY.open
+    wf_run(stdin: slave) do |code, err, run|
       assert_equal 0, code, err
       assert_equal "wf: #{run} started (fix); wf detach #{run} or Ctrl-\\ moves it to the daemon\n", err.lines.first
+    end
+  ensure
+    master&.close
+    slave&.close
+  end
+
+  # Ctrl-\ is trapped only when stdin is a tty: pressed untrapped, it would
+  # kill the runner, so the hint leaves it out.
+  def test_with_stdin_no_tty_the_hint_leaves_the_key_out
+    wf_run(stdin: StringIO.new) do |code, err, run|
+      assert_equal 0, code, err
+      assert_equal "wf: #{run} started (fix); wf detach #{run} moves it to the daemon\n", err.lines.first
     end
   end
 
   def test_wf_run_as_a_daemon_child_keeps_the_plain_line
-    wf_run(Wf::Daemon::CHILD_MARK => "1") do |code, err, run|
+    wf_run({ Wf::Daemon::CHILD_MARK => "1" }) do |code, err, run|
       assert_equal 0, code, err
       assert_equal "wf: run #{run} started: workflow fix\n", err.lines.first
       refute_includes err, "wf detach"

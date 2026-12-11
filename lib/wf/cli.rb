@@ -236,7 +236,7 @@ module Wf
                           clock: @clock, invocation_dir: @cwd, wf_bin_dir: bin_dir, env: @env, log: @err,
                           owner_key: definition.human? ? OwnerKey.load(OwnerKey.dir(@env)) : nil,
                           stop_check: Daemon::StopFlag.new(@env), detach_check: detach,
-                          terminal: terminal?)
+                          terminal: terminal?, key: key?)
       # Claimed before the run's first event; the run holds its lock until it
       # ends, or until it is detached (handed over once the lock is let go).
       rc = st.claim_run(run_ids, detach: true) { |id| runner.start(request, run: id, inputs: inputs) }
@@ -362,7 +362,7 @@ module Wf
       Runner.new(store: st, definition: plan.definition, workflow: plan.workflow,
                  adapter: @adapter || adapter_for(plan.definition.mux), clock: @clock, invocation_dir: @cwd,
                  wf_bin_dir: bin_dir, env: @env, log: @err, owner_key: plan.owner_key,
-                 stop_check: Daemon::StopFlag.new(@env), detach_check: detach, terminal: terminal?)
+                 stop_check: Daemon::StopFlag.new(@env), detach_check: detach, terminal: terminal?, key: key?)
     end
 
     # rc, unless the runner detached the run: then the daemon takes it, or

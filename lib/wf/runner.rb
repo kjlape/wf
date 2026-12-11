@@ -115,7 +115,7 @@ module Wf
 
     def initialize(store:, definition:, workflow:, adapter:, clock:, invocation_dir:, wf_bin_dir:,
                    env: ENV.to_h, log: $stderr, poll_interval: 1, scripts: ScriptRunner.new, owner_key: nil, stop_check: nil,
-                   detach_check: nil, terminal: false)
+                   detach_check: nil, terminal: false, key: false)
       @store = store
       @definition = definition
       @workflow = workflow
@@ -141,6 +141,9 @@ module Wf
       # true when wf run or wf resume runs in the owner's terminal, not as a
       # daemon child: its start-up line then says how to detach it.
       @terminal = terminal
+      # true when Ctrl-\ in that terminal detaches the run (CLI#key?): only
+      # then does the hint name it, as it kills a runner that doesn't trap it.
+      @key = key
       @pins = {}
       @inputs = {}.freeze
     end
@@ -465,7 +468,7 @@ module Wf
 
     # How the owner moves this terminal's run to the daemon (cycle detach 07,
     # 08: the key is Ctrl-\, SIGQUIT).
-    def detach_hint = "wf detach #{run} or Ctrl-\\ moves it to the daemon"
+    def detach_hint = "wf detach #{run}#{" or Ctrl-\\" if @key} moves it to the daemon"
 
     # While a resume replays, the log only up to the step being answered: what
     # `entries`, the step cap and `shows:` saw the first time.

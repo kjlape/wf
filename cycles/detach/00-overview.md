@@ -72,6 +72,8 @@ The runner records the move (Q3), leaves `Store#hold`, and sends the daemon's ex
 
 Ctrl-\, by trapping SIGQUIT in a terminal runner. No raw mode and no reader thread; the terminal stays cooked. Ctrl-C keeps its meaning.
 
+Where Ctrl-\ isn't trapped (stdin isn't a tty), the start-up and resumed lines leave the key out: `wf detach r-x moves it to the daemon` (owner-approved wording, review round).
+
 ### Q5. The TUI: marker and key
 
 - The marker `[in a terminal]` goes on the runs list (`r`), the run screen's header (`v`), and the inbox's waiting and asked rows of terminal-held runs. There is no new inbox kind.
