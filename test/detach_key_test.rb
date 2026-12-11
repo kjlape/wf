@@ -24,6 +24,7 @@ class DetachKeyTest < Minitest::Test
 
   DETACH_KEY = "\x1C" # Ctrl-\
   CTRL_C = "\x03"
+  BRIEF = 0.4 # seconds a call hangs: enough for the key to land while it does
 
   WORKFLOW = <<~RUBY
     human :owner
@@ -297,7 +298,7 @@ class DetachKeyTest < Minitest::Test
     start_daemon
     pid, run = terminal_run("build", "turn.started", slow_herdr)
     wait_for { events(run).any? { |e| e.dig("payload", "signal") == "busy" } }
-    hang(1)
+    hang(BRIEF)
     in_flight
 
     type DETACH_KEY
@@ -313,7 +314,7 @@ class DetachKeyTest < Minitest::Test
     daemon_has_the_agents_tab(tab: "@7", pane: "%9")
     start_daemon
     pid, run = tmux_run
-    hang(1, file: file)
+    hang(BRIEF, file: file)
     in_flight
 
     type DETACH_KEY
@@ -330,7 +331,7 @@ class DetachKeyTest < Minitest::Test
   def test_the_key_spares_a_git_call_under_way
     workflow(WORKTREE)
     start_daemon
-    hang(1)
+    hang(BRIEF)
     pid, run = terminal_run("fix", "run.started", slow_git)
     in_flight
 
@@ -395,7 +396,7 @@ class DetachKeyTest < Minitest::Test
     type DETACH_KEY
     wait_for { @screen.include?("stays in this terminal") }
     wait_for { events(run).any? { |e| e["type"] == "session.opened" && e.dig("payload", "adopted") } }
-    hang(1)
+    hang(BRIEF)
     in_flight
 
     type DETACH_KEY
