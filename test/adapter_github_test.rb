@@ -45,17 +45,17 @@ class AdapterGithubTest < Minitest::Test
   end
 
   # Runs the adapter once with the stub: [status, result (parsed), stderr, gh calls].
-  def run_adapter(request, routes)
+  def run_adapter(request, routes, locale: {})
     with_tmp do |dir|
       bin = File.join(dir, "bin")
       Dir.mkdir(bin)
       File.symlink(STUB, File.join(bin, "gh"))
       File.write(File.join(dir, "routes.json"), JSON.generate(routes))
       env = { "PATH" => "#{bin}:#{ENV.fetch("PATH")}", "GH_STUB_LOG" => File.join(dir, "gh.log"),
-              "GH_STUB_ROUTES" => File.join(dir, "routes.json") }
+              "GH_STUB_ROUTES" => File.join(dir, "routes.json") }.merge(locale)
       out, err, st = Open3.capture3(env, ADAPTER, stdin_data: JSON.generate(request))
-      calls = File.exist?(env["GH_STUB_LOG"]) ? File.readlines(env["GH_STUB_LOG"]).map { |l| JSON.parse(l) } : []
-      [st.exitstatus, JSON.parse(out), err, calls]
+      calls = File.exist?(env["GH_STUB_LOG"]) ? File.readlines(env["GH_STUB_LOG"], encoding: "UTF-8").map { |l| JSON.parse(l) } : []
+      [st.exitstatus, JSON.parse(out.force_encoding("UTF-8")), err.force_encoding("UTF-8"), calls]
     end
   end
 
@@ -344,5 +344,40 @@ class AdapterGithubTest < Minitest::Test
     assert_equal [1, { "error" => %(not a GitHub issue ref: "example/inbox" (want owner/repo#number)) }],
                  [status, result]
     assert_empty calls
+  end
+
+  # As under systemd without LANG: text in and out is UTF-8 all the same.
+  C_LOCALE = { "LC_ALL" => "C", "LANG" => nil }.freeze
+
+  def test_every_verb_speaks_utf_8_without_a_utf_8_locale
+    text = "Größe — 👍 or 日本?"
+    options = [{ "label" => "Ja 👍", "description" => "größer" }]
+    status, result, err, calls = run_adapter(forward_request(text: text, options: options), fresh_routes, locale: C_LOCALE)
+    assert_equal [0, "", { "ref" => "example/inbox#12", "url" => URL }], [status, err, result]
+    assert_equal text, flag(created(calls), "--title")
+    assert_includes flag(created(calls), "--body"), text
+    assert_equal ["1. Ja 👍 — größer\n\n<!-- wf:option 1 -->"], calls_of(calls, "issue", "comment").map { |c| flag(c, "--body") }
+
+    found = [{ "number" => 12, "url" => URL, "body" => "#{text}\n\n<!-- wf:key #{KEY} -->" }]
+    posted = [[{ "id" => 2001, "body" => "1. Ja 👍 — größer\n\n<!-- wf:option 1 -->" }]]
+    routes = [{ "argv" => %w[issue list], "stdout" => JSON.generate(found) },
+              { "argv" => ["api", COMMENTS_PATH], "stdout" => JSON.generate(posted) }]
+    status, result, _, calls = run_adapter(forward_request(text: text, options: options), routes, locale: C_LOCALE)
+    assert_equal [0, "example/inbox#12", 2], [status, result["ref"], calls.size]
+
+    comments = [[gh_comment(2003, "schön 👍", "2026-12-10T11:02:30Z")]]
+    status, result, = run_adapter(poll_request, [{ "argv" => ["api", COMMENTS_PATH], "stdout" => JSON.generate(comments) }],
+                                  locale: C_LOCALE)
+    assert_equal [0, ["schön 👍"]], [status, result["signals"].map { |s| s["text"] }]
+
+    close = close_request.merge("outcome" => { "kind" => "answered_remote", "text" => "Answered: 👍 größer." })
+    status, result, _, calls = run_adapter(close, fresh_routes, locale: C_LOCALE)
+    assert_equal [0, {}], [status, result]
+    assert_equal "Answered: 👍 größer.\n\n<!-- wf:closed -->", flag(calls.first, "--body")
+  end
+
+  def test_gh_failing_in_utf_8_is_the_error_without_a_utf_8_locale
+    status, result, err, = run_adapter(forward_request, [{ "argv" => [], "stderr" => "✗ größer\n", "exit" => 1 }], locale: C_LOCALE)
+    assert_equal [1, { "error" => "gh: exit 1: ✗ größer" }, "gh: exit 1: ✗ größer\n"], [status, result, err]
   end
 end

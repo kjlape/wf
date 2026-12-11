@@ -48,13 +48,17 @@ module Wf
             kill_group(t)
             raise Failed, "no result in #{timeout}s"
           end
-          [out.value.force_encoding("UTF-8"), err.value, t.value]
+          [utf8(out.value), utf8(err.value), t.value]
         ensure
           # The calling thread was killed (the daemon's stop): popen3 would
           # wait the adapter out.
           kill_group(t) if t.alive?
         end
       end
+
+      # An adapter's output, UTF-8 whatever the locale; bytes that are not are
+      # replaced, as the state file (JSON) takes only UTF-8.
+      def self.utf8(text) = text.force_encoding("UTF-8").scrub
 
       def self.kill_group(thread)
         Process.kill("TERM", -thread.pid)

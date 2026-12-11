@@ -13,7 +13,8 @@ require "open3"
 #     "close" => ->(req) { {} }
 #   )
 #
-# It needs only Ruby's standard library; it does not require wf.
+# It needs only Ruby's standard library; it does not require wf. Text in and
+# out is UTF-8 whatever the locale: a service manager may set none.
 module WfHook
   PROTOCOL = 1
   VERBS = %w[forward poll close].freeze
@@ -24,6 +25,8 @@ module WfHook
   # and exits: 0 with the handler's result (or with {error} for a protocol or
   # verb this adapter does not speak), 1 with {error} when anything raised.
   def self.run(handlers)
+    Encoding.default_external = Encoding::UTF_8
+    [$stdin, $stdout, $stderr].each { |io| io.set_encoding(Encoding::UTF_8) }
     exit call(handlers, $stdin, $stdout, $stderr)
   end
 
@@ -46,7 +49,7 @@ module WfHook
 
     answer(out, result)
   rescue StandardError => e
-    message = e.message.lines.first.to_s.strip
+    message = utf8(e.message).lines.first.to_s.strip
     err.puts message
     answer(out, { "error" => message }, status: 1)
   end
@@ -57,7 +60,7 @@ module WfHook
 
     request
   rescue JSON::ParserError => e
-    raise Error, "request is not JSON: #{e.message.lines.first.to_s.strip}"
+    raise Error, "request is not JSON: #{utf8(e.message).lines.first.to_s.strip}"
   end
 
   def self.answer(out, result, status: 0)
@@ -71,11 +74,14 @@ module WfHook
   # an adapter's {error} says what the service's CLI said.
   def self.sh(*argv, input: nil)
     out, err, status = Open3.capture3(*argv, stdin_data: input.to_s)
-    return out if status.success?
+    return utf8(out) if status.success?
 
-    last = err.lines.map(&:strip).reject(&:empty?).last
+    last = utf8(err).lines.map(&:strip).reject(&:empty?).last
     raise Error, ["#{argv.first}: exit #{status.exitstatus}", last].compact.join(": ")
   rescue Errno::ENOENT
     raise Error, "#{argv.first}: not found"
   end
+
+  # text's bytes read as UTF-8, any that are not replaced.
+  def self.utf8(text) = text.dup.force_encoding(Encoding::UTF_8).scrub
 end

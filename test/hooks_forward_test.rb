@@ -164,6 +164,61 @@ class HooksForwardTest < Minitest::Test
     assert_equal [nil, nil, "2026-11-16T22:00:30Z"], [state.error, state.failing_since, state.last_poll]
   end
 
+  # An adapter's stderr that is not in the locale's encoding, or no UTF-8 at
+  # all, is still recorded: the state file is JSON, which takes only UTF-8.
+  def test_a_failing_adapters_stderr_is_utf_8_whatever_the_locale
+    asked("alpha", "r-1")
+    adapter = File.join(@tmp, "wf-hook-sh")
+    File.write(adapter, %q(#!/bin/sh) + "\n" + %q(printf '\360\237\221\215 \377\n' >&2; exit 1) + "\n", perm: 0o755)
+    hook = Wf::Hooks::Hook.new(name: "fake", adapter: adapter, whitelist: %w[octocat], settings: {})
+    was = Encoding.default_external
+    verbose, $VERBOSE = $VERBOSE, nil
+    Encoding.default_external = Encoding::US_ASCII
+    live([%w[alpha r-1]]) do
+      assert_raises(Wf::Hooks::Failed) { Wf::Hooks::Pass.new(hook, env: @env, clock: @clock, key: @key).run }
+    end
+    assert_equal "exit 1: 👍 \uFFFD", state.error
+  ensure
+    Encoding.default_external = was if was
+    $VERBOSE = verbose
+  end
+
+  # An error wf did not foresee is the hook failing too, recorded and raised
+  # on as it is; what the pass did before it is kept.
+  def test_an_unexpected_error_in_a_pass_is_recorded_and_raised
+    asked("alpha", "r-1")
+    boom = ArgumentError.new("first\xFF line\nsecond")
+    pass = Wf::Hooks::Pass.new(hook, env: @env, clock: @clock, key: @key,
+                                     call: ->(_, verb, _, **) { verb == "forward" ? { "ref" => "r", "url" => "u" } : raise(boom) })
+    live([%w[alpha r-1]]) { assert_same boom, assert_raises(ArgumentError) { pass.run } }
+    assert_equal ["first\uFFFD line", "2026-11-16T22:00:00Z", nil], [state.error, state.failing_since, state.last_poll]
+    assert_equal ["r-1:6@alpha"], state.items.keys
+  end
+
+  # `wf hooks poll` reports it and goes on; `wf hooks` shows it.
+  def test_an_unexpected_error_in_one_hook_does_not_stop_the_next
+    config(%w[bad fake].map { |n| %([hooks.#{n}]\nadapter = "#{FAKE}"\nwhitelist = ["octocat"]\n) }.join)
+    FileUtils.mkdir_p(File.dirname(Wf::Hooks::State.path("bad", @env)))
+    File.write(Wf::Hooks::State.path("bad", @env), JSON.generate("items" => "nonsense"))
+    asked("alpha", "r-1")
+    code, out, err = wf_poll(live: [%w[alpha r-1]])
+    assert_equal [1, ""], [code, err]
+    assert_match(/\Abad   failing: undefined method .*\nfake  forwarded 1\n\z/, out)
+
+    listed = StringIO.new
+    assert_equal 1, Wf::CLI.start(%w[hooks], env: @env, out: listed, err: StringIO.new, clock: @clock)
+    assert_match(/^bad .*failing since .*: undefined method /, listed.string)
+  end
+
+  # Nothing can be recorded when the state file can't be read.
+  def test_a_state_file_wf_cannot_read_is_reported_and_the_next_hook_goes_on
+    config(%w[bad fake].map { |n| %([hooks.#{n}]\nadapter = "#{FAKE}"\nwhitelist = ["octocat"]\n) }.join)
+    FileUtils.mkdir_p(Wf::Hooks::State.path("bad", @env))
+    code, out, err = wf_poll
+    assert_equal [1, ""], [code, err]
+    assert_match(/\Abad   failing: Is a directory.*\nfake  forwarded 0\n\z/, out)
+  end
+
   def test_a_per_question_error_does_not_stop_the_others
     asked("alpha", "r-1")
     asked("beta", "r-2")
