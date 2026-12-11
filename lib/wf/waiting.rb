@@ -21,7 +21,9 @@ module Wf
   #   refused_at (when a run was last refused that it was open for already),
   #   sent_at (nil until a hook sent it), ended (how, nil while it's open:
   #   "trusted" once trusting it has left no run waiting or starting;
-  #   "expired"; or "gone", its runs' directories) and ended_at, and runs, each:
+  #   "expired"; or "gone", its runs' directories) and ended_at, approved (how
+  #   a 👍 approved it, {hook, author, url, at}; or {request, at} when that was
+  #   on another project's; it's trusted only after that), and runs, each:
   #     id "w-<n>", dir, workflow, request, inputs, branch (or nil), asked_by
   #     ({role, run} as its environment claims, or nil), at, and state:
   #     waiting, starting, started (then run), failed (then why), declined,
@@ -155,6 +157,20 @@ module Wf
 
         held(ours).each { |run| run["state"] = runs }
         ours.merge!("ended" => how, "ended_at" => now)
+      end
+    end
+
+    # Marks a request approved through a hook (via: {hook, author, url}), and
+    # with it the others for the same code, whose runs start too. The request,
+    # or nil: no run of it waits any more, or its code isn't kept as it was.
+    def approve!(request, via)
+      change do |requests|
+        ours = current(requests, request)
+        next unless ours && startable(ours["digest"], [ours]).any? && bundle(ours["digest"])
+
+        others = startable(ours["digest"], requests).map(&:first).uniq - [ours]
+        others.each { |r| r["approved"] ||= { "request" => ours["id"], "at" => now } }
+        ours.merge!("approved" => { **via, "at" => now })
       end
     end
 
@@ -379,6 +395,7 @@ module Wf
     def request?(r)
       r.is_a?(Hash) && text?(r, "id", "root", "project", "digest", "opened_at") &&
         text_or_nil?(r, "refused_at", "sent_at", "ended", "ended_at") &&
+        (r["approved"].nil? || (r["approved"].is_a?(Hash) && text_or_nil?(r["approved"], "hook", "author", "url", "request"))) &&
         r["id"].match?(ID) && r["digest"].match?(Trust::DIGEST) && r["runs"].is_a?(Array) && r["runs"].all? { |x| run?(x) }
     end
 

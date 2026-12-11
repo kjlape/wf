@@ -352,7 +352,16 @@ The next pass sends each request through every hook with `trust` in its `sends`,
   waiting for trust: fix "rename the export menu" (acme/storefront), 2h ago
 ```
 
-The bundled [GitHub adapter](#github-issues) sends them, the Fizzy one not yet (`wf hooks` says so), and a reaction to one does nothing yet.
+The bundled [GitHub adapter](#github-issues) sends them, the Fizzy one not yet (`wf hooks` says so).
+
+**Approving it.** A 👍 on the comment headed `React here`, from someone on the hook's `whitelist`, trusts the workflow as it was shown and starts every run that waits for it, in the background; the item then closes, saying which started. Nothing else on the item counts: no comment, and no reaction to anything else. A 👎 there given before the 👍 keeps it from counting. Runs of the same code in other projects start too, and their items close as approved on another project's request. wf trusts nothing when one of its posts on the item was edited or deleted since, or when the workflow in the runs' directories isn't the code shown any more. An approval with no daemon running is held, as an answer is, and follows its giver's latest choice until the daemon is back; what's started gets the daemon's environment.
+
+Before you turn it on:
+
+- **A 👍 from a whitelisted login runs code on your machine, as you.** The whitelist is the only safeguard: wf checks only the login the service reports. Anyone who holds one, from anywhere, can get code onto the machine: with a stolen token, a lost phone, an agent in a sandbox that has the login but not the machine, or whoever runs the service.
+- **An agent can approve itself.** One that runs as you, with a whitelisted login within reach (the same `gh` login, say), can ask wf to run a workflow it just edited and 👍 its own request.
+- **A 👍 can start more than its giver read.** A run added a moment before or after it starts with the others, and so do runs waiting on the same code in another project.
+- **Trust doesn't expire and isn't per project.** Approved code is trusted for every project from then on, and wf has no command to take that back. The scripts and prompt files a workflow uses aren't covered.
 
 Whoever can read the tracker or board can read what's posted there: the workflow's source with its prompts, and each run's request and inputs, with any secrets in them, also in the emails the service sends.
 

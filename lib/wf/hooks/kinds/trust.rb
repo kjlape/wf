@@ -7,23 +7,30 @@ require_relative "../../visible"
 require_relative "../../waiting"
 require_relative "../../waiting/page"
 require_relative "../outcome"
+require_relative "../reactions"
 
 module Wf
   module Hooks
     module Kinds
       # A request to trust a workflow, for the runs `wf run` refused (Waiting).
-      # Its key is <request id>@<project>. It trusts and starts nothing yet:
-      # what's said on its item is left alone (14 and 15 read it).
+      # Its key is <request id>@<project>. A 👍 from the hook's whitelist on its
+      # "React here" trusts the code it's about, and starts every run waiting
+      # for that. (A 👎 only keeps a later 👍 from counting: 15 acts on it.)
       #
       # Besides every item's fields, its item has: digest, the code it's about;
       # runs, the ids of those it shows; posts, what the adapter said of wf's
-      # posts on it; and too_long, when the code isn't shown, so nothing on it
-      # can ever be an answer.
+      # posts on it, every one of which must still say so as it's approved;
+      # unchecked, when the adapter said nothing of some post, and too_long, when
+      # the code isn't shown: nothing on either can ever be an approval.
       class Trust < Kind
         NAME = "trust"
+        POSTS = %w[item react].freeze # the posts every item has
 
         # What the item says as it's closed.
         TRUSTED = "Trusted in wf"
+        APPROVED = "Approved via %<hook>s (%<author>s)"
+        APPROVED_VIA_OTHER = "Approved via %<hook>s" # another hook than the item's
+        APPROVED_ELSEWHERE = "Approved on another project's request"
         STARTED = "%<how>s. Started run %<run>s."
         NOT_STARTED = "%<how>s, but the run didn't start: %<why>s"
         SEVERAL = "%<how>s. Started %<n>d of %<all>d runs."
@@ -36,6 +43,17 @@ module Wf
         LINE_NOT_STARTED = %(- not started: %<workflow>s, "%<request>s": %<why>s)
         LINE_ASKED_ANEW = %(- waiting on a new request: %<workflow>s, "%<request>s": %<why>s)
         RUN_EXPIRED = "it expired after 7 days"
+
+        # Why a held answer is dropped.
+        WHY_VIA = "the workflow was approved via %<hook>s"
+        WHY_ELSEWHERE = "the workflow was approved on another project's request"
+        WHY_TRUSTED = "the workflow was trusted in wf"
+        WHY_EXPIRED = "the request expired"
+        WHY_GONE = "the project isn't where it was any more"
+        WHY_DELETED = "its item was deleted"
+
+        # The note kept with the trust.
+        NOTE = "trusted %<at>s via %<hook>s (%<author>s) %<url>s"
 
         # What a service might take for markup in a closing comment: formatting,
         # HTML, mentions, references, links.
@@ -74,11 +92,13 @@ module Wf
           keep_posts(item, result)
         end
 
-        # Adds the runs refused since, while the hook sends trust requests:
+        # Carries on with what a 👍 approved, should the pass that read it have
+        # been cut short. Adds the runs refused since, while the hook sends trust requests:
         # whether it posts them is the owner's to say.
         def update(key, item)
           request = find(key, item) or return []
           waiting.sent(request, item["forwarded_at"]) unless request["sent_at"]
+          start(request) if request["approved"] && request["ended"].nil? && trusted?(request)
           return [] unless sent_by_hook?
 
           asking(request).reject { |run| item["runs"].include?(run["id"]) }.map do |run|
@@ -89,17 +109,45 @@ module Wf
 
         def poll_fields(_key, item) = item["too_long"] ? {} : { react: true }
 
-        # Its signals are left alone.
-        def open(_key, _item) = nil
+        # Nil where nothing said on it counts: its code isn't shown, or the
+        # hook no longer sends trust requests.
+        def open(key, item)
+          return if item["too_long"] || !sent_by_hook?
+
+          request = find(key, item) or return
+          Target.new(open: request["ended"].nil? && !trusted?(request), options: 0)
+        end
+
+        def decide(signals, _target, held:) = Reactions.decide(signals, whitelist: @hook.whitelist, held: held)
+
+        # Trusts the code the item shows, and starts the runs, only if: a
+        # daemon is there to start them (else it's held); all of wf's posts
+        # still read as sent; a run that waits is still at that code; and wf
+        # still has that code. Nil otherwise, which changes nothing.
+        def record(key, item, said, reading)
+          return format(Outcome::DROPPED, why: WHY_DELETED) if item["gone_at"]
+          return undecided(item) unless said["pick"] == Reactions::APPROVE
+          return :hold unless daemon?
+
+          as_sent = as_sent?(item, reading.posts)
+          return if as_sent.nil?
+          return undecided(item) unless as_sent
+
+          request = find(key, item)
+          return undecided(item) unless request && current?(request)
+
+          approve(request, said["via"]) || undecided(item)
+        end
 
         # Nil while a run is being started, or waits for the daemon to.
         def ended(key, item)
-          request = find(key, item) or return lost(item)
+          # One never sent whole has no digest, nor anything said on it.
+          request = find(key, (item unless item["unfinished"])) or return lost(item)
           request = settled(key, request)
           case request["ended"]
-          when "trusted" then closing("trusted", started(TRUSTED, request))
-          when "expired" then trusted?(request) ? closing("trusted", started(TRUSTED, request)) : closing("expired", EXPIRED)
-          when "gone" then closing("gone", GONE)
+          when "trusted" then closing_trusted(request)
+          when "expired" then trusted?(request) ? closing_trusted(request) : closing("expired", EXPIRED, WHY_EXPIRED)
+          when "gone" then closing("gone", GONE, WHY_GONE)
           end
         end
 
@@ -125,10 +173,10 @@ module Wf
           runs.any? { |run| File.directory?(run["dir"]) } ? runs : []
         end
 
-        # Whether its item has been sent. One deleted on the service is sent
+        # Whether its item has been sent, whole. One deleted on the service is sent
         # anew once a run is refused again, and has 7 days again.
         def out?(key, request)
-          item = @state.items[key] or return false
+          item = @state.out[key] or return false
           return true unless item["gone_at"] && request["refused_at"].to_s >= item["gone_at"]
 
           @state.items.delete(key)
@@ -169,12 +217,54 @@ module Wf
 
           item["runs"] << run["id"]
           keep_posts(item, result)
+          item["unchecked"] = true unless item["posts"].to_h.key?("added #{run["id"]}")
         end
 
         def keep_posts(item, result)
           posts = result["posts"]
           item["posts"] = { **item["posts"].to_h, **posts } if posts.is_a?(Hash) && posts.any?
         end
+
+        # A 👍 that changes nothing now. What's held isn't held on.
+        def undecided(item)
+          item.delete("pending")
+          nil
+        end
+
+        # Whether there's a daemon to start runs, and it isn't stopping.
+        def daemon? = Daemon::Client.running?(@env) && Daemon::StopFlag.new(@env).request.nil?
+
+        # Whether each of wf's posts on the item says now what it said as it
+        # was sent: true, false, or nil when that can't be told.
+        def as_sent?(item, now)
+          sent = item["posts"]
+          return if item["unchecked"] || !sent.is_a?(Hash) || !now.is_a?(Hash)
+          return unless POSTS.all? { |post| sent.key?(post) } && sent.values.all?(String)
+
+          sent.all? { |post, says| now[post] == says }
+        end
+
+        # Whether some run that waits on the request is still at its code.
+        def current?(request)
+          waiting.startable(request["digest"], [request]).any? { |_, run| starter.ready?(request, run) }
+        end
+
+        # What was sent is trusted, never what's there now: the digest the
+        # request has, of the code wf kept as it was sent. The request says
+        # it's approved before that, so a pass cut short in between can be
+        # carried on (#update), and at most leaves it said and not so.
+        def approve(request, via)
+          request = waiting.approve!(request, via) or return
+          note = format(NOTE, at: @clock.now.iso8601, hook: via["hook"], author: via["author"], url: via["url"])
+          trust.trust!(request["digest"], note: note.strip) unless trusted?(request)
+          start(request)
+          :recorded
+        end
+
+        # Every run waiting for the code, in every project, with the daemon's
+        # own environment.
+        def start(request) = starter.call(request["digest"])
+        def starter = @starter ||= Waiting::Start.new(@env, clock: @clock)
 
         # The request, ended if its time is up or its runs have nowhere to run.
         def settled(key, request)
@@ -191,13 +281,28 @@ module Wf
         # The end of an item whose request wf has no more: it ended over 7 days
         # ago, or somebody removed it.
         def lost(item)
-          return closing("trusted", "#{TRUSTED}.") if trusted?(item)
+          return closing("trusted", "#{TRUSTED}.", WHY_TRUSTED) if trusted?(item)
 
-          closing("expired", EXPIRED) if @clock.now - Time.iso8601(item["forwarded_at"]) > Waiting::WEEK
+          closing("expired", EXPIRED, WHY_EXPIRED) if @clock.now - Time.iso8601(item["forwarded_at"]) > Waiting::WEEK
         end
 
-        # No answer is held on an item, to be dropped.
-        def closing(kind, text) = Outcome::Ended.new(kind: kind, text: text, dropped: nil, via: nil)
+        # why: the note's, for an answer held on the item. via: whose approval
+        # it was.
+        def closing(kind, text, why, via = nil)
+          Outcome::Ended.new(kind: kind, text: text, dropped: format(Outcome::DROPPED, why: why), via: via)
+        end
+
+        # As the request's code was trusted: by a 👍 on it or on another
+        # project's request, or in wf.
+        def closing_trusted(request)
+          via = request["approved"]
+          return closing("trusted", started(TRUSTED, request), WHY_TRUSTED) unless via
+          return closing("trusted", started(APPROVED_ELSEWHERE, request), WHY_ELSEWHERE) unless via["hook"]
+
+          via = via.transform_keys(&:to_sym)
+          how = format(via[:hook] == @hook.name ? APPROVED : APPROVED_VIA_OTHER, via)
+          closing("trusted", started(how, request), format(WHY_VIA, via), via)
+        end
 
         # What trusting the workflow started. A run typed by hand meanwhile
         # isn't of those.

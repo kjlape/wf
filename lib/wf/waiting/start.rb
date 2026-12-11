@@ -88,6 +88,10 @@ module Wf
         dead + mine + others(taken)
       end
 
+      # Whether the run could start where it is: its directory is there, and
+      # its workflow is still the code the request is about.
+      def ready?(request, run) = obstacle(request, run).nil?
+
       private
 
       # The Outcome, or nil when the run is another starter's by now.

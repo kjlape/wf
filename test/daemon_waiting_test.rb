@@ -8,6 +8,7 @@ require "rbconfig"
 class DaemonWaitingTest < Minitest::Test
   include WfTestHelpers
 
+  FAKE = File.expand_path("fixtures/wf-hook-fake", __dir__)
   CHILD = File.expand_path("fixtures/wf-daemon-child", __dir__)
   WORKFLOW = <<~RUBY
     script :prep, run: "env > prep.env"
@@ -105,6 +106,31 @@ class DaemonWaitingTest < Minitest::Test
     start_daemon
     wait_for { @daemon.waiting.passes.positive? }
     assert_equal [run], store.runs
+  end
+
+  # Trust and step hooks 14, with an adapter that's a program: refused, asked
+  # about, a 👍 there, run.
+  def test_a_thumbs_up_on_the_request_starts_the_run
+    File.write(Wf::Config.path(@env), %([hooks.fake]\nadapter = "#{FAKE}"\nwhitelist = ["octocat"]\nsends = ["trust"]\n))
+    @env.merge!("WF_HOOK_FAKE_LOG" => calls = File.join(@tmp, "calls"), "WF_HOOK_FAKE_SCRIPT" => script = File.join(@tmp, "script"))
+    posts = { "item" => "f1", "react" => "f2" }
+    File.write(script, JSON.generate("forward" => { "ref" => "1", "url" => "u", "posts" => posts }))
+    wf("run", "fix", "add a button")
+    assert_equal [0, "fake  forwarded 1\n", ""], wf("hooks", "poll")
+
+    on = { "key" => "#{waiting.requests[0]["id"]}@notes", "at" => "2026-12-11T09:00:00Z" }
+    signals = [{ **on, "kind" => "comment", "id" => "r", "author" => "wf-bot", "text" => "React here", "react" => true },
+               { **on, "kind" => "thumbs_up", "comment_id" => "r", "by" => "octocat" }]
+    File.write(script, JSON.generate("poll" => { "signals" => signals, "posts" => { on["key"] => posts } }))
+    assert_equal [0, "fake  forwarded 0, held 1\n", ""], wf("hooks", "poll"), "there is no daemon"
+    refute Wf::Trust.from_env(@env).trusted?(digest)
+
+    start_daemon
+    said = wait_for { File.readlines(calls, encoding: "UTF-8").map { |l| JSON.parse(l) }.find { |c| c["verb"] == "close" } }
+    run = runs.first["run"]
+    assert_equal "Approved via fake (octocat). Started run #{run}.", said["outcome"]["text"]
+    wait_for { done?(run) }
+    assert_equal "add a button", store.blob(log(run).find { |e| e["type"] == "run.started" }["payload"]["request_ref"])
   end
 
   def test_the_request_and_inputs_reach_the_run_unchanged

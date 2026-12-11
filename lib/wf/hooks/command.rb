@@ -13,8 +13,11 @@ module Wf
                                                     hook is failing
         wf hooks poll                               one pass of every hook: forward the owner's open
                                                     questions, and the steps waiting for them where
-                                                    the hook sends steps; record the answers given
-                                                    there and close the items of those that ended;
+                                                    the hook sends steps, and the runs waiting for
+                                                    their workflow to be trusted where it sends
+                                                    trust; record the answers given there, trust and
+                                                    start what was approved, and close the items of
+                                                    those that ended;
                                                     exit 1 if any hook failed (one not forwarded is
                                                     not a failure)
       TEXT

@@ -4,7 +4,7 @@ require "test_helper"
 
 # Trust and step hooks 13: a run refused because nobody trusts its workflow
 # asks for that through each hook that sends trust requests
-# (Hooks::Kinds::Trust). One request, one item; nothing on it is an answer yet.
+# (Hooks::Kinds::Trust). One request, one item. Answers are in hooks_trust_approve_test.rb.
 class HooksTrustTest < Minitest::Test
   include WfTestHelpers
 
@@ -294,6 +294,34 @@ class HooksTrustTest < Minitest::Test
     assert_empty state.drafts
   end
 
+  # -- half made --
+
+  # The adapter says it made the item but not all of it.
+  def half_made = Wf::Hooks::Refused.new("HTTP 502", ref: "ref", url: "u")
+
+  def test_an_item_left_half_made_is_sent_again_until_it_is_whole
+    refused("add a button")
+    @answers["forward"] = half_made
+    pass
+    first = sent[0]
+    refused("rename the menu")
+    pass
+    assert_equal [%w[forward], [first]], [verbs, sent], "neither polled nor added to"
+    @answers.clear
+    assert_nil pass
+    assert_equal [%w[forward add poll], [first]], [verbs, sent]
+    assert_equal [@code.digest, %w[w-1 w-2], nil], item.values_at("digest", "runs", "unfinished")
+  end
+
+  def test_an_item_left_half_made_closes_with_its_request
+    refused("add a button")
+    @answers["forward"] = half_made
+    pass
+    started
+    pass
+    assert_equal [%w[close], ["Trusted in wf. Started run r-1."]], [verbs, closed]
+  end
+
   # -- runs added --
 
   def test_a_second_run_is_added_to_the_open_item_once
@@ -348,24 +376,6 @@ class HooksTrustTest < Minitest::Test
     @answers["add"] = { "posts" => { "added w-2" => "c" } }
     pass
     assert_equal({ "item" => "a", "react" => "b", "added w-2" => "c" }, item["posts"])
-  end
-
-  # -- not an answer yet --
-
-  def test_nothing_said_on_it_is_an_answer
-    refused("add a button")
-    pass
-    @answers["poll"] = { "signals" => [
-      { "key" => key, "kind" => "comment", "id" => "c", "author" => "octocat", "text" => "React here", "at" => "2026-12-11T09:00:00Z",
-        "react" => true },
-      { "key" => key, "kind" => "thumbs_up", "comment_id" => "c", "by" => "octocat", "at" => "2026-12-11T09:01:00Z" },
-      { "key" => key, "kind" => "thumbs_down", "comment_id" => "c", "by" => "octocat", "at" => "2026-12-11T09:02:00Z" }
-    ], "posts" => {} }
-    before = item
-    assert_nil pass
-    assert_equal [before, [], 0, 0], [item, state.ignored, @pass.counts["answered"], @pass.counts["held"]]
-    refute trust.trusted?(@code.digest)
-    assert_equal [%w[waiting], nil], [states, request["ended"]]
   end
 
   # -- the end --
