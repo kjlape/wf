@@ -2,6 +2,7 @@
 
 require "json"
 require_relative "hooks"
+require_relative "agent_env"
 
 module Wf
   # The owner's user-level config, $XDG_CONFIG_HOME/wf/config.toml. Only the

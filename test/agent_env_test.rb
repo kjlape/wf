@@ -1,0 +1,74 @@
+# frozen_string_literal: true
+
+require "test_helper"
+
+# Agent env 01: the variables the config's [agents] env names, picked out of
+# an environment, and what changed between two such picks.
+class AgentEnvTest < Minitest::Test
+  ENV_NOW = { "CLAUDE_CONFIG_DIR" => "/cfg", "EXAMPLE_TOKEN" => "t", "EXAMPLE_USER" => "u",
+              "EXAMPLEX" => "x", "PATH" => "/bin", "EMPTY" => "" }.freeze
+
+  def test_a_name_matches_itself_only
+    assert_equal({ "CLAUDE_CONFIG_DIR" => "/cfg" }, Wf::AgentEnv.select(ENV_NOW, ["CLAUDE_CONFIG_DIR"]))
+    assert_equal({}, Wf::AgentEnv.select(ENV_NOW, ["CLAUDE_CONFIG"]))
+  end
+
+  def test_a_star_matches_any_run_of_characters_including_none
+    assert_equal({ "EXAMPLE_TOKEN" => "t", "EXAMPLE_USER" => "u" }, Wf::AgentEnv.select(ENV_NOW, ["EXAMPLE_*"]))
+    assert_equal({ "EXAMPLE_TOKEN" => "t", "EXAMPLE_USER" => "u", "EXAMPLEX" => "x" },
+                 Wf::AgentEnv.select(ENV_NOW, ["EXAMPLE*"]))
+    assert_equal({ "EXAMPLE_TOKEN" => "t" }, Wf::AgentEnv.select(ENV_NOW, ["*_TOKEN"]))
+    assert_equal({ "EXAMPLE_TOKEN" => "t" }, Wf::AgentEnv.select(ENV_NOW, ["EXAMPLE_*OKE*"]))
+  end
+
+  def test_names_match_case_sensitively
+    assert_equal({}, Wf::AgentEnv.select(ENV_NOW, ["example_*", "path"]))
+  end
+
+  def test_an_empty_value_is_kept_as_it_was_set
+    assert_equal({ "EMPTY" => "" }, Wf::AgentEnv.select(ENV_NOW, ["EMPTY"]))
+  end
+
+  def test_several_patterns_give_one_hash_in_name_order
+    picked = Wf::AgentEnv.select(ENV_NOW, ["PATH", "EXAMPLE_*", "CLAUDE_CONFIG_DIR", "EXAMPLE_USER"])
+    assert_equal %w[CLAUDE_CONFIG_DIR EXAMPLE_TOKEN EXAMPLE_USER PATH], picked.keys
+  end
+
+  def test_no_patterns_pick_nothing
+    assert_equal({}, Wf::AgentEnv.select(ENV_NOW, []))
+  end
+
+  def test_a_pattern_is_a_variable_name_with_stars
+    %w[CLAUDE_CONFIG_DIR EXAMPLE_* *_TOKEN _X a1 A*B*].each { |p| assert Wf::AgentEnv.pattern?(p), p }
+    ["*", "**", "", "1ABC", "A-B", "A B", "A=B", "A?", "A[B]", "A.B", "Ä"].each { |p| refute Wf::AgentEnv.pattern?(p), p.inspect }
+  end
+
+  def test_diff_names_what_changed_went_unset_or_was_added_without_values
+    before = { "A" => "1", "B" => "2", "C" => "3", "E" => "" }
+    now = { "A" => "1", "B" => "two", "D" => "4", "E" => "" }
+    diff = Wf::AgentEnv.diff(before, now)
+    assert_equal %w[B], diff.changed
+    assert_equal %w[C], diff.unset
+    assert_equal %w[D], diff.added
+    refute diff.empty?
+  end
+
+  def test_an_empty_value_differs_from_unset
+    diff = Wf::AgentEnv.diff({ "A" => "" }, { "A" => "x" })
+    assert_equal %w[A], diff.changed
+    diff = Wf::AgentEnv.diff({ "A" => "" }, {})
+    assert_equal %w[A], diff.unset
+  end
+
+  def test_the_same_pick_is_an_empty_diff
+    diff = Wf::AgentEnv.diff({ "B" => "2", "A" => "1" }, { "A" => "1", "B" => "2" })
+    assert diff.empty?
+    assert_equal [[], [], []], [diff.changed, diff.unset, diff.added]
+  end
+
+  def test_diff_lists_names_in_order
+    diff = Wf::AgentEnv.diff({ "Z" => "1", "Y" => "1" }, { "X" => "1", "W" => "1" })
+    assert_equal %w[Y Z], diff.unset
+    assert_equal %w[W X], diff.added
+  end
+end
