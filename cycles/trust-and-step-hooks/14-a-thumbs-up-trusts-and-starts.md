@@ -1,6 +1,6 @@
 # 14: a 👍 trusts the workflow and starts its runs
 
-Status: not started.
+Status: done (2026-12-11). Choices made while building are under Decisions, below.
 
 - **Depends on:** 09, 13. **Parallel with:** 16. **Lane:** G.
 - **Size:** M, est ~150 LOC (bottom-up ~100 × 1.5). **Axis:** workflow step.
@@ -35,9 +35,23 @@ With the fake adapter, a scripted 👍 starts the refused run with its own reque
 
 The note for a reaction elsewhere: `only a 👍 or 👎 on "React here" counts`.
 
+Also new, why a held 👍 was dropped (after `held answer dropped: `): `the workflow was approved via github`, `the workflow was approved on another project's request`, `the workflow was trusted in wf`, `the request expired`, `the project isn't where it was any more`, `its item was deleted`.
+
 ## Decisions (made while building)
 
-None yet.
+- **A 👍 and a 👎 at one time: the 👎 counts.** Where the service doesn't say when (Fizzy), both can be timed by the poll that first saw them.
+- **Names match ignoring the case of ASCII letters alone.** Other case foldings make one name of two (`ß` and `ss`, the Kelvin sign and `k`).
+- **Two comments that both ask for the reaction** (the adapter says so) mean no answer: which is wf's can't be told.
+- **An item can't ever be approved** if its adapter gave no fingerprint for the item, its "React here" or an added run's comment: an edit there would go unseen. Nothing says so but this.
+- **An approval is `approved` on the request,** not `ended`, which would keep its runs from starting. The other requests for that code are marked too, naming this one. If the pass dies before the code is trusted, the mark does nothing, and the 👍 is read anew.
+- **A pass cut short after trusting** is carried on by the next one's `update`, though the 👍 be gone by then, or by the daemon's own sweep (09).
+- **A daemon that's stopping is no daemon:** the 👍 is held.
+- **A hook that no longer sends trust requests** leaves a held 👍 held: it counts again once the hook sends them again, if it's still there.
+- **An item left half made** (01's `unfinished`) was taken for sent, so it was never finished; nor closed till a week after. Fixed here: 13's `out?` asks `State#out`.
+
+For 15: `record` gets a 👎 as `pick` `"decline"` and changes nothing; `undecided` marks where a 👎, an edited post (`as_sent?` false; nil is can't tell) and changed code (`current?` false) end up. A decline has to leave a request alone that's `approved` with its code trusted, and look again at `approved` under the store's lock. A later 👎 of a held 👍's giver replaces it.
+
+For 18, beside what the owner accepted: the post check is only as good as the adapter's `posts`. What it says after a `forward` or an `add` is what's compared with, so an adapter that completes a half-made item has to check its text itself, and one that reads the posts before the reactions misses an edit in between.
 
 ## Deployment
 
