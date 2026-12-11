@@ -3,7 +3,7 @@
 require "time"
 
 module Wf
-  VERSION = "0.7.0"
+  VERSION = "0.7.1"
   ROOT = File.expand_path("..", __dir__)
 
   # `wf --version`: the version and, installed, the build bin/install wrote
