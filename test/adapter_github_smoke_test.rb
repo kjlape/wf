@@ -12,7 +12,8 @@ require "time"
 # checks the issue, its labels, its marker and its option comments, forwards
 # it again (the same issue comes back), polls it (inbox hooks 07: its option
 # comments come back as signals), then closes it. A step with awkward code goes
-# the same way, and is checked as GitHub shows it. A trust request does too: it
+# the same way, and is checked as GitHub shows it; editing one of its exits must
+# show. A trust request does too: it
 # is reacted to, added to, and its posts edited and put back, which must show.
 # It leaves three closed issues and the wf labels in that repository, which must
 # be private.
@@ -118,7 +119,7 @@ class AdapterGithubSmokeTest < Minitest::Test
              "choices" => [{ "label" => "approve" }, { "label" => "reject" }] }
     forwarded = call("forward", protocol: 2, "item" => item)
     number = forwarded["ref"][/#(\d+)\z/, 1]
-    polled = { "key" => key, "ref" => forwarded["ref"], "kind" => "step" }
+    polled = { "key" => key, "ref" => forwarded["ref"], "kind" => "step", "posts" => true }
     puts "\n  opened #{forwarded["url"]}"
 
     html = ["-H", "Accept: application/vnd.github.html+json"]
@@ -133,8 +134,19 @@ class AdapterGithubSmokeTest < Minitest::Test
     assert_includes shown.last, "Part 2 of 2"
     refute_match(/<details|user-mention|issue-link|href=/, shown.join)
 
-    signals = call("poll", protocol: 2, "items" => [polled])["signals"]
-    assert_equal [1, 2], signals.map { |s| s["option"] }, "its exits alone"
+    poll = -> { call("poll", protocol: 2, "items" => [polled]) }
+    said = poll.call
+    assert_equal [1, 2], said["signals"].map { |s| s["option"] }, "its exits alone"
+    sent = forwarded["posts"]
+    assert_equal [["item", "option 1", "option 2", "part 2"], sent], [sent.keys.sort, said["posts"][key]], "said again, the same"
+
+    exit_one = gh_json("api", "repos/#{@repo}/issues/#{number}/comments")[1]
+    gh_json("api", "repos/#{@repo}/issues/comments/#{exit_one["id"]}/reactions", "-f", "content=+1")
+    assert_equal sent, poll.call["posts"][key], "a reaction is no edit"
+    ["1. reject", exit_one["body"]].each do |text|
+      gh_json("api", "-X", "PATCH", "repos/#{@repo}/issues/comments/#{exit_one["id"]}", "-f", "body=#{text}")
+    end
+    assert_equal ["option 1"], changed(sent, poll.call["posts"][key]), "an edit put back shows"
   ensure
     call("close", "item" => polled, "outcome" => { "kind" => "run_ended", "text" => "wf smoke test done." }) if polled
   end

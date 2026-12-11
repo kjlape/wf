@@ -41,7 +41,8 @@ class AdapterGithubTest < Minitest::Test
      { "argv" => %w[label create], "stdout" => "" },
      { "argv" => %w[issue create], "stdout" => "#{URL}\n" },
      { "argv" => %w[issue comment], "stdout" => "#{URL}#issuecomment-1\n" },
-     { "argv" => %w[issue close], "stdout" => "" }]
+     { "argv" => %w[issue close], "stdout" => "" },
+     reading]
   end
 
   # The account the adapter runs as, unless a test's own routes say otherwise.
@@ -574,13 +575,15 @@ class AdapterGithubTest < Minitest::Test
   def test_a_step_opens_an_issue_with_a_comment_per_exit
     body = [{ "text" => "**Ship it?**\n\nSee the report." }, { "literal" => "all green\n" }, { "text" => "run r-3f2a" }]
     status, result, err, calls = run_adapter(item_request(body: body), fresh_routes)
-    assert_equal [0, "", { "ref" => "example/inbox#12", "url" => URL }], [status, err, result]
+    assert_equal [0, "", "example/inbox#12", URL], [status, err, result["ref"], result["url"]]
+    assert_equal ["item", "option 1", "option 2"], result["posts"]&.keys
+    assert_equal 3, result["posts"].values.grep(/\A\h{64}\z/).uniq.size
     create = created(calls)
     assert_equal ["example/inbox", STEP, ["wf", "wf:acme/storefront"]], [flag(create, "--repo"), flag(create, "--title"), flags(create, "--label")]
     assert_equal ["**Ship it?**\n\nSee the report.\n\n```\nall green\n```\n\nrun r-3f2a\n\n<!-- wf:key #{KEY} -->",
                   "1. approve\n\n<!-- wf:option 1 -->", "2. reject\n\n<!-- wf:option 2 -->"], posted(calls)
     assert_equal [%w[issue list], %w[label list], %w[label create], %w[issue create], %w[issue comment],
-                  %w[issue comment]], calls.map { |c| c.first(2) }
+                  %w[issue comment], %w[api graphql], %w[api user]], calls.map { |c| c.first(2) }
     assert_equal "A question from a wf agent", flag(calls_of(run_adapter(item_request, fresh_routes(labels: []))[3], "label", "create").first, "--description")
   end
 
@@ -630,13 +633,14 @@ class AdapterGithubTest < Minitest::Test
     whole = posted(run_adapter(request, fresh_routes)[3])
     first, *comments = whole
     kept = comments.reject { |b| b.end_with?("<!-- wf:part 3 -->") || b.end_with?("<!-- wf:option 2 -->") }
-    _, result, _, calls = run_adapter(request, [found_issue(body: first), thread(*kept), *fresh_routes])
-    assert_equal({ "ref" => "example/inbox#12", "url" => URL }, result)
+    _, result, _, calls = run_adapter(request, there(first, *kept))
+    assert_equal ["example/inbox#12", URL], result.values_at("ref", "url")
+    assert_equal ["item", "option 1", "option 2", "part 2", "part 3"], result["posts"]&.keys&.sort
     assert_empty calls_of(calls, "issue", "create")
     assert_equal comments - kept, posted(calls)
     assert_equal ["<!-- wf:part 3 -->", "<!-- wf:option 2 -->"], markers(posted(calls))
 
-    assert_empty posted(run_adapter(request, [found_issue(body: first), thread(*comments), *fresh_routes])[3])
+    assert_empty posted(run_adapter(request, there(first, *comments))[3])
     strangers = posted(run_adapter(request, [found_issue(body: first), thread(*comments, user: HUBOT), *fresh_routes])[3])
     assert_equal comments, strangers, "somebody else's markers stand in for nothing"
   end
@@ -658,8 +662,48 @@ class AdapterGithubTest < Minitest::Test
     end
 
     # Its line ends, and blanks around it, may be the service's own.
-    _, result, _, calls = run_adapter(whole, [found_issue(body: "#{first.gsub("\n", "\r\n")}\n"), thread(*comments), *fresh_routes])
+    _, result, _, calls = run_adapter(whole, there("#{first.gsub("\n", "\r\n")}\n", *comments))
     assert_equal ["example/inbox#12", nil, []], [result["ref"], result["error"], posted(calls)]
+  end
+
+  # What a 👍 on an exit would answer must be what was sent (PROTOCOL.md, posts).
+  def test_a_step_that_does_not_read_as_it_was_sent_is_not_out
+    body, *exits = posted(run_adapter(item_request, fresh_routes)[3])
+    edited = "2026-12-11T10:42:00Z"
+    one, two = exits.map.with_index(1) { |exit, n| gql_comment(n, exit) }
+    { "an exit edited" => [[one, gql_comment(2, exits.last.sub("reject", "approve"))], {}],
+      "an exit edited and put back" => [[gql_comment(1, exits.first, edited: edited), two], {}],
+      "an exit hidden" => [[gql_comment(1, exits.first, minimized: true), two], {}],
+      "an exit deleted" => [[two], {}],
+      "an exit twice" => [[one, two, gql_comment(3, exits.last)], {}],
+      "its body edited" => [[one, two], { lastEditedAt: edited }] }.each do |what, (comments, issue)|
+      status, result, = run_adapter(item_request, [found_issue(body: body), thread(*exits), reading(comments, title: STEP, body: body, **issue)])
+      assert_equal [0, NOT_AS_SENT], [status, result], what
+    end
+  end
+
+  # Its posts, where the poll asks for them: its exits' comments among them.
+  def test_a_poll_says_what_a_steps_posts_say_now
+    body, *exits = posted(run_adapter(item_request, fresh_routes)[3])
+    poll = lambda do |*comments, asked: { "posts" => true }|
+      item = { "key" => KEY, "ref" => "example/inbox#12", "kind" => "step", **asked }
+      run_adapter(poll_request([item]).merge("protocol" => 2),
+                  [thread(*exits), reading(comments, title: STEP, body: body)]).values_at(1, 3)
+    end
+    all = exits.map.with_index(1) { |exit, n| gql_comment(n, exit) }
+    said, calls = poll.(*all)
+    sent = said["posts"][KEY]
+    assert_equal ["item", "option 1", "option 2"], sent.keys
+    assert_equal [1, 2], said["signals"].map { |s| s["option"] }
+    assert_equal %w[api graphql], calls.last.first(2), "read after the 👍s, so no change before one is missed"
+
+    swapped, = poll.(gql_comment(1, exits.first.sub("option 1", "option 2")), all.last)
+    assert_equal %w[item], swapped["posts"][KEY].select { |name, says| sent[name] == says }.keys
+    reworded, = poll.(gql_comment(1, exits.first.sub("approve", "reject")), all.last, gql_comment(9, "mine", user: "hubot"))
+    assert_equal ["option 1"], sent.keys.reject { |name| sent[name] == reworded["posts"][KEY][name] }
+
+    unasked, calls = poll.(*all, asked: {})
+    assert_equal [nil, []], [unasked["posts"], calls_of(calls, "api", "graphql")]
   end
 
   def test_no_exit_is_posted_after_a_part_that_could_not_be

@@ -1,6 +1,6 @@
 # 07: real steps answered from a phone (release checkpoint)
 
-Status: not started; the owner's.
+Status: passed, 2026-12-11, on the owner's machine with an isolated wf, against a private test repository and a test board. Runs: r-7cd5 (steps 2 to 5: changes with a note on GitHub, a late 👍 on the old issue ignored, approve on Fizzy), r-c244 (step 6, answered in the TUI), r-e0e4 (step 7, held while paused, delivered on resume). A second, independent review then found that a step's posts could be edited to swap its exits; fixed before release, as were the whitelist reread and its ASCII fold.
 
 - **Depends on:** 01 to 06. **Lane:** owner.
 - **Size:** owner (no code). **Axis:** real use.

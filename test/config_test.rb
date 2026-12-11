@@ -31,6 +31,17 @@ class ConfigTest < Minitest::Test
     end
   end
 
+  # A file a hook can't go by must be this error, whatever is wrong with it.
+  def test_a_file_that_is_not_utf_8_has_an_odd_escape_or_cannot_be_read_is_refused
+    assert_match(/config.toml: not UTF-8\z/, refused("# gr\xFC\xDFe\n"))
+    assert_match(/config.toml:2: not read/, refused(%([hooks.github]\nadapter = "wf\\q"\n)))
+    with_tmp do |tmp|
+      FileUtils.mkdir_p(File.join(tmp, "config", "wf", "config.toml"))
+      error = assert_raises(Wf::Config::Error) { Wf::Config.load(env_for(tmp)) }
+      assert_match(/\Awf: .*config.toml: Is a directory/, error.message)
+    end
+  end
+
   # As under systemd without LANG.
   def test_a_value_is_read_as_utf_8_whatever_the_locale
     load(%([hooks.fizzy]\nadapter = "wf-hook-fizzy"\nwhitelist = ["größe@example.com"]\nboard = "Anfragen 👍" # für später\n)) do |_, tmp|

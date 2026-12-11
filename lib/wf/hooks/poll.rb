@@ -152,7 +152,7 @@ module Wf
         signals = signals.map do |s|
           next s unless s["kind"] != "comment" && s["at_is_poll_time"]
 
-          id = "#{s["comment_id"]} #{s["by"].downcase}"
+          id = "#{s["comment_id"]} #{Hooks.fold(s["by"])}"
           id += " down" if s["kind"] == "thumbs_down"
           s.merge("at" => kept[id] = seen[id] || s["at"])
         end
@@ -189,7 +189,7 @@ module Wf
       def gone_pass(kind, key, item)
         held = item["pending"]
         author = held.dig("via", "author")
-        unless @hook.whitelist.any? { |w| w.casecmp?(author) }
+        unless @hook.whitelist.any? { |w| Hooks.same_name?(w, author) }
           item.delete("pending")
           return note(key, "pending", author, DROPPED)
         end

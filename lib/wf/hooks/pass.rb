@@ -123,8 +123,8 @@ module Wf
         raise Refused, TOO_LONG if result["too_long"] # no item, so nothing to poll or close
 
         item = @state.forwarded!(outgoing.key, kind: kind.name, root: outgoing.root, ref: result["ref"], url: result["url"], at: now)
-        @counts["forwarded"] += 1
         kind.forwarded(outgoing, item, result)
+        @counts["forwarded"] += 1
       ensure
         @state.save if item
       end

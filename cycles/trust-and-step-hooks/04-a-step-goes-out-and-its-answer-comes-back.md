@@ -74,6 +74,19 @@ The note for a 👍 on one's own comment: `a step is answered by a 👍 on one o
 - **What wf can't read in full sends the short form:** a result, report, request or question whose blob is missing or not what was written (its digest), a shown report the log lacks, and a prompt from an older wf that cuts a result. Its words are those for too long. If the question is what can't be read, its title is the step's name. A blob wf can't read just now (too many open files, say) posts nothing: the step is `not forwarded`, with the reason, and the next pass tries again.
 - **The latest report and the request were already in full.** A script's output over 256 KB is cut when it's captured, and says so in its first line; nothing has the rest.
 
+Made after a security review, before the release (2026-12-11):
+
+- **A 👍 on a step is checked as one on a trust request is** (the owner's decision): a collaborator off the whitelist could reword wf's `1. approve` comment and keep its marker. As a 👍 is read, every post of wf's on the item must read as the adapter said it did after posting it (`posts`, PROTOCOL.md). One edited, deleted or hidden: no answer, the note `a post was changed or deleted`, and the item closes and another goes out for the same visit. Agents' questions stay as they were, at version 1.
+- **The fresh item's key** is the visit's with a count after its seq, `r-1:9.2@acme/storefront`: the closed item keeps `r-1:9@...`, which a `forward` would find. The event's id is the key's without the count.
+- **At most 3 fresh items a visit.** The fourth edited one closes with `... Nothing was answered. Answer it in wf.`, and the step is `not forwarded: its posts were changed 4 times; answer it in wf`. Those last words too when the hook no longer sends steps.
+- **A held answer** goes by the same check on each poll while it's held, so it's dropped once a post changes. On an item that was deleted it's recorded as before: it was checked while the item could be read.
+- **What can't be told isn't an edit:** a poll without the item's `posts` answers nothing, drops nothing and is tried again.
+- **An item sent before `posts` were kept** is forwarded again under its own key: the adapter finds it, checks that it reads as sent and reports its posts. Until then nothing on it counts.
+- **An adapter that reports no posts** has its steps `not forwarded: the adapter doesn't say what its posts read`. No version with steps is out, so version 2 can require them.
+- **A name matches the whitelist ignoring the case of ASCII letters alone** (`Hooks.fold`): Ruby's other foldings make U+212A a `k`, another person's address.
+- **The daemon reads the config before every pass** (the owner's decision), so nobody taken off a whitelist is let in until a restart. A hook taken out ends its thread; a thread of its own looks every 30 seconds for hooks added. Back-off stays as it was: a failing hook sees a change at its next try. With a config that can't be read there's no pass, and the log says so once (and `the config is read again`). `wf hooks` and `wf daemon status` already refuse such a config, so nothing is written to the hooks' states. A file that can't be opened, isn't UTF-8 or has a bad escape is such an error too.
+- **The owner key** is read once, but looked for again until there is one.
+
 ## Deployment
 
 Not applicable: nothing goes out until a hook's `sends` has `steps`.

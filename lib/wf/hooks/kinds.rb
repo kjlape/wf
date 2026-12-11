@@ -60,7 +60,8 @@ module Wf
         # The adapter refused it, leaving nothing on the service.
         def refused(_outgoing) = nil
 
-        # An item has gone out, as outgoing: what more to keep on it.
+        # An item has gone out, as outgoing: what more to keep on it. Refused,
+        # if it isn't to count as out after all.
         def forwarded(_outgoing, _item, _result) = nil
 
         # Repairs items (this kind's, key => item) whose project moved.
@@ -97,9 +98,10 @@ module Wf
         private
 
         # For a kind whose items are each about one event of a run. The key is
-        # <run>:<seq>@<project>, the event's; these are <run>:<seq>, which is
-        # the event's id, and <run>.
-        def id_of(key) = key.split("@", 2).first
+        # <run>:<seq>@<project>, the event's, or <run>:<seq>.<n>@<project> for an
+        # nth item about it; these are <run>:<seq>, which is the event's id, and
+        # <run>.
+        def id_of(key) = key.split("@", 2).first.sub(/(:\d+)\.\d+\z/, '\1')
         def run_of(key) = id_of(key).split(":", 2).first
 
         def store_of(item) = Store.new(item["root"], clock: @clock)

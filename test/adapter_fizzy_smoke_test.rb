@@ -139,9 +139,16 @@ class AdapterFizzySmokeTest < Minitest::Test
     assert_equal item, call(forward), "a second forward finds the card, its part and its exits"
     assert_equal comments.size, fizzy("comment", "list", "--card", item["ref"], "--all").size
 
-    poll = { "protocol" => 2, "verb" => "poll", "hook" => hook, "items" => [{ "key" => key, "ref" => item["ref"], "kind" => "step" }] }
+    poll = { "protocol" => 2, "verb" => "poll", "hook" => hook, "items" => [{ "key" => key, "ref" => item["ref"], "kind" => "step", "posts" => true }] }
     assert_equal [1, 2], call(poll)["signals"].filter_map { |s| s["option"] }.sort
+    sent = item["posts"]
+    assert_equal [["item", "option 1", "option 2", "part 2"], sent], [sent.keys.sort, call(poll)["posts"][key]], "its posts read the same"
     assert_equal comments.size - 1, call(poll)["signals"].size, "the part is not reported"
+
+    exit_one = comments.find { |c| c.dig("body", "plain_text").end_with?("wf:option 1") }
+    edited = "<p>1. rework</p><p><code>wf:option 1</code></p>"
+    fizzy("comment", "update", exit_one["id"], "--card", item["ref"], "--body", edited)
+    assert_equal ["option 1"], changed(sent, call(poll)["posts"][key]), "an edited exit shows"
   ensure
     if item
       call({ "protocol" => 2, "verb" => "close", "hook" => hook, "item" => { "key" => key, "ref" => item["ref"] },
