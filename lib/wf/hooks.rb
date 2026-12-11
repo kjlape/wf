@@ -7,8 +7,11 @@ module Wf
   module Hooks
     # name: the table's name; adapter: the command; whitelist: the remote
     # identities whose answers count; settings: every other key, and each
-    # sub-table, for the adapter, as read.
-    Hook = Struct.new(:name, :adapter, :whitelist, :settings, keyword_init: true)
+    # sub-table, for the adapter, as read; sends: the kinds of thing it sends
+    # (Config::SENDS), only questions unless its table says.
+    Hook = Struct.new(:name, :adapter, :whitelist, :settings, :sends, keyword_init: true) do
+      def initialize(sends: nil, **rest) = super(sends: sends || %w[questions], **rest)
+    end
 
     # The adapters shipped with wf (adapters/<dir>/<adapter>).
     BUNDLED = File.join(Wf::ROOT, "adapters")
