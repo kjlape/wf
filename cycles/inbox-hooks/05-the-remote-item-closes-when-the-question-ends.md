@@ -1,6 +1,6 @@
 # 05: the remote item closes when the question ends
 
-Status: not started. **Before merge:** the owner reviews the exact closing strings (owner answer O5).
+Status: built, the closing strings awaiting the owner's review (2026-12-10). **Not to merge until** the owner approves them (owner answer O5). `rake test`: 1400 runs, 0 failures.
 
 - **Depends on:** 02. **Merges after:** 03 (both touch `hooks/pass.rb` and `hooks/state.rb`; see the overview's "Where lanes collide"). **Parallel with:** 03, 07, 09, 10, 11, 12 (wave 2). **Lane:** A.
 - **Size:** S, est ~105 LOC (bottom-up ~70 × 1.5: outcome derivation ~35, the close phase ~20, dropping a held answer ~5, state ~10; analogue: ask-the-owner 02's reply without `--run`, 44, plus a pure function). **Axis:** workflow step (closing).
@@ -33,7 +33,26 @@ After the owner answers with `wf reply`, the next `wf hooks poll` sends one `clo
 
 ## Decisions (made while building)
 
-- The closing strings, as drafted for the owner's review: (to fill in; owner's approval: pending).
+- **The closing strings, as drafted for the owner's review (approval: pending).** All are constants in `lib/wf/hooks/outcome.rb`.
+
+  | When | Kind | Comment |
+  |---|---|---|
+  | answered through this hook | `answered_remote` | `Answered via github (octocat): <answer>` |
+  | answered through another hook | `answered_remote` | `Answered via fizzy: <answer>` |
+  | answered with `wf reply` or in the TUI | `answered_local` | `Answered in wf: <answer>` |
+  | its step ended unanswered | `step_ended` | `Closed: step build ended before an answer.` |
+  | its run ended unanswered | `run_ended` | `Closed: the run ended (blocked) before an answer.` (or `done`, `error`) |
+
+  `<answer>` is `picked Spaces.` for a pick (its note is not shown), else the answer's first line, with `…` when there is more or it is over 200 characters.
+
+  The note for a dropped held answer, in `ignored` (so in `wf hooks`, after `ignored: octocat on <run>@<project>`): `held answer dropped: the question was answered in wf`, `held answer dropped: the question was answered via fizzy`, `held answer dropped: the step ended`, `held answer dropped: the run ended`.
+- **Another hook's author is left out** of the comment: on Fizzy it is an email address, which would otherwise be posted on, say, a public GitHub issue.
+- **The answer's first line is posted on the service,** also one given in wf, as "Behavior" above has it; the 200-character cut also keeps a long answer under a service's comment limit.
+- **`Outcome.for(events, id, hook:, blob:)`** takes the item's hook and a blob reader besides the log, and watches the projection fold, so an earlier question of a step that asked twice still has its outcome. It also returns the dropped note.
+- **The close phase is its own file,** `lib/wf/hooks/close.rb`, like `poll.rb`; `pass.rb` gains one call.
+- **A refused close** (`{error}`) does not hold up the pass's other closes; the hook is failing once they are done. Any other failure (a crash, a timeout) stops the pass, as elsewhere.
+- **The held answer is dropped only once its item is closed.** One the log shows was recorded (a pass cut short before it wrote the state) is cleared without a note.
+- **`closed N`** shows in `wf hooks poll` only when N is not 0. The daemon's log does not count closes (`HooksLoop#did`): this slice does not say to.
 
 ## Deployment
 

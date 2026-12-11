@@ -72,6 +72,10 @@ module Wf
         refused.empty? ? @data.delete("not_forwarded") : @data["not_forwarded"] = refused
       end
 
+      # Closed (slice 05): the question ended and its remote item says so; the
+      # item, kept so it is not forwarded again, is polled no more.
+      def closed!(key, at:) = items[key]["closed_at"] = at
+
       def forwarded!(key, root:, ref:, url:, at:)
         items[key] = { "root" => root, "ref" => ref, "url" => url, "forwarded_at" => at }
       end

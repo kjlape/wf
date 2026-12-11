@@ -302,6 +302,10 @@ Replies that do not count (from someone not on the whitelist, or after an answer
 
 ### Closing the remote item
 
+Last, the pass closes the item of each question that has ended, with a comment saying how (`close`): answered through a hook, answered in wf (`wf reply` or the TUI), or unanswered because its step or its run ended. `wf hooks poll` counts them (`github  forwarded 0, closed 1`). A closed item is not polled again, so later replies to it are ignored.
+
+A stale or paused run's question has not ended: its item stays open, and an answer held for it waits. If the question ends first, the item is closed as above, and the held answer is dropped and noted under `ignored`. An item that cannot be closed makes the hook failing, and the next pass tries it again.
+
 ### GitHub Issues
 
 `adapter = "wf-hook-github"` (bundled, in `adapters/github-issues/`) talks to GitHub through the `gh` CLI and its login, so `gh auth status` must succeed for the user wf runs as. Its settings are `repos`, a sub-table mapping each project to the `owner/repo` its questions go to, and an optional `default_repo` for every other project. Without `default_repo`, a question from an unmapped project is not forwarded and the hook reports `no repo for <project>`.

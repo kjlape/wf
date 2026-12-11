@@ -6,13 +6,13 @@ require_relative "../views/support"
 module Wf
   module Hooks
     # One pass of one hook (P5), under the hook's state lock: forward, then
-    # poll (Poll), then (slice 05) close. Each phase is its own method or
+    # poll (Poll), then close (Close). Each phase is its own method or
     # file, so the pass gains one call per phase. A failed call stops the pass
     # and makes the hook failing; a pass that ends with no error clears that.
     # A question the adapter refuses ({error} for forward) is only not
     # forwarded: the hook is not failing for it, and the next pass tries again.
     class Pass
-      attr_reader :forwarded
+      attr_reader :forwarded, :closed
 
       # key: the owner key; only questions of runs bound to it go out.
       # call: Call.call by default (tests pass a stand-in).
@@ -23,6 +23,7 @@ module Wf
         @key = key
         @call = ->(verb, body) { call.call(hook, verb, body, env: env, timeout: timeout, bundled: bundled) }
         @forwarded = 0
+        @closed = 0
         @refused = {}
       end
 
@@ -33,6 +34,7 @@ module Wf
           @state = state
           forward
           Poll.new(@hook, state: state, call: @call, clock: @clock, key: @key, now: now).run
+          @closed = Close.new(@hook, state: state, call: @call, clock: @clock, now: now).run.closed
           state.polled!(now)
           state.ok!
         rescue Failed => e

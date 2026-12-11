@@ -72,7 +72,8 @@ module Wf
         ok = config.hooks.map do |h|
           pass = Pass.new(h, env: @env, clock: @clock, key: key, bundled: @bundled).run
           refused = "; not forwarded: #{pass.not_forwarded.join(", ")}" if pass.not_forwarded.any?
-          @out.puts "#{h.name.ljust(width)}  forwarded #{pass.forwarded}#{refused}"
+          closed = ", closed #{pass.closed}" if pass.closed.positive?
+          @out.puts "#{h.name.ljust(width)}  forwarded #{pass.forwarded}#{closed}#{refused}"
           true
         rescue Failed => e
           @out.puts "#{h.name.ljust(width)}  failing: #{e.message}"
