@@ -20,7 +20,11 @@ module Wf
                                                     the stop paused; the new daemon gets the last
                                                     one's agent variables, or with --fresh-env this
                                                     shell's
-        wf daemon install | uninstall               start the daemon at boot (a systemd user unit)
+        wf daemon install [--fresh-env]             start the daemon at boot (a systemd user unit); it
+                                                    gives agents this shell's agent variables, and the
+                                                    last daemon's for any this shell lacks unless
+                                                    --fresh-env
+        wf daemon uninstall                         remove the unit
       TEXT
 
       # How start detaches `wf daemon run`: spawn(env, *argv, **options).
