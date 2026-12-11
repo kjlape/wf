@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-require "open3"
+require_relative "subprocess"
 
 module Wf
   # The git module: the only code that runs git. The runner calls it and
@@ -13,7 +13,7 @@ module Wf
 
     # The repository top level containing dir, or nil outside a repository.
     def toplevel(dir)
-      out, _err, st = Open3.capture3("git", "-C", dir, "rev-parse", "--show-toplevel")
+      out, _err, st = Subprocess.capture3("git", "-C", dir, "rev-parse", "--show-toplevel")
       st.success? ? File.realpath(out.strip) : nil
     rescue Errno::ENOENT
       raise Error, "wf: git is not installed"
@@ -32,7 +32,7 @@ module Wf
 
     # True when the tree at sha contains dir (a repo-relative directory).
     def tracked_dir?(repo, sha, dir)
-      _out, _err, st = Open3.capture3("git", "-C", repo, "cat-file", "-e", "#{sha}:#{dir}")
+      _out, _err, st = Subprocess.capture3("git", "-C", repo, "cat-file", "-e", "#{sha}:#{dir}")
       st.success?
     end
 
@@ -47,7 +47,7 @@ module Wf
     # `git worktree list`), so a base like HEAD means the owner's checkout
     # even when wf clean runs from inside a run's worktree. nil outside a repo.
     def main_worktree(dir)
-      out, _err, st = Open3.capture3("git", "-C", dir, "worktree", "list", "--porcelain")
+      out, _err, st = Subprocess.capture3("git", "-C", dir, "worktree", "list", "--porcelain")
       return nil unless st.success?
 
       line = out.lines.find { |l| l.start_with?("worktree ") }
@@ -58,7 +58,7 @@ module Wf
 
     # The commit a local branch points at, or nil when it does not exist.
     def branch_head(repo, branch)
-      out, _err, st = Open3.capture3("git", "-C", repo, "rev-parse", "--verify", "--quiet", "refs/heads/#{branch}")
+      out, _err, st = Subprocess.capture3("git", "-C", repo, "rev-parse", "--verify", "--quiet", "refs/heads/#{branch}")
       st.success? ? out.strip : nil
     end
 
@@ -81,7 +81,7 @@ module Wf
     end
 
     def git!(repo, *args, fail:)
-      out, err, st = Open3.capture3("git", "-C", repo, *args)
+      out, err, st = Subprocess.capture3("git", "-C", repo, *args)
       raise Error, [fail, err.strip].reject(&:empty?).join(": ") unless st.success?
 
       out

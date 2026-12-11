@@ -22,6 +22,9 @@ class AcceptanceRun
   # What both runners read for a stop request (Daemon::StopFlag); nil, the
   # default, never stops (cycle daemon 06).
   attr_accessor :stop_check
+  # What the first runner reads for a detach request (DetachSignal); nil, the
+  # default, never detaches (cycle detach). A resumed runner is the daemon's.
+  attr_accessor :detach_check
   # true resumes as the daemon's recovery does (Runner#resume(recover: true),
   # cycle daemon 08).
   attr_accessor :recover
@@ -138,7 +141,8 @@ class AcceptanceRun
     runner = Wf::Runner.new(store: store, definition: definition, workflow: definition.workflow(run.fetch("workflow")),
                             adapter: adapter, clock: clock, invocation_dir: tmp,
                             wf_bin_dir: Wf::CLI::BIN_DIR, env: { "PATH" => ENV.fetch("PATH") }, log: log,
-                            owner_key: owner_key, stop_check: stop_check, terminal: terminal, key: key == true)
+                            owner_key: owner_key, stop_check: stop_check, detach_check: detach_check, terminal: terminal,
+                            key: key == true)
     begin
       @rc = store.claim_run(Wf::SequenceIds.new([RUN])) { |id| runner.start(run.fetch("request"), run: id) }
     rescue Stopped

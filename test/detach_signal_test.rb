@@ -128,6 +128,25 @@ class DetachSignalTest < Minitest::Test
     flag&.free_interrupts
   end
 
+  # Subprocess spares the commands wf runs from Ctrl-\ only while this
+  # runner traps it: never a daemon child's, and still one's whose handover
+  # was refused (#clear!).
+  def test_only_a_runner_that_traps_the_key_spares_its_subprocesses
+    quit_trapped = -> { Wf::Subprocess.instance_variable_get(:@quit_trapped) ? true : false }
+    child = Wf::DetachSignal.new(Wf::DetachSignal.signals(key: false), deaf: true).install
+    refute quit_trapped.call
+    child.restore
+    terminal = Wf::DetachSignal.new(Wf::DetachSignal.signals(key: true)).install
+    terminal.hold_interrupts
+    terminal.clear!
+    terminal.free_interrupts
+    assert quit_trapped.call
+    terminal.restore
+    refute quit_trapped.call
+  ensure
+    [child, terminal].each { |s| s&.restore }
+  end
+
   # The first ask is told to the listener, off the trap, once.
   def test_the_first_ask_is_told_to_the_listener
     told = Queue.new

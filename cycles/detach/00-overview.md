@@ -74,7 +74,7 @@ Taking the run back does not depend on `wf resume`'s checks (review round): wher
 
 ### Q4. The key in the run's own terminal: Ctrl-\
 
-Ctrl-\, by trapping SIGQUIT in a terminal runner. No raw mode and no reader thread; the terminal stays cooked. Ctrl-C keeps its meaning.
+Ctrl-\, by trapping SIGQUIT in a terminal runner. No raw mode and no reader thread; the terminal stays cooked. Ctrl-C keeps its meaning. The terminal sends SIGQUIT to the runner's whole process group, so the herdr and git calls the runner makes ignore it; they stay in the group, so Ctrl-C still reaches them and git can still prompt at the terminal (`lib/wf/subprocess.rb`).
 
 Ctrl-C during a handover finishes the handover first (owner-decided, review round). If the daemon takes the run, it goes on there and the terminal prints its usual detached line. If the daemon refuses or doesn't answer, the runner takes the run back and ends it `interrupted`. Pressing it again changes nothing, except that it cuts the run's cleanup short, as ever.
 

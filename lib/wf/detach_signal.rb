@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require_relative "subprocess"
+
 module Wf
   # The detach request (cycle detach, overview Q1): a runner's trap for the
   # signal `wf detach` sends sets a flag, and nothing else. The runner reads
@@ -36,6 +38,7 @@ module Wf
 
     # Traps each signal; returns self.
     def install
+      Subprocess.quit_trapped = true if @signals.key?("QUIT")
       @signals.each { |sig, via| @previous[sig] = Signal.trap(sig) { tell(via) if asked!(via) } }
       self
     end
@@ -46,6 +49,7 @@ module Wf
     def restore
       Signal.trap("INT", "IGNORE") if @int
       @previous.each { |sig, handler| Signal.trap(sig, handler || "DEFAULT") }
+      Subprocess.quit_trapped = false if @previous.key?("QUIT")
       @previous = {}
     end
 
