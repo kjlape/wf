@@ -307,6 +307,20 @@ class DetachTest < Minitest::Test
       end
   end
 
+  # Ctrl-C during a handover the daemon refused: the runner takes the run
+  # back and ends it.
+  def test_a_run_its_runner_kept_and_then_ended_has_ended
+    a_run("r-1")
+    hold("r-1", pid: 4242, advertises: true)
+    kill = lambda do |*|
+      @store.append("r-1", type: "run.detached", author: "runner", payload: { "step" => "build" })
+      @store.append("r-1", type: "run.started", author: "runner",
+                           payload: { "cause" => "resume", "pid" => 4242, "daemon_refused" => "no" })
+      @store.append("r-1", type: "run.ended", author: "runner", payload: { "cause" => "error", "reason" => "interrupted", "rc" => 130 })
+    end
+    assert_equal "wf: r-1 has ended", refusal(kill: kill)
+  end
+
   # The log says who took a run after its run.detached (run.started's
   # holder): another terminal's runner is never the daemon's, even one that
   # took the run and finished it between two polls.

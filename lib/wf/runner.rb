@@ -78,6 +78,8 @@ module Wf
 
     # The exit code of a run that paused (D12).
     PAUSED_RC = 75
+    # How long the runner waits for the daemon to answer a handover.
+    HANDOVER_WAIT = 60
     # The exit code of a run left for recovery because the mux went away
     # (EX_UNAVAILABLE): no run.ended, the run is stale, as after a crash.
     LEFT_RC = 69
@@ -199,7 +201,8 @@ module Wf
     # recover: true when the daemon's recovery started it (cycle daemon 08):
     # run.recovered then records the step the log has open.
     # kept: the daemon's error when this process takes back a run the daemon
-    # could not take (slice 06): no stop refuses it, as the run was never let
+    # could not take (slice 06; a Ctrl-C meanwhile ends it once it is back):
+    # no stop refuses it, as the run was never let
     # go of for good, and run.started records the error for wf detach. after:
     # the runner of this process that drove it until then; what it holds in
     # memory is used as it is, and a mux that is down is no reason to let go
@@ -223,6 +226,7 @@ module Wf
                               request_ref: store.put_blob(@request), **holder, **(kept ? { daemon_refused: kept } : {}))
         if kept
           say "the daemon could not take #{run} (#{kept}); #{run} stays in this terminal"
+          interrupt_if_asked!
         else
           say "run #{run} resumed: workflow #{workflow.name}, #{@replay.left} steps from the log" \
               "#{" (in #{@workspace.subdir}/)" unless @workspace.subdir.empty?}#{"; #{detach_hint}" if @terminal}"
@@ -367,6 +371,9 @@ module Wf
       request = @detach_check&.request or return
       return if request[:via] == "key" && !daemon_takes_it?
 
+      # From here on Ctrl-C waits for the handover: one that broke it off
+      # would leave the run with nobody holding it.
+      @detach_check.hold_interrupts
       raise Detach.new(request, waiting: waiting)
     end
 
@@ -391,6 +398,19 @@ module Wf
       @log.puts Wf::Detach.script_line(run, script)
     end
 
+    # Once this process holds the run again: a Ctrl-C pressed during the
+    # handover now ends it, as it ends any terminal run. Interrupts are then
+    # still held, so pressing it again can't cut the ending short (but for
+    # the cleanup: #clean_up).
+    def interrupt_if_asked!
+      return unless @detach_check
+
+      raise Interrupt if @detach_check.interrupted?
+
+      @detach_check.free_interrupts
+      raise Interrupt if @detach_check.interrupted? # pressed just now
+    end
+
     # True once the run recorded run.detached: its caller leaves Store#hold,
     # then calls #hand_over.
     def detached? = !@detached.nil?
@@ -404,7 +424,8 @@ module Wf
     def hand_over
       answer = begin
         Daemon::Client.request(@env, { "op" => "resume", "root" => store.root, "dir" => started_dir, "run" => run,
-                                       "env" => @env.slice(*Daemon::ENV_KEYS), "recover" => false })
+                                       "env" => @env.slice(*Daemon::ENV_KEYS), "recover" => false },
+                               timeout: HANDOVER_WAIT)
       rescue StandardError => e # no daemon, or a request that can't be made
         { "ok" => false, "error" => e.message }
       end
@@ -878,9 +899,24 @@ module Wf
       return unless store.events(run).any? { |e| e["type"] == "step.entered" } # before one, nothing is set up
       return if Executors::Cleanup.finished(store.events(run))
 
-      Executors::Cleanup.new(self).call({ cause: ended.cause, reason: ended.reason, message: ended.message }.compact)
+      interruptible do
+        Executors::Cleanup.new(self).call({ cause: ended.cause, reason: ended.reason, message: ended.message }.compact)
+      end
     rescue Interrupt, StandardError => e
       say "cleanup could not be recorded: #{e.class}: #{e.message}"
+    end
+
+    # Ctrl-C cuts a cleanup short, also that of a run it ended during a
+    # handover (#interrupt_if_asked!).
+    def interruptible
+      return yield unless @detach_check&.holding_interrupts?
+
+      begin
+        @detach_check.free_interrupts
+        yield
+      ensure
+        @detach_check.hold_interrupts
+      end
     end
 
     # Pins every file a declared script's string `run:` names by relative path

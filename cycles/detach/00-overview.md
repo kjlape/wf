@@ -76,6 +76,8 @@ Taking the run back does not depend on `wf resume`'s checks (review round): wher
 
 Ctrl-\, by trapping SIGQUIT in a terminal runner. No raw mode and no reader thread; the terminal stays cooked. Ctrl-C keeps its meaning.
 
+Ctrl-C during a handover finishes the handover first (owner-decided, review round). If the daemon takes the run, it goes on there and the terminal prints its usual detached line. If the daemon refuses or doesn't answer, the runner takes the run back and ends it `interrupted`. Pressing it again changes nothing, except that it cuts the run's cleanup short, as ever.
+
 Where Ctrl-\ isn't trapped (stdin isn't a tty), the start-up and resumed lines leave the key out: `wf detach r-x moves it to the daemon` (owner-approved wording, review round).
 
 ### Q5. The TUI: marker and key

@@ -109,6 +109,25 @@ class DetachSignalTest < Minitest::Test
     assert_equal before, Signal.trap("QUIT", before)
   end
 
+  # While the runner hands the run over, Ctrl-C is noted rather than raised,
+  # however often it is pressed; freed, it raises Interrupt again.
+  def test_ctrl_c_is_noted_while_interrupts_are_held
+    flag = Wf::DetachSignal.new
+    before = Signal.trap("INT", "SYSTEM_DEFAULT")
+    Signal.trap("INT", before)
+    flag.hold_interrupts
+    refute flag.interrupted?
+    3.times { Process.kill("INT", Process.pid) }
+    wait_for { flag.interrupted? }
+    assert flag.interrupted?
+    flag.hold_interrupts
+    refute flag.interrupted?, "a new handover starts afresh"
+    flag.free_interrupts
+    assert_equal before, Signal.trap("INT", before)
+  ensure
+    flag&.free_interrupts
+  end
+
   # The first ask is told to the listener, off the trap, once.
   def test_the_first_ask_is_told_to_the_listener
     told = Queue.new

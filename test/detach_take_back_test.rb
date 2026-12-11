@@ -21,6 +21,10 @@ class DetachTakeBackTest < Minitest::Test
   class Asked
     def request = @cleared ? nil : { by: "owner", via: "command" }
     def clear! = @cleared = true
+    def hold_interrupts = nil
+    def free_interrupts = nil
+    def interrupted? = false
+    def holding_interrupts? = false
   end
 
   def runner(tmp, store, check, adapter)

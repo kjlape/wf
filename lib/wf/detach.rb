@@ -115,8 +115,9 @@ module Wf
         lines = moved(events, seen, pid, store, run, env)
         return lines if lines
 
-        kept!(events, seen, shown, pid)
+        # A run the runner kept and then ended (Ctrl-C) or paused says that.
         left!(events, seen, shown, pid, store, run, env)
+        kept!(events, seen, shown, pid)
         if Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
           raise Refused, not_started_line(shown) if handed_off(events)
 

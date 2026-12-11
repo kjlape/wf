@@ -26,6 +26,13 @@ unless seen.empty?
   end)
 end
 
+# Detach tests: how long the runner waits for the daemon's answer.
+wait = ENV.fetch("WF_TEST_HANDOVER_WAIT", "")
+unless wait.empty?
+  Wf::Runner.send(:remove_const, :HANDOVER_WAIT)
+  Wf::Runner.const_set(:HANDOVER_WAIT, wait.to_f)
+end
+
 # Detach tests (cycle detach 03): the fake adapter's script from the YAML
 # file $WF_TEST_TERMINAL_SCRIPT names, if any; each sleep plays its next tick.
 require "yaml"
