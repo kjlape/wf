@@ -261,6 +261,80 @@ class DetachHandoverTest < Minitest::Test
     assert_equal 2, types(run).count("run.detached")
   end
 
+  # The daemon refuses the run, after the block has had its way with what a
+  # wf resume would need.
+  def refuse_once
+    @daemon.children.define_singleton_method(:launch) do |entry, *, **|
+      yield entry["run"]
+      { "ok" => false, "error" => "wf: refused by the test" }
+    end
+  end
+
+  # The runner was driving the run a moment ago: what wf resume would refuse
+  # over (here a digest no longer trusted, the owner's key gone, the
+  # checkout's git broken) does not cost it the run.
+  def test_the_runner_takes_the_run_back_when_wf_resume_would_not
+    workflow = "worktree\n#{WORKFLOW}"
+    File.write(File.join(@repo, "workflow.rb"), workflow)
+    git("commit", "-qam", "worktree")
+    trust = Wf::Trust.from_env(@env)
+    key_dir = Wf::OwnerKey.dir(@env)
+    breakages = {
+      "untrusted" => -> { FileUtils.rm_f(File.join(trust.dir, Wf::Loader.digest(workflow))) },
+      "no owner key" => -> { FileUtils.mv(key_dir, "#{key_dir}.off") },
+      "no repository" => -> { FileUtils.mv(File.join(@repo, ".git"), File.join(@repo, "git.off")) }
+    }
+    start_daemon
+    breakages.each do |name, break_it|
+      trust.trust!(Wf::Loader.digest(workflow))
+      refuse_once { break_it.call }
+      pid, run = terminal_run("fix", "turn.started")
+      code, _, err = detach(run)
+      assert_equal [1, "wf: the daemon could not take #{run} (refused by the test); #{run} stays in this terminal\n"],
+                   [code, err], "#{name}: #{File.read(err_log)}"
+      FileUtils.mv(File.join(@repo, "git.off"), File.join(@repo, ".git")) if name == "no repository"
+      FileUtils.mv("#{key_dir}.off", key_dir) if name == "no owner key"
+      assert store.live?(run), name
+      assert_instance_of Wf::Actions::Answer::Ok, answer(run), name
+      assert_equal 0, exit_status(pid).exitstatus, "#{name}: #{File.read(err_log)}"
+      assert_equal :done, state(run).state, name
+    end
+  end
+
+  # wf clean --force, say, ended it meanwhile: nothing is left to keep.
+  def test_a_run_that_ended_during_the_handover_is_not_taken_back
+    start_daemon
+    refuse_once do |run|
+      store.append(run, type: "run.ended", author: "runner", payload: { "cause" => "error", "reason" => "abandoned", "rc" => 1 })
+    end
+    pid, run = terminal_run("fix", "turn.started")
+    assert_equal [1, "", "wf: #{run} has ended\n"], detach(run)
+    assert_equal 1, exit_status(pid).exitstatus
+    assert_match(/run #{run} ended/, File.read(err_log).lines.last)
+    refute_includes File.read(err_log), "stays in this terminal"
+    assert_equal "run.ended", types(run).last
+  end
+
+  # The run can't be kept (its log can't be written): no traceback, and the
+  # terminal says nobody holds it.
+  def test_a_run_that_cannot_be_kept_says_nobody_holds_it
+    skip "root writes any file" if Process.uid.zero?
+
+    start_daemon
+    log = nil
+    refuse_once { |run| File.chmod(0o400, log = store.events_path(run)) }
+    pid, run = terminal_run("fix", "turn.started")
+    Process.kill("USR1", pid)
+    assert_equal 1, exit_status(pid).exitstatus
+    terminal = File.read(err_log)
+    assert_equal "wf: #{run}'s runner could not hand it to the daemon; wf resume #{run} --background\n", terminal.lines.last
+    refute_match(/\.rb:\d+:in /, terminal)
+    refute_includes terminal, "stays in this terminal"
+    refute store.live?(run)
+  ensure
+    File.chmod(0o600, log) if log && File.exist?(log)
+  end
+
   # Another runner (a TUI's wf resume, say) takes the lock in the handover's
   # window: the terminal's runner and wf detach say so, and neither claims
   # the daemon has it; the other carries the run on.

@@ -63,6 +63,8 @@ The owner answered the open questions Q1 to Q8 of the first draft. The slices ca
 
 The runner records the move (Q3), leaves `Store#hold`, and sends the daemon's existing `resume` op with its own `Daemon::ENV_KEYS` env and the run's root and `run.started.dir`. The daemon's `run.started{cause: resume}` (the op's `ok`) is the agreement; then the runner prints its line and exits 0. Two holders are impossible (flock and `Resume.prepare`'s live check); nobody holds the lock only while the child spawns, and the op writes its registry entry before it spawns. If the daemon refuses or doesn't answer, the runner takes the lock back, carries on, and says `wf: the daemon could not take r-x (<error>); r-x stays in this terminal` (slice 06; owner-approved wording). `Resume.prepare` and the `resume` op are unchanged.
 
+Taking the run back does not depend on `wf resume`'s checks (review round): where they would refuse (the source no longer trusted, the owner's key gone, git failing, the mux down), the runner goes on with what it already has loaded. It can't keep a run that ended meanwhile, that another runner took, or whose log it can't read or write.
+
 ### Q3. The history event and `wf show`
 
 - A new runner event, `run.detached{by, via: "command" | "key", step, waiting: null | "agent" | "owner" | "question"}`, written by the terminal's runner under its lock just before it lets go. The projection lists it as changing no state.

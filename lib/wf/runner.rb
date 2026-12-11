@@ -111,7 +111,7 @@ module Wf
     end
 
     attr_reader :store, :definition, :workflow, :adapter, :clock, :run, :request, :limits, :poll_interval,
-                :workspace, :pins, :scripts, :inputs
+                :workspace, :pins, :scripts, :inputs, :owner_key, :repo_root
 
     def initialize(store:, definition:, workflow:, adapter:, clock:, invocation_dir:, wf_bin_dir:,
                    env: ENV.to_h, log: $stderr, poll_interval: 1, scripts: ScriptRunner.new, owner_key: nil, stop_check: nil,
@@ -200,15 +200,18 @@ module Wf
     # run.recovered then records the step the log has open.
     # kept: the daemon's error when this process takes back a run the daemon
     # could not take (slice 06): no stop refuses it, as the run was never let
-    # go of for good, and run.started records the error for wf detach.
-    def resume(run:, recover: false, kept: nil)
+    # go of for good, and run.started records the error for wf detach. after:
+    # the runner of this process that drove it until then; what it holds in
+    # memory is used as it is, and a mux that is down is no reason to let go
+    # of the run (its next agent step finds out).
+    def resume(run:, recover: false, kept: nil, after: nil)
       conclude do
         refuse_while_stopping! unless kept
         events = store.events(run)
         state = Signatures.project(events)
         raise Error, "run #{run} is not stale: it ended" unless state.running? || state.state == :paused
 
-        rebuild(events, run)
+        rebuild(events, run, after)
         @run = run
         @resumed = true
         if (paused = state.paused)
@@ -402,7 +405,7 @@ module Wf
       answer = begin
         Daemon::Client.request(@env, { "op" => "resume", "root" => store.root, "dir" => started_dir, "run" => run,
                                        "env" => @env.slice(*Daemon::ENV_KEYS), "recover" => false })
-      rescue Daemon::Client::Down => e
+      rescue StandardError => e # no daemon, or a request that can't be made
         { "ok" => false, "error" => e.message }
       end
       @detach_check.clear!
@@ -655,18 +658,35 @@ module Wf
                 "but the log entered :#{@replay.name(entry)} at ##{entry["seq"]}")
     end
 
-    # Rebuilds what start holds in memory, from the log only: what recall
-    # reads, and the step being left.
-    def rebuild(events, run)
-      recall(events, run)
+    # Rebuilds what start holds in memory, from the log only (or, after a
+    # runner of this process, from it): what recall reads, and the step
+    # being left.
+    def rebuild(events, run, after = nil)
+      after ? take_over(after) : recall(events, run)
       @replay = Replay.new(events)
       @calls = 0
       @cutoff = @replay.entry(0)&.fetch("seq")
       # Only agents use the mux once the run has started, so a run without
       # one resumes while the mux is down (the daemon's recovery, 08).
-      adapter.bind!.each { |w| say "warning: #{w}" } if definition.agents?
+      bind_again(after) if definition.agents?
       bound = events.find { |e| e["type"] == "workflow.bound" }
       @last = { step: nil, exit: "start", cause_ref: bound["id"], turn: 0 }
+    end
+
+    def bind_again(after)
+      adapter.bind!.each { |w| say "warning: #{w}" }
+    rescue Adapter::Error => e
+      raise unless after
+
+      say "warning: #{e.message}"
+    end
+
+    def take_over(runner)
+      @request = runner.request
+      @inputs = runner.inputs
+      @workspace = runner.workspace
+      @repo_root = runner.repo_root
+      @pins = runner.pins
     end
 
     # The request, inputs, workspace and script pins the log records.

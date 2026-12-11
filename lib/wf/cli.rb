@@ -362,9 +362,8 @@ module Wf
       detach&.restore
     end
 
-    def resume_runner(st, plan, detach)
-      Runner.new(store: st, definition: plan.definition, workflow: plan.workflow,
-                 adapter: @adapter || adapter_for(plan.definition.mux), clock: @clock, invocation_dir: @cwd,
+    def resume_runner(st, plan, detach, adapter: @adapter || adapter_for(plan.definition.mux))
+      Runner.new(store: st, definition: plan.definition, workflow: plan.workflow, adapter: adapter, clock: @clock, invocation_dir: @cwd,
                  wf_bin_dir: bin_dir, env: @env, log: @err, owner_key: plan.owner_key,
                  stop_check: Daemon::StopFlag.new(@env), detach_check: detach, terminal: terminal?, key: key?)
     end
@@ -372,26 +371,49 @@ module Wf
     # rc, unless the runner detached the run: then the daemon takes it, or
     # (slice 06) this process takes it back and carries it on as wf resume
     # does, until it ends, pauses or a later detach is taken. A run another
-    # runner took meanwhile is left to it.
+    # runner took meanwhile is left to it. One that can't be kept (it ended
+    # meanwhile, or its log can't be read or written) says why, and, when it
+    # is left with nobody holding it, how to go on.
     def handed_over(st, runner, rc, detach)
       while runner.detached?
         kept = runner.hand_over or return 0
         run = runner.run
         return held_by_another(run) if st.live?(run)
 
-        plan = Resume.prepare(store: st, run: run, trust: trust_store, cwd: @cwd, project: project.info,
-                              load_key: -> { OwnerKey.load(OwnerKey.dir(@env)) })
-        runner = resume_runner(st, plan, detach)
-        rc = st.hold_run(run, detach: terminal?) { runner.resume(run: run, kept: kept) }
+        before = runner
+        runner = resume_runner(st, take_back(st, before), detach, adapter: before.adapter)
+        rc = st.hold_run(run, detach: terminal?) { runner.resume(run: run, kept: kept, after: before) }
       end
       rc
     rescue Store::Locked
       held_by_another(run)
-    rescue Resume::Refused => e
-      return held_by_another(run) if st.live?(run)
+    rescue StandardError => e
+      return held_by_another(run) if run && st.live?(run)
 
       @err.puts e.message
+      @err.puts Detach.gone_line(run) if run && !ended?(st, run)
       1
+    end
+
+    # How this process carries on a run the daemon could not take: as wf
+    # resume would, with the workflow's source loaded afresh; where wf resume
+    # would refuse (the source no longer trusted, the owner's key gone, git
+    # failing), with what the runner that let it go still has loaded, as it
+    # was driving the run a moment ago. Raises for a run that has ended.
+    def take_back(st, runner)
+      Resume.prepare(store: st, run: runner.run, trust: trust_store, cwd: @cwd, project: project.info,
+                     load_key: -> { OwnerKey.load(OwnerKey.dir(@env)) })
+    rescue StandardError, ScriptError
+      raise if ended?(st, runner.run) || st.live?(runner.run)
+
+      Resume::Plan.new(definition: runner.definition, workflow: runner.workflow, owner_key: runner.owner_key)
+    end
+
+    # Whether the run's log says it is over; an unreadable log does not.
+    def ended?(st, run)
+      ![:running, :paused].include?(Signatures.project(st.events(run)).state)
+    rescue Store::Error, SystemCallError
+      false
     end
 
     def held_by_another(run)
