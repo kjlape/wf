@@ -10,10 +10,14 @@
 #   board = "Inbox"     # a board's name or id (required)
 #   column = "Asked"    # a column's name or id on it (optional)
 #
-# Fizzy's rich text drops HTML comments, so the markers (wf:key, wf:option N,
-# wf:closed) are visible, each in its own short code line. A card's ref is
-# its number.
+# forward opens one card per question, then one comment per option; poll
+# reports every comment on each card but wf's closing one, and every 👍 on
+# those comments, as they are now; close comments with the outcome and closes
+# the card. The wording is GitHub Issues'. Fizzy's rich text drops HTML
+# comments, so the markers (wf:key, wf:option N, wf:closed) are visible, each
+# in its own short code line. A card's ref is its number.
 require "cgi"
+require "time"
 require_relative "../lib/wf_hook"
 
 module WfHookFizzy
@@ -22,6 +26,10 @@ module WfHookFizzy
   HOW_WITH_OPTIONS = "👍 the option you pick. To add a note, comment first, then 👍 the option. " \
                      "To answer in your own words, comment and 👍 your own comment."
   HOW_WITHOUT_OPTIONS = "Comment to answer."
+  CLOSED = /wf:closed(?!\S)/
+  # Fizzy's reactions are free text: a 👍 is 👍 with or without a skin tone,
+  # +1 or :+1:, trimmed; nothing else.
+  THUMBS_UP = /\A(?:👍[\u{1F3FB}-\u{1F3FF}]?|\+1|:\+1:)\z/
 
   # A question this hook cannot forward as configured: {error}, exit 0, as
   # PROTOCOL.md asks for one question's error. A failing fizzy raises
@@ -113,9 +121,39 @@ module WfHookFizzy
      paragraph(how), marker("wf:key #{q["key"]}")].join
   end
 
+  # Raw signals only, as GitHub Issues reports them: every comment but wf's
+  # closing one, told apart by marker, never by author, and every 👍 on them.
+  # Fizzy's reactions carry no time, so a 👍's at is this poll's time, marked
+  # at_is_poll_time: wf keeps the first time it saw that 👍 (slice 09).
+  def poll(req)
+    now = Time.now.utc.iso8601
+    signals = req["items"].to_a.flat_map do |item|
+      card_signals(item["key"], item["ref"].to_s, now)
+    rescue WfHook::Error => e
+      return { "error" => "#{item["ref"]}: #{e.message}" }
+    end
+    { "signals" => signals }
+  end
+
+  def card_signals(key, number, now)
+    comments(number).reject { |c| c.dig("body", "plain_text").to_s.match?(CLOSED) }.flat_map do |c|
+      id = c["id"].to_s
+      comment = { "key" => key, "kind" => "comment", "id" => id, "author" => c.dig("creator", "email_address"),
+                  "text" => c.dig("body", "plain_text"), "at" => c["created_at"], "url" => c["url"],
+                  "option" => option_of(c) }
+      thumbs = fizzy("reaction", "list", "--card", number, "--comment", id).select { |r| thumbs_up?(r["content"]) }.map do |r|
+        { "key" => key, "kind" => "thumbs_up", "comment_id" => id, "by" => r.dig("reacter", "email_address"),
+          "at" => now, "at_is_poll_time" => true }
+      end
+      [comment, *thumbs]
+    end
+  end
+
+  def thumbs_up?(content) = content.to_s.strip.match?(THUMBS_UP)
+
   def close(req)
     number = req.dig("item", "ref").to_s
-    posted = comments(number).any? { |c| c.dig("body", "plain_text").to_s.match?(/wf:closed(?!\S)/) }
+    posted = comments(number).any? { |c| c.dig("body", "plain_text").to_s.match?(CLOSED) }
     unless posted
       fizzy("comment", "create", "--card", number, "--body",
             paragraph(req.dig("outcome", "text")) + marker("wf:closed"))
@@ -128,6 +166,7 @@ end
 if $PROGRAM_NAME == __FILE__
   WfHook.run(
     "forward" => WfHookFizzy.method(:forward),
+    "poll" => WfHookFizzy.method(:poll),
     "close" => WfHookFizzy.method(:close)
   )
 end
