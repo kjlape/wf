@@ -41,6 +41,23 @@ class TrustBundleTest < Minitest::Test
 
   def trust_in(dir) = Wf::Trust.new(File.join(dir, "trust"))
 
+  # A workflow.rb that is itself the bytes of some bundle would have that
+  # bundle's digest, so trusting one would trust the other, whose code reads
+  # differently: a helper's comment is live in it, as a string's #{}.
+  def test_a_workflow_that_looks_like_a_bundle_is_refused
+    with_tmp do |dir|
+      words = %(WORDS = "please" # \#{exit!}\n)
+      bundle = Wf::Bundle.read(layout(dir, words: words))
+      twin = File.join(dir, "twin")
+      FileUtils.mkdir_p(twin)
+      File.binwrite(File.join(twin, "workflow.rb"), bundle.bytes)
+      trust_in(dir).trust!(bundle.digest)
+      err = assert_raises(Wf::DSL::Error) { Wf::Loader.load_file(File.join(twin, "workflow.rb"), trust: trust_in(dir)) }
+      assert_equal "wf: workflow.rb starts as wf's own bundles do (# wf bundle 1); take that line out", err.message
+      assert_equal bundle.sources, Wf::Bundle.parse(bundle.bytes).sources
+    end
+  end
+
   # Bundle reads helpers with prism, a default gem only from Ruby 3.3, and
   # bin/install's GEM_HOME holds only the gemspec's dependencies.
   def test_the_gemspec_needs_a_ruby_that_ships_prism
