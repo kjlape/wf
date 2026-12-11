@@ -308,7 +308,7 @@ Last, the pass closes the item of each question that has ended, with a comment s
 
 A stale or paused run's question has not ended: its item stays open, and an answer held for it waits. If the question ends first, the item is closed as above, and the held answer is dropped and noted under `ignored`. An item that cannot be closed makes the hook failing, and the next pass tries it again.
 
-If you delete an item on the service and the adapter can tell, wf stops tracking it: the hook's other questions carry on, the question stays open in wf and is not forwarded again, and `wf hooks` and the TUI note it once (`r-3f2a@acme/storefront: remote item deleted; no longer tracked`). An answer already held on it is still recorded. The GitHub adapter can tell (from an issue's 410 Gone, in a repository whose issues are on). The Fizzy adapter can't: Fizzy says the same of a deleted card and of one your login can't see, so either makes the hook failing.
+If you delete an item on the service and the adapter can tell, wf stops tracking it: the hook's other questions carry on, the question stays open in wf and is not forwarded again, and `wf hooks` and the TUI note it once (`r-3f2a@acme/storefront: remote item deleted; no longer tracked`). An answer already held on it is still recorded. The GitHub adapter can tell (from an issue's 410 Gone, in a repository whose issues are on). The Fizzy adapter takes a card that isn't found for deleted while your login can still see the hook's board, as Fizzy says the same of a deleted card and of one your login can't see.
 
 ### GitHub Issues
 

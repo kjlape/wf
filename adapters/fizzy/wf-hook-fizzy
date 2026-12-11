@@ -17,9 +17,9 @@
 # comments, so the markers (wf:key, wf:option N, wf:closed) are visible, each
 # in its own short code line. Anyone on the board can write one, so one counts
 # only as the last line of something fizzy's own user posted (who may be the
-# owner). A card's ref is its number. Fizzy answers 404 for
-# a deleted card and for one the login can't see alike, so a missing card is an
-# error, never gone.
+# owner). A card's ref is its number. Fizzy answers 404
+# for a deleted card and for one the login can't see alike, so a card that is
+# missing is gone only while the same login reads the configured board.
 require "cgi"
 require "time"
 require_relative "../lib/wf_hook"
@@ -30,6 +30,7 @@ module WfHookFizzy
   HOW_WITH_OPTIONS = "👍 the option you pick. To add a note, comment first, then 👍 the option. " \
                      "To answer in your own words, comment and 👍 your own comment."
   HOW_WITHOUT_OPTIONS = "Comment to answer."
+  NOT_FOUND = /\Afizzy: exit 2(?::|\z)/ # the CLI's exit status for a 404
   # Fizzy's reactions are free text: a 👍 is 👍 with or without a skin tone,
   # then an optional U+FE0F (the same glyph), +1 or :+1:, trimmed; nothing else.
   THUMBS_UP = /\A(?:👍[\u{1F3FB}-\u{1F3FF}]?\u{FE0F}?|\+1|:\+1:)\z/
@@ -94,10 +95,10 @@ module WfHookFizzy
   def forward!(req)
     settings = req.dig("hook", "settings") || {}
     q = req["question"]
-    name = settings["board"].to_s
+    name = board_name(req)
     raise Refusal, %(no board in [hooks.#{req.dig("hook", "name")}]: set board = "<name or id>") if name.empty?
 
-    board = fizzy("board", "list", "--all").find { |b| [b["id"], b["name"]].include?(name) } or
+    board = find_board(name) or
       raise Refusal, %(no board "#{name}" on fizzy)
     column = settings["column"] && find_column(board, name, settings["column"])
 
@@ -131,6 +132,11 @@ module WfHookFizzy
   def option_of(comment) = comment_marker(comment)[/\Awf:option (\d+)\z/, 1]&.to_i
 
   def closing?(comment) = comment_marker(comment) == "wf:closed"
+
+  def board_name(req) = req.dig("hook", "settings", "board").to_s
+
+  # The board of that id or name, if the login can see one.
+  def find_board(name) = fizzy("board", "list", "--all").find { |b| [b["id"], b["name"]].include?(name) }
 
   def find_column(board, board_name, name)
     fizzy("column", "list", "--board", board["id"]).find { |c| [c["id"], c["name"]].include?(name) } or
@@ -168,7 +174,7 @@ module WfHookFizzy
   def poll(req)
     me unless req["items"].to_a.empty? # not logged in, or no fizzy: the whole poll fails
     now = Time.now.utc.iso8601
-    WfHook.collect(req["items"], gone: ->(_) { false }) { |item| card_signals(item["key"], item["ref"].to_s, now) }
+    WfHook.collect(req["items"], gone: ->(item) { gone?(req, item["ref"].to_s) }) { |item| card_signals(item["key"], item["ref"].to_s, now) }
   end
 
   def card_signals(key, number, now)
@@ -187,6 +193,22 @@ module WfHookFizzy
 
   def thumbs_up?(content) = content.to_s.strip.match?(THUMBS_UP)
 
+  # Whether the card was deleted: Fizzy says 404 of the card itself, yet the
+  # login sees the configured board.
+  def gone?(req, number)
+    fizzy("card", "show", number)
+    false
+  rescue WfHook::Error => e
+    e.message.match?(NOT_FOUND) && board_seen?(req)
+  end
+
+  def board_seen?(req)
+    @board_seen = !find_board(board_name(req)).nil? if @board_seen.nil?
+    @board_seen
+  rescue WfHook::Error
+    @board_seen = false
+  end
+
   def close(req)
     number = req.dig("item", "ref").to_s
     posted = comments(number).any? { |c| closing?(c) }
@@ -196,6 +218,10 @@ module WfHookFizzy
     end
     fizzy("card", "close", number)
     {}
+  rescue WfHook::Error
+    raise unless gone?(req, number)
+
+    { "gone" => true }
   end
 end
 

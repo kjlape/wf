@@ -386,12 +386,57 @@ class AdapterFizzyTest < Minitest::Test
     assert_includes flag(sole(calls_of(calls, "comment", "create")), "--body"), "wf:closed"
   end
 
-  # Fizzy answers 404 for a deleted card and for one the login can't see, so
-  # a missing card is a failure, never gone.
-  def test_closing_a_missing_card_is_an_error
-    routes = [{ "args" => %w[comment list --card 42], "exit" => 1, "stderr" => "Error: Not Found" }]
+  # Fizzy answers 404 (the CLI exits 2, its reason on stdout) for a deleted
+  # card and for one the login can't see alike: gone only when the card itself
+  # is the 404 and the login still reads the configured board.
+  NOT_FOUND = { "exit" => 2, "stdout" => { "ok" => false, "code" => "not_found", "error" => "Resource not found" } }.freeze
+
+  def gone_routes(board: { "stdout" => BOARDS }, card: NOT_FOUND)
+    [{ "args" => %w[comment list --card 42], **NOT_FOUND }, { "args" => %w[card show 42], **card },
+     { "args" => %w[card close 42], **NOT_FOUND }, { "args" => %w[board list], **board }]
+  end
+
+  def test_a_deleted_card_is_gone_and_the_others_are_reported
+    routes = gone_routes + [{ "args" => %w[comment list --card 43], "stdout" => [comment("p9", "hello")] },
+                            { "args" => %w[reaction list], "stdout" => [] }]
+    status, result, err, calls = run_adapter(poll_request([{ "key" => KEY, "ref" => "42" }, { "key" => "r-1:1@x", "ref" => "43" }]), routes)
+    assert_equal [0, "", [KEY], ["p9"]], [status, err, result["gone"], result["signals"].map { |s| s["id"] }]
+    refute result.key?("errors")
+    assert_empty calls_of(calls, "card", "show", "43")
+
     status, result, = run_adapter(close_request, routes)
-    assert_equal [1, { "error" => "fizzy: exit 1: Error: Not Found" }], [status, result]
+    assert_equal [0, { "gone" => true }], [status, result]
+  end
+
+  # Deleted between the reading of its comments and the closing.
+  def test_a_card_deleted_while_closing_is_gone
+    routes = [{ "args" => %w[comment list --card 42], "stdout" => [] }, { "args" => %w[comment create], "stdout" => {} }] + gone_routes
+    status, result, = run_adapter(close_request, routes)
+    assert_equal [0, { "gone" => true }], [status, result]
+  end
+
+  def test_a_missing_card_is_an_error_unless_it_is_a_404_and_its_board_reads
+    { gone_routes(board: { "stdout" => BOARDS.first(1) }) => "the board is out of reach too",
+      gone_routes(board: NOT_FOUND) => "the account is",
+      gone_routes(board: { "exit" => 6, "stderr" => "Error: no network" }) => "the board can't be read",
+      gone_routes(board: { "stdout" => "<html>" }) => "the boards are no JSON",
+      gone_routes(card: { "stdout" => CARD }) => "the card is there",
+      gone_routes(card: { "exit" => 7, "stderr" => "Error: 502" }) => "the card can't be read",
+      gone_routes(card: { "exit" => 4 }) => "the card is refused" }.each do |routes, why|
+      status, result, = run_adapter(poll_request, routes)
+      assert_equal [0, { "signals" => [], "errors" => { KEY => "42: fizzy: exit 2" } }], [status, result], why
+      status, result, = run_adapter(close_request, routes)
+      assert_equal [1, { "error" => "fizzy: exit 2" }], [status, result], why
+    end
+    status, result, = run_adapter(request("poll", settings: {}, items: [{ "key" => KEY, "ref" => "42" }]), gone_routes)
+    assert_equal [0, [KEY]], [status, result["errors"].keys], "no board is configured"
+  end
+
+  def test_several_missing_cards_read_the_board_once
+    routes = [{ "args" => %w[comment list], **NOT_FOUND }, { "args" => %w[card show], **NOT_FOUND }] + gone_routes
+    _, result, _, calls = run_adapter(poll_request([{ "key" => KEY, "ref" => "42" }, { "key" => "r-1:1@x", "ref" => "43" }]), routes)
+    assert_equal [KEY, "r-1:1@x"], result["gone"]
+    assert_equal 1, calls_of(calls, "board", "list").size
   end
 
   def test_a_card_that_cannot_be_read_is_an_error_naming_it_and_the_others_are_reported
