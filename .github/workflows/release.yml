@@ -1,4 +1,5 @@
-# A release: on a v* tag naming lib/wf.rb's VERSION, the tests, then wf.gem
+# A release: on a v* tag naming lib/wf.rb's VERSION, the tests (shared
+# out over four jobs, so a release takes well under a minute), then wf.gem
 # and wf.gem.sha256 (bin/release-assets) on the tag's GitHub release, where
 # `wf self-update` finds them (latest/download/ and download/<tag>/); then,
 # given a HOMEBREW_TAP_TOKEN secret (contents: write on the tap), the tap's
@@ -15,30 +16,57 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  release:
+  test:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        shard: [1, 2, 3, 4]
     env:
-      HOMEBREW_TAP: ${{ vars.HOMEBREW_TAP || 'kjlape/homebrew-tap' }}
-      HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+      SHARD: ${{ matrix.shard }}/4
     steps:
       - uses: actions/checkout@v7
 
-      # Ruby and herdr at mise.toml's pins.
+      # Ruby at mise.toml's pin; the tests need no herdr.
       - uses: jdx/mise-action@v5
+        with:
+          install_args: ruby
 
       # The gems in Gemfile.lock, into the Ruby's own gem directory (as on a
       # dev machine), where the install tests find their .gem files.
       - name: Install gems
         run: bundle install
 
+      # Ruby's own directory goes ahead of mise's shims, which would cost
+      # every Ruby the tests spawn a start of mise.
       - name: Test
         run: |
+          PATH="$(ruby -e 'print RbConfig::CONFIG["bindir"]'):$PATH"
           git config --global user.name "wf release"
           git config --global user.email "release@example.invalid"
           rake test
+
+  release:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      HOMEBREW_TAP: ${{ vars.HOMEBREW_TAP || 'kjlape/homebrew-tap' }}
+      HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: jdx/mise-action@v5
+        with:
+          install_args: ruby
+
+      - name: Identify the tap's commits
+        run: |
+          git config --global user.name "wf release"
+          git config --global user.email "release@example.invalid"
 
       # TAG for the steps after: the pushed tag, or in a dry run the tag
       # lib/wf.rb's VERSION would get.

@@ -51,13 +51,18 @@ class ReleaseAssetsTest < Minitest::Test
   end
 
   # The workflow publishes on a version tag, through bin/release-assets, the
-  # two files Wf::SelfUpdate fetches; the gems are installed before the tests.
+  # two files Wf::SelfUpdate fetches, once every shard of the tests has passed.
   def test_the_release_workflow_publishes_what_self_update_fetches
     flow = YAML.safe_load_file(File.join(ROOT, ".github", "workflows", "release.yml"))
     assert_equal({ "push" => { "tags" => ["v*"] }, "workflow_dispatch" => nil }, flow["on"] || flow[true])
-    runs = flow.dig("jobs", "release", "steps").filter_map { |s| s["run"] }
+    tests = flow.dig("jobs", "test")
+    shards = tests.dig("strategy", "matrix", "shard")
+    assert_equal (1..shards.size).to_a, shards
+    assert_equal "${{ matrix.shard }}/#{shards.size}", tests.dig("env", "SHARD")
+    runs = tests["steps"].filter_map { |s| s["run"] }
     assert_operator runs.index("bundle install"), :<, runs.index { |r| r.include?("rake test") }
-    runs = runs.join("\n")
+    assert_equal "test", flow.dig("jobs", "release", "needs")
+    runs = flow.dig("jobs", "release", "steps").filter_map { |s| s["run"] }.join("\n")
     assert_includes runs, 'bin/release-assets "$TAG" dist'
     assert_includes runs, "gh release create \"$TAG\" dist/wf.gem dist/wf.gem.sha256 dist/install.sh"
   end
