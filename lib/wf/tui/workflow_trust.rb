@@ -40,7 +40,8 @@ module Wf
       # diff, if any). note: that commit's short sha.
       # With helpers (Bundle), the digest covers each file: each gets its own
       # section, and one no commit has changed is shown in full.
-      def review(path, digest)
+      # waiting: how many runs trusting it starts, said first.
+      def review(path, digest, waiting: 0)
         files = begin
           Bundle.read(path).files
         rescue SystemCallError, DSL::Error
@@ -48,7 +49,9 @@ module Wf
         end
         dir = File.dirname(path)
         helpers = files.size > 1
-        text = +"sha256 #{digest}\n\n"
+        text = +""
+        text << "trusting this starts #{waiting} waiting run#{"s" unless waiting == 1}\n\n" if waiting.positive?
+        text << "sha256 #{digest}\n\n"
         text << "covers #{files.join(", ")}\n\n" if helpers
         shas = files.map do |file|
           text << "== #{file}\n" if helpers

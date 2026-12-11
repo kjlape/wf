@@ -56,6 +56,15 @@ module Wf
       raise Error, "wf: git is not installed"
     end
 
+    # The branch checked out in dir, or nil when there's none (no repository,
+    # or a detached HEAD).
+    def branch(dir)
+      out, _err, st = Subprocess.capture3("git", "-C", dir, "symbolic-ref", "--quiet", "--short", "HEAD")
+      st.success? ? out.strip : nil
+    rescue Errno::ENOENT
+      nil
+    end
+
     # The commit a local branch points at, or nil when it does not exist.
     def branch_head(repo, branch)
       out, _err, st = Subprocess.capture3("git", "-C", repo, "rev-parse", "--verify", "--quiet", "refs/heads/#{branch}")

@@ -268,7 +268,7 @@ default_repo = "example/inbox"  # everything else is the adapter's own settings
 "acme/storefront" = "example/inbox"
 ```
 
-`adapter` and a non-empty `whitelist` are required. `sends` lists what the hook sends: `questions` (agents' questions) and `steps` (owner steps; see [Forwarding steps](#forwarding-steps)). Every other key, and each sub-table (one level, whose keys may be quoted), goes to the adapter as it is. A hook covers every project on the machine. wf refuses a malformed table, naming its line, as it does anything else in the file it does not read.
+`adapter` and a non-empty `whitelist` are required. `sends` lists what the hook sends: `questions` (agents' questions), `steps` (owner steps; see [Forwarding steps](#forwarding-steps)) and `trust` (see [Trust requests](#trust-requests)). Every other key, and each sub-table (one level, whose keys may be quoted), goes to the adapter as it is. A hook covers every project on the machine. wf refuses a malformed table, naming its line, as it does anything else in the file it does not read.
 
 `wf hooks` lists each hook, its adapter, where the adapter was found (an absolute path, the first on `PATH`, or wf's bundled `adapters/`; your own copy on `PATH` wins) and how the hook is doing (see [When a hook fails](#when-a-hook-fails)):
 
@@ -336,13 +336,89 @@ A stale or paused run's question has not ended: its item stays open, and an answ
 
 If you delete an item on the service and the adapter can tell, wf stops tracking it: the hook's other questions carry on, the question stays open in wf and is not forwarded again, and `wf hooks` and the TUI note it once (`r-3f2a@acme/storefront: remote item deleted; no longer tracked`). An answer already held on it is still recorded. The GitHub adapter can tell (from an issue's 410 Gone, in a repository whose issues are on). The Fizzy adapter takes a card that isn't found for deleted while your login can still see the hook's board, as Fizzy says the same of a deleted card and of one your login can't see.
 
+### Trust requests
+
+With `trust` in a hook's `sends`, and an owner key, a run that `wf run` refuses because its workflow isn't trusted isn't forgotten: wf keeps it, with its request and inputs, until the workflow is trusted. The command still exits 1, and says so:
+
+```
+$ wf run fix "add a copy-to-clipboard button"
+wf: workflow.rb is not trusted (sha256 4be1…). Review it, then run: wf trust 4be1…
+wf: or approve it in github, where a request is on its way. Either way, this run then starts by itself in the background
+```
+
+Runs refused for the same code in one project wait together, at most 10 per project, for 7 days. The same run (its workflow, request, inputs and directory) waits once, and one that was declined isn't asked about again for 7 days, in any worktree or clone of the project, unless the code changes. A request and inputs over 20,000 characters aren't kept, nor a workflow over 256 KB, which couldn't run. A refused `wf resume` isn't either, nor a run the TUI's form turns away.
+
+The next pass sends each request through every hook with `trust` in its `sends`, as one item: the runs that wait on it, and the workflow in full, or what changed since the version the project last ran that you still trust. A run refused for the same code later is added to the item as a comment. A workflow too long for the service goes out without its code, to be trusted in wf. Trusting the workflow in wf closes the item, saying which runs started; so does the end of its 7 days, or the runs' directories being gone. If you delete the item on the service, it isn't sent again until a run is refused for that code again.
+
+`wf hooks` lists the first three runs that wait, under each such hook:
+
+```
+  waiting for trust: fix "rename the export menu" (acme/storefront), 2h ago
+```
+
+Should the file wf keeps them in be damaged, the next change sets a copy aside, and `wf hooks` says so until you delete it: `wf: ~/.local/state/wf/waiting/requests.json.damaged-20261211T090000Z is damaged, so the runs it kept wait no more; delete it once you have looked`.
+
+The bundled [GitHub](#github-issues) and [Fizzy](#fizzy) adapters both send them.
+
+**Approving it.** A 👍 on the comment headed `React here`, from someone on the hook's `whitelist`, trusts the workflow as it was shown and starts every run that waits for it, in the background; the item then closes, saying which started. For one that didn't it posts wf's own reason, such as `no workflow :fxi`, and never a path on your machine or what the run printed: those are in `wf hooks poll`'s line or the daemon's log, after the counts, otherwise `its reason stays on the machine, in wf's output`. Nothing else on the item counts: no comment, and no reaction to anything else. The first 👍 or 👎 there counts, and none once the item is closed on the service. Runs of the same code in other projects start too, and their items close as approved on another project's request. An approval with no daemon running is held, as an answer is, and follows its giver's latest choice until the daemon is back; what's started gets the daemon's environment.
+
+**Declining it.** A 👎 there declines the runs that wait on it, in that project only: they never start by themselves, and the same run isn't asked about again for 7 days unless the workflow changes. To run one all the same, trust the workflow in wf and type it again.
+
+**When it's no longer what you read.** A 👍 trusts nothing when one of wf's posts on the item was edited or deleted since, or when the workflow in the runs' directories isn't the code shown any more. The item then closes, saying so, and a new one asks about the same runs with the code there is now, for 7 days of its own. (If only some of the directories changed, the runs of the others start.) The same goes for runs waiting in a directory where a run is refused at newer code. Once you trust that newer code in wf, the old item closes, and nothing starts: run it again. An edit to the workflow alone sends nothing and closes nothing.
+
+**At most 10 a day.** wf sends at most 10 trust requests for a project in any 24 hours, going by the project's name, however they ended and whichever clone or worktree they came from, so nothing can flood your tracker. After that a refused run isn't kept, unless it joins a request that's out already:
+
+```
+wf: 10 trust requests were sent for this project in the last day, so this run is not sent. Trust the workflow, then run it again
+```
+
+A run kept before that, whose request hadn't gone out yet, waits its turn (`wf hooks` says `not forwarded: ... (10 trust requests were sent for this project in the last day)`), and a 👍 that would ask again does nothing until there's room.
+
+Before you turn it on:
+
+- **A 👍 from a whitelisted login runs code on your machine, as you.** The whitelist is the only safeguard: wf checks only the login the service reports. Anyone who holds one, from anywhere, can get code onto the machine: with a stolen token, a lost phone, an agent in a sandbox that has the login but not the machine, or whoever runs the service.
+- **An agent can approve itself.** One that runs as you, with a whitelisted login within reach (the same `gh` login, say), can ask wf to run a workflow it just edited and 👍 its own request.
+- **A 👍 can start more than its giver read.** A run added a moment before or after it starts with the others, and so do runs waiting on the same code in another project.
+- **A very long line runs off the right edge** of the code it's in. What's out of view runs as well, so scroll sideways before a 👍.
+- **A published Fizzy board is on the web.** wf checks whether a GitHub repository is public, but not whether a Fizzy board is published: anyone with the board's link reads the workflow's code and every run's request and inputs. Send trust requests only to a board that isn't published.
+- **Trust doesn't expire and isn't per project.** Approved code is trusted for every project from then on, and wf has no command to take that back. The scripts and prompt files a workflow uses aren't covered.
+
+Whoever can read the tracker or board can read what's posted there: the workflow's source with its prompts, and each run's request and inputs, with any secrets in them, also in the emails the service sends.
+
+Trusting the workflow starts the runs that wait for it, in every project, in the background:
+
+```
+$ wf trust 4be1…
+wf: trusted 4be1…
+wf: r-3f2a started in the daemon (acme/storefront, fix)
+wf: follow it with: wf show r-3f2a@acme/storefront, or wf tui
+```
+
+Each starts once, with the request and inputs it was asked with, in the directory it was asked from, as that is now. It gets the environment `wf trust` (or `wf tui`) was typed in, as with `wf run --background`. One whose workflow has changed again since it was refused doesn't start: only the code you trusted runs, and wf checks that again as the run starts. Nor does one whose directory is another project's by now. `wf trust` says why a run didn't start, and it isn't tried again: run it yourself. Typing a waiting run yourself once its workflow is trusted takes it off the list.
+
+Typed again while the run that trusting started is still live, the same run is turned away, once:
+
+```
+wf: this run already started when the workflow was trusted: r-3f2a. Run the same command once more to start another
+```
+
+A run's log says which waiting run it was started for, so one that started isn't started again should `~/.local/state/wf` be restored from a backup. A daemon older than your `wf` starts none of them: `wf trust` then says `wf: 1 waiting run starts once the daemon is restarted, as it is an older wf (wf daemon restart)`.
+
+Without a daemon the runs go on waiting. The daemon starts what was trusted meanwhile, when it comes up and about every 30 seconds, with its own environment, and says so in its log. A run wf was starting as it was killed isn't started again, since it may have started. wf looks for it; if it isn't there, it says `may have started`, as it does when the daemon didn't answer: look in `wf tui` before you run it again.
+
+What waits is in `~/.local/state/wf/waiting/` (`$XDG_STATE_HOME`), which only you can read: the requests, with the runs' inputs as you typed them, and the code each was refused for. `rm -r` it to forget them all.
+
 ### GitHub Issues
 
 `adapter = "wf-hook-github"` (bundled, in `adapters/github-issues/`) talks to GitHub through the `gh` CLI and its login, so `gh auth status` must succeed for the user wf runs as. Its settings are `repos`, a sub-table mapping each project to the `owner/repo` its questions and steps go to, and an optional `default_repo` for every other project. Without `default_repo`, a question from an unmapped project is not forwarded and the hook reports `no repo for <project>`.
 
-Each question opens one issue in its project's repository, labelled `wf` and `wf:<project>` (the labels are created when missing). The title is the question's first line, cut at 80 characters; the body has the question in full, `run <run> · <project> · <step> · <role>`, how to answer, and a hidden `<!-- wf:key <key> -->` that lets a later forward find the issue instead of opening another. A question with options gets one comment per option (`1. Spaces — matches the rest of the repo`), each with a hidden `<!-- wf:option N -->`. Each poll reads every comment on the issue and every 👍 on those comments, by anyone, with its time; wf, not the adapter, applies the whitelist and decides which of them answer. When the question ends, wf comments how (marked `<!-- wf:closed -->`) and closes the issue. A marker counts only as the last line of something the adapter's own GitHub account posted, so nobody else's comment or issue passes for wf's; that account may be your own. Text too long for GitHub is cut, ending in `…`, and so is a label over 50 characters.
+Each question opens one issue in its project's repository, labelled `wf` and `wf:<project>` (the labels are created when missing). The title is the question's first line, cut at 80 characters; the body has the question in full, `run <run> · <project> · <step> · <role>`, how to answer, and a hidden `<!-- wf:key <key> -->` that lets a later forward find the issue instead of opening another. A question with options gets one comment per option (`1. Spaces — matches the rest of the repo`), each with a hidden `<!-- wf:option N -->`. Each poll reads every comment on the issue and every 👍 on those comments, by anyone, with its time; wf, not the adapter, applies the whitelist and decides which of them answer. When the question ends, wf comments how (marked `<!-- wf:closed -->`) and closes the issue. A marker counts only as the last line of something the adapter's own GitHub account posted, so nobody else's comment or issue passes for wf's; that account may be your own. Text too long for GitHub is cut, ending in `…`, and so is a label over 50 characters. What's posted goes to `gh` on its standard input, so other users' process lists don't show it.
 
 An owner step opens an issue the same way, with one comment per exit (`1. approve`) and all of its text: what doesn't fit the issue goes on in comments after it (marked `<!-- wf:part N -->`), ahead of the exits. The question, the results, the run's request and the report are shown as code, and only wf's own lines are Markdown. Each poll also reads what wf's posts on it say now, with when GitHub says each was last edited or that its title was changed, so an edit put back still shows; a comment that was deleted or is hidden counts as gone. (A comment hidden and shown again before wf looks doesn't show.) A step that doesn't read as it was sent while wf is still posting it stays `not forwarded`.
+
+A trust request goes the same way, all of it, and its last comment is the one to react to, headed `React here` (marked `<!-- wf:react -->`); a run refused later is a comment of its own (`<!-- wf:added ... -->`). Each poll also reads the 👎s on that comment, and what each of wf's posts on the issue says now, with when GitHub says it was last edited or that its title was: an edit put back still shows, and a comment that was deleted or is hidden counts as gone. (A comment hidden and shown again before wf looks doesn't show.) A request that doesn't read as it was sent while wf is still posting it stays `not forwarded`.
+
+A trust request goes to a public repository only with `public_trust = "yes"` in the hook's table. Without it, `wf hooks` says `not forwarded: example/inbox is public; trust requests go there only with public_trust = "yes"`. wf asks GitHub each time it posts one, so a repository made public later is noticed; what was already posted there stays. Questions and steps aren't held back.
 
 ### Fizzy
 
@@ -356,7 +432,9 @@ board = "Inbox"                    # a board's name or id (required)
 column = "Asked"                   # a column on it, name or id (optional)
 ```
 
-The card says what a GitHub issue says, in the same words: the question, its run, project, step and role, and how to answer; each option is a comment below it. An unknown board or column is the hook's error, and nothing is created. wf's markers are visible, as short code lines: `wf:key <key>` on the card, `wf:option N` on an option's comment, `wf:closed` on the comment wf leaves when the question ends, when it also closes the card. A later forward that finds the card puts back any option comment that was deleted. A step is a card too, with a comment for each of its exits. Its question, results, request and report are code blocks, shown exactly: lines, spaces and blank lines as they are, with nothing in them a link, a mention or markup. A long line scrolls sideways. What doesn't fit the card goes on in comments marked `wf:part N`, above the exits. For a step, a poll also reads what each of wf's posts on the card says now, styles included, since a style can hide text; a new title, a picture or a to-do list on the card is an edit of it, while moving, closing or postponing it isn't. A step that doesn't read as it was sent while wf is still posting it stays `not forwarded`. Each poll reads every comment on the card and every 👍 on those comments, by anyone. A 👍 is a reaction of 👍 (any skin tone), `+1` or `:+1:`; other reactions are not answers. Fizzy does not say when a reaction was given, so a 👍 counts from the poll that first sees it. `rake smoke:hooks` with `WF_SMOKE_FIZZY_BOARD` set to a throwaway board tries the adapter against real Fizzy, and `WF_SMOKE_WAIT=<seconds>` waits for you to 👍 an option there.
+The card says what a GitHub issue says, in the same words: the question, its run, project, step and role, and how to answer; each option is a comment below it. An unknown board or column is the hook's error, and nothing is created. wf's markers are visible, as short code lines: `wf:key <key>` on the card, `wf:option N` on an option's comment, `wf:closed` on the comment wf leaves when the question ends, when it also closes the card. A later forward that finds the card puts back any option comment that was deleted. A step is a card too, with a comment for each of its exits. Its question, results, request and report are code blocks, shown exactly: lines, spaces and blank lines as they are, with nothing in them a link, a mention or markup. A long line scrolls sideways. What's posted goes to `fizzy` on its standard input, not its command line. What doesn't fit the card goes on in comments marked `wf:part N`, above the exits. For a step, a poll also reads what each of wf's posts on the card says now, styles included, since a style can hide text; a new title, a picture or a to-do list on the card is an edit of it, while moving, closing or postponing it isn't. A step that doesn't read as it was sent while wf is still posting it stays `not forwarded`. Each poll reads every comment on the card and every 👍 on those comments, by anyone. A 👍 is a reaction of 👍 (any skin tone), `+1` or `:+1:`; other reactions are not answers. Fizzy does not say when a reaction was given, so a 👍 counts from the poll that first sees it. `rake smoke:hooks` with `WF_SMOKE_FIZZY_BOARD` set to a throwaway board tries the adapter against real Fizzy, and `WF_SMOKE_WAIT=<seconds>` waits for you to 👍 an option there.
+
+A trust request is a card as well, all of it, and its last comment is the one to react to, headed `React here` (marked `wf:react`); a run refused later is a comment of its own (`wf:added ...`). On that comment a 👎 (any skin tone, `-1` or `:-1:`) counts too. Each poll also reads what each of wf's posts on the card says now, styles included, since a style can hide text. A comment that was deleted counts as gone. So does one posted again in its place. A new title, a picture or a to-do list on the card is an edit of it; moving, closing or postponing it isn't. Fizzy doesn't say when a post was last edited, so **an edit put back before wf looks doesn't show**, except of the title. A request that doesn't read as it was sent while wf is still posting it stays `not forwarded`. **wf doesn't check whether the board is published to the web**: if it is, anyone with its link can read the request, with the workflow's code and the runs' requests and inputs. Use a board that isn't published.
 
 ### In the daemon
 
@@ -396,7 +474,7 @@ wf owner init      # once; wf tui refuses with exit 64 without a key
 wf tui
 ```
 
-The top line shows `owner <key_id>`, the state directory and `live <n>`. When wf's own code is newer than the running TUI it says `wf changed on disk; R restarts`; `R` reruns `wf tui` in the same tab on the new code. When `workflow.rb` is not trusted it says `workflow.rb not trusted; t reviews`; `t` opens the digest, the commit that last changed the file and any uncommitted diff in a pager, and `t` there trusts it (as `wf trust <digest>` does). While an [inbox hook](#inbox-hooks) fails it says `hook fizzy failing: wf hooks` (or `2 hooks failing: wf hooks`), and a reply a hook ignores while the TUI is open shows once on the bottom line, `ignored: mallory on r-3f2a (not on the whitelist)`, the run named as in the inbox (`r-3f2a@beta` for another project's). The inbox below is `wf inbox`, re-read every second.
+The top line shows `owner <key_id>`, the state directory and `live <n>`. When wf's own code is newer than the running TUI it says `wf changed on disk; R restarts`; `R` reruns `wf tui` in the same tab on the new code. When `workflow.rb` is not trusted it says `workflow.rb not trusted; t reviews`; `t` opens the digest, the commit that last changed the file and any uncommitted diff in a pager, and `t` there trusts it (as `wf trust <digest>` does). With [runs waiting](#trust-requests) for that code, the pager starts with `trusting this starts 2 waiting runs`, and once they're started, in the background, the bottom line says how it went: `trusted; started r-3f2a`, `trusted; started 2 runs`, `trusted; started 1 of 2 runs: <the first reason>`, or without a daemon `trusted; 2 runs start once the daemon runs`. Quitting (or `R`) waits until they are started, and if the bottom line had yet to say how it went, the terminal then does, in the words `wf trust` prints. Ctrl-C ends that wait. While an [inbox hook](#inbox-hooks) fails it says `hook fizzy failing: wf hooks` (or `2 hooks failing: wf hooks`), and a reply a hook ignores while the TUI is open shows once on the bottom line, `ignored: mallory on r-3f2a (not on the whitelist)`, the run named as in the inbox (`r-3f2a@beta` for another project's). The inbox below is `wf inbox`, re-read every second.
 
 Select a `waiting` entry you own and press Enter to answer: the form shows the question, the exits and a text box. Tab picks the exit, Ctrl-S submits through `Wf::Actions::Answer`, Esc cancels, and Ctrl-O reads a long question in full. A form answers only what it showed when it opened: if that was answered elsewhere meanwhile, the submit is refused and recorded nowhere, even when the run is waiting on you again; your text stays in the form until Esc, and the next answer or reply form on that run offers it back with Ctrl-R (`[ctrl-r bring back draft]`), to edit or clear; without Ctrl-R it is never sent, and it is gone when the TUI quits or restarts. An `asked` entry opens the reply form the same way. When the agent offered options, the entry counts them (`(2 options)`) and the form lists them under the question, with a picker labelled `pick:` whose last choice is **other**. The first option is picked when the form opens, so Ctrl-S answers with it at once; Tab, ← and → (or a tap) pick another, and the text is an optional note (`note (optional)`). With **other** picked the text is your answer outside the options (`your answer`), and the form refuses it empty. A pick goes through `Wf::Actions::Reply` as `wf reply --pick` does. Enter on a `blocked` entry opens its blocked text in the pager; on a `stale` entry it offers `y` to run `wf resume <run>` in its own herdr tab (a tmux window when the TUI runs inside tmux). Without either, the TUI prints the shell command instead.
 

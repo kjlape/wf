@@ -113,6 +113,10 @@ module Wf
         items[key]
       end
 
+      # Drafts: key => what was first tried to be sent as an item that isn't
+      # out yet, for a kind whose next try must be the same.
+      def drafts = @data["drafts"] ||= {}
+
       # Answers (slice 03). Ignored replies, newest last: [{key, author, why,
       # at}], at when wf noted it; the last IGNORED_KEPT. Each signal is
       # noted once: its id goes in its item's "noted". An item may also hold

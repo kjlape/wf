@@ -3,8 +3,9 @@
 module Wf
   module Hooks
     # `wf hooks`: each configured hook, its adapter, where the adapter
-    # resolved and its health (slice 11). Reads the user config and the hooks'
-    # state files; runs no adapter.
+    # resolved and its health (slice 11), with the runs that wait for a workflow
+    # to be trusted. Reads the user config, the hooks' state files and those
+    # runs; runs no adapter.
     class Command
       USAGE = <<~TEXT
         wf hooks                                    the inbox hooks in the user config, where each
@@ -12,8 +13,11 @@ module Wf
                                                     hook is failing
         wf hooks poll                               one pass of every hook: forward the owner's open
                                                     questions, and the steps waiting for them where
-                                                    the hook sends steps; record the answers given
-                                                    there and close the items of those that ended;
+                                                    the hook sends steps, and the runs waiting for
+                                                    their workflow to be trusted where it sends
+                                                    trust; record the answers given there, trust and
+                                                    start what was approved, and close the items of
+                                                    those that ended;
                                                     exit 1 if any hook failed (one not forwarded is
                                                     not a failure)
       TEXT
@@ -42,17 +46,30 @@ module Wf
         return none(config) if config.hooks.empty?
 
         now = @clock.now
+        waiting = waiting_for_trust
         rows = config.hooks.map do |h|
           path = Hooks.resolve(h.adapter, @env, bundled: @bundled)
           [h.name, h.adapter, path ? Config.tilde(path, @env) : "adapter not found on PATH",
-           Health.new(State.read(h.name, @env), now: now)]
+           Health.new(State.read(h.name, @env), now: now, waiting: h.sends.include?("trust") ? waiting : [])]
         end
         widths = rows.transpose.take(3).map { |col| col.map(&:length).max }
         rows.each do |*cols, health|
           @out.puts "#{cols.zip(widths).map { |c, w| c.ljust(w) }.join("  ")}  #{health.detail}"
           health.notes.each { |line| @out.puts "  #{line}" }
         end
+        Waiting.new(@env, clock: @clock).damaged.each do |path|
+          @out.puts "wf: #{Config.tilde(path, @env)} is damaged, so the runs it kept wait no more; delete it once you have looked"
+        end
         rows.any? { |*, health| health.failing? } ? 1 : 0
+      end
+
+      # [request, run] for each run that starts once its workflow is trusted,
+      # the one that waits longest first.
+      def waiting_for_trust
+        kept = Waiting.new(@env, clock: @clock)
+        trust = Trust.from_env(@env)
+        kept.requests.reject { |r| trust.trusted?(r["digest"]) }.flat_map { |r| kept.startable(r["digest"], [r]) }
+            .sort_by { |_, run| run["at"] }
       end
 
       def none(config)

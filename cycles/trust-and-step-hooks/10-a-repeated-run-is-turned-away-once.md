@@ -1,6 +1,6 @@
 # 10: a run typed again is turned away once
 
-Status: not started.
+Status: done.
 
 - **Depends on:** 09. **Parallel with:** 11, 13. **Lane:** F.
 - **Size:** S, est ~50 LOC (bottom-up ~33 × 1.5). **Axis:** business rule.
@@ -25,7 +25,12 @@ The tests above and `rake test` pass.
 
 ## Decisions (made while building)
 
-None yet.
+- **Looked at twice:** before anything is set up or handed to the daemon, and again, under one lock with taking it off the list, as the run starts. So a run the daemon takes in between is turned away rather than run twice.
+- **With `--background`** a waiting run is marked `starting` while the daemon is asked, so nothing else starts it. It then is `withdrawn`; or `waiting` again, when the daemon says it didn't start it. When the daemon doesn't answer it may have started, so it's `withdrawn`.
+- **One still being started has no id yet,** so the line leaves out `: r-3f2a`. The owner hasn't seen that form.
+- **Once is per run that trusting started,** whoever typed it and wherever: turned away in the background, it starts in the foreground.
+- **The same run is one at the same code:** typed at code changed (and trusted) since, it isn't turned away.
+- **A paused or stale run isn't live,** so it turns nothing away (decision 17).
 
 ## Deployment
 

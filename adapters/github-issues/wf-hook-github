@@ -21,9 +21,10 @@
 # public_trust says so; add comments on one.
 # poll reports every comment on each issue but wf's parts, added runs and
 # closing one, every 👍 on those comments, 👎s too on the one to react to, and
-# what wf's own posts on a step or a trust request say, as they are now; close
-# comments with the outcome and closes the issue; all but forward say when the issue was
-# deleted (gone). A ref is "<owner>/<repo>#<number>".
+# what wf's own posts on a step or a trust request say, as they are now, and
+# whether a trust request is closed; close comments with the outcome and closes
+# the issue; all but forward say when the issue was deleted (gone). A ref is
+# "<owner>/<repo>#<number>".
 #
 # Anyone can write a marker in a public repository, so one counts only as the
 # last line of something gh's own account posted (which may be the owner's).
@@ -63,7 +64,7 @@ module WfHookGithub
     query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
       repository(owner: $owner, name: $name) {
         issue(number: $number) {
-          id title body lastEditedAt author { login }
+          id state title body lastEditedAt author { login }
           renames: timelineItems(itemTypes: [RENAMED_TITLE_EVENT]) { totalCount }
           comments(first: 100, after: $endCursor) {
             nodes { id body lastEditedAt isMinimized author { login } }
@@ -177,7 +178,7 @@ module WfHookGithub
   # These posts of wf's on an issue as {"posts"}, or {"error"} unless each is
   # there once, as it was sent: wf never edits one.
   def sent_posts(repo, number, key, texts)
-    found = thread_posts(repo, number, key)
+    found = wf_posts(*thread(repo, number), key)
     sent = texts.to_h { |text| [post_name(WfHook.last_line(text), key), text] }
     good = sent.all? do |name, text|
       post, *others = found[name]
@@ -185,21 +186,28 @@ module WfHookGithub
     end
     return { "error" => "#{repo}##{number} doesn't read as it was sent" } unless good
 
-    { "posts" => fingerprints(found.slice(*sent.keys)) }
+    { "posts" => fingerprints(found.slice(*sent.keys)), "parts" => WfHook.parts(sent.keys) }
   end
 
-  # What wf's own posts on an issue say now, each by its name a list, of one
-  # unless somebody has copied it. One hidden (minimized) is not among them.
-  def thread_posts(repo, number, key)
+  # An issue, and its comments.
+  def thread(repo, number)
     owner, name = repo.split("/", 2)
     pages = gh_json("api", "graphql", "--paginate", "--slurp", "-f", "owner=#{owner}", "-f", "name=#{name}",
                     "-F", "number=#{number}", "-f", "query=#{THREAD}")
     issues = pages.map { |page| page.dig("data", "repository", "issue") }
     raise WfHook::Error, "gh api graphql: no issue" if issues.empty? || !issues.all? { |issue| issue&.dig("comments", "nodes") }
 
-    comments = issues.flat_map { |issue| issue["comments"]["nodes"] }.reject { |c| c["isMinimized"] }
-    [issues.first, *comments].group_by { |post| post_name(marker(post), key) }.reject { |post, _| post.nil? }
+    [issues.first, issues.flat_map { |issue| issue["comments"]["nodes"] }]
   end
+
+  # What wf's own posts on an issue say now, each by its name a list, of one
+  # unless somebody has copied it. One hidden (minimized) is not among them.
+  def wf_posts(issue, comments, key)
+    [issue, *comments.reject { |c| c["isMinimized"] }].group_by { |post| post_name(marker(post), key) }.reject { |post, _| post.nil? }
+  end
+
+  # Whether an issue is closed, or wf has said on it how it ended.
+  def closed?(issue, comments) = issue["state"] != "OPEN" || comments.any? { |c| marker(c) == CLOSED_MARKER }
 
   # What posts calls the post of wf's with that marker; nil for any other.
   def post_name(marker, key) = marker == key_marker(key) ? "item" : marker[POST_MARKER, 1]
@@ -231,14 +239,19 @@ module WfHookGithub
     me unless req["items"].to_a.empty? # not logged in, or no gh: the whole poll fails
     silent = req["protocol"] == 2 ? [CLOSED_MARKER, PART_MARKER, ADDED_MARKER] : [CLOSED_MARKER]
     posts = {}
+    closed = []
     result = WfHook.collect(req["items"], gone: method(:deleted_item?)) do |item|
       key, issue = item["key"], parse_ref(item["ref"])
       signals = issue_signals(key, *issue, silent: Regexp.union(silent), react: item["react"])
       # Read after the 👍s: a change made before one is never missed.
-      posts[key] = fingerprints(thread_posts(*issue, key)) if item["react"] || item["posts"]
+      if item["react"] || item["posts"]
+        thread = thread(*issue)
+        posts[key] = fingerprints(wf_posts(*thread, key))
+        closed << key if item["react"] && closed?(*thread)
+      end
       signals
     end
-    posts.empty? ? result : { **result, "posts" => posts }
+    { **result, "posts" => posts, "closed" => closed }.reject { |field, all| %w[posts closed].include?(field) && all.empty? }
   end
 
   # silent: the markers of the comments that say nothing to wf. react: whether
@@ -328,13 +341,14 @@ module WfHookGithub
   def open_issue(repo, project, title, body)
     labels = ["wf", project_label(project)]
     ensure_labels(repo, labels, project)
-    url = gh("issue", "create", "--repo", repo, "--title", title, "--body", body,
-             *labels.flat_map { |l| ["--label", l] }).strip
+    url = gh("issue", "create", "--repo", repo, "--title", title, "--body-file", "-",
+             *labels.flat_map { |l| ["--label", l] }, input: body).strip
     number = url[%r{/issues/(\d+)\z}, 1] or raise WfHook::Error, "gh issue create: no issue URL in #{url.inspect}"
     { "number" => number, "url" => url }
   end
 
-  def comment(repo, number, text) = gh("issue", "comment", number, "--repo", repo, "--body", text)
+  # What's posted goes on stdin, where the machine's process list doesn't show it.
+  def comment(repo, number, text) = gh("issue", "comment", number, "--repo", repo, "--body-file", "-", input: text)
 
   # wf's comments on the issue already, each by its marker, so a forward cut
   # short is completed and never duplicated.
@@ -461,7 +475,7 @@ module WfHookGithub
     [m[1], m[2]]
   end
 
-  def gh(*argv) = WfHook.sh("gh", *argv.map(&:to_s))
+  def gh(*argv, input: nil) = WfHook.sh("gh", *argv.map(&:to_s), input: input)
 
   def gh_json(*argv) = WfHook.json(gh(*argv), "gh")
 end

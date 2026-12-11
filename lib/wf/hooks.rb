@@ -45,6 +45,7 @@ module Wf
 end
 
 require_relative "hooks/answers"
+require_relative "hooks/reactions"
 require_relative "hooks/state"
 require_relative "hooks/health"
 require_relative "hooks/call"

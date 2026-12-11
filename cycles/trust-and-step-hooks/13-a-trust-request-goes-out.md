@@ -1,6 +1,6 @@
 # 13: a trust request goes out
 
-Status: not started.
+Status: done.
 
 - **Depends on:** 01, 02, 08, 09, 12. **Parallel with:** 10, 11, 16. **Lane:** G.
 - **Size:** M, est ~170 LOC (bottom-up ~113 × 1.5). **Axis:** workflow step.
@@ -33,9 +33,25 @@ With the fake adapter: a refused run's request goes out once, a second run is ad
 
 Under a hook in `wf hooks`, up to three: `waiting for trust: fix "rename the export menu" (acme/storefront), 2h ago`.
 
+Also new, closing an item: `Trusted in wf.` alone, and `it expired after 7 days` as why a run didn't start (both under Decisions).
+
 ## Decisions (made while building)
 
-None yet.
+- **A request's id has 16 hex digits** (08 had 4), so none comes again. A hook's state keeps closed keys for good, so a reused one would never go out; and an adapter finds an item by its key, so it could take an old item, with other code on it, for the new request's.
+- **What's first tried to be sent is kept** in the hook's state (`drafts`) until it's out, and sent again as it was. A failed or timed out `forward` may have posted some of it, or all; another text's parts after that could leave code out, or a run that nobody was shown.
+- **A deleted item's request goes out again as it is**, not as a new request, once a run is refused for its code again (`refused_at`): another hook may have an item for it, which a new request would leave with no approved words to close it with. Its 7 days start over.
+- **Only the project's own runs are compared with.** A state root can have several projects' runs: an agent's `wf run` gets its run's `WF_STATE_DIR`, whatever project it's typed in. A run's project is that of the directory it was started in; one whose directory is gone isn't compared with.
+- **A request whose waiting runs have no directory** ends as `gone`, its runs `withdrawn`, so it can be asked again.
+- **An item whose request is no longer kept** (no pass within 7 days of its end, or `rm -r`) closes with `Trusted in wf.` if its code is trusted, else as expired once 7 days have passed since it went out.
+- **`Trusted in wf.` alone** too when the only runs left were typed by hand. Those aren't listed or counted among several.
+- **Trusted in time, but its run expired** with no daemon to start it: `Trusted in wf, but the run didn't start: it expired after 7 days`, as `Nothing was trusted` wouldn't be true.
+- **`waiting on a new request`** is said of a run only when there is one, at the code that's there now. Until 15 that's after it's refused again; else it's `not started`.
+- **In a closing comment** what a service could take for markup in a run's words (formatting, HTML, mentions, references, links) is named as `Visible` names what hides: `<U+0040>octocat`. The adapters post that comment as it is.
+- **A hook that no longer sends trust requests** adds no runs to the items it has, and still closes them.
+- A run whose `add` is too long for the service makes the hook failing: it must not be taken for shown.
+- **The listing in `wf hooks`** leaves out runs whose code is trusted already: they wait for the daemon.
+
+For 14: an item's `runs` are the ids it shows, `digest` the code it's about, `posts` what the adapter said of wf's posts, left out when it said nothing (then nothing may be approved), and `too_long`. A 👍 mustn't count where the hook's `sends` no longer has `trust`, though its items are still polled. `closing` gives no note for a held answer, as none is held yet; `started(how, request)` takes the other openings. For 15: `Waiting#end!` ends a request.
 
 ## Deployment
 

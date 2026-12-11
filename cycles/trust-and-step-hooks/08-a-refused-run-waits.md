@@ -1,6 +1,6 @@
 # 08: a refused run waits for its workflow to be trusted
 
-Status: not started.
+Status: done.
 
 - **Depends on:** 02. **Parallel with:** 04, 05, 06. **Lane:** F (waiting runs). **Merges into:** `remote-owner-trust`.
 - **Size:** M, est ~180 LOC (bottom-up ~120 × 1.5: the store ~75, the CLI ~40, `Untrusted` ~5). **Axis:** workflow step. Past 135 bottom-up, split the CLI's wording off.
@@ -41,7 +41,16 @@ With a trust hook, refusing a run twice keeps it once and says the approved line
 
 ## Decisions (made while building)
 
-None yet.
+- **A request is per state root, project name and digest.** With `WF_STATE_DIR` set by hand, two projects can share a state root, and one's request would have shown under the other's name. The 10 are counted per state root.
+- **The 7 days are kept here.** Every change first expires an open request a week after it was sent (or opened, if it never was), and drops one that ended, or has no run waiting, a week on. Otherwise runs of a hook that never sent anything would hold a project's ten places for good. A request with a run `starting` is left alone.
+- **A run joins only an open request that has a run waiting or starting**; otherwise it opens another.
+- **The no-daemon line** follows only the three lines that say the run starts by itself.
+- **The 20,000 characters** count the workflow's name as typed too. An asker's role or run over 200 characters is left out.
+- **The daemon's child:** `Children#refusal` gave only the last line of what the child said, which is now the new line, so it gives the refusal and what follows it.
+- **Text is kept as UTF-8**, whatever the locale; a run whose words aren't UTF-8 isn't kept.
+- **`Bundle` refuses a lone file that starts with `# wf bundle 1`.** Its bytes could be another workflow's bundle, so one digest could stand for two programs, one of them shown for approval and the other run. `wf trust` had that too.
+- `Git.branch` and the children's fix are outside the slice's files; nobody else owns them.
+- The config can't be unreadable at the refusal: `wf run` has read it by then, or has already failed on it.
 
 ## Deployment
 

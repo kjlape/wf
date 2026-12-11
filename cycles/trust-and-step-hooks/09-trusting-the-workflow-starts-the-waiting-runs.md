@@ -1,6 +1,6 @@
 # 09: trusting the workflow starts the waiting runs
 
-Status: not started.
+Status: done.
 
 - **Depends on:** 08. **Parallel with:** 12. **Lane:** F.
 - **Size:** M, est ~180 LOC (bottom-up ~120 × 1.5: the starter ~65, `wf trust` ~25, the daemon's sweep ~30). **Axis:** workflow step. Past 135, the daemon's sweep becomes its own slice.
@@ -45,7 +45,17 @@ A refused run starts with its own request and inputs after `wf trust`, once, whe
 
 ## Decisions (made while building)
 
-None yet.
+- **How a dead starter is known:** whoever starts runs holds a shared lock (`waiting/starting`) meanwhile. A run is taken for abandoned when nobody holds it. A process id could be another process's by then.
+- **No answer from the daemon is a failure,** not a wait, unless there was none to ask: the run may have started.
+- **A run marked is on the disk before it's started** (`fsync`), so a power cut can't put it back to `waiting`.
+- **The daemon's thread runs the `start` op itself**, not over its socket: a connection made as the daemon stops would get no answer, which is a failure. It looks again a second later while recovery isn't done.
+- **`ended` is `trusted`** once trusting leaves a request no run waiting or starting.
+- **Typing a waiting run by hand takes it off the list** (10's, needed here: without it the daemon starts it as well). It's done as the run starts, in the daemon's child for `--background`, so one that's refused stays on the list. One that can't be taken off isn't run. Only runs waiting for the code now in place are taken off.
+- **What's shown of a request or a reason** is one line of at most 200 characters, with control and formatting characters spelled out: an agent may have typed it. 12's `Visible` could replace `Outcome#shown`.
+- **A config that can't be read** leaves runs waiting; only what's wrong with a run fails it.
+- **Runs start one after the other**, each once the one before it has started or failed (30 s at most).
+- A run whose file changed, to code nobody trusts, between wf's look and its start is `failed` with the refusal, and waits again under the new code (08).
+- `trust.rb`, `daemon/client.rb` and `daemon/spawner.rb` gained a few lines each.
 
 ## Deployment
 

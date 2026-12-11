@@ -9,7 +9,7 @@ module Wf
     # hook's health is here. Failing means `error` (the hook could not run);
     # a question the adapter refused (`not_forwarded`, 02b) leaves it ok.
     class Health
-      NOTES = 3 # ignored replies and refused questions listed, each
+      NOTES = 3 # ignored replies, refused questions and waiting runs listed, each
 
       NONE = "none" # `wf daemon status` without hooks
       CONFIG_ERROR = "config error (wf hooks says what)"
@@ -24,9 +24,13 @@ module Wf
       GONE = "%<run>s: %<why>s, %<ago>s ago" # a deleted remote item: no author
       NOT_FORWARDED = "not forwarded: %<run>s (%<why>s)"
 
-      def initialize(state, now:)
+      WAITING = %(waiting for trust: %<workflow>s "%<request>s" (%<project>s), %<ago>s ago)
+
+      # waiting: the [request, run]s of Waiting that the hook asks for trust for.
+      def initialize(state, now:, waiting: [])
         @state = state
         @now = now
+        @waiting = waiting
       end
 
       def failing? = !@state.error.nil?
@@ -53,14 +57,20 @@ module Wf
       end
 
       # The lines under a hook in `wf hooks`: its last ignored replies, then
-      # the first questions not forwarded.
+      # the first questions not forwarded, then the first runs waiting.
       def notes
         ignored.last(NOTES).map do |i|
           format(i["author"] ? IGNORED : GONE, author: i["author"], run: Hooks.run_of(i["key"]), why: i["why"], ago: ago(i["at"]))
-        end + @state.not_forwarded.first(NOTES).map { |key, why| format(NOT_FORWARDED, run: Hooks.run_of(key), why: why) }
+        end + @state.not_forwarded.first(NOTES).map { |key, why| format(NOT_FORWARDED, run: Hooks.run_of(key), why: why) } +
+          @waiting.first(NOTES).map { |request, run| waiting_for_trust(request, run) }
       end
 
       private
+
+      def waiting_for_trust(request, run)
+        workflow, words, project = [run["workflow"], run["request"], request["project"]].map { |text| Visible.brief(text) }
+        format(WAITING, workflow: workflow, request: words, project: project, ago: ago(run["at"]))
+      end
 
       # 03 adds the state's `ignored` ([{key, author, why, at}]).
       def ignored = @state.respond_to?(:ignored) ? @state.ignored || [] : []

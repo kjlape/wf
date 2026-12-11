@@ -82,7 +82,7 @@ class AdapterGithubTest < Minitest::Test
     assert_equal "example/inbox", flag(create, "--repo")
     assert_equal "Tabs or spaces for the config file?", flag(create, "--title")
     assert_equal ["wf", "wf:acme/storefront"], flags(create, "--label")
-    body = flag(create, "--body")
+    body = flag(create, "--body-file")
     assert_includes body, "Tabs or spaces for the config file?"
     assert_includes body, "run r-3f2a · acme/storefront · build · dev"
     assert_includes body, "👍 the option you pick. To add a note, comment first, then 👍 the option. " \
@@ -92,7 +92,7 @@ class AdapterGithubTest < Minitest::Test
     comments = calls_of(calls, "issue", "comment")
     assert_equal [%w[12 example/inbox]] * 2, comments.map { |c| [c[2], flag(c, "--repo")] }
     assert_equal ["1. Spaces — matches the rest of the repo\n\n<!-- wf:option 1 -->",
-                  "2. Tabs\n\n<!-- wf:option 2 -->"], comments.map { |c| flag(c, "--body") }
+                  "2. Tabs\n\n<!-- wf:option 2 -->"], comments.map { |c| flag(c, "--body-file") }
     assert_equal [%w[issue list], %w[label list], %w[label create], %w[issue create], %w[issue comment],
                   %w[issue comment]], calls.map { |c| c.first(2) }
   end
@@ -139,7 +139,7 @@ class AdapterGithubTest < Minitest::Test
     assert_empty calls_of(calls, "issue", "create")
     posted = calls_of(calls, "issue", "comment")
     assert_equal [%w[12 example/inbox]], posted.map { |c| [c[2], flag(c, "--repo")] }
-    assert_equal ["2. Tabs\n\n<!-- wf:option 2 -->"], posted.map { |c| flag(c, "--body") }
+    assert_equal ["2. Tabs\n\n<!-- wf:option 2 -->"], posted.map { |c| flag(c, "--body-file") }
   end
 
   def test_a_found_issue_for_a_question_without_options_reads_no_comments
@@ -175,7 +175,7 @@ class AdapterGithubTest < Minitest::Test
     status, result, _, calls = run_adapter(forward_request(options: []), fresh_routes)
     assert_equal [0, { "ref" => "example/inbox#12", "url" => URL }], [status, result]
     assert_empty calls_of(calls, "issue", "comment")
-    body = flag(created(calls), "--body")
+    body = flag(created(calls), "--body-file")
     assert_includes body, "Comment to answer."
     refute_includes body, "👍"
   end
@@ -188,7 +188,7 @@ class AdapterGithubTest < Minitest::Test
     assert_equal 80, title.length
     assert title.start_with?("Which of these should the config file use")
     assert title.end_with?("…")
-    assert_includes flag(create, "--body"), text.strip
+    assert_includes flag(create, "--body-file"), text.strip
   end
 
   # GitHub refuses a body over 65,536 characters; one command-line argument
@@ -202,7 +202,7 @@ class AdapterGithubTest < Minitest::Test
       status, result, _, closed = run_adapter(close, fresh_routes)
       assert_equal [0, {}], [status, result]
 
-      bodies = [created(calls), *calls_of(calls, "issue", "comment"), closed.first].map { |c| flag(c, "--body") }
+      bodies = [created(calls), *calls_of(calls, "issue", "comment"), closed.first].map { |c| flag(c, "--body-file") }
       bodies.each { |b| assert_operator b.length, :<=, 65_536 }
       bodies.each { |b| assert_operator b.length, :>, 30_000 }
       assert_equal ["<!-- wf:key #{KEY} -->", "<!-- wf:option 1 -->", "<!-- wf:option 2 -->", "<!-- wf:closed -->"],
@@ -216,7 +216,7 @@ class AdapterGithubTest < Minitest::Test
     room = 65_536 - "\n\nrun r-3f2a · acme/storefront · build · dev\n\nComment to answer.\n\n<!-- wf:key #{KEY} -->".length
     [room, room + 1].each do |size|
       _, _, _, calls = run_adapter(forward_request(text: "x" * size, options: []), fresh_routes)
-      body = flag(created(calls), "--body")
+      body = flag(created(calls), "--body-file")
       assert_equal [65_536, size > room], [body.length, body.include?("…")]
     end
   end
@@ -282,7 +282,7 @@ class AdapterGithubTest < Minitest::Test
     assert_equal [%w[issue comment], %w[issue close]], calls.map { |c| c.first(2) }
     comment, close = calls
     assert_equal ["12", "example/inbox"], [comment[2], flag(comment, "--repo")]
-    assert_equal "Answered via github (octocat): picked Spaces.\n\n<!-- wf:closed -->", flag(comment, "--body")
+    assert_equal "Answered via github (octocat): picked Spaces.\n\n<!-- wf:closed -->", flag(comment, "--body-file")
     assert_equal ["12", "example/inbox"], [close[2], flag(close, "--repo")]
   end
 
@@ -486,7 +486,7 @@ class AdapterGithubTest < Minitest::Test
     routes = [{ "argv" => %w[issue list], "stdout" => JSON.generate(found) },
               { "argv" => ["api", COMMENTS_PATH], "stdout" => JSON.generate([comments]) }] + fresh_routes
     _, _, _, calls = run_adapter(forward_request, routes)
-    assert_equal ["2. Tabs\n\n<!-- wf:option 2 -->"], calls_of(calls, "issue", "comment").map { |c| flag(c, "--body") }
+    assert_equal ["2. Tabs\n\n<!-- wf:option 2 -->"], calls_of(calls, "issue", "comment").map { |c| flag(c, "--body-file") }
   end
 
   # A deleted issue answers 410 Gone, and only when the login can read its
@@ -558,7 +558,7 @@ class AdapterGithubTest < Minitest::Test
   end
 
   # The bodies a forward posted: the issue's, then each comment's, in order.
-  def posted(calls) = calls.select { |c| %w[create comment].include?(c[1]) && c[0] == "issue" }.map { |c| flag(c, "--body") }
+  def posted(calls) = calls.select { |c| %w[create comment].include?(c[1]) && c[0] == "issue" }.map { |c| flag(c, "--body-file") }
   def markers(bodies) = bodies.map { |b| b.lines.last }
 
   def found_issue(body: "Ship it?\n\n<!-- wf:key #{KEY} -->")
@@ -879,7 +879,7 @@ class AdapterGithubTest < Minitest::Test
     assert_operator parts.size, :>=, 2
     assert_equal ["<!-- wf:key #{KEY} -->", *parts.map { |p| "<!-- wf:#{p} -->" }, "<!-- wf:react -->"], markers(bodies)
     assert_equal REACT_POST, bodies.last
-    assert_equal ["item", *parts, "react"], result["posts"].keys
+    assert_equal [["item", *parts, "react"], parts.size + 1], [result["posts"].keys, result["parts"]]
     assert_equal bodies.size, result["posts"].values.grep(/\A\h{64}\z/).uniq.size
     assert_operator calls.index(calls_of(calls, "api", "graphql").first), :>, calls.rindex { |c| c.first(2) == %w[issue comment] }
   end
@@ -982,7 +982,7 @@ class AdapterGithubTest < Minitest::Test
 
   def test_an_added_run_is_one_comment
     status, result, err, calls = run_adapter(add_request, [thread("somebody's"), *trust_routes])
-    assert_equal [0, "", %w[posts], ["added w-2"], [ADDED]], [status, err, result.keys, result["posts"].keys, posted(calls)]
+    assert_equal [0, "", %w[posts parts], ["added w-2"], 1, [ADDED]], [status, err, result.keys, result["posts"].keys, result["parts"], posted(calls)]
     assert_equal ["12", "example/inbox"], calls_of(calls, "issue", "comment").map { |c| [c[2], flag(c, "--repo")] }.first
 
     _, again, _, calls = run_adapter(add_request, [PRIVATE, thread(ADDED), reading([gql_comment(1, ADDED)])])
@@ -1002,7 +1002,7 @@ class AdapterGithubTest < Minitest::Test
     _, result, _, calls = run_adapter(add_request(body: [{ "literal" => long_report(2) }]), [thread, *trust_routes])
     assert_operator posted(calls).size, :>=, 2
     names = ["added w-2", *(2..posted(calls).size).map { |n| "added w-2 part #{n}" }]
-    assert_equal names, result["posts"].keys
+    assert_equal [names, names.size], [result["posts"].keys, result["parts"]]
     assert_equal names.map { |n| "<!-- wf:#{n} -->" }, markers(posted(calls))
 
     first, *rest = posted(calls)
@@ -1116,6 +1116,15 @@ class AdapterGithubTest < Minitest::Test
     assert_equal clean, posts_of(posts: POSTS.transform_values { |post| "#{post.gsub("\n", "\r\n")}\n" }), "its line ends are the service's"
   end
 
+  # As one is that a restored backup has wf take for open.
+  def test_a_closed_issue_or_one_with_wfs_closing_comment_is_said_to_be_closed
+    closing = "Declined via github (octocat).\n\n<!-- wf:closed -->"
+    closed = [{ issue: { state: "CLOSED" } }, { extra: [gql_comment(9, closing)] }, { extra: [gql_comment(9, closing, minimized: true)] }]
+    closed.each { |change| assert_equal [KEY], poll_trust(**change)[1]["closed"], change }
+    open = [{}, { extra: [gql_comment(9, closing, user: "hubot")] }, { issue: { state: "CLOSED" }, react: false }]
+    open.each { |change| assert_nil poll_trust(**change)[1]["closed"], change }
+  end
+
   def test_a_deleted_part_is_missing_from_posts
     gone = { "part 2" => { posts: { part: nil } }, "react" => { posts: { react: nil } }, "added w-2" => { posts: { added: nil } } }
     hidden = { "part 2" => { posts: { part: gql_comment(1, POSTS[:part], minimized: true) } } }
@@ -1129,7 +1138,7 @@ class AdapterGithubTest < Minitest::Test
 
   def test_the_posts_on_every_page_are_read
     page = lambda do |*nodes|
-      { "data" => { "repository" => { "issue" => { "id" => "I_12", "title" => "Trust", "body" => POSTS[:item], "author" => { "login" => "octocat" },
+      { "data" => { "repository" => { "issue" => { "id" => "I_12", "state" => "OPEN", "title" => "Trust", "body" => POSTS[:item], "author" => { "login" => "octocat" },
                                                    "comments" => { "nodes" => nodes } } } } }
     end
     route = { "argv" => %w[api graphql], "stdout" => JSON.generate([page.(gql_comment(1, POSTS[:part])), page.(gql_comment(2, REACT_POST))]) }
@@ -1184,8 +1193,8 @@ class AdapterGithubTest < Minitest::Test
     status, result, err, calls = run_adapter(forward_request(text: text, options: options), fresh_routes, locale: C_LOCALE)
     assert_equal [0, "", { "ref" => "example/inbox#12", "url" => URL }], [status, err, result]
     assert_equal text, flag(created(calls), "--title")
-    assert_includes flag(created(calls), "--body"), text
-    assert_equal ["1. Ja 👍 — größer\n\n<!-- wf:option 1 -->"], calls_of(calls, "issue", "comment").map { |c| flag(c, "--body") }
+    assert_includes flag(created(calls), "--body-file"), text
+    assert_equal ["1. Ja 👍 — größer\n\n<!-- wf:option 1 -->"], calls_of(calls, "issue", "comment").map { |c| flag(c, "--body-file") }
 
     found = [{ "number" => 12, "url" => URL, "author" => { "login" => "octocat" }, "body" => "#{text}\n\n<!-- wf:key #{KEY} -->" }]
     posted = [[{ "id" => 2001, "user" => OCTOCAT, "body" => "1. Ja 👍 — größer\n\n<!-- wf:option 1 -->" }]]
@@ -1202,7 +1211,7 @@ class AdapterGithubTest < Minitest::Test
     close = close_request.merge("outcome" => { "kind" => "answered_remote", "text" => "Answered: 👍 größer." })
     status, result, _, calls = run_adapter(close, fresh_routes, locale: C_LOCALE)
     assert_equal [0, {}], [status, result]
-    assert_equal "Answered: 👍 größer.\n\n<!-- wf:closed -->", flag(calls.first, "--body")
+    assert_equal "Answered: 👍 größer.\n\n<!-- wf:closed -->", flag(calls.first, "--body-file")
   end
 
   def test_gh_failing_in_utf_8_is_the_error_without_a_utf_8_locale

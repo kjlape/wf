@@ -1,6 +1,6 @@
 # 17: a trust request on Fizzy (the first thing cut)
 
-Status: not started.
+Status: done.
 
 - **Depends on:** 06. **Parallel with:** 14, 15, but built after 16. **Lane:** E (Fizzy). **Merges into:** `remote-owner-trust`.
 - **Size:** M, est ~150 LOC (bottom-up ~100 × 1.5). **Axis:** data variant.
@@ -27,7 +27,14 @@ The tests above and the smoke test on a throwaway board pass; `rake test` passes
 
 ## Decisions (made while building)
 
-None yet.
+- **`posts` are of the HTML**, not the plain text: Fizzy keeps inline styles, and text under `display:none` is gone from the page and still in the plain text. Comparing that would let an edit hide code.
+- **A card's fingerprint** also has its id, title, whether it has a picture, its to-do list (Fizzy shows both as part of the card), and the System user's comments that say its title was changed: so a title put back still shows. If Fizzy words those another way, the title alone is compared.
+- **Moving, closing, postponing, tagging or reacting to a card is no edit.** Nothing wf said changes, and Fizzy postpones a card by itself. One moved to a board the login can't see is taken for deleted, as any card is.
+- **`forward` reads it all back**, and answers `card 41 doesn't read as it was sent` unless every post is there once with the HTML sent. Fizzy's own ways are allowed for: its wrapper, quotes unescaped, no-break spaces escaped. Should it take to another, trust requests there stop going out, rather than go unchecked. As on GitHub, a card that has the react comment but lacks a part gets nothing, `add` says only its own posts, and `poll` reads them after the reactions.
+- **`test_both_first_seen_in_one_poll_count_for_neither` is 14's**: the rule and `test/hooks_reactions_test.rb` are wf's, not the adapter's, and 14 is building them. Until it's there, a 👍 and a 👎 of one poll have the same `at`.
+- **The stub `fizzy`** takes `"times"` on a route, so a card can read differently after it's been posted to.
+
+For 18: any board member can edit a card's description, and a comment's style may be such (`margin-top:-500px` is kept) that it could cover what's above it; not tried on the page. Nothing checks for a published board.
 
 ## Deployment
 

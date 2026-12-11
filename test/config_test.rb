@@ -217,11 +217,16 @@ class ConfigTest < Minitest::Test
     load(%([hooks.github]\nsends = ["steps"]\nadapter = "a"\nwhitelist = ["o"]\n)) { |c| assert_equal %w[steps], c.hooks.first.sends }
   end
 
+  # Trust and step hooks 08.
+  def test_sends_may_name_trust
+    load(%([hooks.github]\nadapter = "a"\nwhitelist = ["o"]\nsends = ["trust"]\n)) { |c| assert_equal %w[trust], c.hooks.first.sends }
+  end
+
   def test_sends_with_an_unknown_word_a_repeat_or_nothing_is_refused_naming_the_line
     hook = %([hooks.github]\nadapter = "a"\nwhitelist = ["o"]\n)
-    assert_match(/\Awf: .*config\.toml:4: sends: unknown "stpes" \(known: questions, steps\)\z/,
+    assert_match(/\Awf: .*config\.toml:4: sends: unknown "stpes" \(known: questions, steps, trust\)\z/,
                  refused(hook + %(sends = ["questions", "stpes"]\n)))
-    assert_match(/config\.toml:4: sends: unknown "trust" \(known: questions, steps\)\z/, refused(hook + %(sends = ["trust"]\n)))
+    assert_match(/config\.toml:4: sends: unknown "Trust" \(known: questions, steps, trust\)\z/, refused(hook + %(sends = ["Trust"]\n)))
     assert_match(/config\.toml:4: sends: "steps" appears twice\z/, refused(hook + %(sends = ["steps", "questions", "steps"]\n)))
     assert_match(/config\.toml:4: sends must be a non-empty list of strings\z/, refused(hook + %(sends = []\n)))
     assert_match(/config\.toml:4: sends must be a non-empty list of strings\z/, refused(hook + %(sends = "steps"\n)))

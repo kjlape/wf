@@ -1,6 +1,6 @@
 # 19: a real trust request from a phone (release checkpoint)
 
-Status: not started; the owner's.
+Status: passed, 2026-12-11, on the owner's machine with an isolated wf, against a private test repository and a test board. Steps 2 to 4: two refused runs in one request, a third added as its own comment, a repeat sent nothing; a 👍 started r-2de9, r-0071 and r-eef8. Step 5: a 👎 declined it, and the run typed again was turned away. Step 6: out of date, a new request. Step 7: an edited issue closed as edited, a new request, declined. Step 8: trusted in wf, r-2bc6 started by itself; typed again, turned away once. Step 9: the hook pointed at a public repository, with gh limited to reads, refused before any write. Step 10: a 👍 on Fizzy started r-64c4 and r-8464.
 
 - **Depends on:** 18. **Lane:** owner.
 - **Size:** owner (no code). **Axis:** real use.

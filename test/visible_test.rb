@@ -38,6 +38,25 @@ class VisibleTest < Minitest::Test
     assert_equal text, shown(text.b)
   end
 
+  # One after a letter shows nothing, so a row of them could spell out
+  # something nobody sees, or tell two names apart that read the same.
+  def test_a_variation_selector_with_no_emoji_to_style_is_named
+    assert_equal "x<U+FE0F><U+FE0E> \u{2764}\u{FE0F}<U+FE0F> 1\u{FE0F}\u{20E3}", shown("x\u{FE0F}\u{FE0E} \u{2764}\u{FE0F}\u{FE0F} 1\u{FE0F}\u{20E3}")
+  end
+
+  def test_a_line_is_one_whatever_is_in_it
+    assert_equal "a<U+000A>b<U+0009>c<U+000D><U+000A><U+202E>", Wf::Visible.line("a\nb\tc\r\n\u{202E}")
+    assert_equal "caf\u{E9}<0xFF>", Wf::Visible.line("caf\u{E9}\xFF".b)
+  end
+
+  def test_in_brief_it_is_one_line_cut_at_200_characters
+    assert_equal "add a button", Wf::Visible.brief("add\n\n a\tbutton")
+    assert_equal "a" * 200, Wf::Visible.brief("a" * 200)
+    assert_equal "#{"a" * 199}…", Wf::Visible.brief("a" * 201)
+    assert_equal "no<U+202E>", Wf::Visible.brief("no\u202E")
+    assert_equal "<U+0040>o <b><U+202E>", Wf::Visible.brief("@o <b>\u202E", naming: /@/)
+  end
+
   def test_tabs_and_newlines_stay
     assert_equal "\tone  \n\ttwo\n", shown("\tone  \n\ttwo\n")
   end

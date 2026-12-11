@@ -22,21 +22,25 @@ module Wf
       end
 
       # Everything one poll said about an item. posts: what wf's own posts on
-      # it say now (PROTOCOL.md), or nil.
-      Reading = Data.define(:signals, :posts)
+      # it say now (PROTOCOL.md), or nil; closed: whether it's closed there.
+      Reading = Data.define(:signals, :posts, :closed) do
+        def initialize(closed: false, **rest) = super
+      end
 
       # Built anew for each pass. Keys and items are the state's (State#items).
       # A kind that raises fails the hook and sits the rest of the pass out.
       class Kind
         # key: the owner key. state: the hook's, locked. refuse: called with a
-        # key and why for what can't be read, shown as not forwarded.
-        def initialize(hook, env:, clock:, key:, state:, refuse: ->(_key, _why) {})
+        # key and why for what can't be read, shown as not forwarded. tell:
+        # called with a line for the machine's output alone.
+        def initialize(hook, env:, clock:, key:, state:, refuse: ->(_key, _why) {}, tell: ->(_line) {})
           @hook = hook
           @env = env
           @clock = clock
           @key = key
           @state = state
           @refuse = refuse
+          @tell = tell
         end
 
         # The item's `kind` in the state; the word in the hook's `sends` that
@@ -52,6 +56,9 @@ module Wf
         # The Outgoing to forward at once in place of one the adapter gave
         # this result for (such as {too_long}), or nil: it went out.
         def instead(_outgoing, _result) = nil
+
+        # The adapter refused it, leaving nothing on the service.
+        def refused(_outgoing) = nil
 
         # An item has gone out, as outgoing: what more to keep on it. Refused,
         # if it isn't to count as out after all.
@@ -203,11 +210,12 @@ end
 
 require_relative "kinds/question"
 require_relative "kinds/step"
+require_relative "kinds/trust"
 
 module Wf
   module Hooks
     module Kinds
-      ALL = [Question, Step].freeze
+      ALL = [Question, Step, Trust].freeze
     end
   end
 end

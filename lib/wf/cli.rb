@@ -218,7 +218,7 @@ module Wf
         return 64
       end
 
-      definition = Loader.load_file(project.workflow_path!, trust: trust_store, project: project.info)
+      definition = Loader.load_file(project.workflow_path!, trust: trust_store, project: project.info, expect: expected_digest)
       workflow = definition.workflow(name)
       unless workflow
         @err.puts "wf: no workflow :#{name} in workflow.rb (declared: #{definition.workflows.keys.join(", ")})"
@@ -233,8 +233,10 @@ module Wf
         return 64
       end
 
-      return run_in_daemon(workflow.name.to_s, inputs, request) if background
+      typed = { dir: @cwd, workflow: name, request: request, inputs: inputs, digest: definition.digest }
+      return run_in_daemon(workflow.name.to_s, inputs, request, typed) if background
 
+      on_list { |list| list.turn_away(**typed) } if terminal?
       st = store
       Projects.new(@env).note(project)
       detach = detach_signal.install
@@ -244,19 +246,109 @@ module Wf
                           owner_key: definition.human? ? OwnerKey.load(OwnerKey.dir(@env)) : nil,
                           stop_check: Daemon::StopFlag.new(@env), detach_check: detach,
                           terminal: terminal?, key: key?)
+      taken = take_off_list(typed)
+      started = -> { taken&.settle("withdrawn") }
       # Claimed before the run's first event; the run holds its lock until it
       # ends, or until it is detached (handed over once the lock is let go).
-      rc = st.claim_run(run_ids, detach: terminal?) { |id| runner.start(request, run: id, inputs: inputs) }
+      rc = st.claim_run(run_ids, detach: terminal?) do |id|
+        runner.start(request, run: id, inputs: inputs, waiting: waiting_run, on_started: started)
+      end
       handed_over(st, runner, rc, detach)
     rescue RunInputs::Error => e
       @err.puts "#{e.message}\nusage: wf run <workflow> [--input name=value]... <request>"
       64
-    rescue Store::Error, Loader::Untrusted, DSL::Error, Adapter::Error, Runner::Error, Git::Error, OwnerKey::Error,
-           Project::NoWorkflow, Config::Error, NotImplementedError => e
+    rescue Loader::Untrusted => e
+      @err.puts e.message
+      wait_for_trust(e.bundle, workflow: name, request: request, inputs: inputs)
+      1
+    rescue Waiting::Already => e
+      @err.puts already_started(e.request, e.run["run"])
+      1
+    rescue Store::Error, DSL::Error, Adapter::Error, Runner::Error, Git::Error, OwnerKey::Error, Loader::Changed, Waiting::Error,
+           Daemon::Client::Down, Project::NoWorkflow, Config::Error, NotImplementedError => e
       @err.puts e.message
       1
     ensure
+      taken&.settle("waiting") # it didn't get as far as starting
       detach&.restore
+    end
+
+    # The code the daemon was told to start this run with (Waiting::Start), or
+    # nil. Nothing the run starts sees it.
+    def expected_digest
+      ENV.delete(Daemon::EXPECT_DIGEST)
+      digest = @env[Daemon::EXPECT_DIGEST].to_s
+      digest unless digest.empty?
+    end
+
+    # The waiting run (Waiting.id) the daemon was told this one is, or nil.
+    def waiting_run
+      ENV.delete(Daemon::WAITING_RUN)
+      id = @env[Daemon::WAITING_RUN].to_s
+      id if id.match?(Waiting::FULL_ID)
+    end
+
+    # A run that waits for its workflow to be trusted, and was typed by hand
+    # before it started by itself: it isn't to start as well, so when it can't
+    # be taken off the list, it isn't run. It's off the list once it has
+    # started (Waiting::Taken). The daemon's child started for the
+    # waiting run (Waiting::Start) is that run. A daemon's child is never
+    # turned away: it may be the run that trusting the workflow started, and
+    # whoever typed one was asked before it.
+    def take_off_list(typed)
+      on_list { |list| list.take(turn_away: terminal?, **typed) } unless expected_digest
+    end
+
+    def on_list
+      yield Waiting.new(@env, clock: @clock)
+    rescue SystemCallError => e
+      raise Waiting::Error, "wf: #{e.message}"
+    end
+
+    # The same run typed again after trusting its workflow started it, the
+    # first time. run: its id, nil while it's still being started.
+    def already_started(request, run)
+      run &&= "#{run}#{Stores::SEP}#{request["project"]}" unless Projects.same_root?(request["root"], project.state_root)
+      "wf: this run already started when the workflow was trusted#{": #{run}" if run}. " \
+        "Run the same command once more to start another"
+    end
+
+    # What became of a refused run (Waiting#keep), with %s the hooks that
+    # send trust requests.
+    REFUSED = {
+      asked: "wf: or approve it in %s, where a request is on its way. Either way, this run then starts by itself in the background",
+      added: "wf: or approve it in %s, where this run is being added to the waiting request. " \
+             "Either way, it then starts by itself in the background",
+      waiting: "wf: this run is already waiting for that; it starts by itself in the background " \
+               "once the workflow is trusted, here or in %s",
+      declined: "wf: this run was declined in %s. To run it, trust the workflow, then run it again",
+      full: "wf: #{Waiting::MAX} runs are already waiting for this workflow to be trusted, so this one is not added. " \
+            "Run it again once it is",
+      limit: "wf: #{Waiting::SENT} trust requests were sent for this project in the last day, so this run is not sent. " \
+             "Trust the workflow, then run it again",
+      too_long: "wf: this run's request is too long to show in %s, so it is not waiting there. " \
+                "Trust the workflow, then run it again"
+    }.freeze
+    NOTHING_SENT = "wf: the daemon is not running, and nothing is sent or started until it is: wf daemon start"
+
+    # Keeps a run refused because its workflow isn't trusted, and says so, if
+    # some hook sends trust requests. The refusal was said first, and whatever
+    # goes wrong here leaves it at that.
+    def wait_for_trust(bundle, workflow:, request:, inputs:)
+      *names, last = project.config.hooks.select { |h| h.sends.include?("trust") }.map(&:name)
+      return unless bundle && last && OwnerKey.load(OwnerKey.dir(@env))
+
+      asked_by = { "role" => @env["WF_ROLE"], "run" => @env["WF_RUN"] } unless @env["WF_ROLE"].to_s.empty?
+      kept = Waiting.new(@env, clock: @clock)
+                    .keep(root: project.state_root, project: project.name, dir: @cwd, workflow: workflow, request: request,
+                          inputs: inputs, bundle: bundle, branch: Git.branch(@cwd), asked_by: asked_by)
+      @err.puts format(REFUSED.fetch(kept), [names.join(", "), last].reject(&:empty?).join(" or "))
+      return unless %i[asked added waiting].include?(kept)
+
+      Projects.new(@env).note(project)
+      @err.puts NOTHING_SENT unless Daemon.lock_held?(Daemon::Paths.new(@env).lock)
+    rescue StandardError
+      nil
     end
 
     # wf run or wf resume in the owner's terminal, not as the daemon's child.
@@ -315,9 +407,14 @@ module Wf
     DAEMON_DOWN = "wf: the daemon is not running; wf daemon start (or wf daemon install), or run without --background"
 
     # `wf run --background`: after wf run's own checks, the daemon starts it.
-    def run_in_daemon(workflow, inputs, request)
-      answer = daemon_request("op" => "start", "root" => project.state_root, "dir" => @cwd, "workflow" => workflow,
-                              "inputs" => inputs, "request" => request, "env" => @env.slice(*Daemon::ENV_KEYS))
+    # typed: the run, as Waiting knows it.
+    def run_in_daemon(workflow, inputs, request, typed)
+      answer = on_list do |list|
+        list.hand_over(**typed) do
+          daemon_request("op" => "start", "root" => project.state_root, "dir" => @cwd, "workflow" => workflow,
+                         "inputs" => inputs, "request" => request, "env" => @env.slice(*Daemon::ENV_KEYS))
+        end
+      end
       return 1 unless answer
 
       Projects.new(@env).note(project)
@@ -327,7 +424,8 @@ module Wf
       0
     end
 
-    # The daemon's answer when it is ok; else says why and returns nil.
+    # The daemon's answer when it is ok; else says why and returns nil. Raises
+    # Daemon::Client::Down when it doesn't answer.
     def daemon_request(request)
       return @err.puts(DAEMON_DOWN) unless Daemon.lock_held?(Daemon::Paths.new(@env).lock)
 
@@ -335,8 +433,6 @@ module Wf
       return answer if answer["ok"]
 
       @err.puts answer["error"]
-    rescue Daemon::Client::Down => e
-      @err.puts e.message
     end
 
     # Takes a stale run's lock and carries it on from its log. Every refusal
@@ -459,7 +555,7 @@ module Wf
       @out.puts "wf: #{qrun} resumed in the daemon"
       0
     rescue Resume::Refused, Store::Error, Loader::Untrusted, DSL::Error, Git::Error, OwnerKey::Error,
-           Project::NoWorkflow, Config::Error => e
+           Daemon::Client::Down, Project::NoWorkflow, Config::Error => e
       @err.puts e.message
       1
     end
@@ -544,7 +640,17 @@ module Wf
 
       trust_store.trust!(digest, note: "trusted #{@clock.now.iso8601} from #{@cwd}")
       @out.puts "wf: trusted #{digest}"
+      start_waiting(digest)
       0
+    end
+
+    # Starts the runs that waited for this code to be trusted, and says what
+    # became of each. The trust itself worked, whatever goes wrong here.
+    def start_waiting(digest)
+      outcomes = Waiting::Start.new(@env, clock: @clock, run_env: @env.slice(*Daemon::ENV_KEYS)).call(digest)
+      Waiting::Start.lines(outcomes).each { |line| @out.puts line }
+    rescue StandardError => e
+      @err.puts e.message
     end
 
     def write_path(args)
@@ -832,14 +938,15 @@ module Wf
 
       require_relative "tui"
       st = stores
-      Tui.start(store: st, owner_key_id: key.key_id, key: key, stdin: @stdin, out: @out, clock: @clock,
+      Tui.start(store: st, owner_key_id: key.key_id, key: key, stdin: @stdin, out: @out, err: @err, clock: @clock,
                 env: @env, clean: ->(run) { tui_clean(st, run) }, trust: trust_store,
                 workflow: tui_workflow,
                 workflows: -> { Tui::StartRun.workflows(tui_workflow, trust_store, project: project.info) },
                 start: ->(workflow, request) { tui_start(workflow, request) },
                 adapter: tui_adapter, resolver: mux_resolver, resume: ->(run) { tui_resume(st, run) },
                 paused: ->(run) { tui_resume_paused(st, run) }, stop: ->(why) { tui_stop(why) },
-                daemon: -> { tui_machine }, detach: ->(run) { tui_detach(run) })
+                daemon: -> { tui_machine }, detach: ->(run) { tui_detach(run) },
+                waiting: Tui::WaitingRuns.new(@env, clock: @clock))
     rescue OwnerKey::Error => e
       @err.puts e.message
       1
