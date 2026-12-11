@@ -38,6 +38,24 @@ class AgentEnvTest < Minitest::Test
     assert_equal({}, Wf::AgentEnv.select(ENV_NOW, []))
   end
 
+  # 03 (owner): which multiplexer and pane a run is in is wf's to set; a run
+  # never picks its mux server from the caller. A glob that matches them
+  # still passes the rest.
+  MUX = { "TMUX" => "/tmp/tmux-1/default,1,0", "TMUX_PANE" => "%1", "TMUX_TMPDIR" => "/tmp/t",
+          "HERDR_ENV" => "1", "HERDR_WORKSPACE_ID" => "w", "HERDR_PANE_ID" => "p", "HERDR_BIN_PATH" => "/bin/herdr",
+          "TMUX_EXTRA" => "kept", "CLAUDE_CONFIG_DIR" => "/cfg" }.freeze
+
+  def test_mux_locating_variables_are_never_picked_even_by_name
+    assert_equal({}, Wf::AgentEnv.select(MUX, %w[TMUX TMUX_PANE TMUX_TMPDIR HERDR_ENV HERDR_BIN_PATH]))
+    assert_equal({ "CLAUDE_CONFIG_DIR" => "/cfg", "TMUX_EXTRA" => "kept" },
+                 Wf::AgentEnv.select(MUX, %w[TMUX* HERDR_* *_ID *_PATH CLAUDE_CONFIG_DIR]))
+    assert_equal({ "CLAUDE_CONFIG_DIR" => "/cfg", "TMUX_EXTRA" => "kept" }, Wf::AgentEnv.launch(MUX, %w[*X* *R*]))
+  end
+
+  def test_a_reserved_name_is_still_a_valid_pattern
+    %w[TMUX HERDR_* TMUX*].each { |p| assert Wf::AgentEnv.pattern?(p), p }
+  end
+
   # 02a: a launch never takes wf's own WF_* from the whitelist.
   def test_a_launch_passes_the_pick_less_wfs_own_variables
     env = { "WF_BASE" => "outer", "WF_RUN" => "r", "CLAUDE_CONFIG_DIR" => "/cfg" }

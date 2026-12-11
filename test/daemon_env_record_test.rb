@@ -69,6 +69,18 @@ class DaemonEnvRecordTest < Minitest::Test
     end
   end
 
+  # 03: a record written before mux variables were reserved never gives
+  # them back to a restart, start's comparison or status.
+  def test_a_records_mux_variables_are_dropped_as_it_is_read
+    with_env do |env|
+      Wf::Daemon::Paths.new(env).prepare!
+      record(env).write!(pid: 42, patterns: %w[CLAUDE_CONFIG_DIR TMUX*],
+                         env: { "CLAUDE_CONFIG_DIR" => "/cfg", "TMUX" => "/x,1,0", "TMUX_PANE" => "%1" })
+      assert_equal({ "CLAUDE_CONFIG_DIR" => "/cfg" }, record(env).read["env"])
+      assert_equal "CLAUDE_CONFIG_DIR=/cfg, TMUX* none", Wf::Daemon::EnvRecord.summary(record(env).read)
+    end
+  end
+
   def test_what_changed_is_said_by_name_never_by_value
     lines = Wf::Daemon::EnvRecord.changes({ "CLAUDE_CONFIG_DIR" => "/secret-a", "B" => "1", "C" => "x" },
                                           { "B" => "2", "D" => "y" })

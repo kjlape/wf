@@ -53,10 +53,13 @@ module Wf
         @paths = paths
       end
 
-      # The record, or nil when there is none or it can't be read.
+      # The record, or nil when there is none or it can't be read. Its env
+      # never has a RESERVED variable, which one written before 03 might.
       def read
         h = JSON.parse(File.read(@paths.agent_env))
-        h if h.is_a?(Hash) && h["env"].is_a?(Hash) && h["patterns"].is_a?(Array)
+        return unless h.is_a?(Hash) && h["env"].is_a?(Hash) && h["patterns"].is_a?(Array)
+
+        h.merge("env" => AgentEnv.unreserved(h["env"]))
       rescue SystemCallError, JSON::ParserError
         nil
       end
