@@ -157,8 +157,8 @@ module Wf
         class Unread < StandardError; end
 
         # The item a forward sends. Every word of it that isn't wf's is made
-        # visible, and what isn't the step's own question is shown as it is.
-        # With anything in it that is lost, it's the short one.
+        # visible, and is shown exactly as it's written, so that none of it can
+        # hide or pass for wf's. With anything in it that is lost, it's the short one.
         def item(store, project, key, waiting, events, state)
           item = { kind: NAME, key: key, project: project, title: Visible.call(waiting.step), body: [],
                    choices: waiting.exits.map { |label| { label: Visible.call(label) } } }
@@ -166,7 +166,8 @@ module Wf
           question = question(store, turn)
           title = Visible.call(question).strip.lines.first.to_s.strip
           item[:title] = title unless title.empty?
-          body = [{ text: question }, *results(store, turn, state, question), *request_and_report(store, events, state),
+          asked, about_results = asked(turn, question)
+          body = [blob_block(asked), *about_results, *results(store, turn, state, question), *request_and_report(store, events, state),
                   { text: ["run #{waiting.run}", project, state.workflow, waiting.step].join(" · ") }, { text: HOW }]
           { **item, body: body.map { |block| block.transform_values { |v| Visible.call(v) } } }
         rescue Unread
@@ -181,6 +182,13 @@ module Wf
 
         # What the step asks: its prompt, up to the results it shows.
         def question(store, turn) = whole(store, turn[turn["shows"] ? "opening_ref" : "prompt_ref"])
+
+        # That, as the question itself and wf's own lines after it, about the
+        # results.
+        def asked(turn, question)
+          at = question.rindex("\n\n#{Render::CHOSEN}\n") if turn["shows"]
+          at ? [question[0...at], [{ text: question[at..].strip }]] : [question, []]
+        end
 
         # The results it shows (shows:), in full. The prompt may have only a
         # result's opening, and the log of an older wf doesn't say whose.
@@ -205,8 +213,10 @@ module Wf
         # A heading and a blob under it.
         def shown(store, heading, ref)
           text = ref ? whole(store, ref) : ""
-          [{ text: heading }, text.scrub.strip.empty? ? { text: NO_TEXT } : { literal: text }]
+          [{ text: heading }, blob_block(text)]
         end
+
+        def blob_block(text) = text.scrub.strip.empty? ? { text: NO_TEXT } : { literal: text }
 
         # A blob's text, or Unread unless that is what was written.
         def whole(store, ref)

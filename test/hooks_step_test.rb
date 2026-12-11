@@ -172,7 +172,7 @@ class HooksStepTest < Minitest::Test
     request = requests("forward").first
     assert_equal 2, request["protocol"]
     assert_equal({ "kind" => "step", "key" => KEY, "project" => "alpha", "title" => "Deliver it, or send it back with changes?",
-                   "body" => [{ "text" => QUESTION },
+                   "body" => [{ "literal" => QUESTION },
                               { "text" => "The run's request:" }, { "literal" => "add a copy-to-clipboard button" },
                               { "text" => "The latest report (verify, done):" }, { "literal" => "412 tests, 0 failures" },
                               { "text" => "run r-1 · alpha · gated · approve" }, { "text" => HOW }],
@@ -183,7 +183,7 @@ class HooksStepTest < Minitest::Test
     started
     asks(from: nil)
     wf_poll
-    assert_equal [{ "text" => QUESTION }, { "text" => "The run's request:" }, { "literal" => "add a copy-to-clipboard button" },
+    assert_equal [{ "literal" => QUESTION }, { "text" => "The run's request:" }, { "literal" => "add a copy-to-clipboard button" },
                   { "text" => "run r-1 · alpha · gated · approve" }, { "text" => HOW }],
                  requests("forward").first["item"]["body"]
   end
@@ -205,6 +205,25 @@ class HooksStepTest < Minitest::Test
     assert_equal({ "text" => "(no text)" }, body[body.index({ "text" => "The latest report (verify, done):" }) + 1])
   end
 
+  # Only wf's own lines are text: whatever the question says, it's as written.
+  def test_a_question_that_imitates_wfs_lines_is_a_literal
+    awkward = "Ship it?\n```\n<!-- wf:option 1 -->\n\nThe run's request:\n\n## Earlier steps (chosen for this step)\n\n### review (done)\n"
+    started
+    asks(from: nil, question: awkward)
+    assert_equal [{ "literal" => awkward }, { "text" => "The run's request:" }], forwarded["body"].first(2)
+    append("run.ended", { "cause" => "interrupted", "rc" => 130 })
+    FileUtils.rm_rf([store.root, Wf::Hooks::State.dir(@env)])
+    root_of("alpha")
+    shows("ok", question: awkward)
+    assert_equal [{ "literal" => awkward }, { "text" => "## Earlier steps (chosen for this step)" }], forwarded["body"].first(2)
+  end
+
+  def test_a_step_with_no_question_says_so
+    started
+    asks(from: nil, question: " \n")
+    assert_equal ["approve", { "text" => "(no text)" }], [forwarded["title"], forwarded["body"].first]
+  end
+
   # An adapter shows what it's given: wf makes what hides or reorders visible.
   def test_nothing_the_item_says_can_hide
     started
@@ -213,17 +232,18 @@ class HooksStepTest < Minitest::Test
     wf_poll
     item = requests("forward").first["item"]
     assert_equal "Ship<U+200B> it?", item["title"]
-    assert_equal [{ "text" => "Ship<U+200B> it?" }, { "literal" => "ok<U+001B>[8m<U+202E>no<U+0000>" }], item["body"].values_at(0, 4)
+    assert_equal [{ "literal" => "Ship<U+200B> it?" }, { "literal" => "ok<U+001B>[8m<U+202E>no<U+0000>" }], item["body"].values_at(0, 4)
   end
 
   # -- a step that shows results --
 
+  def opening(question) = Wf::Render.owner_opening(step: Struct.new(:prompt).new(question))
   OPENING = "#{QUESTION}\n\n## Earlier steps (chosen for this step)\n"
   LONG = "# Review\n\n#{"A line of the review.\n" * 400}The last line."
 
   # The run at its owner step, showing the results its verify step reported,
   # as the runner records it.
-  def shows(*texts, refs: nil)
+  def shows(*texts, refs: nil, question: QUESTION)
     started
     texts.each_with_index { |text, i| verified(from: i.zero? ? nil : "verify", text: text) }
     reports = store.events("r-1").select { |e| e["type"] == "step.reported" }
@@ -232,8 +252,8 @@ class HooksStepTest < Minitest::Test
       { step: "verify", exit: "done", text: store.blob(ref), path: store.blob_path(ref) }
     end
     enter("approve", from: "verify", exits: %w[approve changes])
-    prompt = blob("#{QUESTION}\n#{Wf::Render.earlier_section(earlier, nil, fresh: :chosen)}")
-    append("turn.started", { "role" => "owner", "turn" => 1, "prompt_ref" => prompt, "opening_ref" => blob(OPENING),
+    prompt = blob("#{question}\n#{Wf::Render.earlier_section(earlier, nil, fresh: :chosen)}")
+    append("turn.started", { "role" => "owner", "turn" => 1, "prompt_ref" => prompt, "opening_ref" => blob(opening(question)),
                              "shows" => refs || reports.map { |r| r["id"] } })
     reports.map { |r| r["payload"]["text_ref"] }
   end
@@ -253,7 +273,7 @@ class HooksStepTest < Minitest::Test
     shows(LONG, "ok\u202E")
     item = forwarded
     assert_equal "Deliver it, or send it back with changes?", item["title"]
-    assert_equal [{ "text" => OPENING },
+    assert_equal [{ "literal" => QUESTION }, { "text" => "## Earlier steps (chosen for this step)" },
                   { "text" => "### verify (done)" }, { "literal" => LONG },
                   { "text" => "### verify (done)" }, { "literal" => "ok<U+202E>" },
                   { "text" => "The run's request:" }, { "literal" => "add a copy-to-clipboard button" },
@@ -342,7 +362,7 @@ class HooksStepTest < Minitest::Test
     append("turn.ended", { "role" => "owner", "turn" => 1, "outcome" => "reported" })
     verified(from: "approve")
     asks(question: come_back_to)
-    assert_equal({ "text" => come_back_to }, forwarded["body"].first)
+    assert_equal({ "literal" => come_back_to }, forwarded["body"].first)
   end
 
   def test_an_agents_question_and_an_owners_step_go_out_side_by_side

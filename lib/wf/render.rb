@@ -116,6 +116,9 @@ module Wf
       "#{lines.join("\n")}\n"
     end
 
+    # The section's heading when it has the results a step's shows: names.
+    CHOSEN = "## Earlier steps (chosen for this step)"
+
     # The section's lines before its results.
     def earlier_head(base, fresh: true, wf: "wf", run: nil)
       base_line = if run
@@ -125,7 +128,7 @@ module Wf
                   end
       not_repeated = run ? NOT_REPEATED.sub("wf show $WF_RUN") { "#{wf} show #{run}" } : NOT_REPEATED
       if fresh == :chosen
-        ["", "## Earlier steps (chosen for this step)", *(base_line if base)]
+        ["", CHOSEN, *(base_line if base)]
       elsif fresh
         ["", "## Earlier steps", *(base_line if base)]
       else
