@@ -666,7 +666,7 @@ An agent that asks the owner something can offer the likely answers as options; 
 
 ## Fast tests and releases
 
-- The release workflow took over two minutes, nearly all of it `rake test` running 122 files one after another in one process. `rake test` now runs each file in a process of its own, side by side (`test/support/parallel.rb`, forked from one that has loaded wf), and the workflow shares the files out over four jobs (`SHARD`).
+- The release workflow took over two minutes, nearly all of it `rake test` running 122 files one after another in one process. `rake test` now runs each file in a process of its own, side by side (`test/support/parallel.rb`, forked from one that has loaded wf), and the workflow shares the files out over four jobs (`SHARD`), and skips them for a commit (the exact SHA) that a run of it already passed: the dry run before a tag used to test the same commit twice.
 - A file that prints no minitest counts (it died, or exited early) fails the run: an exit status of 0 alone would let it pass unseen.
 - The stub CLIs run `ruby --disable-gems`, since the adapter tests start hundreds of them. `wf` loads `net/http` and `prism` on first use, which nearly halves the start of every command.
 

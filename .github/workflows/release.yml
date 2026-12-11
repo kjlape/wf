@@ -1,5 +1,6 @@
 # A release: on a v* tag naming lib/wf.rb's VERSION, the tests (shared
-# out over four jobs, so a release takes well under a minute), then wf.gem
+# out over four jobs, and skipped for a commit an earlier run of this workflow
+# passed, as a dry run just before the tag does), then wf.gem
 # and wf.gem.sha256 (bin/release-assets) on the tag's GitHub release, where
 # `wf self-update` finds them (latest/download/ and download/<tag>/); then,
 # given a HOMEBREW_TAP_TOKEN secret (contents: write on the tap), the tap's
@@ -19,7 +20,25 @@ permissions:
   contents: read
 
 jobs:
+  # Whether a run of this workflow has passed for this very commit.
+  check:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    outputs:
+      tested: ${{ steps.passed.outputs.tested }}
+    steps:
+      - id: passed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/release.yml/runs?head_sha=$GITHUB_SHA&status=success" --jq .total_count)
+          if [ "$passed" -gt 0 ]; then tested=true; else tested=false; fi
+          echo "tested=$tested" | tee -a "$GITHUB_OUTPUT"
+
   test:
+    needs: check
+    if: needs.check.outputs.tested != 'true'
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -33,23 +52,26 @@ jobs:
       - uses: jdx/mise-action@v5
         with:
           install_args: ruby
+          # Only master's cache is one a tag's run can read.
+          cache_save: ${{ github.ref_name == 'master' }}
 
       # The gems in Gemfile.lock, into the Ruby's own gem directory (as on a
       # dev machine), where the install tests find their .gem files.
       - name: Install gems
         run: bundle install
 
-      # Ruby's own directory goes ahead of mise's shims, which would cost
-      # every Ruby the tests spawn a start of mise.
       - name: Test
         run: |
-          PATH="$(ruby -e 'print RbConfig::CONFIG["bindir"]'):$PATH"
           git config --global user.name "wf release"
           git config --global user.email "release@example.invalid"
           rake test
 
   release:
-    needs: test
+    needs: [check, test]
+    # Not if any test failed or was cancelled; skipped only when already passed.
+    if: >-
+      !cancelled() && needs.check.result == 'success' &&
+      (needs.test.result == 'success' || (needs.test.result == 'skipped' && needs.check.outputs.tested == 'true'))
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -62,6 +84,8 @@ jobs:
       - uses: jdx/mise-action@v5
         with:
           install_args: ruby
+          # Only master's cache is one a tag's run can read.
+          cache_save: ${{ github.ref_name == 'master' }}
 
       - name: Identify the tap's commits
         run: |

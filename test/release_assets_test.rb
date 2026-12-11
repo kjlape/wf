@@ -61,7 +61,10 @@ class ReleaseAssetsTest < Minitest::Test
     assert_equal "${{ matrix.shard }}/#{shards.size}", tests.dig("env", "SHARD")
     runs = tests["steps"].filter_map { |s| s["run"] }
     assert_operator runs.index("bundle install"), :<, runs.index { |r| r.include?("rake test") }
-    assert_equal "test", flow.dig("jobs", "release", "needs")
+    release = flow.dig("jobs", "release")
+    assert_equal %w[check test], release["needs"]
+    assert_includes release["if"], "needs.test.result == 'success' || " \
+                                   "(needs.test.result == 'skipped' && needs.check.outputs.tested == 'true')"
     runs = flow.dig("jobs", "release", "steps").filter_map { |s| s["run"] }.join("\n")
     assert_includes runs, 'bin/release-assets "$TAG" dist'
     assert_includes runs, "gh release create \"$TAG\" dist/wf.gem dist/wf.gem.sha256 dist/install.sh"
