@@ -106,7 +106,7 @@ class ProjectCLITest < Minitest::Test
       assert_equal 1, code
       assert_includes err, File.join(dir, "workflow.rb")
       assert_includes err, File.join(tmp, "flows", "acme", "storefront", "workflow.rb")
-      assert_includes err, "wf skill"
+      assert_includes err, "wf skill onboard"
     end
   end
 

@@ -13,8 +13,12 @@ module Wf
                                                     run a workflow from the project's workflow.rb
                                                     (--background: in the daemon; the shell returns)
         wf where                                    the project, workflow, state and base wf uses here
-        wf skill [install]                          the onboarding skill for coding agents (print, or
-                                                    install it where Claude Code finds skills)
+        wf skill [install]                          the stub skill for coding agents, pointing at the
+                                                    two below (install: all three, where Claude Code
+                                                    finds skills)
+        wf skill onboard [install]                  the onboarding skill: write a project's workflow
+        wf skill run [install]                      the skill for using wf here, listing this
+                                                    project's workflows and their inputs
         wf migrate [<from> [<to>]]                  the steps for moving a workflow from one wf version
                                                     to a later one (from: its wf_version; to: this wf),
                                                     as a skill for a coding agent
@@ -48,7 +52,6 @@ module Wf
     TEXT
 
     BIN_DIR = File.expand_path("../../exe", __dir__)
-    SKILL = File.join(Wf::ROOT, "skill", "wf-onboard", "SKILL.md")
 
     def self.start(argv, **opts) = new(**opts).call(argv)
 
@@ -114,23 +117,29 @@ module Wf
     def bin_dir = @env["WF_BIN_DIR"].to_s.empty? ? BIN_DIR : @env["WF_BIN_DIR"]
     def project = @project ||= Project.resolve(cwd: @cwd, env: @env)
 
-    # `wf skill`: the onboarding skill, for this version; `wf skill install`
-    # writes it to $CLAUDE_CONFIG_DIR/skills (default ~/.claude/skills).
+    SKILL_USAGE = "usage: wf skill [onboard|run] [install]"
+
+    # `wf skill`: the stub; `wf skill onboard` the onboarding skill; `wf skill
+    # run` how to use wf here, listing this project's workflows. `install`
+    # writes them (all three, or the one named) to $CLAUDE_CONFIG_DIR/skills
+    # (default ~/.claude/skills).
     def skill(args)
-      text = File.read(SKILL).gsub("{{version}}", VERSION)
-      case args
-      when [] then @out.print(text) || 0
-      when ["install"]
-        base = @env["CLAUDE_CONFIG_DIR"].to_s.empty? ? File.join(Config.home(@env), ".claude") : @env["CLAUDE_CONFIG_DIR"]
-        dir = File.join(base, "skills", "wf-onboard")
-        FileUtils.mkdir_p(dir)
-        File.write(File.join(dir, "SKILL.md"), text)
-        @out.puts "installed wf-onboard (wf #{VERSION}) to #{Config.tilde(dir, @env)}"
-        0
-      else
-        @err.puts "usage: wf skill [install]"
-        64
+      which = { "onboard" => [Skills::ONBOARD], "run" => [Skills::RUN] }[args.first]
+      rest = which ? args.drop(1) : args
+      return skill_usage unless [[], ["install"]].include?(rest)
+
+      skills = Skills.new(env: @env, project: project, trust: trust_store)
+      return @out.print(skills.text(which ? which.first : Skills::STUB)) || 0 if rest.empty?
+
+      (which || Skills::ALL).each do |s|
+        @out.puts "installed #{s.name} (wf #{VERSION}) to #{Config.tilde(skills.install(s), @env)}"
       end
+      0
+    end
+
+    def skill_usage
+      @err.puts SKILL_USAGE
+      64
     end
 
     # `wf self-update [--to <version>]` (SelfUpdate).

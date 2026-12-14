@@ -79,7 +79,7 @@ module Wf
     def no_workflow_message
       places = candidates.map { |c| "  #{c}" }.join("\n")
       "wf: no workflow for #{@name}. wf looked in:\n#{places}\n" \
-        "To write one with a coding agent, run: wf skill (or wf skill install)"
+        "To write one with a coding agent, run: wf skill onboard (or wf skill onboard install)"
     end
 
     # A path for people to read: relative under the run directory, ~ under home.

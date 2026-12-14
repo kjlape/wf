@@ -127,7 +127,7 @@ class ProjectTest < Minitest::Test
       err = assert_raises(Wf::Project::NoWorkflow) { p.workflow_path! }
       assert_includes err.message, File.join(dir, "workflow.rb")
       assert_includes err.message, File.join(flows, "acme", "storefront", "workflow.rb")
-      assert_includes err.message, "wf skill"
+      assert_includes err.message, "wf skill onboard"
     end
   end
 
@@ -291,7 +291,7 @@ class ProjectTest < Minitest::Test
       code, out, err = where(dir, env_for(tmp))
       assert_equal 1, code
       assert_includes out, "workflow  none\n"
-      assert_includes err, "wf skill"
+      assert_includes err, "wf skill onboard"
     end
   end
 end
