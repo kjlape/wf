@@ -8,22 +8,35 @@ module Wf
     # (Stores.machine), never the project wf is run in.
     class Command
       USAGE = <<~TEXT
-        wf daemon run                               the daemon in the foreground (what systemd runs)
-        wf daemon start                             start the daemon (its user unit when installed)
+        wf daemon run [--fresh-env]                 the daemon in the foreground (what systemd runs),
+                                                    with the last one's agent variables as start
+        wf daemon start [--fresh-env]               start the daemon (its user unit when installed),
+                                                    with the last one's agent variables, or with
+                                                    --fresh-env this shell's
         wf daemon status                            the daemon, and every live and paused run on the
                                                     machine (exit 3 when it is not running)
         wf daemon stop [--why <text>] [--timeout <dur>] [--now]
                                                     pause every live run at a step boundary, then stop
         wf daemon resume <run> | --all              resume paused runs in the daemon
-        wf daemon restart [--why <text>] [--timeout <dur>]
+        wf daemon restart [--why <text>] [--timeout <dur>] [--fresh-env]
                                                     stop, start on the installed wf, and resume what
-                                                    the stop paused
-        wf daemon install | uninstall               start the daemon at boot (a systemd user unit)
+                                                    the stop paused; the new daemon gets the last
+                                                    one's agent variables, or with --fresh-env this
+                                                    shell's
+        wf daemon install [--fresh-env]             start the daemon at boot (a systemd user unit); it
+                                                    gives agents the last daemon's agent variables
+                                                    over this shell's, or with --fresh-env this
+                                                    shell's
+        wf daemon uninstall                         remove the unit
       TEXT
 
-      # What a subcommand gets. run: how Systemd calls systemctl. wait: how
-      # long start waits for the daemon to answer, in seconds.
-      Context = Struct.new(:env, :cwd, :out, :err, :clock, :bin_dir, :run, :wait, keyword_init: true) do
+      # How start detaches `wf daemon run`: spawn(env, *argv, **options).
+      SPAWN = ->(env, *argv, **options) { Process.detach(Process.spawn(env, *argv, **options)) }
+
+      # What a subcommand gets. run: how Systemd calls systemctl. spawn: how
+      # start detaches a daemon (SPAWN). wait: how long start waits for the
+      # daemon to answer, in seconds.
+      Context = Struct.new(:env, :cwd, :out, :err, :clock, :bin_dir, :run, :spawn, :wait, keyword_init: true) do
         def paths = Paths.new(env)
         def systemd = Systemd.new(env: env, run: run)
         def wf_argv = [File.join(bin_dir, "wf")]
@@ -83,8 +96,9 @@ module Wf
         end
       end
 
-      def initialize(env:, cwd:, out:, err:, clock:, bin_dir:, run: Systemd::RUN, wait: 10)
-        @ctx = Context.new(env: env, cwd: cwd, out: out, err: err, clock: clock, bin_dir: bin_dir, run: run, wait: wait)
+      def initialize(env:, cwd:, out:, err:, clock:, bin_dir:, run: Systemd::RUN, spawn: SPAWN, wait: 10)
+        @ctx = Context.new(env: env, cwd: cwd, out: out, err: err, clock: clock, bin_dir: bin_dir, run: run,
+                           spawn: spawn, wait: wait)
       end
 
       def call(args)

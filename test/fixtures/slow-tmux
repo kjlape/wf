@@ -1,7 +1,7 @@
 #!/bin/sh
 # A tmux for tests of a run's own terminal, and the ps its adapter asks (by
-# the name it is run as): one session with one window, whose agent holds its
-# foreground at once. Once $HOME/hang-tmux (hang-ps) exists, the next `tmux
+# the name it is run as): one session, whose agent's window (@8 %10) holds
+# its foreground at once. Once $HOME/hang-tmux (hang-ps) exists, the next `tmux
 # list-panes` (ps) hangs until a line is written to the fifo $HOME/release,
 # its pid in $HOME/in-flight meanwhile. Only their output is faked; the process is as
 # real as theirs to a signal. Each call is noted in $HOME/tmux-calls.
@@ -20,6 +20,10 @@ case "$name $1" in
 "tmux new-session")
   while [ "$1" != -c ]; do shift; done
   echo '$4 @7 %9' "$2"
+  ;;
+"tmux new-window")
+  while [ "$1" != -c ]; do shift; done
+  echo '$4 @8 %10' "$2"
   ;;
 "tmux set-option") echo "$6" > "$HOME/tmux-tag" ;;
 "tmux list-panes")

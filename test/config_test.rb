@@ -73,7 +73,7 @@ class ConfigTest < Minitest::Test
   end
 
   def test_an_unknown_section_is_refused_by_line
-    assert_match(/\Awf: .*config\.toml:1: unknown section \[daemond\] \(known: daemon, hooks\.<name>\)\z/,
+    assert_match(/\Awf: .*config\.toml:1: unknown section \[daemond\] \(known: daemon, agents, hooks\.<name>\)\z/,
                  refused(%([daemond]\nstop_timeout = "1m"\n)))
   end
 
@@ -231,5 +231,30 @@ class ConfigTest < Minitest::Test
     assert_match(/config\.toml:4: sends must be a non-empty list of strings\z/, refused(hook + %(sends = []\n)))
     assert_match(/config\.toml:4: sends must be a non-empty list of strings\z/, refused(hook + %(sends = "steps"\n)))
     assert_match(/config\.toml:4: \[hooks\.github\.sends\]: sends is wf's key, not a table\z/, refused(hook + %([hooks.github.sends]\n)))
+  end
+
+  # Agent env 01: [agents] env, the whitelist of variables agents need.
+  # CLAUDE_CONFIG_DIR always goes to agents (owner); env adds to it.
+  def test_agents_env_adds_names_and_globs_to_claude_config_dir
+    load(%([agents]\nenv = ["EXAMPLE_*", "OTHER"] # for every agent\n)) do |c|
+      assert_equal %w[CLAUDE_CONFIG_DIR EXAMPLE_* OTHER], c.agent_env
+    end
+    load(%([agents]\nenv = ["EXAMPLE_*", "CLAUDE_CONFIG_DIR"]\n)) { |c| assert_equal %w[CLAUDE_CONFIG_DIR EXAMPLE_*], c.agent_env }
+    load(%([agents]\nenv = []\n)) { |c| assert_equal %w[CLAUDE_CONFIG_DIR], c.agent_env }
+  end
+
+  def test_no_agents_env_is_claude_config_dir_alone
+    assert_equal %w[CLAUDE_CONFIG_DIR], Wf::AgentEnv::ALWAYS
+    load(%([agents]\n)) { |c| assert_equal %w[CLAUDE_CONFIG_DIR], c.agent_env }
+    with_tmp { |tmp| assert_equal %w[CLAUDE_CONFIG_DIR], Wf::Config.load(env_for(tmp)).agent_env }
+  end
+
+  def test_a_bad_agents_env_is_refused_by_line
+    rule = "must be a list of variable names, each may have * (any run of characters)"
+    assert_match(/\Awf: .*config\.toml:3: env: "A-B" #{Regexp.escape(rule)}\z/,
+                 refused(%(# agents\n[agents]\nenv = ["OK", "A-B"]\n)))
+    assert_match(/config\.toml:2: env: "\*" #{Regexp.escape(rule)}\z/, refused(%([agents]\nenv = ["*"]\n)))
+    assert_match(/config\.toml:2: env #{Regexp.escape(rule)}\z/, refused(%([agents]\nenv = "CLAUDE_CONFIG_DIR"\n)))
+    assert_match(/config\.toml:2: unknown key envs in \[agents\] \(known: env\)\z/, refused(%([agents]\nenvs = []\n)))
   end
 end

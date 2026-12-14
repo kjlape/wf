@@ -127,7 +127,7 @@ There are three groups. D1 to D8 are the owner's decisions from before the pitch
 
 **D20. Every tmux run gets its own session, even without a worktree (was Q5).** The runner asks for a group for every run when the adapter wants one. herdr does not, so herdr is unchanged.
 
-**D21. The first window.** The per-run session's initial window (which `new-session` always makes, with a shell) is used for the first agent. Later agents get new windows. No stray shell window is left behind.
+**D21. The first window.** The per-run session's initial window (which `new-session` always makes, with a shell) is used for the first agent. Later agents get new windows. No stray shell window is left behind. (Superseded by Agent env 04a in DECISIONS.md: the first agent gets a new window too, and the initial window is killed once it exists; still no stray shell window.)
 
 **D22. Agent exit.** The agent command is typed into the window's shell, as herdr does, and never given as the window's command. So the shell stays when the agent exits, and wf never sets `remain-on-exit` (spike, ⚠ §10.3).
 
@@ -177,7 +177,7 @@ herdr runs read as today, apart from the neutral show line.
 | 03 | [clean and the TUI's g follow each run's mux](03-clean-and-the-tuis-g-follow-each-runs-mux.md) | `wf clean`, `c` and `g` build the run's own adapter (kind and socket) | 02 | S ~80 | A | `lib/wf/cli.rb` (`clean_adapter`, `tui_clean`, focus wiring), `lib/wf/clean.rb`, `lib/wf/tui.rb` (`focus`) |
 | 04 | [the daemon reports and waits on each mux](04-the-daemon-reports-and-waits-on-each-mux.md) | one probe per kind; status lines; `muxes` + `herdr` JSON; recovery waits only on `:restore` | 01 | M ~150 | B | `lib/wf/daemon.rb`, `lib/wf/daemon/herdr_probe.rb` → `mux_probe.rb`, `lib/wf/daemon/recovery.rb`, `lib/wf/daemon/ops/status.rb`, `lib/wf/daemon/commands/status.rb`, `test/test_helper.rb` |
 | 05 | [background runs carry their mux's environment](05-background-runs-carry-their-muxs-environment.md) | `TMUX_TMPDIR` carried, `TMUX*` starter-only; strings name the mux | 01 | S ~60 | C | `lib/wf/tui/start_run.rb` (`ENV_KEYS`, the two strings), `lib/wf/daemon/spawner.rb`, `lib/wf/daemon/systemd.rb`, `lib/wf/executors/agent.rb`, `lib/wf/adapter.rb` (`name`, `unseen_hint`), `lib/wf/adapters/herdr.rb` (its hint) |
-| 06 | [an agent runs in its run's tmux session](06-an-agent-runs-in-its-runs-tmux-session.md) | `Adapters::Tmux`: bind!, group, launch (first window reused, `@wf_run` tag), send_text, alive?, close, window_exists?, health; a group per run; real-tmux smoke test | 01 | M ~195 | D | new `lib/wf/adapters/tmux.rb`, `test/tmux_adapter_test.rb`, `test/tmux_smoke_test.rb`; `lib/wf/muxes.rb` (one line), `lib/wf/runner.rb` (`start`; the no-status warning), `Rakefile` (`smoke:tmux`) |
+| 06 | [an agent runs in its run's tmux session](06-an-agent-runs-in-its-runs-tmux-session.md) | `Adapters::Tmux`: bind!, group, launch (first window reused, `@wf_run` tag; reuse superseded by Agent env 04a), send_text, alive?, close, window_exists?, health; a group per run; real-tmux smoke test | 01 | M ~195 | D | new `lib/wf/adapters/tmux.rb`, `test/tmux_adapter_test.rb`, `test/tmux_smoke_test.rb`; `lib/wf/muxes.rb` (one line), `lib/wf/runner.rb` (`start`; the no-status warning), `Rakefile` (`smoke:tmux`) |
 | 07 | [a resumed tmux run finds its agent](07-a-resumed-tmux-run-finds-its-agent.md) | tmux `adopt`/`await_agent` with the tag; reopen after tmux died | 06 | S ~80 | D | `lib/wf/adapters/tmux.rb`, `test/tmux_adapter_test.rb`, `test/tmux_smoke_test.rb` |
 | 08 | [the TUI notifies and jumps inside tmux](08-the-tui-notifies-and-jumps-inside-tmux.md) | tmux `notify` (every client) and `focus` (switch-client or attach hint); `Muxes.host` | 03, 06 | S ~100 | A+D | `lib/wf/adapters/tmux.rb`, `lib/wf/muxes.rb` (`host`), `lib/wf/cli.rb` (`tui_adapter`), `lib/wf/tui.rb` |
 | 09 | [the TUI starts runs in a tmux window](09-the-tui-starts-runs-in-a-tmux-window.md) | `n` and `y` in a window of the TUI's tmux session | 05, 08 | S ~60 | A | `lib/wf/tui/start_run.rb` (`call`, `resume`), `lib/wf/adapters/tmux.rb`, `lib/wf/tui.rb` (notice) |
@@ -188,7 +188,7 @@ Sizes are non-test LOC, estimated bottom-up and multiplied by 1.5. S means 100 o
 **Changes since the first draft:**
 - The DSL change (drop `session:`, add `socket:`) moved into 01, so 02 can record the socket and `lib/wf/dsl.rb` is no longer shared. 06 no longer touches it.
 - 05 no longer carries `TMUX` (D18), so it shrank to env hygiene and strings.
-- 06 grew with the first-window reuse (D21) and the tag (D25). If it runs over 200, the split axis is the first-window reuse: ship windows-only first, then reuse the initial window in a follow-on.
+- 06 grew with the first-window reuse (D21; superseded by Agent env 04a in DECISIONS.md) and the tag (D25). If it runs over 200, the split axis is the first-window reuse: ship windows-only first, then reuse the initial window in a follow-on.
 - No slice is blocked any more.
 
 ### Waves (what can run at once)
@@ -257,7 +257,7 @@ Same departure as cycles daemon and resume: there are no PRs, and work lands by 
 | `display-message -p -t <missing>` exits 0 with empty output | 06, 07, 08 | existence only through `list-panes -t` or `has-session -t`, which exit 1 `can't find …` |
 | Ids reused after a tmux server restart | 07, 03, 08 | D25: the `@wf_run` window tag is checked before adopt, close and focus |
 | Server-global paste buffers leak on a failed paste | 06 | a unique `-b` name per send, and `delete-buffer` in an `ensure` |
-| The first window's env and cwd: `new-session` ran before the agent's env was known | 06 | the first launch types `cd '<cwd>' && export K='v' …;` before the agent (D21). Whether `#{pane_current_path}` follows the typed `cd` in time for the check: probe on an isolated server. |
+| The first window's env and cwd: `new-session` ran before the agent's env was known | 06 | the first launch types `cd '<cwd>' && export K='v' …;` before the agent (D21; superseded by Agent env 04a: every launch opens its window with `-e`, and no value is typed). Whether `#{pane_current_path}` follows the typed `cd` in time for the check: probe on an isolated server. |
 | A `-L` server still reads the user's `~/.tmux.conf` (`base-index`, plugins) | 06 | address only by ids, never by index; no global `set-option` |
 | tmux sessions pile up | 03, 06 | clean kills each tagged window; killing a session's last window ends the session (spike) |
 | A test reaches the owner's tmux server | 06 to 09 | D14 |

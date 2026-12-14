@@ -391,7 +391,7 @@ class TmuxSmokeTest < Minitest::Test
     end
   end
 
-  # Before its first agent: the daemon's runner takes the session's window.
+  # Before its first agent: the daemon's runner kills the session's initial window.
   def test_a_run_detached_before_its_first_agent_leaves_no_stray_window
     with_tmp do |dir|
       gate = File.join(dir, "gate")

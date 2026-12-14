@@ -13,14 +13,42 @@ module Wf
       # still see it for the stop to end. So is a wf daemon stop under way
       # with no daemon running, from before it writes its request until it
       # is done waiting on runs (Stopping.waiting?).
+      # A daemon it starts records its agent variables (EnvRecord); each one
+      # that differs from the last daemon's record is named on err. Under the
+      # unit the daemon has the unit's, so that is said too, as is a
+      # --fresh-env there, which changes nothing. A detached one gets the
+      # last daemon's recorded values over this shell's (04b, owner), each
+      # kept over another of the shell's named; --fresh-env gives it the
+      # shell's.
       class Start
-        def initialize(ctx)
+        USAGE = "usage: wf daemon start [--fresh-env]"
+        UNIT_SETS = "wf: the daemon's unit sets its agent variables; " \
+                    "wf daemon install --fresh-env sets them from this shell"
+        UNIT_FRESH = "wf: --fresh-env changes nothing under the daemon's unit; " \
+                     "wf daemon install --fresh-env gives it this shell's agent variables"
+
+        # [env, lines]: what a detached daemon starts with, and what is said
+        # as it does; lines is nil when there is no record to restore. The
+        # caller's env when fresh or under the unit, which fixes the
+        # daemon's environment: there --fresh-env changes nothing, which is
+        # said (05).
+        def self.launch(ctx, fresh:)
+          return [ctx.env, fresh ? [UNIT_FRESH] : []] if ctx.systemd.installed?
+          return [ctx.env, []] if fresh
+
+          last = EnvRecord.new(ctx.paths).read or return [ctx.env, nil]
+          EnvRecord.restore(ctx.env, last, EnvRecord.patterns(ctx.env))
+        end
+
+        # launch: restart's Start.launch, worked out before its stop.
+        def initialize(ctx, launch: nil)
           @ctx = ctx
+          @launch = launch
         end
 
         def call(args)
-          unless args.empty?
-            @ctx.err.puts "usage: wf daemon start"
+          unless args.empty? || args == ["--fresh-env"]
+            @ctx.err.puts USAGE
             return 64
           end
           answer = @ctx.status
@@ -33,12 +61,18 @@ module Wf
             return 0
           end
 
-          if @ctx.systemd.installed?
+          last = record.read
+          unit = @ctx.systemd.installed?
+          env, lines = @launch || Start.launch(@ctx, fresh: !args.empty?)
+          (lines || []).each { |line| @ctx.err.puts line }
+          if unit
             return 1 unless @ctx.start_unit
           else
-            detach
+            detach(env)
           end
           return 1 unless (answer = @ctx.await_status)
+
+          changes(last, answer["pid"], unit)
 
           @ctx.out.puts "wf: the daemon is running (wf #{answer["version"]}, pid #{answer["pid"]})#{paused}"
           0
@@ -62,13 +96,28 @@ module Wf
           "; #{n} #{n == 1 ? "run is" : "runs are"} paused (wf daemon resume --all, or wf tui)"
         end
 
-        # `wf daemon run` in its own process group, its output to daemon.log.
-        def detach
+        def record = EnvRecord.new(@ctx.paths)
+
+        # Names each agent variable the daemon (pid) recorded otherwise than
+        # the last daemon. With no last record (the first daemon; one from
+        # before Agent env) only a missing CLAUDE_CONFIG_DIR is said (05);
+        # nothing when the new daemon recorded none.
+        def changes(last, pid, unit)
+          now = record.read
+          return unless now && now["pid"] == pid
+
+          lines = last ? EnvRecord.changes(last["env"], now["env"]) : EnvRecord.unrecorded(now["env"])
+          lines << UNIT_SETS if unit && !lines.empty?
+          lines.each { |line| @ctx.err.puts line }
+        end
+
+        # `wf daemon run` in its own process group, its output to daemon.log;
+        # --fresh-env, as env is restored already (or fresh by choice).
+        def detach(env)
           paths = @ctx.paths.prepare!
           File.open(paths.log, "a") do |log|
-            pid = Process.spawn(@ctx.env, *@ctx.wf_argv, "daemon", "run", pgroup: true, chdir: paths.dir,
-                                                                           in: File::NULL, out: log, err: log)
-            Process.detach(pid)
+            @ctx.spawn.call(env, *@ctx.wf_argv, "daemon", "run", "--fresh-env", pgroup: true, chdir: paths.dir,
+                                                                  in: File::NULL, out: log, err: log)
           end
         end
       end

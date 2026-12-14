@@ -3,6 +3,7 @@
 require_relative "../trust"
 require_relative "../adapter"
 require_relative "../run_inputs"
+require_relative "../agent_env"
 
 module Wf
   module Tui
@@ -27,6 +28,11 @@ module Wf
 
       module_function
 
+      # The run's tab env: ENV_KEYS over the whitelisted variables
+      # (Config#agent_env), so the run's agents get the TUI's, not whatever
+      # the mux keeps (agent env 02a).
+      def tab_env(env, agent_env) = AgentEnv.select(env, agent_env).merge(env.slice(*ENV_KEYS))
+
       # App::Workflows from loading workflow.rb as `wf run` does: its
       # workflows in file order and the inputs each declares, untrusted, or
       # the load error verbatim.
@@ -47,7 +53,7 @@ module Wf
         [quote(File.join(bin, "wf")), "run", quote(workflow), *flags, quote(request)].join(" ")
       end
 
-      def call(workflow:, request:, cwd:, env:, adapter:, bin: CLI::BIN_DIR)
+      def call(workflow:, request:, cwd:, env:, adapter:, bin: CLI::BIN_DIR, agent_env: AgentEnv::ALWAYS)
         cmd = begin
           command(bin, workflow, request)
         rescue RunInputs::Error => e
@@ -58,7 +64,7 @@ module Wf
         rescue Adapter::Error => e
           return unbound(adapter, e, "cd #{quote(cwd)} && #{cmd}")
         end
-        handle = adapter.launch(command: cmd, env: env.slice(*ENV_KEYS), cwd: cwd, label: "wf run #{workflow}")
+        handle = adapter.launch(command: cmd, env: tab_env(env, agent_env), cwd: cwd, label: "wf run #{workflow}")
         Ok.new(workflow: workflow, tab: handle.window_id, word: adapter.window_word)
       rescue Adapter::Error => e
         Rejected.new(message: "wf: #{e.message}\nwf: no run was started.")
@@ -100,7 +106,7 @@ module Wf
       # `wf resume <run>` in its own tab, as `n` starts a run: the TUI does not
       # wait, and the resumed run outlives it. env's WF_STATE_DIR names the
       # run's root (CLI#tui_resume), so the shell hint carries it too.
-      def resume(run:, cwd:, env:, adapter:, bin: CLI::BIN_DIR)
+      def resume(run:, cwd:, env:, adapter:, bin: CLI::BIN_DIR, agent_env: AgentEnv::ALWAYS)
         cmd = "#{quote(File.join(bin, "wf"))} resume #{quote(run)}"
         begin
           adapter.bind!
@@ -109,7 +115,7 @@ module Wf
           hint = "cd #{quote(cwd)} && #{root}#{cmd}"
           return unbound(adapter, e, hint)
         end
-        handle = adapter.launch(command: cmd, env: env.slice(*ENV_KEYS), cwd: cwd, label: "wf resume #{run}")
+        handle = adapter.launch(command: cmd, env: tab_env(env, agent_env), cwd: cwd, label: "wf resume #{run}")
         ResumeOk.new(run: run, tab: handle.window_id, word: adapter.window_word)
       rescue Adapter::Error => e
         Rejected.new(message: "wf: #{e.message}\nwf: #{run} was not resumed.")

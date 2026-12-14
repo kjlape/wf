@@ -7,6 +7,7 @@ require_relative "projection"
 require_relative "signatures"
 require_relative "render"
 require_relative "git"
+require_relative "agent_env"
 require_relative "script_runner"
 require_relative "run_context"
 require_relative "executors/agent"
@@ -117,7 +118,7 @@ module Wf
 
     def initialize(store:, definition:, workflow:, adapter:, clock:, invocation_dir:, wf_bin_dir:,
                    env: ENV.to_h, log: $stderr, poll_interval: 1, scripts: ScriptRunner.new, owner_key: nil, stop_check: nil,
-                   detach_check: nil, terminal: nil, key: false)
+                   detach_check: nil, terminal: nil, key: false, agent_env: AgentEnv::ALWAYS)
       @store = store
       @definition = definition
       @workflow = workflow
@@ -128,6 +129,9 @@ module Wf
       @invocation_dir = invocation_dir
       @wf_bin_dir = wf_bin_dir
       @env = env
+      # The whitelisted variables (Config#agent_env) every agent gets from
+      # this environment, picked once.
+      @agent_vars = AgentEnv.select(env, agent_env)
       @log = log
       @poll_interval = poll_interval
       @sessions = {}
@@ -970,13 +974,14 @@ module Wf
       value.arity.zero? ? value.call : value.call(ctx)
     end
 
+    # The whitelisted variables, then wf's own over them.
     def agent_env(agent, step, cwd)
-      env = {
+      env = @agent_vars.merge(
         "WF_STATE_DIR" => store.root, "WF_RUN" => run, "WF_ROLE" => agent.name,
         "WF_WORKTREE" => @workspace.root, "PATH" => [@wf_bin_dir, @env["PATH"]].compact.join(File::PATH_SEPARATOR),
         "WF_DAEMON_RUN" => nil, # this run's id, claimed: a wf run the agent starts picks its own
         Daemon::CHILD_MARK => nil # a wf run the agent starts is a terminal's, not the daemon's child
-      }
+      )
       # The recorded worktree.created head; absent for runs without a worktree.
       env["WF_BASE"] = @workspace.base if @workspace.base
       env.merge(project_env)

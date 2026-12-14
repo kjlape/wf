@@ -99,9 +99,10 @@ class DaemonCliTest < Minitest::Test
           assert_equal "herdr     up", lines[1]
           assert_equal "tmux      installed (3.7b)", lines[2]
           assert_equal "hooks     none", lines[3]
-          assert_equal "runs      1 live, 0 paused", lines[4]
-          assert_equal "  r-aaaa@alpha   fix   build   agent turn (dev)   in a terminal", lines[5]
-          assert_equal 6, lines.size
+          assert_equal "agents    CLAUDE_CONFIG_DIR unset", lines[4]
+          assert_equal "runs      1 live, 0 paused", lines[5]
+          assert_equal "  r-aaaa@alpha   fix   build   agent turn (dev)   in a terminal", lines[6]
+          assert_equal 7, lines.size
         end
       end
     end
@@ -115,7 +116,7 @@ class DaemonCliTest < Minitest::Test
       thread = Thread.new { daemon.run }
       wait_for { Wf::Daemon::Client.running?(env) }
       _, out, = wf(env, "status", cwd: dir)
-      assert_includes out, "herdr     not installed\ntmux      not installed\nhooks     none\nruns "
+      assert_includes out, "herdr     not installed\ntmux      not installed\nhooks     none\nagents "
     ensure
       daemon&.stop
       thread&.join(5)
@@ -130,7 +131,7 @@ class DaemonCliTest < Minitest::Test
     with_env do |env, dir|
       with_daemon(env) do
         _, out, = wf(env, "status", cwd: dir)
-        assert_includes out, "\nherdr     up\nhooks     none\nruns "
+        assert_includes out, "\nherdr     up\nhooks     none\nagents "
       end
     end
   ensure
@@ -166,7 +167,7 @@ class DaemonCliTest < Minitest::Test
         code, out, err = wf(env, "status")
         assert_equal 0, code, err
         assert_includes out, "\nhooks     github ok, fizzy failing since #{since.localtime.strftime("%H:%M")}, " \
-                             "gitlab never polled\nruns  "
+                             "gitlab never polled\nagents "
       end
 
       File.write(config, "[hooks.github]\nadapter = \"a\"\nwhitelist = []\n")

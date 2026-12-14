@@ -408,7 +408,7 @@ class DaemonRestartTest < Minitest::Test
   end
 
   def test_restart_refuses_unknown_arguments
-    assert_equal [64, "", "usage: wf daemon restart [--why <text>] [--timeout <dur>]\n"], daemon("restart", "--now")
+    assert_equal [64, "", "usage: wf daemon restart [--why <text>] [--timeout <dur>] [--fresh-env]\n"], daemon("restart", "--now")
     assert_equal [64, "", %(wf: --timeout must be "none" or a duration like "15m"\n)],
                  daemon("restart", "--timeout", "5x")
     refute flag.request, "nothing is stopped"

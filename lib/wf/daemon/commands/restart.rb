@@ -15,9 +15,14 @@ module Wf
       # paused, with run.not_resumed{cause: "restart"} saying why (D4). A
       # stop that had to kill still starts (the daemon recovers the runs it
       # held) but exits 1; ctrl-c, a refused stop or a daemon still up start
-      # nothing.
+      # nothing. The new daemon gets the agent variables the last one
+      # recorded (EnvRecord) over this shell's environment, as with start
+      # (Start.launch); --fresh-env gives it this shell's, as does a missing
+      # record, which is said. Under the unit the daemon gets the unit's
+      # environment whatever restart has, and Start says what changed.
       class Restart
-        USAGE = "usage: wf daemon restart [--why <text>] [--timeout <dur>]"
+        USAGE = "usage: wf daemon restart [--why <text>] [--timeout <dur>] [--fresh-env]"
+        NO_RECORD = "wf: no record of the last daemon's agent variables; the new daemon gets this shell's"
 
         def initialize(ctx)
           @ctx = ctx
@@ -26,11 +31,12 @@ module Wf
         def call(args)
           opts = parse(args) or return usage
           timeout = timeout(opts[:timeout])
+          plan = launch(opts[:fresh_env])
           stop = Stopping.begin(@ctx.env, why: opts.fetch(:why, "restart"), clock: @ctx.clock)
           stopped = stop.wait(timeout: timeout, out: @ctx.out)
           return 1 unless stopped.zero? || stop.startable?
 
-          answer = start or return 1
+          answer = start(plan) or return 1
           build = Version.build_for(@ctx.env, answer["pid"])
           unless Version.same?(answer["version"], build)
             @ctx.err.puts "wf: the daemon came back on wf #{Version.label(answer["version"], build)}, " \
@@ -53,6 +59,7 @@ module Wf
             case args.shift
             when "--why" then (opts[:why] = args.shift) or return nil
             when "--timeout" then (opts[:timeout] = args.shift) or return nil
+            when "--fresh-env" then opts[:fresh_env] = true
             else return nil
             end
           end
@@ -75,11 +82,19 @@ module Wf
           64
         end
 
+        # Start.launch, with no record said. Read before the stop, so a
+        # record that can't be read is refused (as none) before there is no
+        # daemon, though the record outlives it.
+        def launch(fresh)
+          env, lines = Start.launch(@ctx, fresh: fresh)
+          [env, lines || [NO_RECORD]]
+        end
+
         # 10's start, its own line left out (restart says where the daemon
         # is once it has resumed); the daemon's status answer, or nil.
-        def start
+        def start(launch)
           quiet = @ctx.dup.tap { |c| c.out = StringIO.new }
-          return nil unless Start.new(quiet).call([]).zero?
+          return nil unless Start.new(quiet, launch: launch).call([]).zero?
 
           @ctx.status
         end

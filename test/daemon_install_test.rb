@@ -24,6 +24,8 @@ class DaemonInstallTest < Minitest::Test
   end
 
   SHOW_ENV = %w[systemctl --user show-environment].freeze
+  # with_env's shell has no CLAUDE_CONFIG_DIR and no daemon has recorded one.
+  NO_CLAUDE = "wf: the unit leaves CLAUDE_CONFIG_DIR unset; agents will use ~/.claude\n"
 
   # Where the user manager reads units when its environment names no
   # XDG_CONFIG_HOME (the recorder answers show-environment with nothing): its
@@ -113,7 +115,7 @@ class DaemonInstallTest < Minitest::Test
                       %w[loginctl show-user owner --property=Linger],
                       %w[loginctl enable-linger owner]], rec.calls
         assert_equal "wf: the daemon starts at boot and is running (wf #{Wf::VERSION}, pid #{Process.pid})\n", out
-        assert_equal "", err
+        assert_equal NO_CLAUDE, err
       end
     end
   end
@@ -174,7 +176,7 @@ class DaemonInstallTest < Minitest::Test
       recorder(env) do |rec|
         code, _, err = wf(env, "install", run: rec.to_proc)
         assert_equal 0, code, err
-        assert_equal "wf: installed from a checkout (#{Wf::CLI::BIN_DIR}); bin/install puts wf on PATH first\n", err
+        assert_equal "wf: installed from a checkout (#{Wf::CLI::BIN_DIR}); bin/install puts wf on PATH first\n#{NO_CLAUDE}", err
         assert_includes File.read(unit_path(env)), "ExecStart=#{Wf::CLI::BIN_DIR}/wf daemon run\n"
       end
     end
@@ -230,7 +232,7 @@ class DaemonInstallTest < Minitest::Test
       code, out, err = wf(env, "install", run: run, wait: 0.2)
       assert_equal 1, code
       assert_equal "", out
-      assert_equal "wf: the daemon did not answer within 0.2 s; see journalctl --user -u wf-daemon.service\n", err
+      assert_equal "#{NO_CLAUDE}wf: the daemon did not answer within 0.2 s; see journalctl --user -u wf-daemon.service\n", err
     end
   end
 
@@ -264,6 +266,209 @@ class DaemonInstallTest < Minitest::Test
     assert_includes text.lines(chomp: true), "Environment=TMUX_TMPDIR=/srv/tmux"
     text = Wf::Daemon::Systemd.new(env: { "TMUX" => "/tmp/x,1,0" }).unit_text(bin_dir: "/b", path: "/usr/bin")
     refute_includes text, "TMUX"
+  end
+
+  # Agent env 02c: the whitelisted agent variables go into the unit too,
+  # after PATH and CARRIED, and a name already there is not written twice.
+  def test_the_unit_carries_the_agent_variables_once
+    env = { "XDG_STATE_HOME" => "/srv/s" }
+    agents = { "CLAUDE_CONFIG_DIR" => "/srv/claude", "PATH" => "/elsewhere", "XDG_STATE_HOME" => "/srv/s" }
+    text = Wf::Daemon::Systemd.new(env: env).unit_text(bin_dir: "/b", path: "/usr/bin", agents: agents)
+    assert_equal ["Environment=PATH=/usr/bin", "Environment=XDG_STATE_HOME=/srv/s",
+                  "Environment=CLAUDE_CONFIG_DIR=/srv/claude"],
+                 text.lines(chomp: true).grep(/\AEnvironment=/)
+  end
+
+  # systemd unquotes an Environment= word, C escapes and all, outside quotes
+  # too, and expands % specifiers; $ means nothing there. So a word with a
+  # space, quote, backslash or control character is double-quoted with \\,
+  # \" and \n-style escapes, and % is doubled.
+  def test_agent_values_are_quoted_as_systemd_reads_them
+    agents = { "A" => "a b", "B" => "c\\d", "D" => "$HOME", "E" => "", "N" => "line\nbreak", "P" => "50%",
+               "Q" => "say \"hi\"", "S" => "it's", "T" => "tab\there", "X" => "bell\a" }
+    text = Wf::Daemon::Systemd.new(env: {}).unit_text(bin_dir: "/b", path: "/usr/bin", agents: agents)
+    assert_equal ["Environment=PATH=/usr/bin", 'Environment="A=a b"', 'Environment="B=c\\\\d"', "Environment=D=$HOME",
+                  "Environment=E=", 'Environment="N=line\\nbreak"', "Environment=P=50%%",
+                  'Environment="Q=say \\"hi\\""', %(Environment="S=it's"), 'Environment="T=tab\\there"',
+                  'Environment="X=bell\\x07"'],
+                 text.lines(chomp: true).grep(/\AEnvironment=/)
+  end
+
+  # Values may be secrets: the unit is the owner's alone, also one written
+  # before with a wider mode.
+  def test_the_unit_file_is_readable_by_its_owner_only
+    with_env do |env|
+      systemd = Wf::Daemon::Systemd.new(env: env, run: ->(*_argv) { ["", "", OK] })
+      FileUtils.mkdir_p(File.dirname(unit_path(env)))
+      File.write(unit_path(env), "old")
+      File.chmod(0o644, unit_path(env))
+      assert systemd.install!(bin_dir: "/b", path: "/usr/bin", user: "owner", agents: { "EXAMPLE_TOKEN" => "s3cret" })
+      assert_equal 0o600, File.stat(unit_path(env)).mode & 0o777
+      assert_includes File.read(unit_path(env)), "Environment=EXAMPLE_TOKEN=s3cret\n"
+    end
+  end
+
+  # 04c: a reinstall over a unit wider than 0600 never puts the values in
+  # it, not even for a moment: the new unit is a private file renamed over
+  # the old, whose inode (seen through a hard link) keeps what it had.
+  def test_a_reinstall_never_writes_the_values_into_the_old_wider_unit
+    with_env do |env, dir|
+      systemd = Wf::Daemon::Systemd.new(env: env, run: ->(*_argv) { ["", "", OK] })
+      FileUtils.mkdir_p(File.dirname(unit_path(env)))
+      File.write(unit_path(env), "old")
+      File.chmod(0o644, unit_path(env))
+      File.link(unit_path(env), File.join(dir, "old-inode"))
+      systemd.install!(bin_dir: "/b", path: "/usr/bin", user: "owner", agents: { "EXAMPLE_TOKEN" => "s3cret" })
+      assert_equal "old", File.read(File.join(dir, "old-inode"))
+      assert_equal 0o600, File.stat(unit_path(env)).mode & 0o777
+      assert_includes File.read(unit_path(env)), "Environment=EXAMPLE_TOKEN=s3cret\n"
+      assert_equal ["wf-daemon.service"], Dir.children(File.dirname(unit_path(env)))
+    end
+  end
+
+  # 05: a unit that is a symlink (a dotfiles checkout, say) stays one: the
+  # private file is renamed over the link's target, which ends 0600.
+  def test_a_symlinked_unit_is_written_through_to_its_target
+    with_env do |env, dir|
+      systemd = Wf::Daemon::Systemd.new(env: env, run: ->(*_argv) { ["", "", OK] })
+      target = File.join(dir, "dotfiles", "wf-daemon.service")
+      FileUtils.mkdir_p(File.dirname(target))
+      File.write(target, "old")
+      File.chmod(0o644, target)
+      FileUtils.mkdir_p(File.dirname(unit_path(env)))
+      File.symlink("../../../dotfiles/wf-daemon.service", unit_path(env))
+      systemd.install!(bin_dir: "/b", path: "/usr/bin", user: "owner", agents: { "EXAMPLE_TOKEN" => "s3cret" })
+      assert File.symlink?(unit_path(env)), "the link stays"
+      assert_includes File.read(target), "Environment=EXAMPLE_TOKEN=s3cret\n"
+      assert_equal 0o600, File.stat(target).mode & 0o777
+      assert_equal ["wf-daemon.service"], Dir.children(File.dirname(target))
+    end
+  end
+
+  def test_a_unit_that_cannot_be_written_leaves_no_temporary_file
+    with_env do |env|
+      systemd = Wf::Daemon::Systemd.new(env: env, run: ->(*argv) { flunk "ran #{argv}" unless argv.include?("show-environment") })
+      FileUtils.mkdir_p(File.join(unit_path(env), "in-the-way"))
+      assert_raises(SystemCallError) do
+        systemd.install!(bin_dir: "/b", path: "/usr/bin", user: "owner", agents: { "EXAMPLE_TOKEN" => "s3cret" })
+      end
+      assert_equal ["wf-daemon.service"], Dir.children(File.dirname(unit_path(env)))
+    end
+  end
+
+  # install picks the agent variables from its own environment by the
+  # config's whitelist and names them, never their values.
+  def test_install_writes_the_whitelisted_agent_variables_and_names_them
+    with_env do |env, dir|
+      FileUtils.mkdir_p(File.join(env["XDG_CONFIG_HOME"], "wf"))
+      File.write(File.join(env["XDG_CONFIG_HOME"], "wf", "config.toml"), "[agents]\nenv = [\"EXAMPLE_*\"]\n")
+      env.merge!("CLAUDE_CONFIG_DIR" => File.join(dir, "claude"), "EXAMPLE_TOKEN" => "s3cret", "OTHER_TOKEN" => "no")
+      recorder(env) do |rec|
+        code, out, err = wf(env, "install", run: rec.to_proc)
+        assert_equal 0, code, err
+        unit = File.read(unit_path(env))
+        assert_includes unit, "Environment=CLAUDE_CONFIG_DIR=#{dir}/claude\n"
+        assert_includes unit, "Environment=EXAMPLE_TOKEN=s3cret\n"
+        refute_includes unit, "OTHER_TOKEN"
+        assert_equal "wf: the unit gives agents CLAUDE_CONFIG_DIR, EXAMPLE_TOKEN from this shell; " \
+                     "wf daemon install again updates them\n" \
+                     "wf: the daemon starts at boot and is running (wf #{Wf::VERSION}, pid #{Process.pid})\n", out
+      end
+    end
+  end
+
+  def write_record(env, vars)
+    Wf::Daemon::Paths.new(env).prepare!
+    Wf::Daemon::EnvRecord.new(Wf::Daemon::Paths.new(env)).write!(pid: 1, patterns: vars.keys, env: vars)
+  end
+
+  def agents_config(env, text)
+    FileUtils.mkdir_p(File.join(env["XDG_CONFIG_HOME"], "wf"))
+    File.write(File.join(env["XDG_CONFIG_HOME"], "wf", "config.toml"), text)
+  end
+
+  # 04c: a name this shell lacks comes from the last daemon's record, as a
+  # restart restores it, and install says which came from where. The
+  # record's names the whitelist no longer matches are left out. 05 (owner):
+  # the record wins over a different value in the shell, as start and
+  # restart restore, and each kept is named on err as they name it.
+  def test_install_takes_the_last_daemons_record_over_this_shell_and_says_so
+    with_env do |env, dir|
+      agents_config(env, "[agents]\nenv = [\"EXAMPLE_*\"]\n")
+      write_record(env, { "CLAUDE_CONFIG_DIR" => "#{dir}/claude", "EXAMPLE_KEY" => "old", "EXAMPLE_TOKEN" => "t0k",
+                          "DROPPED_TOKEN" => "gone" })
+      env.merge!("EXAMPLE_KEY" => "new", "EXAMPLE_USER" => "u")
+      recorder(env) do |rec|
+        code, out, err = wf(env, "install", run: rec.to_proc)
+        assert_equal 0, code, err
+        assert_equal "wf: kept the last daemon's EXAMPLE_KEY (this shell's differs; --fresh-env takes it)\n", err
+        unit = File.read(unit_path(env))
+        assert_includes unit, "Environment=CLAUDE_CONFIG_DIR=#{dir}/claude\n"
+        assert_includes unit, "Environment=EXAMPLE_KEY=old\n"
+        assert_includes unit, "Environment=EXAMPLE_TOKEN=t0k\n"
+        assert_includes unit, "Environment=EXAMPLE_USER=u\n"
+        refute_includes unit, "DROPPED_TOKEN"
+        assert_equal "wf: the unit gives agents EXAMPLE_USER from this shell; wf daemon install again updates them\n" \
+                     "wf: the unit gives agents CLAUDE_CONFIG_DIR, EXAMPLE_TOKEN from the last daemon's record, " \
+                     "as this shell has none; wf daemon install --fresh-env leaves them out\n" \
+                     "wf: the daemon starts at boot and is running (wf #{Wf::VERSION}, pid #{Process.pid})\n", out
+        refute_includes out + err, "t0k"
+      end
+    end
+  end
+
+  def test_install_with_fresh_env_takes_this_shells_over_the_record
+    with_env do |env, dir|
+      write_record(env, { "CLAUDE_CONFIG_DIR" => "#{dir}/claude" })
+      env["CLAUDE_CONFIG_DIR"] = "#{dir}/mine"
+      recorder(env) do |rec|
+        code, _, err = wf(env, "install", "--fresh-env", run: rec.to_proc)
+        assert_equal 0, code, err
+        assert_equal "", err
+        assert_includes File.read(unit_path(env)), "Environment=CLAUDE_CONFIG_DIR=#{dir}/mine\n"
+      end
+    end
+  end
+
+  def test_install_with_fresh_env_takes_only_this_shells_values
+    with_env do |env, dir|
+      write_record(env, { "CLAUDE_CONFIG_DIR" => "#{dir}/claude" })
+      recorder(env) do |rec|
+        code, out, err = wf(env, "install", "--fresh-env", run: rec.to_proc)
+        assert_equal 0, code, err
+        refute_includes File.read(unit_path(env)), "CLAUDE_CONFIG_DIR"
+        refute_includes out, "record"
+        assert_equal "wf: the unit leaves CLAUDE_CONFIG_DIR unset; agents will use ~/.claude\n", err
+      end
+    end
+  end
+
+  # No record and no variable: the unit leaves it unset, which is said on
+  # err, CLAUDE_CONFIG_DIR loudest. A glob that matched nothing is not.
+  def test_install_says_which_whitelisted_names_the_unit_leaves_unset
+    with_env do |env|
+      agents_config(env, "[agents]\nenv = [\"EXAMPLE_KEY\", \"TMUX\", \"EXAMPLE_*\"]\n")
+      recorder(env) do |rec|
+        code, out, err = wf(env, "install", run: rec.to_proc)
+        assert_equal 0, code, err
+        assert_equal "wf: the unit leaves CLAUDE_CONFIG_DIR, EXAMPLE_KEY unset; agents will use ~/.claude\n", err
+        assert_equal "wf: the daemon starts at boot and is running (wf #{Wf::VERSION}, pid #{Process.pid})\n", out
+      end
+    end
+  end
+
+  def test_install_with_a_config_it_cannot_read_writes_nothing
+    with_env do |env|
+      FileUtils.mkdir_p(File.join(env["XDG_CONFIG_HOME"], "wf"))
+      File.write(File.join(env["XDG_CONFIG_HOME"], "wf", "config.toml"), "[agents]\nenv = [\"*\"]\n")
+      calls = []
+      code, out, err = wf(env, "install", run: ->(*argv) { calls << argv && ["", "", OK] }, wait: 0.2)
+      assert_equal 1, code
+      assert_equal "", out
+      assert_match %r{\Awf: .*config\.toml:2: }, err
+      assert_empty calls
+      refute File.exist?(unit_path(env))
+    end
   end
 
   def test_install_again_with_another_state_home_says_the_unit_changed
@@ -454,7 +659,7 @@ class DaemonInstallTest < Minitest::Test
   def test_install_and_uninstall_take_no_arguments
     with_env do |env|
       run = ->(*argv) { flunk "ran #{argv}" }
-      assert_equal [64, "", "usage: wf daemon install\n"], wf(env, "install", "x", run: run)
+      assert_equal [64, "", "usage: wf daemon install [--fresh-env]\n"], wf(env, "install", "x", run: run)
       assert_equal [64, "", "usage: wf daemon uninstall\n"], wf(env, "uninstall", "x", run: run)
     end
   end
