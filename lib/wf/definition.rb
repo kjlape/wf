@@ -62,8 +62,17 @@ module Wf
   end
 
   # The block is kept unevaluated; the runner runs it. inputs: the names of
-  # the run inputs it needs (strings, in declared order).
-  Workflow = Struct.new(:name, :block, :inputs, :location, keyword_init: true) do
+  # the run inputs it needs (strings, in declared order). description: one
+  # sentence saying what it does for the owner, or nil. It is listed by
+  # `wf where`, `wf run` and `wf skill run`; nothing else reads it.
+  Workflow = Struct.new(:name, :block, :inputs, :description, :location, keyword_init: true) do
+    # "name  description (inputs: a, b)": the workflow in a list; a missing
+    # description or no inputs leaves that part out.
+    def summary
+      head = description ? "#{name}  #{description}" : name
+      inputs.empty? ? head : "#{head} (inputs: #{inputs.join(", ")})"
+    end
+
     # The declared inputs that given (name => value, as RunInputs parses
     # them) leaves out or blank.
     def missing_inputs(given) = inputs.select { |i| given[i].to_s.strip.empty? }

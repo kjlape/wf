@@ -69,7 +69,8 @@ module Wf
     def line(workflow)
       inputs = workflow.inputs.map { |i| "#{RunInputs::FLAG} #{i}=<value>" }
       names = " (inputs: #{workflow.inputs.join(", ")})" unless workflow.inputs.empty?
-      "- `#{workflow.name}`#{names}: wf run #{[workflow.name, *inputs, "[--background]", "<request>"].join(" ")}"
+      about = "#{workflow.description.sub(/[.!?]\z/, "")}. " if workflow.description
+      "- `#{workflow.name}`#{names}: #{about}wf run #{[workflow.name, *inputs, "[--background]", "<request>"].join(" ")}"
     end
   end
 end

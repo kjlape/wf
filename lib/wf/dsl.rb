@@ -165,16 +165,18 @@ module Wf
 
       # `workflow :update, inputs: [:pr] do ... end`: inputs: names the run
       # inputs the workflow needs; `wf run` and the TUI's start form ask for
-      # each one and start no run without it.
+      # each one and start no run without it. description: one sentence for
+      # the owner, listed by `wf where`, `wf run` and `wf skill run`.
       def workflow(name, **opts, &block)
         loc = location
         name = check_name!("workflow", name, loc)
-        check_options!("workflow :#{name}", opts, %i[inputs], loc)
+        check_options!("workflow :#{name}", opts, %i[description inputs], loc)
         raise Error, "#{loc}: workflow :#{name} needs a block" unless block
         raise Error, "#{loc}: workflow :#{name} is declared twice" if @workflows.key?(name)
 
         inputs = check_inputs!("workflow :#{name}", opts.fetch(:inputs, []), loc)
-        @workflows[name] = Workflow.new(name: name, block: block, inputs: inputs, location: loc)
+        description = check_description!("workflow :#{name}", opts[:description], loc) if opts.key?(:description)
+        @workflows[name] = Workflow.new(name: name, block: block, inputs: inputs, description: description, location: loc)
         nil
       end
 
@@ -264,6 +266,14 @@ module Wf
         return unless script.fallback
 
         raise Error, "#{c.location}: cleanup: :#{c.script} has a fallback:, and a cleanup has no agent to hand it to"
+      end
+
+      def check_description!(what, description, loc)
+        unless description.is_a?(String) && !description.strip.empty?
+          raise Error, "#{loc}: #{what}: description: must be a non-empty string, got #{description.inspect}"
+        end
+
+        description.strip
       end
 
       def check_inputs!(what, inputs, loc)

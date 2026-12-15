@@ -50,6 +50,45 @@ class RunInputsTest < Minitest::Test
     store.blob(e.dig("payload", "text_ref"))
   end
 
+  LISTED = <<~RUBY
+    script :look, run: "cat"
+
+    workflow :fix do
+      step :look, by: :look
+    end
+
+    workflow :update, description: "Update a dependency from a PR", inputs: [:pr] do
+      step :look, by: :look
+    end
+  RUBY
+
+  def test_where_lists_the_workflows_with_descriptions_and_inputs
+    project(LISTED) do |dir, env,|
+      out = wf(dir, env, "where")[1]
+      assert_match(/^workflows fix$/, out)
+      assert_match(/^          update  \(Update a dependency from a PR; inputs: pr\)$/, out)
+    end
+  end
+
+  def test_run_with_an_unknown_workflow_lists_the_workflows_before_the_refusal
+    project(LISTED) do |dir, env,|
+      code, _, err = wf(dir, env, "run", "nope", "x")
+      assert_equal 1, code
+      assert_includes err, "  fix\n  update  Update a dependency from a PR (inputs: pr)\n"
+      # The refusal comes last: the daemon reports a child's last line.
+      assert err.lines.last.start_with?("wf: no workflow :nope"), err
+    end
+  end
+
+  def test_run_without_a_request_lists_the_workflows_before_the_usage
+    project(LISTED) do |dir, env,|
+      code, _, err = wf(dir, env, "run")
+      assert_equal 64, code
+      assert_includes err, "  update  Update a dependency from a PR (inputs: pr)\n"
+      assert err.lines.last.start_with?("usage: wf run"), err
+    end
+  end
+
   FLOW = <<~RUBY
     script :look, run: "cat"
 

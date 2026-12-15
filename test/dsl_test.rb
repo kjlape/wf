@@ -49,6 +49,18 @@ class DslTest < Minitest::Test
     assert_error(%(workflow(:f, input: [:pr]) {}), /\Aworkflow\.rb:1: workflow :f: unknown option :input/)
   end
 
+  def test_a_workflow_may_describe_itself
+    d = load(%(workflow(:update, description: "Update a dependency from a PR", inputs: [:pr]) {}\nworkflow(:fix) {}))
+    assert_equal "Update a dependency from a PR", d.workflow(:update).description
+    assert_nil d.workflow(:fix).description
+  end
+
+  def test_a_description_is_checked_at_load
+    assert_error(%(workflow(:f, description: :x) {}), /\Aworkflow\.rb:1: workflow :f: description: must be a non-empty string, got :x/)
+    assert_error(%(workflow(:f, description: " ") {}), /\Aworkflow\.rb:1: workflow :f: description: must be a non-empty string/)
+    assert_error(%(workflow(:f, description: nil) {}), /description: must be a non-empty string, got nil/)
+  end
+
   def test_wf_version_pins_the_wf_a_workflow_is_written_for
     assert_nil load(%(workflow(:f) {})).wf_version
     assert_equal "0.2.0", load(%(wf_version "0.2.0"\nworkflow(:f) {})).wf_version

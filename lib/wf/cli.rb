@@ -201,6 +201,7 @@ module Wf
         trusted += "; covers #{bundle.files.join(", ")}" if bundle.files.size > 1
         line.("workflow", p.display(path), "#{p.workflow_place == :external ? "external" : "in the repository"}, #{trusted}")
         line.("wf", *pin_note(Migrate.pin(bundle.main)))
+        workflow_lines(path, bundle, line)
       else
         line.("workflow", "none")
       end
@@ -215,6 +216,35 @@ module Wf
       1
     end
 
+    # The workflows `wf where` lists, once the file is trusted (it is loaded
+    # to read them): "workflows  name  (description; inputs: a, b)".
+    def workflow_lines(path, bundle, line)
+      return unless trust_store.trusted?(bundle.digest)
+
+      definition = Loader.load_file(path, trust: trust_store, project: project.info)
+      definition.workflows.values.each_with_index do |w, i|
+        note = [w.description, ("inputs: #{w.inputs.join(", ")}" unless w.inputs.empty?)].compact.join("; ")
+        line.(i.zero? ? "workflows" : "", w.name, (note unless note.empty?))
+      end
+    rescue StandardError, ScriptError => e
+      line.("workflows", "not listed", e.message.lines.first.to_s.strip)
+    end
+
+    # The project's workflows for a usage message, or nil when they can't be
+    # read (no workflow.rb, not trusted, a load error): the usage stands alone.
+    def loaded_definition
+      Loader.load_file(project.workflow_path!, trust: trust_store, project: project.info)
+    rescue StandardError, ScriptError
+      nil
+    end
+
+    # What `wf run` says when it names no workflow, or one that is not declared:
+    # one line each, before the refusal (the daemon reports a child's last line).
+    def list_workflows(definition)
+      @err.puts "workflows:"
+      definition.workflows.each_value { |w| @err.puts "  #{w.summary}" }
+    end
+
     def store = Store.new(project.state_root, clock: @clock)
 
     def run(args)
@@ -223,6 +253,8 @@ module Wf
       inputs, words = RunInputs.parse_args(rest)
       request = words.join(" ")
       if name.nil? || request.strip.empty?
+        listed = loaded_definition
+        list_workflows(listed) if listed
         @err.puts "usage: wf run <workflow> [--input name=value]... <request>"
         return 64
       end
@@ -230,6 +262,7 @@ module Wf
       definition = Loader.load_file(project.workflow_path!, trust: trust_store, project: project.info, expect: expected_digest)
       workflow = definition.workflow(name)
       unless workflow
+        list_workflows(definition)
         @err.puts "wf: no workflow :#{name} in workflow.rb (declared: #{definition.workflows.keys.join(", ")})"
         return 1
       end

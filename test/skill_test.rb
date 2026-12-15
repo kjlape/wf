@@ -14,7 +14,7 @@ class SkillTest < Minitest::Test
       step :say, by: :hi
     end
 
-    workflow :update, inputs: [:pr, :target] do
+    workflow :update, description: "Update a dependency from a PR", inputs: [:pr, :target] do
       step :say, by: :hi
     end
   RUBY
@@ -70,7 +70,7 @@ class SkillTest < Minitest::Test
       assert_includes out, "wf #{Wf::VERSION}"
       refute_includes out, "{{"
       assert_includes out, "- `fix`: wf run fix [--background] <request>\n"
-      assert_includes out, "- `update` (inputs: pr, target): wf run update --input pr=<value> --input target=<value> [--background] <request>\n"
+      assert_includes out, "- `update` (inputs: pr, target): Update a dependency from a PR. wf run update --input pr=<value> --input target=<value> [--background] <request>\n"
       # The flags and the commands for managing runs, from the usage text.
       ["--background", "--input", "wf resume", "wf answer", "wf reply", "wf ask", "wf agree", "wf clean", "wf where",
        "wf inbox", "wf status"].each do |needle|
