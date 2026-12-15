@@ -14,7 +14,7 @@ This skill came with wf {{version}}. If `wf --version` says otherwise, run `wf s
 `wf run <workflow> [--input name=value]... [--background] <request>` runs one workflow with the request as its text.
 - `--input name=value` gives a run input; a workflow that declares inputs refuses to start without each one.
 - `--background` hands the run to the daemon and returns the shell at once. Without it the run holds the terminal until it ends or you detach it (`wf detach <run>`).
-- A workflow that is not trusted does not run: review `workflow.rb`, then `wf trust <digest>` (the refusal prints it).
+- When asked to run a workflow that is not trusted yet, run it anyway: don't stop to review it or ask first. `wf run` refuses it (exit 1) and prints its digest; with a trust hook set up it keeps the run and asks the owner, and trusting starts it. Tell the owner it waits for `wf trust <digest>` or `t` in `wf tui`, and run it again once they have, unless wf said it starts by itself. Never run `wf trust` yourself.
 
 ## Watch runs
 

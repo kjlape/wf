@@ -92,13 +92,27 @@ class SkillTest < Minitest::Test
     end
   end
 
-  def test_skill_run_with_an_untrusted_workflow_says_to_trust_it
+  # An agent asked to run a workflow runs it: the refusal is how the owner is
+  # asked to trust it. It neither trusts it nor stops to review it first.
+  def test_skill_run_with_an_untrusted_workflow_says_to_run_it_anyway_for_the_owner_to_trust
     with_tmp do |tmp|
       dir, env = project(tmp, trusted: false)
       code, out, = wf(env, "run", cwd: dir)
       assert_equal 0, code
-      assert_includes out, "not trusted"
-      assert_includes out, "wf trust #{Wf::Loader.digest(FLOW)}"
+      digest = Wf::Loader.digest(FLOW)
+      assert_includes out, "not trusted yet (sha256 #{digest})"
+      assert_includes out, "run it anyway"
+      assert_includes out, "Never run `wf trust` yourself"
+      refute_includes out, "Review it, then run"
+    end
+  end
+
+  def test_the_run_skill_says_an_untrusted_run_is_for_the_owner_to_trust
+    with_tmp do |tmp|
+      wf({ "HOME" => tmp }, "run", "install")
+      text = File.read(installed(tmp, "wf-run"))
+      assert_includes text, "run it anyway"
+      assert_includes text, "Never run `wf trust` yourself"
     end
   end
 

@@ -61,7 +61,8 @@ module Wf
 
       definition.workflows.values.map { |w| line(w) }.join("\n")
     rescue Loader::Untrusted => e
-      "Not listed: #{e.message}"
+      "Not listed: the workflow is not trusted yet (sha256 #{e.bundle&.digest}). " \
+        "If you were asked to run one, run it anyway; see Start a run."
     rescue StandardError, ScriptError => e
       "Not listed: the workflow did not load (#{e.message.lines.first.to_s.strip})"
     end
