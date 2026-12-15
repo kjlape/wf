@@ -112,8 +112,8 @@ build_until_delivered = proc do |gated|
   end
 end
 
-workflow(:fix)   { instance_exec(false, &build_until_delivered) }
-workflow(:gated) { instance_exec(true, &build_until_delivered) }
+workflow(:fix, description: "Build a change from a request and deliver it") { instance_exec(false, &build_until_delivered) }
+workflow(:gated, description: "Like fix, but the owner approves before it is delivered") { instance_exec(true, &build_until_delivered) }
 
 # One run builds a whole cycle: pick the next iteration, build it until it is
 # delivered, repeat until bin/cycle pick says the cycle is complete. Step names
@@ -165,7 +165,7 @@ deliver_iteration = proc do |n|
   behind
 end
 
-workflow(:cycle) do
+workflow(:cycle, description: "Build every iteration of a cycle in order, unattended") do
   n = 0
   loop do
     n += 1

@@ -74,6 +74,7 @@ end
 
 ### The language
 
+- `workflow :name, description: "<one plain sentence>", inputs: [...] do ... end`. Always give each workflow a `description:`: one sentence saying what it does for the owner ("Update a dependency from a PR"). It is optional, but `wf where`, `wf run` (with no workflow or an unknown one) and `wf skill run` list it, so the owner and later agents can tell the workflows apart.
 - `agent :name, launch: "<command>"` (optional `cwd:`). `launch:` and `cwd:` may be callables taking a launch context (`ctx.run`, `ctx.role`, `ctx.step`, `ctx.worktree`, `ctx.repo_root`, `ctx.project`, `ctx.inputs`). Each role gets one terminal tab per run, reused by its later steps.
 - `script :name, run: "<command>"` runs `/bin/sh -c <command>` in the worktree, JSON on stdin. `fallback: :agent` makes it a pre-check that decides what it is sure of and hands the rest to that agent (see Scripts below).
 - `cleanup :name` names a declared script (no `fallback:`) that wf runs once the run is over, however it ended: done, `halt`, blocked, an error or Ctrl-C, after the last step. `wf clean` runs it for a run whose runner never did. **Declare one whenever the workflow sets up anything that outlives a process** (a compose cluster, a database, a background server). It must be safe to run again, and safe when there is nothing to tear down. Its stdin is a script's JSON plus `ending` (`cause`, `reason`, `message`). A failure doesn't change how the run ended, but `wf clean` then keeps the worktree.

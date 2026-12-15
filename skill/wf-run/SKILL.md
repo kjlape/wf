@@ -20,7 +20,7 @@ This skill came with wf {{version}}. If `wf --version` says otherwise, run `wf s
 
 - `wf inbox`: what needs the owner (exit 1 if anything).
 - `wf status [run]`: the latest or a named run. `wf show [run] [ref]`: its steps, sessions and event tail. `wf events [run]`: the event log.
-- `wf where`: the project, workflow, state and base branch wf uses here.
+- `wf where`: the project, workflow, state and base branch wf uses here, and the project's workflows with their descriptions and inputs.
 - `wf tui`: the owner's terminal UI.
 
 ## Answer and resume
