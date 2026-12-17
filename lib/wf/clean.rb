@@ -7,8 +7,9 @@ module Wf
   # wf/<run> branch and the tabs) when nothing would be lost (decision C):
   # the run has a run.ended (read from the log, whatever its cause), its
   # worktree has no uncommitted changes, and its branch head is already on
-  # the recorded base. `--force <run>` drops one ended run that is not safe,
-  # and is the only way to drop one that ended in error or one that is stale
+  # the recorded base or on a remote-tracking ref (a pushed branch, such as
+  # one a pull request was opened from, before it merges). `--force <run>`
+  # drops one ended run that is not safe, and is the only way to drop one that ended in error or one that is stale
   # (it then ends the run as abandoned). A live or paused run is never
   # touched. A run whose workflow has a cleanup, and whose log has none,
   # runs it before anything is removed (cycle mvp-closeout 01); a run whose
@@ -104,7 +105,8 @@ module Wf
       created = events.find { |e| e["type"] == "worktree.created" }&.dig("payload") || {}
       base = created["base"]
       path = created["path"] if created["path"] && Dir.exist?(created["path"])
-      branch = created["branch"] if created["branch"] && @repo && Git.branch_head(@repo, created["branch"])
+      head = Git.branch_head(@repo, created["branch"]) if created["branch"] && @repo
+      branch = created["branch"] if head
       tabs, tab_error, adapter = open_tabs(events, run)
       # With the mux unreachable and no worktree or branch left, there is
       # nothing to do now; its tabs are still recorded for a later clean.
@@ -121,16 +123,23 @@ module Wf
         return say(run, "left alone: ended in error#{" (#{reason})" if reason}; #{force_cleans(run)}") || true
       end
 
+      # The remote has head, the commit read above: the branch is deleted
+      # only while it is still there, so a later commit (a cleanup's) is kept.
+      pushed = Git.on_remote(@repo, head) if branch && Git.ahead(@repo, base, head).positive?
       unless force
-        why = unsafe(run, path, branch, base) || (failed && "#{failed}; #{force_cleans(run)}")
+        why = unsafe(run, path, branch, base, pushed) || (failed && "#{failed}; #{force_cleans(run)}")
         return say(run, "left alone: #{why}") || true if why
       end
 
       ran, broke = run_cleanup(run, events, due, stale ? ABANDONED : nil) if due && !dry_run
       return say(run, "left alone: #{broke}; #{force_cleans(run)}") || false if broke && !force
 
-      thrown = thrown_away(branch, base) if force && branch && !dry_run
-      done, failures = dry_run ? plan(path, branch, tabs) : remove(path, branch, tabs, adapter, force: force)
+      thrown = thrown_away(branch, base) if force && !pushed && branch && !dry_run
+      done, failures = if dry_run
+                         plan(path, branch, tabs, pushed)
+                       else
+                         remove(path, branch, tabs, adapter, force: force, pushed: pushed, head: head)
+                       end
       done.unshift(dry_run ? "run cleanup #{due}" : "ran cleanup #{due}") if due && (dry_run || ran)
       failures.unshift(broke) if broke
       done << "#{dry_run ? "end" : "ended"} the run (abandoned)" if stale && (dry_run || abandon(run))
@@ -181,9 +190,10 @@ module Wf
     def force_cleans(run) = "wf clean --force #{run} cleans it"
 
     # Why dropping this run would lose work, or nil when it would not.
-    def unsafe(run, path, branch, base)
+    # pushed: the remote-tracking ref that has the branch's head, if any.
+    def unsafe(run, path, branch, base, pushed)
       return "uncommitted changes in #{path} (wf clean --force #{run} drops them)" if path && Git.dirty?(path)
-      return unless branch && (ahead = Git.ahead(@repo, base, branch)).positive?
+      return if pushed || !branch || (ahead = Git.ahead(@repo, base, branch)).zero?
 
       "#{branch} has #{commits(ahead)} not on #{base} (wf clean --force #{run} drops it)"
     end
@@ -195,19 +205,31 @@ module Wf
         "recover with: git branch #{branch} #{sha})"
     end
 
-    def plan(path, branch, tabs)
+    def plan(path, branch, tabs, pushed)
       done = []
       done << "remove worktree #{path}" if path
-      done << "delete branch #{branch}" if branch
+      done << "delete branch #{branch}#{on(pushed)}" if branch
       done << "close #{count(tabs.size, "tab")}" unless tabs.empty?
       [done, []]
     end
 
-    def remove(path, branch, tabs, adapter, force:)
+    # A pushed branch is not on the base, so git branch -d would refuse it.
+    # It is deleted at head, the commit clean found on the pushed remote
+    # ref, or kept when it has moved since.
+    def remove(path, branch, tabs, adapter, force:, pushed: nil, head: nil)
       done = []
       failures = []
       attempt(failures) { Git.remove_worktree(@repo, path, force: force) && done << "removed worktree #{path}" } if path
-      attempt(failures) { Git.delete_branch(@repo, branch, force: force) && done << "deleted branch #{branch}" } if branch
+      if branch
+        attempt(failures) do
+          if pushed && !force
+            Git.delete_branch_at(@repo, branch, head)
+          else
+            Git.delete_branch(@repo, branch, force: force)
+          end
+          done << "deleted branch #{branch}#{on(pushed)}"
+        end
+      end
       unless tabs.empty?
         begin
           tabs.each { |handle| adapter.close(handle) }
@@ -250,6 +272,7 @@ module Wf
       @adapters[mux] ||= @resolver.call(mux)
     end
 
+    def on(remote) = remote ? " (on #{remote})" : ""
     def commits(n) = count(n, "commit")
     def count(n, noun) = "#{n} #{noun}#{"s" unless n == 1}"
 

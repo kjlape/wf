@@ -6,8 +6,12 @@ require "support/acceptance"
 # Cycle mvp-closeout 01: `wf clean` runs the cleanup of a run whose runner
 # never did, before it removes the worktree.
 class CleanupCleanTest < Minitest::Test
-  # Appends its stdin to $MARKS, with the directory it ran in.
-  TEARDOWN = "#!/bin/sh\ncat >> \"$MARKS\"\necho >> \"$MARKS\"\npwd >> \"$MARKS.pwd\"\nexit $(cat \"$MARKS.rc\" 2>/dev/null || echo 0)\n"
+  # Appends its stdin to $MARKS, with the directory it ran in; with
+  # $MARKS.commit present, it also commits in the worktree.
+  TEARDOWN = "#!/bin/sh\ncat >> \"$MARKS\"\necho >> \"$MARKS\"\npwd >> \"$MARKS.pwd\"\n" \
+             "[ -f \"$MARKS.commit\" ] && git -c commit.gpgsign=false -c user.name=t -c user.email=t@example.invalid " \
+             "commit --quiet --allow-empty -m late\n" \
+             "exit $(cat \"$MARKS.rc\" 2>/dev/null || echo 0)\n"
   SOURCE = <<~RUBY
     worktree
     script :teardown, run: "bin/teardown"
@@ -141,6 +145,26 @@ class CleanupCleanTest < Minitest::Test
     File.write(File.join(path, "scratch"), "unsaved\n")
     assert_match(/uncommitted changes/, clean[1])
     assert_empty inputs
+  end
+
+  # Clean checks that a pushed branch's head is on the remote before the
+  # cleanup runs. A commit the cleanup makes is on no remote, so the branch
+  # is kept rather than deleted with it.
+  def test_a_pushed_branch_that_moves_during_its_cleanup_is_kept
+    remote = File.join(@tmp, "remote.git")
+    git("init", "--quiet", "--bare", remote)
+    git("remote", "add", "origin", remote)
+    path = a_run("r-1")
+    git("commit", "--quiet", "--allow-empty", "-m", "work", dir: path)
+    git("push", "--quiet", "origin", "wf/r-1", dir: path)
+    File.write("#{@marks}.commit", "")
+
+    code, out, = clean
+    assert_equal 1, code
+    assert out.start_with?("r-1: cleaned: ran cleanup teardown, removed worktree #{path}; " \
+                           "kept branch wf/r-1: it moved after clean checked it: "), out
+    assert branch?("r-1")
+    assert_equal "late", git("log", "-1", "--format=%s", "wf/r-1").strip
   end
 
   def test_dry_run_says_it_would_run_the_cleanup_and_runs_nothing

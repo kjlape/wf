@@ -24,6 +24,7 @@ wf resume <run>  # carry on a stale run (its runner died) from its log
 wf detach <run>  # move a run a terminal holds into the daemon, without ending it
 wf agree <step> <script>   # a candidate fallback: script against the step's recorded results
 wf clean [--dry-run]   # remove ended runs' worktrees, wf/<run> branches and tabs once their work is on the base
+                       # or pushed (a remote-tracking ref has the branch's head, e.g. an open PR's)
 wf clean --force <run> # drop one ended run's worktree and branch anyway; prints the sha to recover it
                        # (either runs the workflow's cleanup first, if the run's log has none;
                        # on a stale run, it also ends the run as abandoned)

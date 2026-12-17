@@ -106,6 +106,32 @@ class CleanTest < Minitest::Test
     assert_empty open_tabs
   end
 
+  # A run that shipped a pull request has pushed its branch: its commits are
+  # on the remote, so cleaning it before the merge loses nothing. A commit
+  # made after the push is not on the remote and keeps the run.
+  def test_a_pushed_run_is_cleaned_before_it_merges
+    remote = File.join(@tmp, "remote.git")
+    git("init", "--quiet", "--bare", remote)
+    git("remote", "add", "origin", remote)
+    path = a_run("r-1")
+    git("push", "--quiet", "origin", "wf/r-1", dir: path)
+
+    File.write(File.join(path, "later.txt"), "later\n")
+    git("add", "-A", dir: path)
+    git("commit", "--quiet", "-m", "after the push", dir: path)
+    assert_equal "r-1: left alone: wf/r-1 has 2 commits not on main (wf clean --force r-1 drops it)\n", clean[1]
+
+    git("push", "--quiet", "origin", "wf/r-1", dir: path)
+    assert_equal "r-1: would clean: remove worktree #{path}, delete branch wf/r-1 (on origin/wf/r-1), close 2 tabs\n",
+                 clean("--dry-run")[1]
+    code, out, = clean
+    assert_equal 0, code
+    assert_equal "r-1: cleaned: removed worktree #{path}, deleted branch wf/r-1 (on origin/wf/r-1), closed 2 tabs\n", out
+    refute Dir.exist?(path)
+    refute branch?("r-1")
+    assert_equal [0, "", ""], clean
+  end
+
   # A run that ended in error (a Ctrl-C, an exception) has a run.ended, so it
   # is ended, not stale. wf clean leaves it alone even when it would lose
   # nothing, since the owner may still want it back; --force abandons it.

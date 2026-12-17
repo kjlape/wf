@@ -81,12 +81,29 @@ module Wf
       git!(repo, "rev-list", "--count", "#{base}..#{ref}", fail: "wf: cannot compare #{ref} with #{base}").to_i
     end
 
+    # A remote-tracking ref that has ref's head (preferring one of the same
+    # name, so a pushed wf/<run> reads origin/wf/<run>), or nil. Read from
+    # the local refs, without asking the remote.
+    def on_remote(repo, ref)
+      names = git!(repo, "for-each-ref", "--contains", ref, "--format=%(refname:lstrip=2)", "refs/remotes",
+                   fail: "wf: cannot read the remote refs that have #{ref}").lines.map(&:strip)
+      names.reject! { |n| n.end_with?("/HEAD") }
+      names.find { |n| n.split("/", 2).last == ref } || names.first
+    end
+
     def remove_worktree(repo, path, force: false)
       git!(repo, "worktree", "remove", *("--force" if force), path, fail: "wf: could not remove worktree #{path}")
     end
 
     def delete_branch(repo, branch, force: false)
       git!(repo, "branch", force ? "-D" : "-d", branch, fail: "wf: could not delete branch #{branch}")
+    end
+
+    # Deletes the branch only while it still points at sha: git refuses,
+    # and Error is raised, when it has moved since sha was read.
+    def delete_branch_at(repo, branch, sha)
+      git!(repo, "update-ref", "-d", "refs/heads/#{branch}", sha,
+           fail: "kept branch #{branch}: it moved after clean checked it")
     end
 
     def git!(repo, *args, fail:)
