@@ -756,3 +756,12 @@ An owner step goes out through the hooks that send steps, and a 👍 on one of i
 - "Pushed" is `git for-each-ref --contains <branch> refs/remotes`, read from the local refs: clean asks no remote, so it stays offline and fast. A ref of the same name is preferred for the message (`origin/wf/<run>`); `<remote>/HEAD` is skipped. A commit made after the last push is not on any remote ref, so the run is left alone as before.
 - A remote-tracking ref can outlive the branch it tracks until a `git fetch --prune`. Clean trusts it as it stands; a branch deleted on the remote after an unmerged close is the owner's to recover from the host.
 - The branch is deleted with `git update-ref -d refs/heads/wf/<run> <sha>`, at the commit clean found on the remote (`-d` refuses a branch not merged into HEAD or its upstream, and `-D` deletes whatever the branch points at). A commit made after that check, by the run's late cleanup or by the owner, is on no remote, so git refuses the delete and the line says `kept branch wf/<run>: it moved after clean checked it` (exit 1, as for any failed removal). The line says where the commits are, `deleted branch wf/<run> (on origin/wf/<run>)`, and `--force` on a pushed run prints no `threw away`, since nothing was.
+
+## Scope: ingestion and work items are not core (2026-12-17)
+
+The owner cut two of wf's goals from core:
+
+- **Ingestion is user workflows.** Taking work in from bugs, scanners, maintenance needs and agents' followups is a workflow whose scripts read a source and start or propose runs, with a triage step the owner answers. Core gets no intake cycle and no source interface. What intake workflows share later becomes plugins (ROADMAP Next #3).
+- **Iterations and cycles are project config.** What a unit of work is, and how it is graded, shaped, picked, replanned and canceled, is built into each project's workflows. wf keeps no work-item ledger. This repository's own conventions (`pitches/`, `cycles/`, `Status:` lines, `bin/cycle`, the `cycle` workflow) are one project's config, not a model for core.
+
+So the roadmap dropped the work-item ledger, shaping into the ledger and intake, and the Next table is now: signed runner events, principals, plugins, shipping past the merge, bounding what agents do, risk policy, peer to peer. wf records runs; anything a run decides about work is in its log, and signing covers it like the rest.
