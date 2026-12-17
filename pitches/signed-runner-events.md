@@ -1,6 +1,7 @@
 ---
 status: pitched
 pitched: 2026-12-17
+approved: ~ (open questions answered 2026-12-17; build later)
 started: ~
 completed: ~
 audited: ~
@@ -108,11 +109,11 @@ A log written before this change has no seals. It reads as it does today, and `w
 - Doesn't seal anything but run logs: the trust store, hooks' state and waiting runs are unchanged.
 - Doesn't repair, re-seal or migrate old logs.
 
-## Questions for the owner
+## Owner's decisions
 
-Each has a proposed answer; say if any is wrong.
+The owner took every proposed answer on 2026-12-17.
 
-1. **A broken log stops the run** (§4) rather than only being flagged while the run goes on. Proposed: stop it, since carrying on would be building on events that don't count.
-2. **The node key is made automatically** (§1), not by a `wf node init` like `wf owner init`. Proposed: automatic, since every machine running wf needs one and there's no decision to make.
-3. **An owner answer that lands after events the owner didn't see** (§3) is still accepted if what it answers is still open, as `wf answer` is today. `wf reply`'s refusal when the log has moved stays as it is. Proposed: yes.
-4. **No going back.** Released as 0.14.0. Workflows don't change, but an older wf reading a log written by 0.14 can't check the owner's new signatures, so to it every new owner answer would look unsigned and its runs would wait forever. Proposed: a wf-migrate note says so, and downgrading past 0.14 isn't supported.
+1. **A broken log stops the run** (§4) rather than only being flagged while the run goes on. Decided: stop it, since carrying on would be building on events that don't count.
+2. **The node key is made automatically** (§1), not by a `wf node init` like `wf owner init`. Decided: automatic, since every machine running wf needs one and there's no decision to make.
+3. **An owner answer that lands after events the owner didn't see** (§3) is still accepted if what it answers is still open, as `wf answer` is today. `wf reply`'s refusal when the log has moved stays as it is. Decided: yes.
+4. **No going back.** Released as 0.14.0. Workflows don't change, but an older wf reading a log written by 0.14 can't check the owner's new signatures, so to it every new owner answer would look unsigned and its runs would wait forever. Decided: a wf-migrate note says so, and downgrading past 0.14 isn't supported.
