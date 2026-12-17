@@ -1,6 +1,6 @@
 # Cycle: wf detach
 
-Status: done (10 slices, all done, and two review rounds; the owner chose to release without reporting the ship checkpoints, real runs on their own machine, so they are not recorded as run; archived 2026-12-11). Written 2026-12-10. Pitch: `pitches/detach.md` (small batch, a few days). Drafted with the `draft-slices` skill; see "Departures" at the end.
+Status: done (10 slices, all done, and two review rounds; the ship checkpoints, real runs on the owner's machine, were not reported at release and were approved by the owner on 2026-12-17 from days of real use; archived 2026-12-11). Written 2026-12-10. Pitch: `pitches/detach.md` (small batch, a few days). Drafted with the `draft-slices` skill; see "Departures" at the end.
 
 ## Goal
 
@@ -178,7 +178,7 @@ No new gems, no new config keys.
 
 ## Ship checkpoints (not slices)
 
-Not reported as run: the owner chose to release without reporting them (2026-12-11).
+Not reported at release (2026-12-11); the owner approved it on 2026-12-17, having used the feature successfully on real runs for days. No run ids are recorded.
 
 - After 03: the owner detaches a real `wf run fix` mid agent turn from an SSH terminal and watches it deliver from the daemon (`wf show`, TUI).
 - After 08 and 10: the owner tries the terminal key and the TUI key once each on a herdr-tab run the TUI started while the daemon was down. That's the pitch's last problem case.

@@ -1,6 +1,6 @@
 # Cycle: multiplexers
 
-Status: planned. The owner has answered every planning question (D15 to D27) and the tmux spike is in SPIKES.md, so the slices are ready to build. Written 2026-12-10, from `pitches/multiplexers.md` (M). It will be built on branch `multiplexers`, with one worktree per slice, branched from `multiplexers` once the slice's dependencies have merged. Each slice is built test-first with a commit per step and merged back when `rake test` passes. There is no `wf run` of this repository's workflow: the cycle changes the adapter seam that such a run depends on.
+Status: done (10 slices, all done 2026-12-10 on branch `multiplexers`; the live tmux agent check in 06 ran with the owner's approval, SPIKES.md; shipped in 0.6.0; Agent env 04a later superseded D21's first-window reuse; closed out and archived 2026-12-17). Written 2026-12-10, from `pitches/multiplexers.md` (M). Built with one worktree per slice, branched from `multiplexers` once the slice's dependencies had merged, each test-first with a commit per step and merged back when `rake test` passed. There was no `wf run` of this repository's workflow: the cycle changed the adapter seam that such a run depends on.
 
 Baseline on `multiplexers` at 7885924: `rake test` 1157 runs, 6388 assertions, 0 failures, 0 errors, 0 skips (36.9 s).
 

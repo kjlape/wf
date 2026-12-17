@@ -1,6 +1,6 @@
 # Cycle: structured questions
 
-Status: done (5 slices; 01 to 04 done; 05 not done: the owner closed the cycle on 2026-12-10 without the real-run check, deciding to merge and release on 01 to 04 and the full suite, so structured questions are untested against a real agent; archived). Written 2026-12-07. `pitches/structured-questions.md` (one small cycle). Built on branch `structured-questions`, one worktree per slice, test-first, a commit per step.
+Status: done (5 slices; 01 to 04 done; 05, the real-run check, skipped at close-out on 2026-12-10 and approved by the owner on 2026-12-17 from days of real use; archived). Written 2026-12-07. `pitches/structured-questions.md` (one small cycle). Built on branch `structured-questions`, one worktree per slice, test-first, a commit per step.
 
 ## Goal
 

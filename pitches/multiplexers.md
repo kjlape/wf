@@ -1,10 +1,10 @@
 ---
-status: pitched
+status: complete
 pitched: 2026-12-10
-started: ~
-completed: ~
+started: 2026-12-10
+completed: 2026-12-10
 audited: ~
-slices: cycles/multiplexers/
+slices: cycles/archive/multiplexers/
 ---
 
 # Multiplexers: herdr as one backend of many, and tmux as the second

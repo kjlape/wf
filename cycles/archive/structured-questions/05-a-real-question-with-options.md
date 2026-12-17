@@ -1,6 +1,6 @@
 # 05: a real question with options
 
-Status: not done. The owner closed the cycle on 2026-12-10 without the real-run check, deciding to merge and release on 01 to 04 and the full suite, so structured questions are untested against a real agent.
+Status: done (2026-12-17). The owner closed the cycle on 2026-12-10 without the real-run check, releasing on 01 to 04 and the full suite; the owner approved it on 2026-12-17, having used the feature successfully on real runs for days (real agents offering options, picked in the TUI). No run ids are recorded.
 
 - **Depends on:** 02, 03, 04. **Parallel with:** none.
 - **Size:** owner. **Files:** this file only (the result goes in its Status line, and in ROADMAP's Done row at close-out).
