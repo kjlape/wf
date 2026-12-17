@@ -24,7 +24,7 @@ A run's log is the proof of what happened in it: who decided each step, what was
 
 ## Appetite
 
-One cycle (M). The scope is run logs: every event a wf process appends is sealed by the machine it was written on and chained to the one before it; the owner signs what they saw rather than where the store put it; wf checks logs as it reads them and says plainly when one is broken; old logs keep reading as they do today. A roster of machines and people is Principals (Next #2), and sending logs between machines is peer to peer.
+One cycle (M). The scope is run logs: every event a wf process appends is sealed by the machine it was written on and chained to the one before it; the owner signs what they saw rather than where the store put it; wf checks logs as it reads them and says plainly when one is broken; old logs keep reading as they do today. A roster of machines and people is Principals (Next #3), and sending logs between machines is peer to peer.
 
 ## Solution
 

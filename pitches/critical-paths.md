@@ -39,7 +39,7 @@ The note's other half (how to plan work into a queue wf pulls from) is already d
 
 ## Out of scope for the whole effort
 
-- No new wf core commands or settings for critical paths: this stays in workflows, and a plugin waits until three workflows share it (ROADMAP Next #3).
+- No new wf core commands or settings for critical paths: this stays in workflows, and a plugin waits until three workflows share it (ROADMAP Next #4).
 - Planning or queueing work in wf (the owner, 2026-12-17).
 
 ---
@@ -87,7 +87,7 @@ The note's other half (how to plan work into a queue wf pulls from) is already d
 - Decided: the builder is pointed at one list of the gate paths. Not chosen: a third written-out copy of the list, because it can drift from `bin/deliver`.
 - Decided: warn, don't block. Not chosen: refusing commits to those paths, because some requests do need to change the gate.
 - Decided: this repository's workflow first, then the onboarding skill. Not chosen: the skill first, because it would teach a pattern nobody has used yet.
-- Decided: a step on its own, not folded into ROADMAP Next #5 or #6. Not chosen: waiting for the risk policy, because the warning is useful now.
+- Decided: a step on its own, not folded into ROADMAP Next #6 or #7. Not chosen: waiting for the risk policy, because the warning is useful now.
 
 ### Risks
 
